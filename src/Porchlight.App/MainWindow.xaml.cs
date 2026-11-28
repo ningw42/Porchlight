@@ -24,6 +24,7 @@ public sealed partial class MainWindow : Window, ITerminalAppearanceTarget
     public MainWindow()
     {
         InitializeComponent();
+        viewerHost = new(PaneHost);
         ConfigureTitleBar();
         AppWindow.Resize(new SizeInt32(1440, 960));
         Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); };
@@ -142,7 +143,7 @@ public sealed partial class MainWindow : Window, ITerminalAppearanceTarget
         // its origin has arrived. Otherwise DWM can show the narrow buffer at the old origin.
         // Hold only the drawing surface so the padding and scrollbar still fit.
         // Cleanup uses ClearValue, so don't replace an existing local MinWidth or binding.
-        if (open && pane?.FindName("SwapChainPanel") is SwapChainPanel { ActualWidth: > 0 } surface &&
+        if (open && mountedAppearance != null && viewerHost.Surface() is SwapChainPanel { ActualWidth: > 0 } surface &&
             surface.ReadLocalValue(FrameworkElement.MinWidthProperty) == DependencyProperty.UnsetValue)
         {
             expandingSurface = surface;

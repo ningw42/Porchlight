@@ -1,0 +1,85 @@
+using System.Runtime.InteropServices;
+using Microsoft.Terminal.Control;
+using Microsoft.Terminal.TerminalConnection;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Foundation;
+using WinRT;
+
+namespace Porchlight.App;
+
+// Use the border as the owner. None of these operations creates a managed TermControl wrapper.
+internal sealed class ViewerHost(Border host)
+{
+    const string Library = "Porchlight.NativeFeatures.dll";
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
+    static extern int MountViewer(nint host, ulong hwnd, nint settings, nint connection, nint copy, nint paste);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
+    static extern int ApplyViewerSettings(nint host, nint settings);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
+    static extern int RefreshViewerFont(nint host, [MarshalAs(UnmanagedType.U1)] bool resetZoom);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
+    static extern int FocusViewer(nint host);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
+    static extern int GetViewerSurface(nint host, out nint surface);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
+    static extern int GetViewerFocusMarker(nint host, out nint marker);
+
+    internal void Mount(ulong hwnd, IControlSettings settings, ITerminalConnection connection,
+        TypedEventHandler<object, WriteToClipboardEventArgs> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste)
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
+        using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
+        using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, WriteToClipboardEventArgs>.CreateMarshaler(copy);
+        using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
+        Marshal.ThrowExceptionForHR(MountViewer(parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
+    }
+
+    internal void ApplySettings(IControlSettings settings)
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
+        Marshal.ThrowExceptionForHR(ApplyViewerSettings(parent.ThisPtr, appearance.ThisPtr));
+    }
+
+    internal void RefreshFont(bool resetZoom)
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        Marshal.ThrowExceptionForHR(RefreshViewerFont(parent.ThisPtr, resetZoom));
+    }
+
+    internal void Focus()
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        Marshal.ThrowExceptionForHR(FocusViewer(parent.ThisPtr));
+    }
+
+    static object? TakeObject(nint value)
+    {
+        try { return MarshalInspectable<object>.FromAbi(value); }
+        finally { MarshalInspectable<object>.DisposeAbi(value); }
+    }
+
+    internal SwapChainPanel? Surface()
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        Marshal.ThrowExceptionForHR(GetViewerSurface(parent.ThisPtr, out var value));
+        return TakeObject(value) as SwapChainPanel;
+    }
+
+    internal object? FocusMarker()
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        Marshal.ThrowExceptionForHR(GetViewerFocusMarker(parent.ThisPtr, out var value));
+        return TakeObject(value);
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
+    static extern int CloseViewer(nint host);
+
+    internal void Close()
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr));
+    }
+}

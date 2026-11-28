@@ -26,7 +26,7 @@ internal sealed record TerminalAppearance(TerminalFont Font, TerminalScheme? Sch
 
     internal TerminalSettings CreateSettings() => new(this);
 
-    internal TerminalSettings UpdateControl(TermControl control, TerminalSettings installed, TerminalAppearance previous)
+    internal TerminalSettings UpdateControl(ViewerHost control, TerminalSettings installed, TerminalAppearance previous)
     {
         if (HasSameControlSettings(previous)) return installed;
         if (Cursor == previous.Cursor && Scheme == previous.Scheme && Font.CellHeight == previous.Font.CellHeight &&
@@ -36,12 +36,11 @@ internal sealed record TerminalAppearance(TerminalFont Font, TerminalScheme? Sch
             // In 0.1.0-alpha both font operations reread the retained face, weight, features
             // and axes. Neither reapplies the configured cursor/palette to the running program.
             installed.SetFont(this);
-            if (Font.Size != previous.Font.Size) control.ResetFontSize();
-            else control.AdjustFontSize(0); // Keep the user's current zoom.
+            control.RefreshFont(resetZoom: Font.Size != previous.Font.Size); // Otherwise preserve zoom.
             return installed;
         }
         var settings = CreateSettings();
-        control.UpdateControlSettings(settings, null); // No distinct unfocused appearance.
+        control.ApplySettings(settings); // No distinct unfocused appearance.
         return settings;
     }
 }

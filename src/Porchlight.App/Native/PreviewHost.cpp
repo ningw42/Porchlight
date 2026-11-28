@@ -2,28 +2,17 @@
 #undef GetCurrentTime // WinBase macro conflicts with the WinUI animation projection.
 #include <cmath>
 #include <winrt/Windows.Foundation.h>
-#include <winrt/Microsoft.UI.Xaml.Controls.h>
-#include <winrt/Microsoft.Terminal.Control.h>
+#include "TerminalHost.h"
 #include <winrt/Microsoft.Terminal.TerminalConnection.h>
 
-namespace xaml = winrt::Microsoft::UI::Xaml;
 namespace control = winrt::Microsoft::Terminal::Control;
 using winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection;
-
-// The alpha TermControl destroys XAML timers in its destructor, even after Close().
-// Keep it in the XAML tree, not a C#/WinRT wrapper finalized on the GC thread.
-static xaml::Controls::Border previewBorder(void* hostAbi)
-{
-    winrt::Windows::Foundation::IInspectable parent{ nullptr };
-    winrt::copy_from_abi(parent, hostAbi);
-    return parent.as<xaml::Controls::Border>();
-}
 
 extern "C" __declspec(dllexport) HRESULT __stdcall ShowTerminalPreview(void* hostAbi, uint64_t hwnd, void* settingsAbi, void* connectionAbi) noexcept
 {
     try
     {
-        auto host = previewBorder(hostAbi);
+        auto host = hostBorder(hostAbi);
         control::IControlSettings settings{ nullptr };
         winrt::copy_from_abi(settings, settingsAbi);
         auto terminal = host.Child().try_as<control::TermControl>();
@@ -56,7 +45,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall FitTerminalPreview(void* host
 {
     try
     {
-        auto terminal = previewBorder(hostAbi).Child().as<control::TermControl>();
+        auto terminal = hostBorder(hostAbi).Child().as<control::TermControl>();
         const auto cell = terminal.CharacterDimensions();
         *cellWidth = cell.Width;
         *cellHeight = cell.Height;
@@ -73,12 +62,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall CloseTerminalPreview(void* ho
 {
     try
     {
-        auto host = previewBorder(hostAbi);
-        if (auto terminal = host.Child().try_as<control::TermControl>())
-        {
-            terminal.Close();
-            host.Child(nullptr);
-        }
+        closeHostedTerminal(hostAbi, AfterUnparent::Release);
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }

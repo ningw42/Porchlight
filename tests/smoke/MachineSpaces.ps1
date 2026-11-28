@@ -7,7 +7,7 @@ param(
     [ValidateSet('Default','Select','Browse')][string]$Startup = 'Default',
     [switch]$CheckFocus,
     [switch]$CheckSidebarPixels,
-    [ValidateNotNullOrEmpty()][ValidateSet('Settings','Sidebar','Spaces','TabClose','SidebarPixels')]
+    [ValidateNotNullOrEmpty()][ValidateSet('Settings','Sidebar','Spaces','TabClose','SidebarPixels','ViewerLifetime','ViewerRecovery')]
     [string[]]$Suite = @('Settings','Sidebar','Spaces','TabClose')
 )
 $ErrorActionPreference = 'Stop'

@@ -100,7 +100,7 @@
               Padding="4" Background="{ThemeResource TabViewItemHeaderBackgroundSelected}">
         <!-- Keep the rounded clip on the viewport: PaneHost can be wider during a sidebar slide. -->
         <Border CornerRadius="4">
-          <Border x:Name="PaneHost" Background="#282c34" />
+          <Border x:Name="PaneHost" Background="#282c34" GotFocus="PaneGotFocus" LostFocus="PaneLostFocus" />
         </Border>
       </Border>
     </Grid>
