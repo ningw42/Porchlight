@@ -8,7 +8,8 @@ param(
     [ValidateSet('Default','Select','Browse')][string]$Startup = 'Default',
     [switch]$CheckFocus,
     [switch]$CheckSidebarPixels,
-    [ValidateNotNullOrEmpty()][ValidateSet('Settings','Sidebar','Spaces','TabClose','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
+    [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography',
+        'Sidebar','Spaces','TabClose','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
     [string[]]$Suite = @('Settings','Sidebar','Spaces','TabClose')
 )
 $ErrorActionPreference = 'Stop'
@@ -22,7 +23,10 @@ if ($MeasureSwitchTabs) {
     & "$PSScriptRoot/suites/SwitchBenchmark.ps1"
 } else {
     if ($CheckSidebarPixels -and 'SidebarPixels' -notin $Suite) { $Suite += 'SidebarPixels' }
-    foreach ($name in $Suite | Select-Object -Unique -CaseInsensitive) {
+    $expanded = foreach ($name in $Suite) {
+        if ($name -eq 'Settings') { 'SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography' } else { $name }
+    }
+    foreach ($name in $expanded | Select-Object -Unique -CaseInsensitive) {
         Write-Host "Running smoke suite: $name"
         & "$PSScriptRoot/suites/$name.ps1"
         Write-Host "Passed: $name"
