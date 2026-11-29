@@ -1,6 +1,6 @@
 # Porchlight for Windows
 
-Porchlight is a Windows desktop viewer for terminals already running in HerdR. Pick a machine and space in the sidebar, then a terminal tab to see its screen and type into it.
+Porchlight is a Windows desktop client for HerdR terminals. Pick a machine and space in the sidebar, then a terminal tab to see its screen and type into it. Hover over a machine header and click **+** to create a space with its first shell, or click **+** after the last tab to open another shell in the selected space.
 
 Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal.
 
@@ -10,9 +10,9 @@ You need an x64 Windows desktop and a running HerdR core owned by your Windows u
 
 ## Architecture
 
-- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. Its tabs represent live terminals, but it mounts only one interactive terminal pane at a time.
+- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. It shows one tab per live terminal in herdr-app’s saved layout order, with unplaced terminals listed afterward by address. Only the selected tab has an interactive pane.
 - [Porchlight.Core](src/Porchlight.Core) keeps one connection to the local HerdR gateway. It reads the machine and terminal catalog and switches the pane’s attachment without reconnecting the gateway.
-- HerdR owns the programs and relays connections to its configured remote machines. Porchlight doesn’t start a core, open an SSH session, or create a shell.
+- HerdR starts and owns the shells and relays connections to its configured remote machines. Porchlight doesn’t start a core or open an SSH session.
 
 ## Credits
 

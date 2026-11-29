@@ -21,6 +21,13 @@ function WriteEvent($e) {
     $event = @{ method='event'; params=$e } | ConvertTo-Json -Depth 8 -Compress
     WriteFrame $eventChannel 0 ($utf8.GetBytes("$event`n"))
 }
+function PublishCreated($route, $record) {
+    if ($targets.ContainsKey($route)) { throw "Fixture address already in use: $route" }
+    $targets[$route] = $record
+    WriteEvent @{ type='created'; terminal=$record.address; data=$record }
+}
+$createdTabs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$createdSpaces = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $script:eventSeq = 79; $eventChannel = 9; $nextChannel = 41; $studioSpaceName = 'Work'
 $targets = @{
     t74 = @{ address='t74'; name='local twin'; state='live'; argv=@('pwsh.exe'); cwd='C:\fixture\launch'; foreground=@{cwd='C:\fixture\Work\src'} }
@@ -44,8 +51,10 @@ while (($b = $reader.ReadByte()) -ne 10) {
 }
 $hello = $utf8.GetString($line.ToArray()) | ConvertFrom-Json
 if ($hello.method -cne 'hello' -or !$hello.params.framed) { throw 'Expected framed hello' }
+$methods = @('machine.list','events.subscribe','terminal.attach','terminal.kill','doc.get','machine.exec')
+if ($state.supportsRun) { $methods += 'terminal.run' }
 $writer.Write([byte[]](Reply $hello.id @{ core=@{ id='core-local'; name='fixture-hostname' }; version='smoke'; generation=1
-    framed=$true; methods=@('machine.list','events.subscribe','terminal.attach','terminal.kill','doc.get','machine.exec'); features=@() }))
+    framed=$true; methods=$methods; features=@() }))
 $writer.Write([byte]10)
 $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $false
 :messages while ($true) {
@@ -61,6 +70,14 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         $edit = $state.catalogEdit.Task.Result
         $state.catalogEdit = [Threading.Tasks.TaskCompletionSource[string]]::new()
         switch ($edit) {
+            { $_ -in 'confirm-create','confirm-after-navigation' } {
+                if (!$run -or $state.nextTerminal -or $state.expectDetach) { throw 'No isolated create to confirm' }
+                # No CLOSE or attach is authorized by a late confirmation after navigation.
+                if ($edit -eq 'confirm-create') { $state.nextTerminal = $run.route }
+                if ($run.ackFirst) { PublishCreated $run.route $createdTerminal }
+                else { WriteFrame 0 0 $runReply }
+                $run = $null
+            }
             'cursor-probe' {
                 if (!$active -or $probe -or $state.cursorProbe.address -cne $state.activeAddress) { throw 'No matching attachment for cursor probe' }
                 $probe = $state.cursorProbe; $remainingReply = $probe.expected
@@ -73,7 +90,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             }
             'insert' {
                 if ($state.activeAddress -cne 't74') { throw 'Expected the local twin during catalog insertion' }
-                # Insert before the selected tab; preserve its address, not its index.
+                # A label-only sibling sorts after the saved tabs.
                 $targets.t73 = @{ address='t73'; name='new sibling'; state='live'; labels=@{'herdr.space'='sp1'} }
                 WriteEvent @{ type='created'; terminal='t73'; data=$targets.t73 }
                 $targets.t74.foreground = @{argv=@('C:\tools\lazygit.exe'); cwd='C:\fixture\Work\src'}
@@ -164,6 +181,30 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             $state.columns = $request.params.cols
             $result = @{ channel=$active; terminal=$targets[$address] }
         }
+        'terminal.run' {
+            if (!$state.supportsRun -or !$state.expectRun -or $run) { throw 'Unexpected or duplicate terminal.run' }
+            $run = $state.expectRun; $state.expectRun = $null
+            $p = $request.params; $keys = $p.PSObject.Properties.Name
+            if ('argv' -in $keys -or 'line' -in $keys -or $p.keep -isnot [bool] -or !$p.keep -or
+                $p.no_parent -isnot [bool] -or !$p.no_parent) { throw 'Expected a kept, parentless default shell' }
+            if (($run.on -and $p.on -cne $run.on) -or (!$run.on -and 'on' -in $keys)) { throw "Unexpected shell route: '$($p.on)'" }
+            $space = $p.labels.'herdr.space'; $tab = $p.labels.'herdr.tab'
+            if ($tab -isnot [string] -or $tab -cnotmatch '^tb[0-9a-fA-F]{32}\z' -or !$createdTabs.Add($tab)) { throw "Expected a fresh tab ID, got '$tab'" }
+            if ($run.space) {
+                if ($space -cne $run.space) { throw "Expected tab in '$($run.space)', got '$space'" }
+            } elseif ($space -isnot [string] -or $space -cnotmatch '^sp[0-9a-fA-F]{32}\z' -or !$createdSpaces.Add($space)) {
+                throw "Expected a fresh space ID, got '$space'"
+            }
+            $createdTerminal = @{ address=$run.address; state='live'; name='fixture shell'; cwd=$run.cwd; labels=$p.labels }
+            $runReply = Reply $request.id @{ address=$run.address }
+            if ($run.ackFirst) {
+                WriteFrame 0 0 $runReply
+                # Independent studio creation in the same space, NOT the address in the acknowledgement.
+                PublishCreated 'core-studio/t83' @{ address='studio/t83'; state='live'; name='other shell'; labels=@{'herdr.space'=$space} }
+            } else { PublishCreated $run.route $createdTerminal }
+            $state.runSpace = $space
+            continue messages # The suite releases the other half after observing the intermediate UI.
+        }
         'terminal.kill' {
             if (!$state.allowRemoteClose -or $request.params.terminal -cne 'core-studio/t74' -or !$active -or $state.activeAddress -cne $request.params.terminal) {
                 throw "Unexpected terminal.kill: $($request.params.terminal)"
@@ -203,11 +244,17 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         }
         'machine.exec' {
             # Reply with metadata only. Never execute the requested program in the fixture.
-            if ($request.params.on -or $request.params.line -or
-                ($request.params.argv -join '|') -cne 'git|-C|C:\fixture\Work\src|rev-parse|--show-toplevel|--abbrev-ref|HEAD') {
+            $p = $request.params
+            $top = switch -CaseSensitive ($p.argv[2]) {
+                'C:\fixture\Work\src' { if ($null -eq $p.on) { 'C:/fixture/Work' } }
+                'C:/fixture/Local Draft' { if ($state.supportsRun -and $null -eq $p.on) { $_ } }
+                '/work/Studio Draft' { if ($state.supportsRun -and $p.on -ceq 'core-studio') { $_ } }
+            }
+            $git = [string[]]@('git','-C',$p.argv[2],'rev-parse','--show-toplevel','--abbrev-ref','HEAD')
+            if (!$top -or 'line' -in $p.PSObject.Properties.Name -or ![Linq.Enumerable]::SequenceEqual[object]($p.argv, $git)) {
                 throw 'Unexpected checkout query'
             }
-            $stdout = [Convert]::ToBase64String($utf8.GetBytes("C:/fixture/Work`nmain`n"))
+            $stdout = [Convert]::ToBase64String($utf8.GetBytes("$top`nmain`n"))
             $result = @{ code=0; timed_out=$false; truncated=$false; stdout=$stdout; stderr=''; ms=1 }
         }
         default { throw "Unexpected RPC: $($request.method)" }

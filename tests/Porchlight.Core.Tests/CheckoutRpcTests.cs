@@ -82,6 +82,33 @@ public class CheckoutRpcTests
     }
 
     [TestMethod]
+    [DataRow("sp0123456789abcdef0123456789abcdef")]
+    [DataRow("external-project")]
+    public async Task AdoptionLabelsUseTheRemoteCheckoutBeforeAndAfterDocumentPublication(string spaceId)
+    {
+        const string cwd = "/remote/repo/src";
+        var labels = new Dictionary<string, string> { ["herdr.space"] = spaceId, ["herdr.tab"] = "external-tab" };
+        using var p = new Peer();
+        await using var s = await Open(p, [Terminal("t2", "/local/twin"),
+            new { address = "studio/t3", state = "live", cwd = "/later", labels },
+            new { address = "studio/t2", state = "live", cwd = "/launch", foreground = Foreground(cwd), labels }], remote: true);
+        var docs = new[] { await Request(p, "doc.get"), await Request(p, "doc.get") };
+        int probe = await Probe(p, cwd, MachineId);
+        Assert.AreEqual("src", Name(s, "studio/t2"));
+        await Checkout(p, probe, "/remote/repo"); await Fence(p);
+        Assert.AreEqual("repo", Name(s, "studio/t2")); Assert.AreEqual("repo", Name(s, "studio/t3"));
+        Assert.AreEqual("Unassigned", Name(s, "t2"));
+
+        await Layout(p, docs.Single(d => !d.Args.TryGetProperty("on", out _)).Id);
+        await Layout(p, docs.Single(d => d.Args.TryGetProperty("on", out var on) && on.GetString() == MachineId).Id,
+            Space(spaceId, "", "t2", "t3"));
+        await Fence(p); // Same owner/folder: no second probe, no document write.
+        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
+        Assert.IsFalse(s.Directory.AwaitingLayout(remote));
+        Assert.AreEqual("repo", s.Directory.SpacesFor(remote).Single().DisplayName);
+    }
+
+    [TestMethod]
     public async Task OnlyTheFirstTerminalOfAnUnnamedSpaceIsProbed()
     {
         using var p = new Peer();

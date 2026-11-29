@@ -78,6 +78,35 @@ public class SpaceNameTests
     }
 
     [TestMethod]
+    public void OnlyEffectiveMembersSupplyAdoptionLabelsAndTheFirstProvisionalCheckout()
+    {
+        var catalog = new TerminalCatalog();
+        catalog.Snapshot(Wire.Parse("""
+          {"seq":1,"terminals":[
+            {"state":"live","address":"t3","cwd":"/later","labels":{"herdr.space":"team"}},
+            {"state":"live","address":"t1","cwd":"/moved","labels":{"herdr.space":"team","herdr.tab":"old"}},
+            {"state":"live","address":"t2","cwd":"/repo/src","labels":{"herdr.space":"team"}}]}
+          """u8.ToArray()));
+        var local = new HerdMachine("a", "host", "connected", true);
+        var layouts = new Dictionary<string, SpaceLayout> { [local.Id] = SpaceLayout.Read(Wire.Parse("""
+          {"spaces":[{"id":"other","name":"Moved","tabs":[{"root":{"type":"block","content":{"terminal":"t1"}}}]}]}
+          """u8.ToArray())) };
+        List<string> probes = [];
+        MachineDirectory Project() => catalog.Directory([local], layouts, (_, cwd) => { probes.Add(cwd); return "/repo"; });
+        var dir = Project();
+        Assert.AreEqual("Moved", dir.Terminals.Single(t => t.Address == "t1").Space.DisplayName);
+        Assert.AreEqual("team", dir.Terminals.Single(t => t.Address == "t2").Space.DisplayName);
+        Assert.IsEmpty(probes);
+
+        // Adding a tab label makes the space adoptable; t2 remains its first member.
+        byte[] relabel = [.."""{"method":"event","params":{"seq":2,"type":"labels","terminal":"t3","data":{"labels":{"herdr.space":"team","herdr.tab":"new"}}}}"""u8, 10];
+        Assert.IsTrue(catalog.Consume(relabel));
+        dir = Project();
+        CollectionAssert.AreEqual(new[] { "/repo/src" }, probes);
+        CollectionAssert.AreEqual(new[] { "t2", "t3" }, dir.Terminals.Where(t => t.Space.DisplayName == "repo").Select(t => t.Address).ToArray());
+    }
+
+    [TestMethod]
     public void LetterInTerminalIdDoesNotHideThePaneOrFallBackToTheSavedHome()
     {
         var catalog = new TerminalCatalog(viewerHome: @"C:\Users\me");

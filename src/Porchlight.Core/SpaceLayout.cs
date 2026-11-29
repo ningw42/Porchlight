@@ -2,14 +2,14 @@ using System.Text.Json;
 
 namespace Porchlight.Core;
 
-// Only the part of the herdr-app document needed for names, space order and membership.
+// Project the herdr-app document in saved space, tab and pane order.
 internal sealed class SpaceLayout
 {
     sealed record Definition(string Name, string SavedFolder, string? FirstTerminal);
     // User moves are published as the order of spaces[]; names and IDs do not encode it.
     readonly OrderedDictionary<string, Definition> spaces = new(StringComparer.Ordinal);
-    sealed record Placement(string SpaceId, string? TabName);
-    readonly Dictionary<string, Placement> panes = new(StringComparer.Ordinal);
+    sealed record Tab(string SpaceId, string? Name);
+    readonly OrderedDictionary<string, Tab> panes = new(StringComparer.Ordinal);
     public IEnumerable<string> OrderedIds => spaces.Keys;
 
     public static SpaceLayout Read(JsonElement value)
@@ -20,33 +20,42 @@ internal sealed class SpaceLayout
             if (Text(entry, "id") is not { } id || layout.spaces.ContainsKey(id)) continue;
             string? first = null;
             foreach (var tab in Items(entry, "tabs"))
-                layout.Visit(Property(tab, "root"), new Placement(id, Text(tab, "name")), ref first);
+            {
+                var lead = layout.ReadTab(id, tab);
+                first ??= lead;
+            }
             layout.spaces.Add(id, new(StringValue(entry, "name") ?? "", StringValue(entry, "folder") ?? "", first));
         }
         return layout;
     }
 
-    void Visit(JsonElement node, Placement placement, ref string? first)
+    string? ReadTab(string spaceId, JsonElement tab)
     {
-        switch (Text(node, "type"))
-        {
-            case "block":
-                var terminal = AddContent(node, placement);
-                first ??= terminal;
-                break;
-            case "row": case "column": case "stack":
-                foreach (var child in Items(node, "children")) Visit(child, placement, ref first);
-                break;
-        }
-        // Floats have membership but are not nodes in HerdR's Node::terminals() walk.
-        foreach (var floating in Items(node, "floating")) AddContent(floating, placement);
-    }
+        var placement = new Tab(spaceId, Text(tab, "name"));
+        string? first = null;
+        List<string> floats = [];
+        Visit(Property(tab, "root"));
+        foreach (var address in floats) panes.TryAdd(address, placement);
+        return first;
 
-    string? AddContent(JsonElement node, Placement placement)
-    {
-        var terminal = StringValue(Property(node, "content"), "terminal");
-        if (LiveTerminal.IsAddress(terminal)) panes.TryAdd(terminal!, placement);
-        return terminal;
+        void Visit(JsonElement node)
+        {
+            switch (Text(node, "type"))
+            {
+                case "block":
+                    var terminal = StringValue(Property(node, "content"), "terminal");
+                    first ??= terminal;
+                    if (LiveTerminal.IsAddress(terminal)) panes.TryAdd(terminal!, placement);
+                    break;
+                case "row": case "column": case "stack":
+                    foreach (var child in Items(node, "children")) Visit(child);
+                    break;
+            }
+            // Floats belong to the tab, but aren't ordinary blocks in Node::terminals().
+            foreach (var floating in Items(node, "floating"))
+                if (StringValue(Property(floating, "content"), "terminal") is { } address && LiveTerminal.IsAddress(address))
+                    floats.Add(address);
+        }
     }
 
     // Project names when publishing a catalog, not when reading the layout: a pane's
@@ -56,7 +65,7 @@ internal sealed class SpaceLayout
             var space = kv.Value;
             var name = space.Name.Length != 0 ? space.Name : FolderName(
                 (space.FirstTerminal is { } address ? terminalFolder(address) : null) ?? space.SavedFolder, home);
-            return new TerminalSpace(kv.Key, name);
+            return new TerminalSpace(kv.Key, name) { Folder = space.SavedFolder.Length == 0 ? null : space.SavedFolder };
         }, StringComparer.Ordinal);
 
     internal static string FolderName(string path, string home)
@@ -79,15 +88,17 @@ internal sealed class SpaceLayout
         return true;
     }
 
-    public (TerminalSpace Space, string? StoredName) Locate(LiveTerminal terminal, IReadOnlyDictionary<string, TerminalSpace> names)
+    public (string? SpaceId, string? StoredName, int Order) Locate(LiveTerminal terminal)
     {
         var address = terminal.Address;
-        // A remote document is machine-local. Some gateways also localize terminal fields.
-        var pane = panes.GetValueOrDefault(address[(address.IndexOf('/') + 1)..]) ?? panes.GetValueOrDefault(address);
-        var id = pane?.SpaceId ?? terminal.Space.Id;
-        var space = id != null && names.TryGetValue(id, out var saved) ? saved : terminal.Space;
+        int slash = address.IndexOf('/');
+        // A remote document's machine-local key takes priority over a qualified key.
+        int index = slash < 0 ? -1 : panes.IndexOf(address[(slash + 1)..]);
+        if (index < 0) index = panes.IndexOf(address);
+        if (index < 0) return (terminal.Space.Id, terminal.Name, int.MaxValue);
+        var tab = panes.GetAt(index).Value;
         // A placed but unnamed tab follows its program, even if hc run supplied a launch name.
-        return (space, pane == null ? terminal.Name : pane.TabName);
+        return (tab.SpaceId, tab.Name, index);
     }
 
     static JsonElement Property(JsonElement obj, string key) =>

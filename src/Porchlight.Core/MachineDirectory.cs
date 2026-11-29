@@ -13,6 +13,7 @@ public sealed record HerdMachine(string Id, string Name, string State, bool IsLo
 
 public sealed record TerminalSpace(string? Id, string DisplayName)
 {
+    internal string? Folder { get; init; }
     public static TerminalSpace Unassigned { get; } = new(null, "Unassigned");
     internal static TerminalSpace FromLabel(string? id) => id == null ? Unassigned : new(id, id);
     public override string ToString() => DisplayName;
@@ -55,20 +56,32 @@ public sealed class MachineDirectory(IReadOnlyList<HerdMachine> machines, IReadO
         var machines = new List<HerdMachine> { new(gateway.Id, gateway.Name, "connected", true) };
         if (listing is { } result)
         {
-            var ids = new HashSet<string>(StringComparer.Ordinal) { gateway.Id };
-            var names = new HashSet<string>(StringComparer.Ordinal) { gateway.Name };
+            // The gateway matches the local ID/name first, then the first remote with this ID OR alias.
+            var prefixes = new HashSet<string>(StringComparer.Ordinal) { gateway.Id, gateway.Name };
             foreach (var entry in result.GetProperty("machines").EnumerateArray())
             {
                 var id = entry.GetProperty("id").GetString();
                 var name = entry.GetProperty("name").GetString();
                 if (string.IsNullOrEmpty(id) || id.Contains('/') || id.Any(char.IsControl) ||
-                    !ValidAlias(name) || !ids.Add(id) || !names.Add(name!)) throw new InvalidDataException("Invalid machine directory.");
+                    !ValidAlias(name)) throw new InvalidDataException("Invalid machine directory.");
+                if (!prefixes.Add(id) || name != id && !prefixes.Add(name!))
+                    throw new CoreException("Ambiguous machine directory: IDs and aliases must identify just one machine. Rename conflicting aliases in HerdR and reconnect.");
                 var state = entry.GetProperty("state").GetString();
                 if (state is not ("connected" or "connecting" or "needs_login" or "needs_update" or "unreachable")) state = "unavailable";
                 machines.Add(new(id, name!, state, false));
             }
         }
         return Array.AsReadOnly(machines.OrderByDescending(m => m.IsLocal).ThenBy(m => m.Name, StringComparer.Ordinal).ToArray());
+    }
+
+    internal static bool IsMachineFolder(string? folder)
+    {
+        if (folder is null or { Length: 0 or > 32767 } || folder.Any(char.IsControl)) return false;
+        // An observed cwd is data, not an instruction to contact a third host or open a device.
+        static bool DrivePath(ReadOnlySpan<char> path) => path.Length >= 3 && char.IsAsciiLetter(path[0]) &&
+            path[1] == ':' && path[2] is '\\' or '/';
+        if (folder.StartsWith(@"\\?\", StringComparison.Ordinal)) return DrivePath(folder.AsSpan(4));
+        return DrivePath(folder) || folder.StartsWith('/') && (folder.Length == 1 || folder[1] is not ('/' or '\\'));
     }
 
     internal static bool ValidAlias(string? s) => s is { Length: > 0 and <= 32 } && char.IsAsciiLetterOrDigit(s[0]) &&

@@ -23,7 +23,7 @@ sealed class Peer : IDisposable
         pipe = new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
             inBufferSize: 4096, outBufferSize: 4096);
     }
-    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false)
+    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false)
     {
         await pipe.WaitForConnectionAsync(deadline.Token);
         using var line = new MemoryStream(); byte[] one = [0];
@@ -35,6 +35,7 @@ sealed class Peer : IDisposable
         if (docs) methods.Add("doc.get");
         if (exec) methods.Add("machine.exec");
         if (kill) methods.Add("terminal.kill");
+        if (run) methods.Add("terminal.run");
         await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc="2.0", id=1, result=new { core=new { id="peer", name="test" },
             version="test", generation, framed=true, methods, features=auto ? new[]{"automatic_input"} : [] } }), deadline.Token);
         await pipe.WriteAsync("\n"u8.ToArray(), deadline.Token);

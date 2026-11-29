@@ -16,23 +16,13 @@ internal sealed class CheckoutNames
 
     public string? Lookup(HerdMachine machine, string folder)
     {
-        if (!CanProbe(folder)) return null;
+        if (!MachineDirectory.IsMachineFolder(folder)) return null;
         var key = new Location(machine.Id, machine.IsLocal, folder);
         visible.Add(key);
         if (!cache.TryGetValue(key, out var probe)) cache.Add(key, probe = new());
         // Recheck known checkouts on later catalog activity, e.g. after a worktree move.
         if (probe.Top != null && Environment.TickCount64 - probe.Checked >= 60_000) probe.NeedsRead = true;
         return probe.Top;
-    }
-
-    static bool CanProbe(string folder)
-    {
-        if (folder.Length is 0 or > 32767 || folder.Any(char.IsControl)) return false;
-        // An observed cwd is data, not an instruction to contact a third host or open a device.
-        static bool DrivePath(ReadOnlySpan<char> path) => path.Length >= 3 && char.IsAsciiLetter(path[0]) &&
-            path[1] == ':' && path[2] is '\\' or '/';
-        if (folder.StartsWith(@"\\?\", StringComparison.Ordinal)) return DrivePath(folder.AsSpan(4));
-        return DrivePath(folder) || folder.StartsWith('/') && (folder.Length == 1 || folder[1] is not ('/' or '\\'));
     }
 
     public void Refresh() { foreach (var probe in cache.Values) probe.NeedsRead = true; }

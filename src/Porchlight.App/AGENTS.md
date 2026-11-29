@@ -1,6 +1,7 @@
 # Selection and lifetime
 
 - Remember the selected tab per machine and space for this window only. Catalog updates may refresh tabs but must not switch viewers.
+- A create click selects only the shell confirmed by both the launch reply and its catalog placement. An unanswered launch stays pending. After acknowledgment, wait up to 30 seconds for a live placement, then release the controls without retrying or selecting a late tab. Later navigation or disconnect revokes the selection intent.
 - Closing the window detaches. Closing a tab targets that terminal, selected or not; remove the tab only when the catalog confirms it is gone.
 - Wait for the outgoing attachment and render callbacks to finish before releasing the control on the UI thread. Only the latest selection may mount a replacement.
 

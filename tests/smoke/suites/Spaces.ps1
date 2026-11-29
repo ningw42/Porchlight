@@ -26,7 +26,61 @@ function CheckNoAttachButtons {
     }
 }
 
-Invoke-SmokeFixture -Test {
+function SpaceButton($machine) {
+    $root.FindFirst('Descendants', [AndCondition]::new(
+        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button),
+        [PropertyCondition]::new([AutomationElement]::NameProperty, "Create space on $machine")))
+}
+function CheckUnavailable($button) {
+    if (!$button -or $button.Current.IsOffscreen) { return }
+    if ($button.Current.IsEnabled) { throw "Unexpected available create button: $($button.Current.Name)" }
+    # If UIA exposes the disabled button, try it without authorizing another terminal.run.
+    $invoke = $null
+    if ($button.TryGetCurrentPattern([InvokePattern]::Pattern, [ref]$invoke)) {
+        try { $invoke.Invoke() } catch [ElementNotEnabledException] { }
+    }
+}
+function CheckCreateBlocked {
+    CheckUnavailable (FindId AddButton (FindId TerminalTabs))
+    CheckUnavailable (SpaceButton Local)
+    CheckUnavailable (SpaceButton studio)
+}
+function CheckViewerTabs($terminals, $address) {
+    $label = $terminals[$address]
+    [void](WaitFor "tabs and exact viewer $address" { (TabsMatch $terminals.Values $label) -and (PaneMatches $address $label) })
+}
+function CheckLateCreate($terminals, $address) {
+    CheckViewerTabs $terminals $address # The event (actual or decoy) is visible; no handoff yet.
+    CheckCreateBlocked
+    # Withhold the other half past the real 10s deadline, not just until the first catalog repaint.
+    Start-Sleep -Seconds 10
+    [void](WaitFor 'delayed launch notice in the sidebar' {
+        $s = FindId Status
+        $s -and !$s.Current.IsOffscreen -and !$s.Current.BoundingRectangle.IsEmpty -and
+            $s.Current.BoundingRectangle.Right -le (FindId WorkspaceFrame).Current.BoundingRectangle.Left -and
+            $s.Current.Name -ceq 'Still waiting for the new shell. Check the machine before trying again.'
+    })
+    CheckViewerTabs $terminals $address
+    CheckCreateBlocked
+}
+
+# Arm exactly one shell request before invoking the real control in this viewer.
+function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
+    $on = if ($machine -ceq 'studio') { 'core-studio' }
+    $address = if ($on) { "$machine/$id" } else { $id }
+    $route = if ($on) { "$on/$id" } else { $id }
+    $button = if ($space) {
+        WaitFor 'tab strip AddButton' { FindId AddButton (FindId TerminalTabs) }
+    } else {
+        WaitFor "Create space on $machine" { $b = SpaceButton $machine; if ($b -and $b.Current.IsEnabled) { $b } }
+    }
+    $state.runSpace = $null
+    $state.expectRun = @{ on=$on; route=$route; address=$address; cwd=$cwd; space=$space; ackFirst=$ackFirst.IsPresent }
+    $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor "terminal.run for $address" { $state.runSpace })
+}
+
+Invoke-SmokeFixture -BeforeConnect { $state.supportsRun = $true } -Test {
     CheckNoAttachButtons; CheckLocalOrder
     if (!(IsExpanded core-local) -or !(IsExpanded core-studio) -or !(IsExpanded core-extra)) { throw 'Machines must start expanded' }
     if ((FindId MachineGroup-core-local).Current.Name -cne 'Local, connected') { throw 'Missing accessible machine name or state' }
@@ -37,6 +91,7 @@ Invoke-SmokeFixture -Test {
     if ($extra.Current.Name -cne 'extra, needs login' -or (FindId StateLabel $extra).Current.Name -cne 'needs login') {
         throw 'Missing unavailable machine or specific reason'
     }
+    CheckUnavailable (SpaceButton extra) # needs login: no launch armed in the peer
     ExpandGroup core-extra $false
     foreach ($expanded in $false,$true) {
         ExpandGroup core-studio $expanded; CheckScope core-local Work $localWork $startupTerminal
@@ -50,6 +105,10 @@ Invoke-SmokeFixture -Test {
     $localWork.t74 = 't74 · local twin · Git Changes'; $localWork.t73 = 't73 · new sibling'
     $state.catalogEdit.SetResult('insert')
     CheckScope core-local Work $localWork t74 # Inserted t73 and renamed t74; no new viewer.
+    $strip = FindId TerminalTabs
+    $saved = (Find-TerminalItem $strip $viewer.Id $localWork.t74).Current.BoundingRectangle
+    $unplaced = (Find-TerminalItem $strip $viewer.Id $localWork.t73).Current.BoundingRectangle
+    if ($saved.Left -ge $unplaced.Left) { throw 'Saved t74 must precede label-only t73' }
     if (IsExpanded core-extra) { throw 'Catalog update reset machine expansion' }
     CheckLocalOrder
     CommitTerminal $localWork t76
@@ -69,9 +128,61 @@ Invoke-SmokeFixture -Test {
 
     $state.catalogEdit.SetResult('finish-hidden')
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76 # Same viewer through the sidebar rename.
-    # Even a reused strip must drop finished local t76 and show t74's new title. Fall back to first live t73.
+    # Drop finished t76 and use the first saved tab, t74 (not the label-only t73).
     $localWork.Remove('t76'); $localWork.t74 = 't74 · local twin · pwsh'
-    SelectSpace core-local Work $localWork t73
+    SelectSpace core-local Work $localWork t74
     SelectSpace core-studio 'Renamed Work' $remoteWork core-studio/t76
     CommitTerminal $remoteWork core-studio/t74
+
+    # Ack first: local t73 already exists in sp1 and a different studio tab appears in sp1.
+    # Neither is the returned studio/t73; do not even detach the current viewer yet.
+    ClickCreate studio t73 '/work/sibling' sp1 -ackFirst
+    $remoteWork['core-studio/t83'] = 'studio/t83 · other shell'
+    CheckLateCreate $remoteWork core-studio/t74
+
+    # Choose another tab before the exact event. Its arrival must refresh the strip but never close t76.
+    $label = $remoteWork['core-studio/t76']
+    $pick = Find-TerminalItem (FindId TerminalTabs) $viewer.Id $label
+    AuthorizeAttach core-studio/t76
+    $pick.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    CheckViewerTabs $remoteWork core-studio/t76
+    CheckCreateBlocked # The new selection revokes the handoff, not the outstanding launch.
+    if ($CheckFocus) {
+        $settings = FindId SettingsButton; $settings.SetFocus()
+        [void](WaitFor 'Settings focus before late confirmation' { $settings.Current.HasKeyboardFocus })
+    }
+    $state.catalogEdit.SetResult('confirm-after-navigation')
+    # Fence on the launch completing, not just the earlier UI selection of t76.
+    [void](WaitFor 'creation unblocked after the exact event' { (SpaceButton Local).Current.IsEnabled })
+    $remoteWork['core-studio/t73'] = 'studio/t73 · fixture shell'
+    CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
+    if ($CheckFocus -and !$settings.Current.HasKeyboardFocus) { throw 'Late create took focus from Settings' }
+
+    # Event first: a new sidebar space can appear before the run acknowledgement, without selecting it.
+    $localDraft = @{ t81='t81 · fixture shell' }
+    ClickCreate Local t81 'C:/fixture/Local Draft'
+    [void](WaitFor 'local space named for its first pane cwd' { SpaceItem core-local 'Local Draft' })
+    CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
+    $state.catalogEdit.SetResult('confirm-create')
+    CheckScope core-local 'Local Draft' $localDraft t81
+
+    # Event first, late ack, no navigation: add a tab without reopening its collapsed machine.
+    ExpandGroup core-local $false
+    ClickCreate Local t82 'C:/fixture/second pane' $state.runSpace
+    $localDraft.t82 = 't82 · fixture shell'
+    CheckLateCreate $localDraft t81
+    $state.catalogEdit.SetResult('confirm-create')
+    CheckViewerTabs $localDraft t82
+    if (IsExpanded core-local) { throw 'Adding a tab reopened its collapsed machine' }
+    ExpandGroup core-local $true
+
+    # Click the collapsed studio header while the local twin is active. Only studio/t82 may attach.
+    ExpandGroup core-studio $false
+    ClickCreate studio t82 '/work/Studio Draft'
+    CheckScope core-local 'Local Draft' $localDraft t82
+    $state.catalogEdit.SetResult('confirm-create')
+    CheckScope core-studio 'Studio Draft' @{'core-studio/t82'='studio/t82 · fixture shell'} core-studio/t82
+    if (!(IsExpanded core-studio) -or (SpaceItem core-local 'Studio Draft') -or (SpaceItem core-studio 'Local Draft')) {
+        throw 'Created spaces must appear only under their own expanded machine'
+    }
 }

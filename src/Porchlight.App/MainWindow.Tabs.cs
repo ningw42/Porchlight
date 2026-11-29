@@ -48,6 +48,53 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(selected));
     }
 
+    void CreateSpaceRequested(MachineSpaceGroup group) => _ = CreateShell(group.Machine, null);
+
+    void AddTabClicked(TabView sender, object args)
+    {
+        if (selectedMachine != null && selectedSpace != null) _ = CreateShell(selectedMachine, selectedSpace);
+    }
+
+    async Task CreateShell(HerdMachine machine, TerminalSpace? space)
+    {
+        if (busy || closing || creating || !machine.Available || session is not { SupportsCreate: true } gateway) return;
+        creating = true;
+        var intent = ++selectionIntent;
+        startupPending = false;
+        Controls();
+        try
+        {
+            var source = requested?.MachineId == machine.Id ? requested.Address : null;
+            var launch = gateway.CreateShellAsync(machine, space, source);
+            // The deadline is for feedback, not cancellation: either half of the confirmation can be late.
+            LiveTerminal created;
+            try { created = await launch.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (TimeoutException)
+            {
+                if (!closing && session == gateway && intent == selectionIntent)
+                    ShowStatus(viewerNotice = "Still waiting for the new shell. Check the machine before trying again.");
+                created = await launch;
+            }
+            if (closing || session != gateway || intent != selectionIntent) return;
+            var catalog = gateway.Directory;
+            if (!catalog.Machines.Contains(machine) || catalog.Terminals.FirstOrDefault(t => t.Address == created.Address) is not { } terminal ||
+                terminal.Space.Id != created.Space.Id) return;
+            viewerNotice = null;
+            spaceTabs.Remember(machine, terminal.Space, terminal.Address);
+            if (space == null) MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == machine.Id)?.Expand();
+            ShowScope(catalog, machine, terminal.Space, enterSpace: true);
+        }
+        catch (CoreException ex)
+        {
+            if (!closing && session == gateway && intent == selectionIntent) ShowStatus(viewerNotice = ex.Message);
+        }
+        finally
+        {
+            creating = false;
+            if (!closing) Controls();
+        }
+    }
+
     async void TerminalCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs e)
     {
         // The close glyph may belong to an unselected tab. Do not select it or detach a viewer.

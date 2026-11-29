@@ -33,7 +33,7 @@
                  Margin="{x:Bind TabStripMargin(SidebarToggle.IsChecked), Mode=OneWay}"
                  SelectedIndex="-1" SelectionChanged="TerminalSelected" TabWidthMode="SizeToContent"
                  CloseButtonOverlayMode="OnPointerOver" TabCloseRequested="TerminalCloseRequested"
-                 IsAddTabButtonVisible="False" CanDragTabs="False" CanReorderTabs="False" AllowDropTabs="False">
+                 IsAddTabButtonVisible="False" AddTabButtonClick="AddTabClicked" CanDragTabs="False" CanReorderTabs="False" AllowDropTabs="False">
           <TabView.Resources>
             <Style TargetType="primitives:TabViewListView">
               <!-- WinUI leaves 8 DIPs before the tab fill. Remove 4 here to leave room for the curve;

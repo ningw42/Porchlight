@@ -9,7 +9,7 @@ public sealed record SessionEnd(EndKind Kind, string Message);
 
 /// One existing pipe and catalog, with at most one viewer lease at a time.
 /// Connection loss, unlike the end of a terminal stream, requires a new session.
-public sealed class CoreSession : IAsyncDisposable
+public sealed partial class CoreSession : IAsyncDisposable
 {
     readonly Stream pipe, reader;
     readonly CancellationTokenSource stop = new();
@@ -30,11 +30,13 @@ public sealed class CoreSession : IAsyncDisposable
     IReadOnlyList<HerdMachine> machines = [];
     MachineDirectory directory = new([], []);
     bool refreshingMachines, supportsDocuments, supportsCheckout;
-    // Odd IDs are unique user actions (attach or kill), allocated under gate.
+    // Odd IDs are unique user actions, allocated under gate.
     // Even IDs >= 6 remain reader-owned metadata requests.
     int nextActionId = 3, nextMetadataId = 6;
     int NextActionId() { int id = nextActionId; nextActionId = checked(id + 2); return id; }
-    (int Id, TaskCompletionSource<bool> Ack)? pendingKill;
+    // Only one unacknowledged mutation per method. Attach has its own channel/lifetime contract.
+    sealed record Mutation(string Method, TaskCompletionSource<JsonElement> Reply);
+    readonly Dictionary<int, Mutation> mutations = [];
     readonly CheckoutNames checkoutNames = new();
     int NextMetadataId() { int id = nextMetadataId; nextMetadataId = checked(id + 2); return id; }
     readonly Dictionary<string, SpaceLayout> layouts = new();
@@ -90,6 +92,7 @@ public sealed class CoreSession : IAsyncDisposable
         helloAuto = Wire.Contains(h,"features","automatic_input");
         SupportsMachineList = Wire.Contains(h, "methods", "machine.list");
         SupportsKill = Wire.Contains(h, "methods", "terminal.kill");
+        SupportsCreate = Wire.Contains(h, "methods", "terminal.run");
         supportsDocuments = Wire.Contains(h, "methods", "doc.get");
         supportsCheckout = supportsDocuments && Wire.Contains(h, "methods", "machine.exec");
         JsonElement? listing = null;
@@ -201,43 +204,46 @@ public sealed class CoreSession : IAsyncDisposable
         var current = Directory;
         var target = current.Terminals.FirstOrDefault(t => t.Address == address)
             ?? throw new CoreException("That program or machine is no longer available. Select a live terminal.");
-        var machine = current.Machines.Single(m => target.MachineAlias is null ? m.IsLocal : !m.IsLocal && m.Name == target.MachineAlias);
-        if (machine.Id != expectedMachineId) throw new CoreException("The selected machine changed. Select a terminal on the intended machine.");
+        var machine = machines.SingleOrDefault(m => m.Available && (target.MachineAlias is null ? m.IsLocal : !m.IsLocal && m.Name == target.MachineAlias));
+        if (machine == null || machine.Id != expectedMachineId) throw new CoreException("The selected machine changed. Select a terminal on the intended machine.");
         // Pin the outbound route even if a later refresh reassigns this alias.
         return machine.IsLocal ? address : machine.Id + address[address.IndexOf('/')..];
+    }
+
+    // Caller holds gate through route validation and enqueue. The reader retires the slot only
+    // on a matching reply or disconnect, even if a caller stops waiting for its result.
+    Task<JsonElement> SendMutation(string method, object args)
+    {
+        if (mutations.Values.Any(m => m.Method == method)) throw new CoreException($"A {method} request is already awaiting confirmation.");
+        var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int id = NextActionId();
+        mutations.Add(id, new(method, reply));
+        Enqueue(new(0, Kind.Data, Wire.Request(id, method, args)));
+        return reply.Task;
     }
 
     /// Requests termination, not removal. Only the event stream changes the catalog.
     public async Task KillTerminalAsync(string address, string expectedMachineId)
     {
         ArgumentNullException.ThrowIfNull(expectedMachineId);
-        Task<bool> reply;
+        Task<JsonElement> reply;
         lock (gate)
         {
             CheckConnected();
             if (!SupportsKill) throw new CoreException("This core does not support terminal.kill.");
-            string route = TerminalRoute(address, expectedMachineId);
-            if (pendingKill != null) throw new CoreException("A terminal close is already awaiting confirmation.");
-            int id = NextActionId();
-            var ack = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            pendingKill = (id, ack);
-            reply = ack.Task;
-            Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.kill", new { terminal = route })));
+            reply = SendMutation("terminal.kill", new { terminal = TerminalRoute(address, expectedMachineId) });
         }
         try
         {
-            if (!await reply.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false))
+            if ((await reply.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false)).TryGetProperty("error", out _))
                 throw new CoreException("Core refused terminal.kill. Check the program's state in HerdR.");
         }
+        catch (OperationCanceledException) { throw new CoreException("Connection closed before terminal.kill was confirmed."); }
         catch (TimeoutException)
         {
             // Keep the single slot until the late reply or disconnect. The request might
             // still take effect; don't retry it or interrupt an unrelated viewer.
             throw new CoreException("Core did not confirm terminal.kill. Reconnect and check the program's state.");
-        }
-        catch (OperationCanceledException)
-        {
-            throw new CoreException("Connection closed before terminal.kill was confirmed. Reconnect and check the program's state.");
         }
     }
 
@@ -327,7 +333,8 @@ public sealed class CoreSession : IAsyncDisposable
         lock (gate)
         {
             finished = true;
-            pendingKill?.Ack.SetCanceled(); pendingKill = null;
+            foreach (var call in mutations.Values) call.Reply.SetCanceled();
+            mutations.Clear();
             ClearDeadline(); writable.Writer.TryComplete(); stop.Cancel();
         }
         // Async pipe operations observe stop. Join first; disposing a duplex BufferedStream
@@ -444,10 +451,9 @@ public sealed class CoreSession : IAsyncDisposable
         lock (gate)
         {
             var response = ActionResult(reply);
-            if (pendingKill is { } kill && kill.Id == id)
+            if (mutations.Remove(id, out var call))
             {
-                pendingKill = null;
-                kill.Ack.SetResult(response.HasValue);
+                call.Reply.SetResult(reply);
                 return;
             }
             if (active is not { Channel: 0 } lease || lease.RequestId != id) throw new InvalidDataException("Unexpected action reply.");

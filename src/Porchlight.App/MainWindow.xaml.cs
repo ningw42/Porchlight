@@ -18,7 +18,8 @@ public sealed partial class MainWindow : Window
     HerdMachine? selectedMachine;
     TerminalSpace? selectedSpace;
     Task? connecting;
-    bool busy, closing, mayClose, active, updatingSelection, startupPending;
+    bool busy, closing, mayClose, active, updatingSelection, startupPending, creating;
+    long selectionIntent;
     string? viewerNotice;
 
     public MainWindow()
@@ -259,6 +260,7 @@ public sealed partial class MainWindow : Window
             {
                 group = new MachineSpaceGroup();
                 group.SpaceChanged += SpaceChanged;
+                group.CreateSpaceRequested += CreateSpaceRequested;
                 rows.Insert(i, group);
             }
             else if (rows[i] != group)
@@ -277,7 +279,7 @@ public sealed partial class MainWindow : Window
         var catalog = session.Directory;
         var machine = catalog.Machines.FirstOrDefault(m => m.Id == group.Machine.Id);
         var space = machine != null && group.SelectedSpace is { } pick ? catalog.SpacesFor(machine).FirstOrDefault(s => s.Id == pick.Id) : null;
-        startupPending = false; viewerNotice = null;
+        ++selectionIntent; startupPending = false; viewerNotice = null;
         ShowScope(catalog, machine, space, enterSpace: true);
     }
 
@@ -302,7 +304,7 @@ public sealed partial class MainWindow : Window
     {
         if (updatingSelection || closing || busy || session == null || selectedMachine is not { Available: true } machine ||
             selectedSpace is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: Target target } || target.MachineId != machine.Id) return;
-        startupPending = false; viewerNotice = null;
+        ++selectionIntent; startupPending = false; viewerNotice = null;
         spaceTabs.Remember(machine, space, target.Address);
         RequestViewer(target);
     }
@@ -320,6 +322,10 @@ public sealed partial class MainWindow : Window
         SettingsButton.IsEnabled = !closing;
         MachineBrowser.IsEnabled = idle && session != null;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selectedMachine is { Available: true };
+        bool canCreate = idle && !creating && session?.SupportsCreate == true;
+        foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
+            group.CanCreateSpace = canCreate && group.Machine.Available;
+        TerminalTabs.IsAddTabButtonVisible = canCreate && selectedMachine is { Available: true } && selectedSpace != null;
     }
 
     async Task WatchGateway(CoreSession s)
