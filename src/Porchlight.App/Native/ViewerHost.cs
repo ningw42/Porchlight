@@ -12,7 +12,7 @@ internal sealed class ViewerHost(Border host)
 {
     const string Library = "Porchlight.NativeFeatures.dll";
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
-    static extern int MountViewer(nint host, ulong hwnd, nint settings, nint connection, nint copy, nint paste);
+    static extern int MountViewerWithClipboardText(nint host, ulong hwnd, nint settings, nint connection, nint copy, nint paste);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int ApplyViewerSettings(nint host, nint settings);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -25,14 +25,14 @@ internal sealed class ViewerHost(Border host)
     static extern int GetViewerFocusMarker(nint host, out nint marker);
 
     internal void Mount(ulong hwnd, IControlSettings settings, ITerminalConnection connection,
-        TypedEventHandler<object, WriteToClipboardEventArgs> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste)
+        TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste)
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
-        using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, WriteToClipboardEventArgs>.CreateMarshaler(copy);
+        using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(copy);
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
-        Marshal.ThrowExceptionForHR(MountViewer(parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
+        Marshal.ThrowExceptionForHR(MountViewerWithClipboardText(parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
     }
 
     internal void ApplySettings(IControlSettings settings)
@@ -70,8 +70,10 @@ internal sealed class ViewerHost(Border host)
     internal object? FocusMarker()
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        Marshal.ThrowExceptionForHR(GetViewerFocusMarker(parent.ThisPtr, out var value));
-        return TakeObject(value);
+        int hr = GetViewerFocusMarker(parent.ThisPtr, out var value);
+        Marshal.ThrowExceptionForHR(hr);
+        // S_FALSE: another terminal has focus. It must match neither null nor any previous snapshot.
+        return hr == 1 ? new object() : TakeObject(value);
     }
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]

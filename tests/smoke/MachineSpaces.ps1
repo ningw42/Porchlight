@@ -4,10 +4,11 @@
 param(
     [Parameter(Mandatory)][string]$Exe,
     [ValidateRange(0,96)][int]$MeasureSwitchTabs,
+    [ValidateRange(2,30)][int]$ViewerLifetimeBatches = 2,
     [ValidateSet('Default','Select','Browse')][string]$Startup = 'Default',
     [switch]$CheckFocus,
     [switch]$CheckSidebarPixels,
-    [ValidateNotNullOrEmpty()][ValidateSet('Settings','Sidebar','Spaces','TabClose','SidebarPixels','ViewerLifetime','ViewerRecovery')]
+    [ValidateNotNullOrEmpty()][ValidateSet('Settings','Sidebar','Spaces','TabClose','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
     [string[]]$Suite = @('Settings','Sidebar','Spaces','TabClose')
 )
 $ErrorActionPreference = 'Stop'

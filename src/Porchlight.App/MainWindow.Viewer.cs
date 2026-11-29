@@ -1,4 +1,3 @@
-using Microsoft.Terminal.Control;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -92,9 +91,9 @@ public sealed partial class MainWindow
         var settings = initial.CreateSettings();
         var bridge = connection = new PaneConnection(gateway, target.MachineId, target.Address, initial);
         bool Current() => version == revision && connection == bridge && !closing;
-        void Copy(object sender, WriteToClipboardEventArgs a) {
+        void Copy(object _, string text) {
             if (!Current()) return;
-            try { var data = new DataPackage(); data.SetText(a.Plain); Clipboard.SetContent(data); }
+            try { var data = new DataPackage(); data.SetText(text); Clipboard.SetContent(data); }
             catch { ShowStatus("Clipboard unavailable."); }
         }
         async void Paste(object sender, TypedEventHandler<object, string> pasteText) {
