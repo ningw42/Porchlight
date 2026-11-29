@@ -12,6 +12,12 @@
 - Lean on the dependencies already in the project before writing your own implementation or adding packages. Do not assume a library lacks a capability without checking its documentation and types.
 - Make architectural decisions for the long term. Do not accept a stopgap that only works for now and is meant to be replaced later.
 
+# Documentation
+
+- Keep the README focused on users and the architecture overview.
+- Put module invariants and decisions in the nearest `AGENTS.md`. Link to standalone guides for procedures; leave implementation details to the code.
+- Write `AGENTS.md` files as short bullets grouped under section headings. Use a Mermaid diagram only when it explains the idea more clearly than bullets.
+
 # UI Design Principles
 
 - Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
