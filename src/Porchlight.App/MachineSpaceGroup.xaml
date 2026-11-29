@@ -2,11 +2,57 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:core="using:Porchlight.Core">
   <Expander x:Name="Group" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="0">
+    <VisualStateManager.VisualStateGroups>
+      <VisualStateGroup x:Name="MachineStates">
+        <VisualState x:Name="Connected">
+          <VisualState.Setters>
+            <Setter Target="StatusDot.Fill" Value="{ThemeResource SystemFillColorSuccessBrush}" />
+          </VisualState.Setters>
+        </VisualState>
+        <VisualState x:Name="NeedsAttention">
+          <VisualState.Setters>
+            <Setter Target="StatusDot.Fill" Value="{ThemeResource SystemFillColorCautionBrush}" />
+          </VisualState.Setters>
+        </VisualState>
+        <VisualState x:Name="Offline" />
+        <VisualState x:Name="Connecting">
+          <VisualState.Setters>
+            <Setter Target="StatusDot.Visibility" Value="Collapsed" />
+            <Setter Target="LoadingDots.Visibility" Value="Visible" />
+          </VisualState.Setters>
+          <Storyboard>
+            <DoubleAnimation Storyboard.TargetName="Orbit" Storyboard.TargetProperty="Angle" From="0" To="360" Duration="0:0:1.4" RepeatBehavior="Forever">
+              <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+          </Storyboard>
+        </VisualState>
+        <VisualState x:Name="ConnectingStill">
+          <VisualState.Setters>
+            <Setter Target="StatusDot.Visibility" Value="Collapsed" />
+            <Setter Target="LoadingDots.Visibility" Value="Visible" />
+          </VisualState.Setters>
+        </VisualState>
+      </VisualStateGroup>
+    </VisualStateManager.VisualStateGroups>
     <Expander.Header>
       <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Padding="0,4">
-        <Grid VerticalAlignment="Center">
-          <FontIcon x:Name="OnlineIcon" Glyph="&#xE73E;" FontSize="16" Foreground="{ThemeResource SystemFillColorSuccessBrush}" ToolTipService.ToolTip="Connected" />
-          <FontIcon x:Name="OfflineIcon" Glyph="&#xE7BA;" FontSize="16" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+        <Grid x:Name="Indicator" Width="16" Height="16" VerticalAlignment="Center" Background="Transparent">
+          <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
+          <Canvas x:Name="LoadingDots" Visibility="Collapsed">
+            <Canvas.RenderTransform><RotateTransform x:Name="Orbit" CenterX="8" CenterY="8" /></Canvas.RenderTransform>
+            <Canvas.Resources>
+              <Style TargetType="Ellipse">
+                <Setter Property="Width" Value="2.5" />
+                <Setter Property="Height" Value="2.5" />
+                <Setter Property="Fill" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+              </Style>
+            </Canvas.Resources>
+            <Ellipse Canvas.Left="6.75" Canvas.Top="0.5" />
+            <Ellipse Canvas.Left="3.2" Canvas.Top="1.6" Opacity="0.9" />
+            <Ellipse Canvas.Left="0.9" Canvas.Top="4.6" Opacity="0.8" />
+            <Ellipse Canvas.Left="0.7" Canvas.Top="8.4" Opacity="0.65" />
+            <Ellipse Canvas.Left="2.7" Canvas.Top="11.5" Opacity="0.5" />
+          </Canvas>
         </Grid>
         <StackPanel Grid.Column="1" VerticalAlignment="Center">
           <TextBlock x:Name="MachineName" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
