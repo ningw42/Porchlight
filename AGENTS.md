@@ -1,7 +1,17 @@
-# Commit style
+# Repository Conventions
 
-Every commit in this repository must follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/). Use `type: description` or `type(scope): description`, for example `feat(ui): add machine selector`. Mark breaking changes with `!` before the colon or a `BREAKING CHANGE:` footer.
+- Every commit in this repository must follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/). Use `type: description` or `type(scope): description`, for example `feat(ui): add machine selector`. Mark breaking changes with `!` before the colon or a `BREAKING CHANGE:` footer.
 
-# UI design
+# Engineering Principles
 
-Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
+- Do not preserve backward compatibility. Remove obsolete paths instead of adding compatibility layers, fallbacks, or migrations.
+- Choose the simplest implementation that fully meets the current requirements. Avoid speculative abstractions, configuration, and indirection.
+- Grow the system in layers. Start from the smallest version that works end to end, and add each new capability on top of a product that already works. Never trade a working product for unfinished complexity.
+- Keep components modular and concerns clearly separated.
+- Prefer established, well-maintained libraries when they reduce overall complexity or improve reliability. Do not reimplement common functionality without a clear reason.
+- Lean on the dependencies already in the project before writing your own implementation or adding packages. Do not assume a library lacks a capability without checking its documentation and types.
+- Make architectural decisions for the long term. Do not accept a stopgap that only works for now and is meant to be replaced later.
+
+# UI Design Principles
+
+- Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
