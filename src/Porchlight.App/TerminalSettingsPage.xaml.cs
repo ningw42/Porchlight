@@ -17,9 +17,8 @@ public sealed partial class TerminalSettingsPage : Page
     readonly ObservableCollection<string> families = [];
     readonly ObservableCollection<string> selectedTags = [];
     readonly string[] installedFonts;
-    ITerminalAppearanceTarget Preview => AppearancePreview;
     SettingsWindow.EditorContext? context;
-    TerminalAppearance current = null!;
+    TerminalAppearance Current => context!.Appearance.Current;
     bool restoring;
     FontFeatureOverrides? features;
     string? probedFamily;
@@ -59,21 +58,21 @@ public sealed partial class TerminalSettingsPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         context = (SettingsWindow.EditorContext)e.Parameter;
-        current = context.Initial;
+        context.Appearance.Changed += RefreshPreview;
         AppearancePreview.OwningHwnd = context.Hwnd;
         restoring = true;
         try
         {
-            var font = current.Font;
-            if (current.FamilyOverride is { } chosen)
+            var font = Current.Font;
+            if (Current.FamilyOverride is { } chosen)
                 foreach (var family in FontFamilyList.Parse(chosen)) families.Add(family);
             TerminalFontSize.Value = font.Size;
             features = new(context.LaunchFont.Features, font.Features);
             RestoreFeatureTokens();
             ResetFeaturesButton.IsEnabled = features.CanReset;
             CursorShapePicker.SelectedItem = CursorShapePicker.Items.Cast<SegmentedItem>()
-                .First(item => ((CursorVisual)item.Content).Shape == current.Cursor);
-            CursorBlinkSwitch.IsOn = current.BlinkEnabled;
+                .First(item => ((CursorVisual)item.Content).Shape == Current.Cursor);
+            CursorBlinkSwitch.IsOn = Current.BlinkEnabled;
         }
         finally { restoring = false; }
         ShowInitialAppearance();
@@ -83,6 +82,7 @@ public sealed partial class TerminalSettingsPage : Page
 
     internal void ClosePreview()
     {
+        if (context != null) context.Appearance.Changed -= RefreshPreview;
         context = null;
         AppearancePreview.Close();
     }
@@ -91,28 +91,27 @@ public sealed partial class TerminalSettingsPage : Page
     {
         if (restoring || context == null || !AppearancePreview.IsLoaded) return;
         // The live target already has this appearance. Opening Settings is not an edit.
-        Preview.ApplyAppearance(current);
+        RefreshPreview(Current);
         UpdateFamilies();
     }
 
-    void Apply(TerminalAppearance next)
+    void RefreshPreview(TerminalAppearance next)
     {
-        if (next == current || context == null) return;
-        current = next;
-        context.Live.ApplyAppearance(next);
-        if (AppearancePreview.IsLoaded) Preview.ApplyAppearance(next);
+        if (AppearancePreview.IsLoaded) AppearancePreview.ApplyAppearance(next);
     }
+
+    void Apply(TerminalAppearance next) => context?.Appearance.Apply(next);
 
     void CursorChanged(object sender, RoutedEventArgs e)
     {
         if (restoring || context == null || CursorShapePicker.SelectedItem is not SegmentedItem { Content: CursorVisual icon }) return;
-        Apply(current with { Cursor = icon.Shape });
+        Apply(Current with { Cursor = icon.Shape });
     }
 
     void BlinkToggled(object sender, RoutedEventArgs e)
     {
-        if (!restoring && context != null && CursorBlinkSwitch.IsOn != current.BlinkEnabled)
-            Apply(current with { Blink = CursorBlinkSwitch.IsOn });
+        if (!restoring && context != null && CursorBlinkSwitch.IsOn != Current.BlinkEnabled)
+            Apply(Current with { Blink = CursorBlinkSwitch.IsOn });
     }
 
     void Suggest(string query)
@@ -132,7 +131,7 @@ public sealed partial class TerminalSettingsPage : Page
             return;
         }
         if (!restoring && context != null)
-            Apply(current with { Font = current.Font with { Size = (float)args.NewValue } });
+            Apply(Current with { Font = Current.Font with { Size = (float)args.NewValue } });
     }
 
     void FontQueryChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
@@ -150,7 +149,7 @@ public sealed partial class TerminalSettingsPage : Page
     void FamiliesChanged()
     {
         if (restoring || context == null) return;
-        Apply(current with { FamilyOverride = families.Count == 0 ? null : FontFamilyList.Format(families) });
+        Apply(Current with { FamilyOverride = families.Count == 0 ? null : FontFamilyList.Format(families) });
         UpdateFamilies();
     }
 
@@ -164,7 +163,7 @@ public sealed partial class TerminalSettingsPage : Page
             .FirstOrDefault(name => Array.BinarySearch(installedFonts, name, StringComparer.OrdinalIgnoreCase) >= 0) ?? "";
         if (probedFamily == primary) return; // Editing a fallback changes the preview, not the candidates.
         probedFamily = primary;
-        var metrics = CursorFont.ForFamily(primary, current.Font.Weight);
+        var metrics = CursorFont.ForFamily(primary, Current.Font.Weight);
         foreach (SegmentedItem item in CursorShapePicker.Items) ((CursorVisual)item.Content).UseFont(metrics);
         ProbeFeatures(primary);
     }
@@ -302,7 +301,8 @@ public sealed partial class TerminalSettingsPage : Page
 
     void UpdateFeatures()
     {
-        Apply(current with { Font = current.Font with { Features = new(features!.Values) } });
+        if (context == null) return;
+        Apply(Current with { Font = Current.Font with { Features = new(features!.Values) } });
         ResetFeaturesButton.IsEnabled = features.CanReset;
     }
 

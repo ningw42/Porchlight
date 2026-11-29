@@ -10,7 +10,7 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
-    TerminalAppearance appearance = new(new());
+    readonly TerminalAppearanceState appearance = new();
     (TerminalAppearance Appearance, TerminalSettings Settings)? mountedAppearance;
     Target? requested;
     PaneConnection? connection;
@@ -19,16 +19,16 @@ public sealed partial class MainWindow
     long revision;
     Task changingViewer = Task.CompletedTask;
 
-    void ITerminalAppearanceTarget.ApplyAppearance(TerminalAppearance next)
+    void ApplyLiveAppearance(TerminalAppearance next)
     {
         if (closing) return;
-        appearance = next; // New panes start with the latest edits, including edits made during a handoff.
         if (mountedAppearance is not { } mounted || mounted.Appearance == next || connection is not { } bridge) return;
         const string failure = "Could not apply the appearance to this terminal.";
         try
         {
             var settings = next.UpdateControl(viewerHost, mounted.Settings, mounted.Appearance);
-            if (next.Blink != mounted.Appearance.Blink && next.Blink is bool blink) bridge.SetCursorBlink(blink);
+            if (next.Blink is bool blink && (next.Scheme != mounted.Appearance.Scheme || next.Blink != mounted.Appearance.Blink))
+                bridge.SetCursorBlink(blink); // Explicit blink is renderer-local, not part of IControlSettings.
             mountedAppearance = (next, settings);
             if (Status.Text == failure) ShowStatus();
         }
@@ -88,7 +88,7 @@ public sealed partial class MainWindow
     {
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
-        var initial = appearance;
+        var initial = appearance.Current;
         var settings = initial.CreateSettings();
         var bridge = connection = new PaneConnection(gateway, target.MachineId, target.Address, initial);
         bool Current() => version == revision && connection == bridge && !closing;

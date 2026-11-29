@@ -4,7 +4,7 @@ using Windows.Foundation;
 
 namespace Porchlight.App;
 
-public sealed partial class TerminalAppearancePreview : UserControl, ITerminalAppearanceTarget
+public sealed partial class TerminalAppearancePreview : UserControl
 {
     internal ulong OwningHwnd { private get; set; }
     PreviewConnection? output;
@@ -24,7 +24,7 @@ public sealed partial class TerminalAppearancePreview : UserControl, ITerminalAp
         PreviewHost.Close(TerminalPreviewSample);
     }
 
-    void ITerminalAppearanceTarget.ApplyAppearance(TerminalAppearance appearance)
+    internal void ApplyAppearance(TerminalAppearance appearance)
     {
         ToolTipService.SetToolTip(TerminalPreviewSample, appearance.FontFace);
         AutomationProperties.SetHelpText(TerminalPreviewSample, appearance.BlinkEnabled

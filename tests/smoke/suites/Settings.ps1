@@ -47,6 +47,22 @@ function CheckAppearance($settings, $mode, $tint) {
             $toggle -and $toggle.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq $tint
     })
 }
+function ChooseScheme($settings, $mode, [string[]]$expected, $current, $next) {
+    $combo = WaitFor "enabled $mode color scheme picker" {
+        $c = FindId "${mode}SchemePicker" $settings
+        if ($c.Current.IsEnabled -and $c.Current.ControlType -eq [ControlType]::ComboBox) { $c }
+    }
+    $dropdown = $combo.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+    $dropdown.Expand()
+    $items = @(SegmentedItems $combo)
+    $selected = $combo.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+    if (($items.Current.Name -join ',') -cne ($expected -join ',') -or $selected[0].Current.Name -cne $current) {
+        throw "Unexpected $mode schemes: [$($items.Current.Name -join ', ')] selected '$($selected[0].Current.Name)'"
+    }
+    ($items | Where-Object { $_.Current.Name -ceq $next }).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    if ($dropdown.Current.ExpandCollapseState -ne 'Collapsed') { $dropdown.Collapse() }
+    [void](WaitFor 'Appearance page accessible after closing the popup' { FindId ColorModePicker $settings })
+}
 function VisibleSuggestions($settings) {
     $settings.FindFirst('Descendants', [AndCondition]::new(
         [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'SuggestionsList'),
@@ -131,8 +147,23 @@ function CheckLiveCursor($address, [ValidateSet('Blinking','Steady')]$blink, [Va
     if ($programBlinks) { $query = "`e[?12h" + $query }
     CursorProbe $address $query "`e[?12;$mode`$y`eP1`$r$style q`e\" "to report a $blink $shape cursor"
 }
+function CheckColor($address, $slot, [ValidatePattern('^#[0-9A-Fa-f]{6}$')][string]$color, $description, $prefix = '') {
+    # Query the renderer, not its settings object. OSC replies use repeated bytes (16 bits per channel).
+    $rgb = $color.ToLowerInvariant() -replace '^#(..)(..)(..)$', '$1$1/$2$2/$3$3'
+    CursorProbe $address "$prefix`e]$slot;?`a" "`e]$slot;rgb:$rgb`e\" $description
+}
+function CheckMacchiatoResets($address) {
+    foreach ($case in @(
+        @('4;1', '104;1', '#ED8796'), @('4;1', '104', '#ED8796'), @('10', '110', '#CAD3F5'),
+        @('11', '111', '#24273A'), @('12', '112', '#F4DBD6'), @('17', '117', '#5B6078')
+    )) {
+        $slot, $reset, $color = $case
+        CheckColor $address $slot '#123456' "to override $slot" "`e]$slot;rgb:12/34/56`a"
+        CheckColor $address $slot $color "to restore Macchiato's $slot via OSC $reset" "`e]$reset`a"
+    }
+}
 function CheckProgramColor($address) {
-    CursorProbe $address "`e]4;1;?`a" "`e]4;1;rgb:1212/3434/5656`e\" 'to retain the program-defined ANSI red'
+    CheckColor $address '4;1' '#123456' 'to retain the program-defined ANSI red'
 }
 function CheckPreviewPointer($settings, $text) {
     $pane = $text.DocumentRange.GetEnclosingElement()
@@ -486,6 +517,7 @@ function CheckRetainedSettings($settings, $text, $pt, $height, $face) {
     })
 }
 
+$darkSchemes = 'Catppuccin Frappe','Catppuccin Macchiato','Catppuccin Mocha'
 Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Code, Consolas', '--ss01=1') -BeforeConnect {
     CheckNoGatewayControls $root
     $settings = OpenSettings # The fake peer has not even read the gateway hello.
@@ -494,12 +526,8 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     if ((FindId AppearanceCategory $settings).Current.BoundingRectangle.Top -ge (FindId TerminalCategory $settings).Current.BoundingRectangle.Top) {
         throw 'Expected Appearance above Terminal'
     }
-    foreach ($name in 'Light','Dark') {
-        $combo = FindId "${name}SchemePicker" $settings
-        if (!$combo -or $combo.Current.ControlType -ne [ControlType]::ComboBox -or $combo.Current.IsEnabled -or $combo.Current.Name -cne "$name color scheme") {
-            throw "Expected a disabled $name color scheme selector"
-        }
-    }
+    ChooseScheme $settings Light 'Catppuccin Latte' 'Catppuccin Latte' 'Catppuccin Latte'
+    ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Frappe'
     $modes = @(SegmentedItems (FindId ColorModePicker $settings))
     $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select() # Dark in the verified order.
     (FindId TintAppSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
@@ -530,8 +558,29 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     CheckLiveCursor t75 Steady Bar # Edited before any connection existed.
     $settings = OpenSettings
     CheckAppearance $settings Dark On
+    CheckColor t75 '4;1' '#E78284' 'to start with Frappe red'
+    $modes = @(SegmentedItems (FindId ColorModePicker $settings))
+    CursorProbe t75 "`e[3 q" '' 'to choose a blinking underline independent of the configured cursor'
+    CheckLiveCursor t75 Blinking Underscore
+    CursorProbe t75 "`e[2;" '' 'to leave a cursor-position command unfinished during the switch'
+    $modes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    CursorProbe t75 "3H`e[6n" "`e[2;3R" 'to finish the split CUP despite the pending local blink request'
+    CheckLiveCursor t75 Steady Bar
+    CheckColor t75 '4;1' '#D20F39' 'to change to Latte red in place'
+    CursorProbe t75 "`e[3 q`e]4;1;rgb:12/34/56`a" '' 'to override the active cursor and red again'
+    ChooseScheme $settings Dark $darkSchemes 'Catppuccin Frappe' 'Catppuccin Macchiato'
+    CheckProgramColor t75 # An inactive picker must not reload the pane.
+    CheckLiveCursor t75 Blinking Underscore
+    $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    CheckColor t75 '4;1' '#ED8796' 'to switch to the chosen Macchiato palette'
+    CheckLiveCursor t75 Steady Bar
+    CheckMacchiatoResets t75 # Verify the original pane's reset defaults, not just its current colors.
     SelectSettingsPage $settings Terminal
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+    [void](WaitFor 'Macchiato yellow in the native preview' {
+        $git = $text.DocumentRange.FindText('git', $false, $false)
+        $git -and $git.GetAttributeValue([TextPattern]::ForegroundColorAttribute) -eq 0x9FD4EE # COLORREF: #EED49F
+    })
     CheckPreviewPointer $settings $text
     if ($CheckFocus) {
         CheckCategoryFocus $settings TerminalCategory
@@ -611,6 +660,8 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     SelectSpace core-local Unassigned $unassigned t77
     $next = WaitForTerminalText PaneHost $root 'Fixture t77'
     [void](WaitFor 'later mount uses the edited font face and cell height' { (NativeFace $next) -ceq $face -and (TerminalRowHeight $next 'Fixture') -eq $height })
+    CheckColor t77 '4;1' '#ED8796' 'to mount the retained Macchiato palette'
+    CheckMacchiatoResets t77 # New panes must establish the same reset defaults.
     CheckLiveCursor t77 Steady Underscore # A fresh pane gets the saved steady underline, not t75's override.
     $settings = OpenSettings
     SelectSettingsPage $settings Terminal
@@ -633,3 +684,28 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     CheckLiveCursor t77 Blinking Underscore # Neither resetting fonts nor restoring launch feature overrides resets the program's mode.
     CloseSettings $settings
 }
+
+# A launch import can share a built-in name but have different colors. Don't read the user's WT settings.
+$wt = New-TemporaryFile
+try {
+    $custom = Get-Content -Raw "$PSScriptRoot/../../../src/Porchlight.Core/Configuration/Catppuccin/mocha.json" | ConvertFrom-Json
+    $custom.red = '#123456'
+    @{ profiles=@{defaults=@{font=@{}}}; schemes=@($custom) } | ConvertTo-Json -Depth 6 | Set-Content $wt
+    Invoke-SmokeFixture -FontArguments @("--wt-font=$($wt.FullName)",'--wt-scheme=Catppuccin Mocha') -Test {
+        SelectSpace core-local Personal $personal t75
+        CheckColor t75 '4;1' '#123456' 'to start with the imported red in System mode'
+        $settings = OpenSettings
+        $imported = 'Catppuccin Mocha (imported)'
+        ChooseScheme $settings Light @('Catppuccin Latte', $imported) $imported $imported
+        $modes = @(SegmentedItems (FindId ColorModePicker $settings))
+        $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+        CursorProbe t75 "`e[?12l" '' 'to request a steady cursor without setting a blink preference'
+        ChooseScheme $settings Dark ($darkSchemes + $imported) $imported 'Catppuccin Mocha'
+        CursorProbe t75 "`e[?12`$p" "`e[?12;2`$y" 'to leave blink alone when no preference was chosen'
+        if ($root.Current.Name -like '*Catppuccin*') { throw 'Window title still names a terminal scheme' }
+        CheckColor t75 '4;1' '#F38BA8' 'to distinguish built-in Mocha from the launch import'
+        ChooseScheme $settings Dark ($darkSchemes + $imported) 'Catppuccin Mocha' $imported
+        CheckColor t75 '4;1' '#123456' 'to return to the imported red'
+        CloseSettings $settings
+    }
+} finally { Remove-Item -LiteralPath $wt.FullName }

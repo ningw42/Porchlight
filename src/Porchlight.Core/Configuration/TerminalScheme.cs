@@ -13,6 +13,21 @@ public sealed record TerminalScheme(string Name, Rgb Foreground, Rgb Background,
     static readonly string[] Slots = ["black", "red", "green", "yellow", "blue", "purple", "cyan", "white",
         "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightPurple", "brightCyan", "brightWhite"];
 
+    internal static TerminalScheme FromJson(JsonElement scheme)
+    {
+        var name = scheme.GetProperty("name").GetString() ?? throw new FormatException("Missing scheme name.");
+        Rgb Color(string key)
+        {
+            if (!scheme.TryGetProperty(key, out var v) || v.ValueKind != JsonValueKind.String ||
+                v.GetString() is not { Length: 7 } hex || hex[0] != '#' ||
+                !uint.TryParse(hex.AsSpan(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint rgb))
+                throw new FormatException($"Scheme '{name}' needs a #RRGGBB value for '{key}'.");
+            return new((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+        }
+        return new(name, Color("foreground"), Color("background"), Color("cursorColor"),
+            Color("selectionBackground"), Array.AsReadOnly(Slots.Select(Color).ToArray()));
+    }
+
     public static TerminalScheme Read(Stream input, string name)
     {
         try
@@ -21,16 +36,7 @@ public sealed record TerminalScheme(string Name, Rgb Foreground, Rgb Background,
             foreach (var scheme in doc.RootElement.GetProperty("schemes").EnumerateArray())
             {
                 if (scheme.GetProperty("name").GetString() != name) continue;
-                Rgb Color(string key)
-                {
-                    if (!scheme.TryGetProperty(key, out var v) || v.ValueKind != JsonValueKind.String ||
-                        v.GetString() is not { Length: 7 } hex || hex[0] != '#' ||
-                        !uint.TryParse(hex.AsSpan(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint rgb))
-                        throw new FormatException($"Scheme '{name}' needs a #RRGGBB value for '{key}'.");
-                    return new((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
-                }
-                return new(name, Color("foreground"), Color("background"), Color("cursorColor"),
-                    Color("selectionBackground"), Array.AsReadOnly(Slots.Select(Color).ToArray()));
+                return FromJson(scheme);
             }
             throw new FormatException($"No scheme named '{name}' in this settings file's schemes array.");
         }

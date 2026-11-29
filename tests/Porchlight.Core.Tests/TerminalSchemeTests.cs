@@ -31,6 +31,18 @@ public class TerminalSchemeTests
         for (byte i=0;i<16;i++) Assert.AreEqual(new Rgb(i,0,0),s.Ansi[i]);
     }
     [TestMethod]
+    public void CatppuccinCatalogSeparatesLightAndDarkPalettes()
+    {
+        CollectionAssert.AreEqual(new[] { "Catppuccin Latte" }, BuiltInTerminalSchemes.Light.Select(s => s.Name).ToArray());
+        CollectionAssert.AreEqual(new[] { "Catppuccin Frappe", "Catppuccin Macchiato", "Catppuccin Mocha" },
+            BuiltInTerminalSchemes.Dark.Select(s => s.Name).ToArray());
+        var palettes = BuiltInTerminalSchemes.Light.Concat(BuiltInTerminalSchemes.Dark).ToArray();
+        CollectionAssert.AreEqual(new Rgb[] { new(239, 241, 245), new(48, 52, 70), new(36, 39, 58), new(30, 30, 46) },
+            palettes.Select(s => s.Background).ToArray());
+        Assert.IsTrue(palettes.All(s => s.Ansi.Count == 16));
+    }
+
+    [TestMethod]
     public void MissingSchemeOrIncompletePaletteDoesNotSilentlyDefault()
     {
         var colors = Colors();

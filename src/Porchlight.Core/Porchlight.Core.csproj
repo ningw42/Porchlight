@@ -8,6 +8,8 @@
     <PackageReference Include="Tomlyn" Version="0.20.0" />
     <InternalsVisibleTo Include="Porchlight.Core.Tests" />
     <EmbeddedResource Include="ProgramNames.json" LogicalName="Porchlight.Core.ProgramNames.json" />
+    <EmbeddedResource Include="Configuration/Catppuccin/*.json" />
+    <None Update="Configuration/Catppuccin/LICENSE.txt" CopyToOutputDirectory="PreserveNewest" TargetPath="Catppuccin-LICENSE.txt" />
     <None Update="Herdr-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

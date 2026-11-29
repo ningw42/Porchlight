@@ -6,14 +6,14 @@ using Windows.Graphics;
 
 namespace Porchlight.App;
 
-public sealed partial class MainWindow : Window, ITerminalAppearanceTarget
+public sealed partial class MainWindow : Window
 {
     sealed record Target(string MachineId, string Address);
     readonly CancellationTokenSource lifetime = new();
     readonly SpaceTabMemory spaceTabs = new();
     LaunchOptions options = new();
     CoreSession? session;
-    internal AppearancePreferences AppearancePreferences { get; } = new();
+    internal AppearancePreferences AppearancePreferences { get; private set; }
     SettingsWindow? settingsWindow;
     HerdMachine? selectedMachine;
     TerminalSpace? selectedSpace;
@@ -25,6 +25,10 @@ public sealed partial class MainWindow : Window, ITerminalAppearanceTarget
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
+        appearance.Changed += ApplyLiveAppearance;
+        AppearancePreferences = new(null, RefreshTerminalScheme);
+        PaneHost.ActualThemeChanged += (_, _) => RefreshTerminalScheme();
+        RefreshTerminalScheme();
         ConfigureTitleBar();
         AppWindow.Resize(new SizeInt32(1440, 960));
         Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); };
@@ -51,12 +55,11 @@ public sealed partial class MainWindow : Window, ITerminalAppearanceTarget
         try
         {
             options = LaunchOptions.Parse(args);
-            appearance = new(options.Font, options.Scheme);
+            appearance.Apply(appearance.Current with { Font = options.Font });
             if (options.Scheme is { } scheme)
             {
-                Title = $"Porchlight · {scheme.Name}";
-                var bg = scheme.Background;
-                PaneHost.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, bg.R, bg.G, bg.B));
+                AppearancePreferences = new(scheme, RefreshTerminalScheme);
+                RefreshTerminalScheme();
             }
             else if (options.ImportedFont) Title = "Porchlight · Windows Terminal font";
             var endpoint = options.Pipe == null ? CoreEndpoint.Discover() : CoreEndpoint.Select(options.Pipe);
@@ -278,8 +281,11 @@ public sealed partial class MainWindow : Window, ITerminalAppearanceTarget
         ShowScope(catalog, machine, space, enterSpace: true);
     }
 
+    void RefreshTerminalScheme() =>
+        appearance.Apply(appearance.Current with { Scheme = AppearancePreferences.Resolve(PaneHost.ActualTheme) });
+
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
-        new(options.Font, appearance, this, settingsHwnd);
+        new(options.Font, appearance, settingsHwnd);
 
     void OpenSettings(object sender, RoutedEventArgs e)
     {

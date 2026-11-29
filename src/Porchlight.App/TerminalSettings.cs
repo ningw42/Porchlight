@@ -9,7 +9,7 @@ using Porchlight.Core.Configuration;
 
 namespace Porchlight.App;
 
-internal sealed partial class TerminalSettings(TerminalAppearance initial, bool isDark = true) : IControlSettings
+internal sealed partial class TerminalSettings(TerminalAppearance initial) : IControlSettings
 {
     internal const CursorStyle DefaultCursorShape = CursorStyle.Vintage;
     internal const uint DefaultCursorHeight = 25;
@@ -25,94 +25,14 @@ internal sealed partial class TerminalSettings(TerminalAppearance initial, bool 
     internal void SetFont(TerminalAppearance appearance) => font = new(appearance);
 
     static Color Native(Rgb c) => new(c.R, c.G, c.B, 255);
-    readonly TerminalScheme? scheme = initial.Scheme;
-    readonly Color[]? importedTable = initial.Scheme?.Ansi.Select(Native).ToArray();
-    // ==================== Color Tables (ICoreScheme) ====================
-
-    /// <summary>
-    /// One Half Dark scheme — from Terminal defaults.json:196.
-    /// </summary>
-    private static readonly Color[] OneHalfDarkColorTable =
-    [
-        // 0..7:  normal
-        new Color(40,  44,  52,  255),   // Black       #282C34
-        new Color(224, 108, 117, 255),   // Red         #E06C75
-        new Color(152, 195, 121, 255),   // Green       #98C379
-        new Color(229, 192, 123, 255),   // Yellow      #E5C07B
-        new Color(97,  175, 239, 255),   // Blue        #61AFEF
-        new Color(198, 120, 221, 255),   // Purple      #C678DD
-        new Color(86,  182, 194, 255),   // Cyan        #56B6C2
-        new Color(220, 223, 228, 255),   // White       #DCDFE4
-        // 8..15: bright
-        new Color(90,  99,  116, 255),   // BrightBlack #5A6374
-        new Color(224, 108, 117, 255),   // BrightRed   #E06C75
-        new Color(152, 195, 121, 255),   // BrightGreen #98C379
-        new Color(229, 192, 123, 255),   // BrightYellow#E5C07B
-        new Color(97,  175, 239, 255),   // BrightBlue  #61AFEF
-        new Color(198, 120, 221, 255),   // BrightPurple#C678DD
-        new Color(86,  182, 194, 255),   // BrightCyan  #56B6C2
-        new Color(220, 223, 228, 255),   // BrightWhite #DCDFE4
-    ];
-
-    /// <summary>
-    /// One Half Light scheme — from Terminal defaults.json:218.
-    /// Light terminal theme that pairs well with the system light mode.
-    /// </summary>
-    private static readonly Color[] OneHalfLightColorTable =
-    [
-        // 0..7:  normal
-        new Color(56,  58,  66,  255),   // Black       #383A42
-        new Color(228, 86,  73,  255),   // Red         #E45649
-        new Color(80,  161, 79,  255),   // Green       #50A14F
-        new Color(193, 131, 1,   255),   // Yellow      #C18301
-        new Color(1,   132, 188, 255),   // Blue        #0184BC
-        new Color(166, 38,  164, 255),   // Purple      #A626A4
-        new Color(9,   151, 179, 255),   // Cyan        #0997B3
-        new Color(250, 250, 250, 255),   // White       #FAFAFA
-        // 8..15: bright
-        new Color(79,  82,  93,  255),   // BrightBlack #4F525D
-        new Color(223, 108, 117, 255),   // BrightRed   #DF6C75
-        new Color(152, 195, 121, 255),   // BrightGreen #98C379
-        new Color(228, 192, 122, 255),   // BrightYellow#E4C07A
-        new Color(97,  175, 239, 255),   // BrightBlue  #61AFEF
-        new Color(197, 119, 221, 255),   // BrightPurple#C577DD
-        new Color(86,  181, 193, 255),   // BrightCyan  #56B5C1
-        new Color(255, 255, 255, 255),   // BrightWhite #FFFFFF
-    ];
-
-    /// <summary>
-    /// Gets or sets the theme. TermControl reads color properties on every
-    /// render frame, so flipping this flag immediately switches between
-    /// Campbell (dark) and One Half Light (light) color schemes.
-    /// </summary>
-    public bool IsDark
-    {
-        get => isDark;
-        set => isDark = value;
-    }
-
     // ==================== ICoreScheme ====================
 
-    public void GetColorTable(out Color[] table)
-    {
-        table = importedTable ?? (isDark ? OneHalfDarkColorTable : OneHalfLightColorTable);
-    }
-
-    public Color CursorColor => scheme != null ? Native(scheme.Cursor) : isDark
-        ? new Color(255, 255, 255, 255)   // #FFFFFF
-        : new Color(79,  82,  93,  255);  // One Half Light #4F525D
-
-    public Color DefaultForeground => scheme != null ? Native(scheme.Foreground) : isDark
-        ? new Color(220, 223, 228, 255)   // One Half Dark #DCDFE4
-        : new Color(56,  58,  66,  255);  // One Half Light #383A42
-
-    public Color DefaultBackground => scheme != null ? Native(scheme.Background) : isDark
-        ? new Color(40,  44,  52,  255)   // One Half Dark #282C34
-        : new Color(250, 250, 250, 255);  // One Half Light #FAFAFA
-
-    public Color SelectionBackground => scheme != null ? Native(scheme.Selection) : isDark
-        ? new Color(220, 223, 228, 255)   // One Half Dark foreground
-        : new Color(56,  58,  66,  255);  // One Half Light #383A42
+    readonly Color[] colorTable = initial.Scheme.Ansi.Select(Native).ToArray();
+    public void GetColorTable(out Color[] table) => table = colorTable;
+    public Color CursorColor { get; } = Native(initial.Scheme.Cursor);
+    public Color DefaultForeground { get; } = Native(initial.Scheme.Foreground);
+    public Color DefaultBackground { get; } = Native(initial.Scheme.Background);
+    public Color SelectionBackground { get; } = Native(initial.Scheme.Selection);
 
     // ==================== ICoreAppearance ====================
 
