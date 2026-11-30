@@ -5,6 +5,7 @@ namespace Porchlight.Core;
 public sealed record LiveTerminal(string Address, string? Name)
 {
     internal string? Folder { get; init; }
+    internal string? TabId { get; init; }
     public TerminalSpace Space { get; init; } = TerminalSpace.Unassigned;
     public string Title { get; init; } = Name ?? Address;
     // The compact header is just Title. Details/automation also disambiguate identical captions.
@@ -37,7 +38,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         return profile.Length != 0 ? profile : "/";
     }
 
-    sealed record Entry(LiveTerminal Terminal, bool HasTabLabel, string? LaunchFolder, string? ForegroundFolder,
+    sealed record Entry(LiveTerminal Terminal, ulong FirstSeen, string? LaunchFolder, string? ForegroundFolder,
         ProgramName Launch, ProgramName? Foreground, ProgramName? Agent, string? TitleCandidate)
     {
         public string? Folder => ForegroundFolder ?? LaunchFolder;
@@ -52,7 +53,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
     public event Action? DocumentsMissed;
 
     public MachineDirectory Directory(IReadOnlyList<HerdMachine> machines, IReadOnlyDictionary<string, SpaceLayout>? layouts = null,
-        Func<HerdMachine, string, string?>? checkoutTop = null)
+        Func<HerdMachine, string, string?>? checkoutTop = null, string? layoutWarning = null)
     {
         var visible = new List<LiveTerminal>();
         var layoutSpaces = new Dictionary<string, TerminalSpace[]>();
@@ -67,18 +68,19 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
             if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds.Select(id => names[id]).ToArray();
 
             var tabs = terminals.Select(entry => (Entry: entry, Place: layout.Locate(entry.Terminal)))
-                .OrderBy(t => t.Place.Order).ThenBy(t => t.Entry.Terminal.Address, StringComparer.Ordinal).ToArray();
+                .OrderBy(t => t.Place.Order).ThenBy(t => t.Entry.FirstSeen)
+                // The machine prefix is constant here: length then ordinal is the core's numeric ID order.
+                .ThenBy(t => t.Entry.Terminal.Address.Length).ThenBy(t => t.Entry.Terminal.Address, StringComparer.Ordinal).ToArray();
             foreach (var group in tabs.GroupBy(t => t.Place.SpaceId))
             {
                 if (group.Key is not { } id || names.ContainsKey(id)) continue;
                 var first = group.First().Entry;
-                names.Add(id, group.Any(t => t.Entry.HasTabLabel)
-                    ? new(id, SpaceLayout.FolderName(CheckoutFolder(first.Folder) ?? "", home)) : first.Terminal.Space);
+                names.Add(id, new(id, SpaceLayout.FolderName(CheckoutFolder(first.Folder) ?? "", home)));
             }
             foreach (var (entry, place) in tabs)
                 visible.Add(entry.Describe(place.SpaceId is { } id ? names[id] : TerminalSpace.Unassigned, place.StoredName));
         }
-        return new(machines, visible.AsReadOnly()) { LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null };
+        return new(machines, visible.AsReadOnly()) { LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null, LayoutWarning = layoutWarning };
     }
 
     string? PaneFolder(HerdMachine machine, string address)
@@ -92,21 +94,23 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
     public void Snapshot(JsonElement p)
     {
         seq = p.GetProperty("seq").GetUInt64();
+        var previous = live.ToDictionary(kv => kv.Key, kv => kv.Value.FirstSeen, StringComparer.Ordinal);
         live.Clear();
-        foreach (var t in p.GetProperty("terminals").EnumerateArray()) Update(t);
+        foreach (var t in p.GetProperty("terminals").EnumerateArray()) Update(t, previous);
     }
 
-    bool Update(JsonElement t)
+    bool Update(JsonElement t, Dictionary<string, ulong>? previous = null)
     {
         var id = t.GetProperty("address").GetString();
         if (!LiveTerminal.IsAddress(id)) return false;
         if (t.GetProperty("state").GetString() != "live" || (t.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String))
             return live.Remove(id!);
         t.TryGetProperty("labels", out var labels);
-        var (space, hasTab) = ReadLabels(labels);
-        var item = new LiveTerminal(id!, SpaceLayout.Text(t, "name")) { Space = space };
+        var (space, tabId) = ReadLabels(labels);
+        var item = new LiveTerminal(id!, SpaceLayout.Text(t, "name")) { Space = space, TabId = tabId };
         t.TryGetProperty("foreground", out var fg);
-        var entry = new Entry(item, hasTab, Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg),
+        var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? previous?.GetValueOrDefault(id!, seq) ?? seq;
+        var entry = new Entry(item, firstSeen, Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg),
             Agent(t), TabTitles.Candidate(SpaceLayout.Text(t, "title")));
         if (live.GetValueOrDefault(id!) == entry) return false;
         live[id!] = entry;
@@ -135,16 +139,16 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
             (updated.Agent == null ? updated.Foreground != prior.Foreground : updated.TitleCandidate != prior.TitleCandidate);
     }
 
-    static (TerminalSpace Space, bool HasTab) ReadLabels(JsonElement labels) =>
-        (TerminalSpace.FromLabel(SpaceLayout.Text(labels, "herdr.space")), SpaceLayout.Text(labels, "herdr.tab") != null);
+    static (TerminalSpace Space, string? TabId) ReadLabels(JsonElement labels) =>
+        (TerminalSpace.FromLabel(SpaceLayout.Text(labels, "herdr.space")), SpaceLayout.Text(labels, "herdr.tab"));
 
     bool Relabel(string address, JsonElement data)
     {
         if (!live.TryGetValue(address, out var prior) || !data.TryGetProperty("labels", out var labels) ||
             labels.ValueKind != JsonValueKind.Object) return false;
-        var (space, hasTab) = ReadLabels(labels); // The event replaces the entire label map.
-        if (prior.Terminal.Space == space && prior.HasTabLabel == hasTab) return false;
-        live[address] = prior with { Terminal = prior.Terminal with { Space = space }, HasTabLabel = hasTab };
+        var (space, tabId) = ReadLabels(labels); // The event replaces the entire label map.
+        if (prior.Terminal.Space == space && prior.Terminal.TabId == tabId) return false;
+        live[address] = prior with { Terminal = prior.Terminal with { Space = space, TabId = tabId } };
         return true;
     }
 

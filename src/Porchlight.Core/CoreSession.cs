@@ -39,10 +39,6 @@ public sealed partial class CoreSession : IAsyncDisposable
     readonly Dictionary<int, Mutation> mutations = [];
     readonly CheckoutNames checkoutNames = new();
     int NextMetadataId() { int id = nextMetadataId; nextMetadataId = checked(id + 2); return id; }
-    readonly Dictionary<string, SpaceLayout> layouts = new();
-    readonly Dictionary<int, HerdMachine> documentRequests = new();
-    readonly Dictionary<string, int> pendingDocuments = new();
-    readonly HashSet<string> dirtyDocuments = new();
     public bool SupportsMachineList { get; private set; }
     public bool SupportsKill { get; private set; }
     public MachineDirectory Directory => Volatile.Read(ref directory);
@@ -94,6 +90,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         SupportsKill = Wire.Contains(h, "methods", "terminal.kill");
         SupportsCreate = Wire.Contains(h, "methods", "terminal.run");
         supportsDocuments = Wire.Contains(h, "methods", "doc.get");
+        supportsLayoutWrites = supportsDocuments && Wire.Contains(h, "methods", "doc.set");
         supportsCheckout = supportsDocuments && Wire.Contains(h, "methods", "machine.exec");
         JsonElement? listing = null;
         if (SupportsMachineList)
@@ -135,45 +132,6 @@ public sealed partial class CoreSession : IAsyncDisposable
         PublishCatalog();
     }
 
-    void RefreshDocuments()
-    {
-        foreach (var machine in machines)
-            if (machine.Available) RequestDocument(machine);
-    }
-
-    void RequestDocument(HerdMachine machine)
-    {
-        if (pendingDocuments.ContainsKey(machine.Id)) { dirtyDocuments.Add(machine.Id); return; }
-        lock (gate)
-        {
-            if (closing || finished) return;
-            int id = NextMetadataId();
-            pendingDocuments.Add(machine.Id, id);
-            documentRequests.Add(id, machine);
-            object args = machine.IsLocal ? new { name = "herdr-app" } : new { name = "herdr-app", on = machine.Id };
-            Enqueue(new(0, Kind.Data, Wire.Request(id, "doc.get", args)));
-        }
-    }
-
-    void AcceptDocument(int id, JsonElement reply)
-    {
-        if (!documentRequests.Remove(id, out var machine)) return; // retired route, possibly since reconnected
-        pendingDocuments.Remove(machine.Id);
-        if (dirtyDocuments.Remove(machine.Id)) RequestDocument(machine);
-        if (reply.TryGetProperty("error", out _))
-        {
-            // Optional RPC, including on a relayed peer. Keep any previous layout. Otherwise
-            // release startup to use the label-only catalog when there is no retry in flight.
-            if (pendingDocuments.ContainsKey(machine.Id) || !layouts.TryAdd(machine.Id, new SpaceLayout())) return;
-        }
-        else
-        {
-            var result = Wire.Result(reply, id, "doc.get");
-            layouts[machine.Id] = SpaceLayout.Read(result.ValueKind == JsonValueKind.Object && result.TryGetProperty("value", out var value) ? value : default);
-        }
-        PublishCatalog();
-    }
-
     static Frame MachineListRequest() => new(0, Kind.Data, Wire.Request(MachineListId, "machine.list", new { }));
 
     public void RefreshMachines()
@@ -184,14 +142,6 @@ public sealed partial class CoreSession : IAsyncDisposable
             refreshingMachines = true;
             Enqueue(MachineListRequest());
         }
-    }
-
-    void PublishCatalog()
-    {
-        Volatile.Write(ref directory, catalog.Directory(machines, supportsDocuments ? layouts : null, supportsCheckout ? checkoutNames.Lookup : null));
-        if (supportsCheckout)
-            lock (gate) if (!closing && !finished) checkoutNames.FinishProjection(NextMetadataId, Enqueue);
-        CatalogChanged?.Invoke();
     }
 
     void CheckConnected()
@@ -423,12 +373,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (supportsDocuments)
         {
             var connected = machines.Where(m => m.Available).ToHashSet();
-            foreach (var old in previous.Where(m => m.Available && !connected.Contains(m)))
-            {
-                layouts.Remove(old.Id);
-                dirtyDocuments.Remove(old.Id);
-                if (pendingDocuments.Remove(old.Id, out int id)) documentRequests.Remove(id);
-            }
+            foreach (var old in previous.Where(m => m.Available && !connected.Contains(m))) RetireLayout(old);
             checkoutNames.Refresh();
             RefreshDocuments();
         }

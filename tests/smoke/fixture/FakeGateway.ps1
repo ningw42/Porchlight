@@ -230,6 +230,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                     @{ id='sp3'; name='Archive'; tabs=@(@{root=@{type='block'; content=@{terminal='t70'}}}) }
                     @{ id='sp1'; name=''; folder=$HOME; tabs=$work.tabs }
                     @{ id='sp2'; name='Personal'; tabs=@() }
+                    if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; name="bench-$g"; tabs=@() } } }
                 }
                 'core-studio' { $work.name = $studioSpaceName; $work.tabs[0].name = 'remote twin'; $work }
                 default { throw 'Unexpected document target' }

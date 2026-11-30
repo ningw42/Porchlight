@@ -139,8 +139,8 @@ public class SpaceLayoutTests
         Publish(first, second, third, second with { DisplayName = "Ignored duplicate ID" });
         AssertRows(first, second, third);
 
-        var a = new TerminalSpace("a", "a");
-        var z = new TerminalSpace("z", "z");
+        var a = new TerminalSpace("a", "~");
+        var z = new TerminalSpace("z", "~");
         catalog.Snapshot(JsonSerializer.SerializeToElement(new { seq = 1, terminals = new[] {
             Terminal("t1", "z"), Terminal("t2"), Terminal("t3", "a"), Terminal("t4", "sp1"), Terminal("t5", "z") } }));
         AssertRows(first, second, third, a, z, TerminalSpace.Unassigned);
@@ -152,7 +152,7 @@ public class SpaceLayoutTests
         AssertRows(third, first, second, a, z, TerminalSpace.Unassigned);
 
         layouts.Clear();
-        AssertRows(a, new TerminalSpace("sp1", "sp1"), z, TerminalSpace.Unassigned);
+        AssertRows(a, new TerminalSpace("sp1", "~"), z, TerminalSpace.Unassigned);
     }
 
     [TestMethod]
@@ -162,7 +162,7 @@ public class SpaceLayoutTests
         catalog.Snapshot(JsonSerializer.SerializeToElement(new { seq = 1, terminals = new[] { Terminal("t1", "sp1") } }));
         void Labels(int seq, object labels) => Assert.IsTrue(catalog.Consume([..JsonSerializer.SerializeToUtf8Bytes(new {
             method = "event", @params = new { seq, type = "labels", terminal = "t1", data = new { labels } } }), 10]));
-        Assert.AreEqual("sp1", catalog.Directory([Local]).SpacesFor(Local).Single().DisplayName);
+        Assert.AreEqual("~", catalog.Directory([Local]).SpacesFor(Local).Single().DisplayName);
         Labels(2, new Dictionary<string,string> { ["herdr.space"] = "sp2" });
         Assert.AreEqual("sp2", catalog.Directory([Local]).SpacesFor(Local).Single().Id);
         Labels(3, new { });

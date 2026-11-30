@@ -78,7 +78,7 @@ public class SpaceNameTests
     }
 
     [TestMethod]
-    public void OnlyEffectiveMembersSupplyAdoptionLabelsAndTheFirstProvisionalCheckout()
+    public void FirstEffectiveMemberNamesAProvisionalSpaceEvenWithoutATabLabel()
     {
         var catalog = new TerminalCatalog();
         catalog.Snapshot(Wire.Parse("""
@@ -95,10 +95,11 @@ public class SpaceNameTests
         MachineDirectory Project() => catalog.Directory([local], layouts, (_, cwd) => { probes.Add(cwd); return "/repo"; });
         var dir = Project();
         Assert.AreEqual("Moved", dir.Terminals.Single(t => t.Address == "t1").Space.DisplayName);
-        Assert.AreEqual("team", dir.Terminals.Single(t => t.Address == "t2").Space.DisplayName);
-        Assert.IsEmpty(probes);
+        Assert.AreEqual("repo", dir.Terminals.Single(t => t.Address == "t2").Space.DisplayName);
+        CollectionAssert.AreEqual(new[] { "/repo/src" }, probes);
+        probes.Clear();
 
-        // Adding a tab label makes the space adoptable; t2 remains its first member.
+        // Adding a tab label does not change the first member or provisional name.
         byte[] relabel = [.."""{"method":"event","params":{"seq":2,"type":"labels","terminal":"t3","data":{"labels":{"herdr.space":"team","herdr.tab":"new"}}}}"""u8, 10];
         Assert.IsTrue(catalog.Consume(relabel));
         dir = Project();

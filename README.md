@@ -10,7 +10,7 @@ You need an x64 Windows desktop and a running HerdR core owned by your Windows u
 
 ## Architecture
 
-- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. It shows one tab per live terminal in herdr-app’s saved layout order, with unplaced terminals listed afterward by address. Only the selected tab has an interactive pane.
+- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. It restores the saved tab order and appends unplaced terminals and new tabs at the right edge. Porchlight saves new positions in the background. Closing doesn’t wait for a save; the next Porchlight connection places any live tabs still missing from the layout. Only the selected tab has an interactive pane.
 - [Porchlight.Core](src/Porchlight.Core) keeps one connection to the local HerdR gateway. It reads the machine and terminal catalog and switches the pane’s attachment without reconnecting the gateway.
 - HerdR starts and owns the shells and relays connections to its configured remote machines. Porchlight doesn’t start a core or open an SSH session.
 

@@ -77,6 +77,12 @@ public sealed partial class MainWindow : Window
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    void ShowLayoutWarning(string? warning)
+    {
+        LayoutStatus.Text = warning ?? "";
+        LayoutStatus.Visibility = warning == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     static string SetupMessage(Exception ex) => ex switch {
         CoreException { IsConnectionTimeout: true } => "",
         CoreException or FormatException or ArgumentException or IOException => ex.Message,
@@ -233,6 +239,7 @@ public sealed partial class MainWindow : Window
         try
         {
             selectedMachine = machine; selectedSpace = space;
+            ShowLayoutWarning(catalog.LayoutWarning);
             ShowMachineGroups(catalog);
             var items = machine != null && space != null ? catalog.TerminalsIn(machine, space) : [];
             if (enterSpace)

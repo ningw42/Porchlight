@@ -23,10 +23,11 @@ public sealed class MachineDirectory(IReadOnlyList<HerdMachine> machines, IReadO
 {
     public IReadOnlyList<HerdMachine> Machines { get; } = machines;
     public IReadOnlyList<LiveTerminal> Terminals { get; } = terminals;
+    public string? LayoutWarning { get; internal init; }
     internal bool ExpectsLayouts { get; init; }
     internal IReadOnlyDictionary<string, TerminalSpace[]> LayoutSpaces { get; init; } = new Dictionary<string, TerminalSpace[]>();
     readonly ILookup<string?, LiveTerminal> byMachine = terminals.ToLookup(t => t.MachineAlias, StringComparer.Ordinal);
-    IEnumerable<LiveTerminal> On(HerdMachine machine) => machine.Available ? byMachine[machine.IsLocal ? null : machine.Name] : [];
+    internal IEnumerable<LiveTerminal> On(HerdMachine machine) => machine.Available ? byMachine[machine.IsLocal ? null : machine.Name] : [];
 
     public IReadOnlyList<TerminalSpace> SpacesFor(HerdMachine machine)
     {

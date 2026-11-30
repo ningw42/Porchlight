@@ -156,6 +156,13 @@ Invoke-SmokeFixture -BeforeConnect { $state.supportsRun = $true } -Test {
     [void](WaitFor 'creation unblocked after the exact event' { (SpaceButton Local).Current.IsEnabled })
     $remoteWork['core-studio/t73'] = 'studio/t73 · fixture shell'
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
+    $strip = FindId TerminalTabs
+    # Clipped WinUI headers can have empty bounds. Check their actual strip order, not coordinates.
+    $order = $strip.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::TabItem)) |
+        ForEach-Object { $_.Current.AutomationId }
+    if (($order -join ',') -cne 'TerminalTab-studio/t74,TerminalTab-studio/t76,TerminalTab-studio/t83,TerminalTab-studio/t73') {
+        throw "New shell did not append after the unplaced tab: $($order -join ', ')"
+    }
     if ($CheckFocus -and !$settings.Current.HasKeyboardFocus) { throw 'Late create took focus from Settings' }
 
     # Event first: a new sidebar space can appear before the run acknowledgement, without selecting it.

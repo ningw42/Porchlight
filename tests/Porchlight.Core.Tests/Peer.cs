@@ -23,7 +23,7 @@ sealed class Peer : IDisposable
         pipe = new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
             inBufferSize: 4096, outBufferSize: 4096);
     }
-    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false)
+    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false, bool save = false)
     {
         await pipe.WaitForConnectionAsync(deadline.Token);
         using var line = new MemoryStream(); byte[] one = [0];
@@ -33,6 +33,7 @@ sealed class Peer : IDisposable
         var methods = new List<string> { "events.subscribe", "terminal.attach" };
         if (machines) methods.Add("machine.list");
         if (docs) methods.Add("doc.get");
+        if (save) methods.Add("doc.set");
         if (exec) methods.Add("machine.exec");
         if (kill) methods.Add("terminal.kill");
         if (run) methods.Add("terminal.run");

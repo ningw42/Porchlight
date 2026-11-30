@@ -87,6 +87,7 @@
             <StackPanel x:Name="MachineGroups" Spacing="6" />
           </ScrollViewer>
           <StackPanel Grid.Row="1" Spacing="8">
+            <TextBlock x:Name="LayoutStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <Button x:Name="SettingsButton" Style="{StaticResource SubtleButtonStyle}" Click="OpenSettings"
                     AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings">
