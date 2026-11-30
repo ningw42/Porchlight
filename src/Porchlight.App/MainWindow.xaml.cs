@@ -244,10 +244,12 @@ public sealed partial class MainWindow : Window
             var items = machine != null && space != null ? catalog.TerminalsIn(machine, space) : [];
             if (enterSpace)
             {
-                // Startup or a sidebar switch hands off the viewer; a catalog repaint never does.
-                RequestViewer(machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } address
+                // Startup, a sidebar switch or a new shell hands off the viewer; a catalog repaint
+                // does only to finish a confirmed close.
+                SelectTerminal(machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } address
                     ? new(machine.Id, address) : null);
             }
+            else FollowClosedTab(catalog, items);
             ShowTerminalTabs(machine, items);
         }
         finally { updatingSelection = false; }
@@ -313,7 +315,7 @@ public sealed partial class MainWindow : Window
             selectedSpace is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: Target target } || target.MachineId != machine.Id) return;
         ++selectionIntent; startupPending = false; viewerNotice = null;
         spaceTabs.Remember(machine, space, target.Address);
-        RequestViewer(target);
+        SelectTerminal(target);
     }
 
     void SelectionStatus()
@@ -340,7 +342,7 @@ public sealed partial class MainWindow : Window
         var end = await s.Completion;
         if (session != s || closing) return;
         session = null; startupPending = false;
-        RequestViewer(null);
+        SelectTerminal(null);
         ShowScope(new([], []), null, null);
         ShowStatus(end.Message);
     }

@@ -172,7 +172,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         return reply.Task;
     }
 
-    /// Requests termination, not removal. Only the event stream changes the catalog.
+    /// Requests termination, not removal. Only the event stream changes the catalog. Completes on the
+    /// core's answer or disconnect, however late; the single slot stays held until then.
     public async Task KillTerminalAsync(string address, string expectedMachineId)
     {
         ArgumentNullException.ThrowIfNull(expectedMachineId);
@@ -185,16 +186,10 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
         try
         {
-            if ((await reply.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false)).TryGetProperty("error", out _))
+            if ((await reply.ConfigureAwait(false)).TryGetProperty("error", out _))
                 throw new CoreException("Core refused terminal.kill. Check the program's state in HerdR.");
         }
         catch (OperationCanceledException) { throw new CoreException("Connection closed before terminal.kill was confirmed."); }
-        catch (TimeoutException)
-        {
-            // Keep the single slot until the late reply or disconnect. The request might
-            // still take effect; don't retry it or interrupt an unrelated viewer.
-            throw new CoreException("Core did not confirm terminal.kill. Reconnect and check the program's state.");
-        }
     }
 
     public TerminalAttachment Attach(string address, int rows, int cols, Action<char[]> consume, string expectedMachineId)

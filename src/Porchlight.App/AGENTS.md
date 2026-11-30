@@ -1,8 +1,10 @@
 # Selection and lifetime
 
-- Remember the selected tab per machine and space for this window only. Catalog updates may refresh tabs but must not switch viewers.
+- Remember the selected tab per machine and space for this window only. Catalog updates may refresh tabs but switch viewers only to finish a confirmed close.
 - A create click selects only the shell confirmed by both the launch reply and its catalog placement. An unanswered launch stays pending. After acknowledgment, wait up to 30 seconds for a live placement, then release the controls without retrying or selecting a late tab. Later navigation or disconnect revokes the selection intent.
 - Closing the window detaches. Closing a tab targets that terminal, selected or not; remove the tab only when the catalog confirms it is gone.
+- A close of the selected tab is confirmed by an accepted `terminal.kill` and the catalog removal, in either order. Then select the tab now in its slot, or the last tab, in the space it was closed from, like [herdr-app](https://github.com/herdrdev/herdr-app/blob/v0.1.18/src/model.rs#L425-L441); otherwise only revoke its viewer. A refusal before any acceptance, a disconnect or any selection change cancels it, and a later create click leaves only the revoke. Its stream ending or a refused retry doesn't.
+- The 10-second close deadline is for feedback only. An unanswered kill keeps its single slot, and a late acceptance still completes the close.
 - Wait for the outgoing attachment and render callbacks to finish before releasing the control on the UI thread. Only the latest selection may mount a replacement.
 
 # Rendering and privacy

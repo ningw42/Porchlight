@@ -2,7 +2,7 @@
 
 Porchlight is a Windows desktop client for HerdR terminals. Pick a machine and space in the sidebar, then a terminal tab to see its screen and type into it. Hover over a machine header and click **+** to create a space with its first shell, or click **+** after the last tab to open another shell in the selected space.
 
-Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal.
+Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. Once HerdR confirms, a closed selected tab is replaced by the tab to its right, or to its left at the end of the strip; if none is left, the pane stays empty. Closing any other tab leaves the current terminal alone.
 
 ## Getting started
 

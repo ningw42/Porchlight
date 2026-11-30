@@ -131,17 +131,18 @@ public class KillTests
     }
 
     [TestMethod]
-    public async Task MissingAckTimesOutWithoutRetryAndLateReplyReleasesTheSingleSlot()
+    public async Task UnansweredKillHoldsTheSingleSlotUntilALateAcceptance()
     {
         using var p = new Peer(timeoutSeconds: 25); await using var s = await Open(p);
         var close = s.KillTerminalAsync(Remote, RemoteId); int id = await ExpectKill(p, RemoteId + "/" + Local);
         async Task NoOverlap() =>
             await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(Local, s.Identity.Id).WaitAsync(Limit));
         await NoOverlap(); await p.Fence();
-        var error = await Assert.ThrowsExactlyAsync<CoreException>(() => close.WaitAsync(TimeSpan.FromSeconds(16)));
-        StringAssert.Contains(error.Message, "did not confirm");
+        // Past the app's 10-second feedback deadline: Core has no deadline of its own and never retries.
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() => close.WaitAsync(TimeSpan.FromSeconds(11)));
         await NoOverlap(); await p.Fence();
-        await p.Reply(id, new { }); await p.Fence(); Assert.AreEqual(2, s.Terminals.Count);
+        await p.Reply(id, new { }); await close.WaitAsync(Limit); // A late acceptance is still an acceptance.
+        await p.Fence(); Assert.AreEqual(2, s.Terminals.Count);
         var next = s.KillTerminalAsync(Local, s.Identity.Id); int nextId = await ExpectKill(p, Local);
         Assert.AreNotEqual(id, nextId); await p.Reply(nextId, new { }); await next.WaitAsync(Limit);
     }

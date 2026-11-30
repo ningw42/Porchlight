@@ -21,6 +21,26 @@ function WriteEvent($e) {
     $event = @{ method='event'; params=$e } | ConvertTo-Json -Depth 8 -Compress
     WriteFrame $eventChannel 0 ($utf8.GetBytes("$event`n"))
 }
+# One signal for the authorized terminal.kill; the suite chooses their order.
+function SendClose($step) {
+    if (!$kill) { throw "No terminal.kill for close step '$step'" }
+    switch ($step) {
+        'finished' { $targets.Remove($kill.route); WriteEvent @{ type='finished'; terminal=$kill.address; data=@{reason='killed'} } }
+        'stream' {
+            # Only if the viewer still holds the killed program's stream.
+            if ($kill.channel -and $kill.channel -eq $active -and !$holdingClose) {
+                WriteFrame $active 2 ($utf8.GetBytes('{"reason":"killed"}'))
+                $script:active = 0; $state.activeAddress = $null
+            }
+        }
+        'accept' { WriteFrame 0 0 (Reply $kill.id @{ address=$kill.address; state='finished'; reason='killed' }) }
+        'refuse' {
+            $refusal = @{ jsonrpc='2.0'; id=$kill.id; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
+            WriteFrame 0 0 ($utf8.GetBytes($refusal))
+        }
+        default { throw "Unexpected close step: $step" }
+    }
+}
 function PublishCreated($route, $record) {
     if ($targets.ContainsKey($route)) { throw "Fixture address already in use: $route" }
     $targets[$route] = $record
@@ -38,6 +58,7 @@ $targets = @{
     'core-studio/t74' = @{ address='studio/t74'; name='remote twin'; state='live' }
     'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; labels=@{'herdr.space'='sp1'} }
 }
+if ($state.extraTargets) { foreach ($route in $state.extraTargets.Keys) { $targets[$route] = $state.extraTargets[$route] } }
 foreach ($group in 1,2) { for ($i = 0; $i -lt $state.measureTabs; ++$i) {
     $id = 't{0}{1:d2}' -f $group,$i
     $targets[$id] = @{ address=$id; name="Tab $i"; state='live'; labels=@{'herdr.space'="bench-$group"} }
@@ -77,6 +98,12 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 if ($run.ackFirst) { PublishCreated $run.route $createdTerminal }
                 else { WriteFrame 0 0 $runReply }
                 $run = $null
+            }
+            { $_ -like 'close-*' } { SendClose $_.Substring(6) }
+            'unassign-t76' {
+                # Its space came from labels alone, so this moves the tab to Unassigned.
+                $targets.t76.labels = @{}
+                WriteEvent @{ type='labels'; terminal='t76'; data=@{labels=@{}} }
             }
             'cursor-probe' {
                 if (!$active -or $probe -or $state.cursorProbe.address -cne $state.activeAddress) { throw 'No matching attachment for cursor probe' }
@@ -206,20 +233,14 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             continue messages # The suite releases the other half after observing the intermediate UI.
         }
         'terminal.kill' {
-            if (!$state.allowRemoteClose -or $request.params.terminal -cne 'core-studio/t74' -or !$active -or $state.activeAddress -cne $request.params.terminal) {
-                throw "Unexpected terminal.kill: $($request.params.terminal)"
-            }
-            $state.allowRemoteClose = $false
-            if ($state.refuseClose) {
-                $state.refuseClose = $false
-                $errorReply = @{ jsonrpc='2.0'; id=$request.id; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
-                WriteFrame 0 0 ($utf8.GetBytes($errorReply)); continue messages
-            }
-            $targets.Remove('core-studio/t74')
-            WriteEvent @{ type='finished'; terminal='studio/t74'; data=@{reason='killed'} }
-            WriteFrame $active 2 ($utf8.GetBytes('{"reason":"killed"}'))
-            $active = 0; $state.activeAddress = $null
-            $result = @{ address='studio/t74'; state='finished'; reason='killed' }
+            # One shot, exact route. Send the listed signals now; the suite releases the rest.
+            $route = $request.params.terminal; $expected = $state.expectedClose
+            if (!$expected -or $route -cne $expected.route -or !$targets.ContainsKey($route)) { throw "Unexpected terminal.kill: $route" }
+            $state.expectedClose = $null
+            $kill = @{ route=$route; address=$targets[$route].address; id=$request.id
+                channel=$(if ($state.activeAddress -ceq $route) { $active } else { 0 }) }
+            foreach ($step in $expected.now) { SendClose $step }
+            continue messages
         }
         'doc.get' {
             if ($request.params.name -cne 'herdr-app') { throw 'Unexpected document request' }
