@@ -1,11 +1,11 @@
 using Microsoft.Graphics.Canvas.Text;
 using Windows.Foundation;
-using Microsoft.Terminal.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
+using Porchlight.Core.Configuration;
 
 namespace Porchlight.App;
 
@@ -37,9 +37,9 @@ internal sealed class CursorVisual : UserControl
     XamlRoot? root;
     double scale;
 
-    public CursorStyle Shape { get; }
+    public CursorShape Shape { get; }
 
-    public CursorVisual(CursorStyle shape)
+    public CursorVisual(CursorShape shape)
     {
         Content = ink;
         IsHitTestVisible = false;
@@ -88,26 +88,26 @@ internal sealed class CursorVisual : UserControl
         ink.Margin = new Thickness(0);
         switch (Shape)
         {
-            case CursorStyle.Vintage:
-                var vintageHeight = Math.Clamp(Round(h * TerminalSettings.DefaultCursorHeight / 100), 1, h);
+            case CursorShape.Vintage:
+                var vintageHeight = Math.Clamp(Round(h * ControlSettings.DefaultCursorHeight / 100), 1, h);
                 ink.Margin = new Thickness(0, (h - vintageHeight) / scale, 0, 0);
                 ink.Height = vintageHeight / scale;
                 ink.BorderThickness = new Thickness(Width, 0, 0, 0);
                 break;
-            case CursorStyle.Bar:
+            case CursorShape.Bar:
                 ink.BorderThickness = new Thickness(thin / scale, 0, 0, 0);
                 break;
-            case CursorStyle.Underscore:
+            case CursorShape.Underscore:
                 var thickness = Math.Clamp(Round(font.UnderlineThickness * em), 1, h);
                 var top = Math.Clamp(Round(baseline - font.UnderlinePosition * em), 0, h - thickness);
                 ink.Margin = new Thickness(0, top / scale, 0, 0);
                 ink.Height = thickness / scale;
                 ink.BorderThickness = new Thickness(0, thickness / scale, 0, 0);
                 break;
-            case CursorStyle.FilledBox:
+            case CursorShape.FilledBox:
                 ink.BorderThickness = new Thickness(Width, 0, 0, 0);
                 break;
-            case CursorStyle.EmptyBox:
+            case CursorShape.EmptyBox:
                 ink.BorderThickness = new Thickness(thin / scale);
                 break;
         }

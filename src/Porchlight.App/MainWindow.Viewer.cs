@@ -10,7 +10,7 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     readonly TerminalAppearanceState appearance = new();
-    (TerminalAppearance Appearance, TerminalSettings Settings)? mountedAppearance;
+    (TerminalAppearance Appearance, ControlSettings Settings)? mountedAppearance;
     Target? requested;
     PaneConnection? connection;
     readonly ViewerHost viewerHost;
@@ -65,6 +65,7 @@ public sealed partial class MainWindow
             finally { await previous; } // Snapshot focus before waiting, but never clean up ahead of the previous handoff.
             if (version != revision) return;
             await RemovePane();
+            if (loadingSettings != null) await loadingSettings;
             if (version != revision || closing || target == null || gateway == null || session != gateway) return;
             var directory = gateway.Directory;
             var machine = directory.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);

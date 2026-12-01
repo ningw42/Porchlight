@@ -1,0 +1,267 @@
+using namespace System.Windows.Automation
+
+. "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/TerminalProbes.ps1"
+
+# Launch Porchlight without any gateway listener so we can edit Settings and immediately
+# request MainWindow close without waiting for a gateway handshake or the debounce timer.
+function Invoke-OfflineSettingsSession([Parameter(Mandatory)][string]$SettingsPath, [Parameter(Mandatory)][scriptblock]$EditAndClose) {
+    $name = 'porchlight-smoke-offline-' + [guid]::NewGuid().ToString('N')
+    $peer = [pscustomobject]@{ State = 'Running' }
+    $viewer = $root = $null
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new($exePath); $start.UseShellExecute = $false
+        $start.Environment['HERDR_APP_HOME'] = Join-Path ([IO.Path]::GetTempPath()) $name
+        $start.ArgumentList.Add("--pipe=\\.\pipe\$name")
+        $start.ArgumentList.Add("--settings=$SettingsPath")
+        $viewer = [Diagnostics.Process]::Start($start)
+        $hwnd = WaitFor 'offline viewer HWND' { $viewer.Refresh(); if ($viewer.MainWindowHandle -ne [IntPtr]::Zero) { $viewer.MainWindowHandle } }
+        $root = [AutomationElement]::FromHandle($hwnd)
+        if ($root.Current.ProcessId -ne $viewer.Id) { throw 'Wrong HWND owner' }
+        $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
+        if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
+
+        & $EditAndClose
+
+        if (!$viewer.WaitForExit(5000)) { throw 'Offline viewer did not close normally' }
+        if ($viewer.ExitCode -ne 0) { throw "Offline viewer exit code $($viewer.ExitCode)" }
+    } finally {
+        try {
+            if ($viewer -and !$viewer.HasExited) { $viewer.Kill(); $viewer.WaitForExit() }
+        } finally {
+            if ($viewer) { $viewer.Dispose() }
+        }
+    }
+}
+
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-settings-' + [guid]::NewGuid().ToString('N'))
+try {
+    # 1. Pre-connect Settings edits persist across immediate MainWindow close (no gateway, no debounce wait) and restart.
+    $roundTripFile = Join-Path $scratch 'roundtrip\settings.toml'
+    Invoke-OfflineSettingsSession -SettingsPath $roundTripFile -EditAndClose {
+        $settings = OpenSettings
+        ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
+        $modes = @(SegmentedItems (FindId ColorModePicker $settings))
+        $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select() # Dark
+        (WaitFor 'tint switch' { FindId TintAppSwitch $settings }).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+
+        SelectSettingsPage $settings Terminal
+        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+
+        $fonts = WaitFor 'terminal font picker' {
+            $p = FindId TerminalFontPicker $settings
+            if ($p -and $p.Current.IsEnabled -and !$p.Current.IsOffscreen) { $p }
+        }
+        $fontValue = $fonts.GetCurrentPattern([ValuePattern]::Pattern)
+        $fontValue.SetValue('Cascadia Code,')
+        [void](WaitFor 'Cascadia Code token' { TokensAre $fonts 'Cascadia Code' -ordered })
+        $fontValue.SetValue('Consolas,')
+        [void](WaitFor 'ordered font families' { TokensAre $fonts 'Cascadia Code','Consolas' -ordered })
+
+        $size = WaitFor 'font size editor' { FindId TerminalFontSize $settings }
+        $edit = WaitFor 'font size input box' { FindId InputBox $size }
+        $edit.SetFocus()
+        $edit.GetCurrentPattern([ValuePattern]::Pattern).SetValue((12.3).ToString([cultureinfo]::CurrentCulture))
+        (FindId TerminalCategory $settings).SetFocus()
+        [void](WaitFor '12.3 pt font size committed' { $size.GetCurrentPattern([RangeValuePattern]::Pattern).Current.Value -eq 12.3 })
+
+        $ligatures = (WaitFor 'ligatures switch' { FindId CodingLigaturesSwitch $settings }).GetCurrentPattern([TogglePattern]::Pattern)
+        $ligatures.Toggle()
+        [void](WaitFor 'ligatures Off' { $ligatures.Current.ToggleState -eq 'Off' })
+
+        $features = WaitFor 'OpenType feature picker' {
+            $p = FindId FeaturePicker $settings
+            if ($p -and $p.Current.IsEnabled -and !$p.Current.IsOffscreen) { $p }
+        }
+        $featureValue = $features.GetCurrentPattern([ValuePattern]::Pattern)
+        $featureEdit = WaitFor 'OpenType feature input' { FindId TextBox $features }
+        $featureEdit.SetFocus()
+        $featureEdit.GetCurrentPattern([ValuePattern]::Pattern).SetValue('ze')
+        [void](WaitFor 'Cascadia Code feature candidates loaded' {
+            $row = FindId 'FeatureSuggestion-zero' $settings
+            $row -and !$row.Current.IsOffscreen
+        })
+        $featureValue.SetValue('zero,')
+        [void](WaitFor 'zero chip added' { TokensAre $features zero })
+        $featureValue.SetValue('ss01,')
+        [void](WaitFor 'ss01 chip added' { TokensAre $features zero,ss01 })
+        RemoveChip $features ss01
+        [void](WaitFor 'ss01 chip explicitly disabled' { TokensAre $features zero })
+
+        # Make the final deliberate edit and immediately request MainWindow closure
+        # without closing Settings first, connecting to a gateway, or waiting for debounce.
+        $closeButton = Pattern Close ([InvokePattern]::Pattern)
+        $underscore = WaitFor 'Underscore cursor option' {
+            SegmentedItems (FindId CursorShapePicker $settings) | Where-Object { $_.Current.Name -ceq 'Underscore' }
+        }
+        $underscore.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+        $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
+        if ($blink.Current.ToggleState -eq 'On') { $blink.Toggle() }
+        $closeButton.Invoke()
+    }
+
+    if (!(Test-Path -LiteralPath $roundTripFile)) { throw 'Expected settings.toml to be written on immediate close' }
+    $saved = Get-Content -LiteralPath $roundTripFile -Raw
+    foreach ($expected in @(
+        'mode = "Dark"',
+        'dark = "Catppuccin Macchiato"',
+        'tint_app = true',
+        'font_families = ["Cascadia Code", "Consolas"]',
+        'font_size = 12.3',
+        'cursor_shape = "Underscore"',
+        'cursor_blink = false',
+        'zero = 1',
+        'ss01 = 0',
+        'calt = 0',
+        'liga = 0',
+        'clig = 0',
+        'dlig = 0',
+        'hlig = 0'
+    )) {
+        if (!$saved.Contains($expected)) { throw "Missing '$expected' in persisted settings.toml:`n$saved" }
+    }
+    if ($saved.Contains('12.3000')) { throw "Unexpected floating-point drift in settings.toml:`n$saved" }
+
+    Invoke-SmokeFixture -SettingsPath $roundTripFile -Test {
+        SelectSpace core-local Personal $personal t75
+        $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+        CheckColor t75 '4;1' '#ED8796' 'to launch with persisted Macchiato red'
+        CheckLiveCursor t75 Steady Underscore
+        [void](WaitFor 'persisted ordered font face on live pane' { (NativeFace $live) -ceq 'Cascadia Code, Consolas' })
+
+        $settings = OpenSettings
+        [void](WaitFor 'persisted Appearance controls' {
+            $picker = FindId ColorModePicker $settings
+            $tintControl = FindId TintAppSwitch $settings
+            if (!$picker -or !$tintControl) { return }
+            $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+            $tint = $tintControl.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState
+            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'Dark' -and $tint -eq 'On'
+        })
+        ChooseScheme $settings Dark $darkSchemes 'Catppuccin Macchiato' 'Catppuccin Macchiato'
+
+        SelectSettingsPage $settings Terminal
+        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        [void](WaitFor 'persisted Terminal controls' {
+            $cursorPicker = FindId CursorShapePicker $settings
+            $fontPicker = FindId TerminalFontPicker $settings
+            $resetFonts = FindId ResetFontsButton $settings
+            $sizeBox = FindId TerminalFontSize $settings
+            $ligatureSwitch = FindId CodingLigaturesSwitch $settings
+            $featurePicker = FindId FeaturePicker $settings
+            $resetFeatures = FindId ResetFeaturesButton $settings
+            $blinkSwitch = FindId CursorBlinkSwitch $settings
+            $sample = FindId TerminalPreviewSample $settings
+            if (!$cursorPicker -or !$fontPicker -or !$resetFonts -or !$sizeBox -or !$ligatureSwitch -or !$featurePicker -or !$resetFeatures -or !$blinkSwitch -or !$sample) { return }
+            $options = @(SegmentedItems $cursorPicker)
+            $options.Count -eq 5 -and
+                (TokensAre $fontPicker 'Cascadia Code','Consolas' -ordered) -and
+                $resetFonts.Current.IsEnabled -and
+                $sizeBox.GetCurrentPattern([RangeValuePattern]::Pattern).Current.Value -eq 12.3 -and
+                $ligatureSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
+                (TokensAre $featurePicker zero) -and
+                $resetFeatures.Current.IsEnabled -and
+                $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
+                $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
+                $sample.Current.HelpText -ceq 'Underscore cursor'
+        })
+        CloseSettings $settings
+    }
+
+    # 2. Ephemeral CLI overrides never leak into settings.toml when editing an unrelated setting.
+    $cliFile = Join-Path $scratch 'cli-isolation\settings.toml'
+    $wt = Join-Path $scratch 'wt.json'
+    New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+    $custom = Get-Content -Raw "$PSScriptRoot/../../../src/Porchlight.Core/Configuration/Catppuccin/mocha.json" | ConvertFrom-Json
+    $custom.red = '#123456'
+    @{ profiles=@{defaults=@{font=@{}}}; schemes=@($custom) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $wt
+
+    Invoke-SmokeFixture -SettingsPath $cliFile -FontArguments @("--wt-font=$wt", '--wt-scheme=Catppuccin Mocha', '--face=Consolas, Cascadia Code', '--ss01=1') -BeforeConnect {
+        $settings = OpenSettings
+        $tint = WaitFor 'tint switch on Appearance page' { FindId TintAppSwitch $settings }
+        $tint.GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+        [void](WaitFor 'tint enabled' { $tint.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'On' })
+        CloseSettings $settings
+    } -Test {
+        SelectSpace core-local Personal $personal t75
+        $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+        CheckColor t75 '4;1' '#123456' 'to keep imported scheme active during this run'
+        [void](WaitFor 'CLI --face active during this run' { (NativeFace $live) -ceq 'Consolas, Cascadia Code' })
+    }
+
+    $cliSaved = Get-Content -LiteralPath $cliFile -Raw
+    $cliLines = @($cliSaved -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (($cliLines -join '|') -cne '[appearance]|tint_app = true') {
+        throw "Expected only [appearance] tint_app = true in settings.toml (no leaked light/dark or CLI overrides), got:`n$cliSaved"
+    }
+
+    Invoke-SmokeFixture -SettingsPath $cliFile -Test {
+        SelectSpace core-local Personal $personal t75
+        $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+        [void](WaitFor 'default font restored without --face' { (NativeFace $live) -cne 'Consolas, Cascadia Code' })
+        $settings = OpenSettings
+        [void](WaitFor 'only tint_app persisted on relaunch' {
+            $picker = FindId ColorModePicker $settings
+            $tintControl = FindId TintAppSwitch $settings
+            if (!$picker -or !$tintControl) { return }
+            $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+            $tint = $tintControl.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState
+            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'System' -and $tint -eq 'On'
+        })
+        ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Mocha'
+        SelectSettingsPage $settings Terminal
+        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        [void](WaitFor 'default Terminal settings without leaked CLI overrides' {
+            $fontPicker = FindId TerminalFontPicker $settings
+            $resetFonts = FindId ResetFontsButton $settings
+            $sizeBox = FindId TerminalFontSize $settings
+            $ligatureSwitch = FindId CodingLigaturesSwitch $settings
+            $featurePicker = FindId FeaturePicker $settings
+            $resetFeatures = FindId ResetFeaturesButton $settings
+            $sample = FindId TerminalPreviewSample $settings
+            if (!$fontPicker -or !$resetFonts -or !$sizeBox -or !$ligatureSwitch -or !$featurePicker -or !$resetFeatures -or !$sample) { return }
+            (TokensAre $fontPicker @()) -and
+                !$resetFonts.Current.IsEnabled -and
+                $sizeBox.GetCurrentPattern([RangeValuePattern]::Pattern).Current.Value -eq 14 -and
+                $ligatureSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'On' -and
+                (TokensAre $featurePicker @()) -and
+                !$resetFeatures.Current.IsEnabled -and
+                $sample.Current.HelpText -ceq 'Blinking Vintage cursor'
+        })
+        CloseSettings $settings
+    }
+
+    # 3. Malformed settings.toml surfaces a dedicated warning and preserves exact file bytes on close.
+    $badDir = Join-Path $scratch 'malformed'
+    New-Item -ItemType Directory -Path $badDir -Force | Out-Null
+    $badFile = Join-Path $badDir 'settings.toml'
+    $badBytes = [Text.UTF8Encoding]::new($false).GetBytes("[appearance`nmode = `"Dark`"`n# keep untouched`n")
+    [IO.File]::WriteAllBytes($badFile, $badBytes)
+
+    Invoke-SmokeFixture -SettingsPath $badFile -BeforeConnect {
+        [void](WaitFor 'dedicated SettingsStatus warning for malformed settings.toml' {
+            $notice = FindId SettingsStatus
+            $notice -and !$notice.Current.IsOffscreen -and $notice.Current.Name.Contains('settings.toml')
+        })
+    } -Test {
+        [void](WaitFor 'SettingsStatus remains visible alongside clean gateway Status' {
+            $notice = FindId SettingsStatus
+            $notice -and !$notice.Current.IsOffscreen -and (StatusHidden)
+        })
+        $settings = OpenSettings
+        [void](WaitFor 'defaults active after malformed file warning' {
+            $picker = FindId ColorModePicker $settings
+            if (!$picker) { return }
+            $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'System'
+        })
+        CloseSettings $settings
+    }
+
+    $afterBadBytes = [IO.File]::ReadAllBytes($badFile)
+    if ($afterBadBytes.Length -ne $badBytes.Length -or [Linq.Enumerable]::SequenceEqual($badBytes, $afterBadBytes) -ne $true) {
+        throw 'Malformed settings.toml bytes were altered on close'
+    }
+} finally {
+    if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+}

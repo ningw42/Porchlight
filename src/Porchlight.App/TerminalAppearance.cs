@@ -1,5 +1,3 @@
-using Microsoft.Terminal.Control;
-using Microsoft.Terminal.Core;
 using Porchlight.Core.Configuration;
 using System.Runtime.InteropServices;
 
@@ -8,24 +6,20 @@ namespace Porchlight.App;
 // A renderer request, not the state of the running program. Null blink leaves a newly
 // attached program alone until the user actually chooses a blink mode in Settings.
 internal sealed record TerminalAppearance(TerminalFont Font, TerminalScheme Scheme,
-    CursorStyle Cursor = TerminalSettings.DefaultCursorShape, bool? Blink = null)
+    CursorShape Cursor = CursorShape.Vintage, bool? Blink = null)
 {
-    // Null inherits the launch face verbatim. An explicit family list is still a choice
-    // to restore in the picker even if it happens to spell the same list as the launch font.
-    internal string? FamilyOverride { get; init; }
-    internal string FontFace => FamilyOverride ?? Font.Face;
     internal bool BlinkEnabled => Blink ?? true;
 
     internal static bool IsNativeFailure(Exception ex) =>
         ex is COMException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException;
 
-    internal TerminalSettings CreateSettings() => new(this);
+    internal ControlSettings CreateSettings() => new(this);
 
-    internal TerminalSettings UpdateControl(ViewerHost control, TerminalSettings installed, TerminalAppearance previous)
+    internal ControlSettings UpdateControl(ViewerHost control, ControlSettings installed, TerminalAppearance previous)
     {
         if (Scheme == previous.Scheme && Cursor == previous.Cursor)
         {
-            if (Font == previous.Font && FontFace == previous.FontFace) return installed; // Blink or picker intent only.
+            if (Font == previous.Font) return installed; // Blink only.
             if (Font.CellHeight == previous.Font.CellHeight && Font.CellWidth == previous.Font.CellWidth &&
                 Font.BuiltinGlyphs == previous.Font.BuiltinGlyphs && Font.ColorGlyphs == previous.Font.ColorGlyphs)
             {

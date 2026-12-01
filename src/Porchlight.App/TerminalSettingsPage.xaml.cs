@@ -1,7 +1,6 @@
 using CommunityToolkit.WinUI;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.Graphics.Canvas.Text;
-using Microsoft.Terminal.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -18,9 +17,9 @@ public sealed partial class TerminalSettingsPage : Page
     readonly ObservableCollection<string> selectedTags = [];
     readonly string[] installedFonts;
     SettingsWindow.EditorContext? context;
+    SettingsCoordinator Coordinator => context!.Coordinator;
     TerminalAppearance Current => context!.Appearance.Current;
     bool restoring;
-    FontFeatureOverrides? features;
     string? probedFamily;
     CancellationTokenSource? probing;
     Dictionary<string, FontFeatureCandidate> candidates = new(StringComparer.Ordinal);
@@ -33,7 +32,7 @@ public sealed partial class TerminalSettingsPage : Page
         InitializeComponent();
         installedFonts = CanvasTextFormat.GetSystemFontFamilies().Distinct(StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.OrdinalIgnoreCase).ToArray();
-        foreach (var shape in new[] { CursorStyle.Vintage, CursorStyle.Bar, CursorStyle.Underscore, CursorStyle.FilledBox, CursorStyle.EmptyBox })
+        foreach (var shape in new[] { CursorShape.Vintage, CursorShape.Bar, CursorShape.Underscore, CursorShape.FilledBox, CursorShape.EmptyBox })
         {
             var icon = new CursorVisual(shape) { FontSize = 16 };
             var item = new SegmentedItem { Content = icon };
@@ -63,16 +62,14 @@ public sealed partial class TerminalSettingsPage : Page
         restoring = true;
         try
         {
-            var font = Current.Font;
-            if (Current.FamilyOverride is { } chosen)
-                foreach (var family in FontFamilyList.Parse(chosen)) families.Add(family);
-            TerminalFontSize.Value = font.Size;
-            features = new(context.LaunchFont.Features, font.Features);
+            if (Coordinator.FontFamilies is { Length: > 0 } chosen)
+                foreach (var family in chosen) families.Add(family);
+            TerminalFontSize.Value = (double)Coordinator.FontSize;
             RestoreFeatureTokens();
-            ResetFeaturesButton.IsEnabled = features.CanReset;
+            ResetFeaturesButton.IsEnabled = Coordinator.CanResetFeatures;
             CursorShapePicker.SelectedItem = CursorShapePicker.Items.Cast<SegmentedItem>()
-                .First(item => ((CursorVisual)item.Content).Shape == Current.Cursor);
-            CursorBlinkSwitch.IsOn = Current.BlinkEnabled;
+                .First(item => ((CursorVisual)item.Content).Shape == Coordinator.CursorShape);
+            CursorBlinkSwitch.IsOn = Coordinator.CursorBlinkEnabled;
         }
         finally { restoring = false; }
         ShowInitialAppearance();
@@ -100,38 +97,49 @@ public sealed partial class TerminalSettingsPage : Page
         if (AppearancePreview.IsLoaded) AppearancePreview.ApplyAppearance(next);
     }
 
-    void Apply(TerminalAppearance next) => context?.Appearance.Apply(next);
-
     void CursorChanged(object sender, RoutedEventArgs e)
     {
         if (restoring || context == null || CursorShapePicker.SelectedItem is not SegmentedItem { Content: CursorVisual icon }) return;
-        Apply(Current with { Cursor = icon.Shape });
+        Coordinator.SetCursorShape(icon.Shape);
+        context.SyncAppearance();
     }
 
     void BlinkToggled(object sender, RoutedEventArgs e)
     {
-        if (!restoring && context != null && CursorBlinkSwitch.IsOn != Current.BlinkEnabled)
-            Apply(Current with { Blink = CursorBlinkSwitch.IsOn });
+        if (!restoring && context != null && CursorBlinkSwitch.IsOn != Coordinator.CursorBlinkEnabled)
+        {
+            Coordinator.SetCursorBlink(CursorBlinkSwitch.IsOn);
+            context.SyncAppearance();
+        }
     }
 
     void Suggest(string query)
     {
         var prefix = query.Trim();
         TerminalFontPicker.SuggestedItemsSource = installedFonts
-            .Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !families.Contains(name))
+            .Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !families.Contains(name, StringComparer.OrdinalIgnoreCase))
             .Take(12).ToArray();
     }
 
     void FontSizeChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         // A cleared NumberBox reports NaN. Keep the last usable size.
-        if (!double.IsFinite(args.NewValue) || args.NewValue <= 0)
+        if (!double.IsFinite(args.NewValue) || args.NewValue <= 0 || args.NewValue > (double)TerminalSettings.MaxFontSize)
         {
             sender.Value = args.OldValue;
             return;
         }
         if (!restoring && context != null)
-            Apply(Current with { Font = Current.Font with { Size = (float)args.NewValue } });
+        {
+            var next = (decimal)args.NewValue;
+            if (next <= 0m || next > TerminalSettings.MaxFontSize)
+            {
+                sender.Value = args.OldValue;
+                return;
+            }
+            Coordinator.SetFontSize(next);
+            context.SyncAppearance();
+        }
     }
 
     void FontQueryChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
@@ -142,24 +150,25 @@ public sealed partial class TerminalSettingsPage : Page
     void FontAdding(TokenizingTextBox sender, TokenItemAddingEventArgs args)
     {
         var name = installedFonts.FirstOrDefault(name => name.Equals(args.TokenText.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (name == null || families.Contains(name)) args.Cancel = true;
+        if (name == null || families.Contains(name, StringComparer.OrdinalIgnoreCase)) args.Cancel = true;
         else args.Item = name;
     }
 
     void FamiliesChanged()
     {
         if (restoring || context == null) return;
-        Apply(Current with { FamilyOverride = families.Count == 0 ? null : FontFamilyList.Format(families) });
+        Coordinator.SetFontFamilies(families);
+        context.SyncAppearance();
         UpdateFamilies();
     }
 
     void UpdateFamilies()
     {
         if (context == null || !AppearancePreview.IsLoaded) return;
-        ResetFontsButton.IsEnabled = families.Count != 0;
+        ResetFontsButton.IsEnabled = Coordinator.CanResetFonts;
         Suggest("");
         // For inherited settings an earlier listed family may not be installed.
-        var primary = families.FirstOrDefault() ?? FontFamilyList.Parse(context.LaunchFont.Face)
+        var primary = families.FirstOrDefault() ?? Coordinator.LaunchBaselineFamilies
             .FirstOrDefault(name => Array.BinarySearch(installedFonts, name, StringComparer.OrdinalIgnoreCase) >= 0) ?? "";
         if (probedFamily == primary) return; // Editing a fallback changes the preview, not the candidates.
         probedFamily = primary;
@@ -272,8 +281,8 @@ public sealed partial class TerminalSettingsPage : Page
 
     void SetFeature(string tag, bool enabled)
     {
-        if (restoring) return;
-        features!.SetEnabled(tag, enabled);
+        if (restoring || context == null) return;
+        Coordinator.SetFeatureEnabled(tag, enabled);
         SuggestFeatures("");
         UpdateFeatures();
     }
@@ -294,22 +303,23 @@ public sealed partial class TerminalSettingsPage : Page
     void LigaturesToggled(object sender, RoutedEventArgs e)
     {
         // Initializing or resetting the switch must not normalize a mixed launch map.
-        if (restoring || features == null || CodingLigaturesSwitch.IsOn == features.LigaturesEnabled) return;
-        features.SetLigaturesEnabled(CodingLigaturesSwitch.IsOn);
+        if (restoring || context == null || CodingLigaturesSwitch.IsOn == Coordinator.LigaturesEnabled) return;
+        Coordinator.SetLigaturesEnabled(CodingLigaturesSwitch.IsOn);
         UpdateFeatures();
     }
 
     void UpdateFeatures()
     {
         if (context == null) return;
-        Apply(Current with { Font = Current.Font with { Features = new(features!.Values) } });
-        ResetFeaturesButton.IsEnabled = features.CanReset;
+        context.SyncAppearance();
+        ResetFeaturesButton.IsEnabled = Coordinator.CanResetFeatures;
     }
 
     void ResetFeatures(object sender, RoutedEventArgs e)
     {
+        if (context == null) return;
         restoring = true;
-        try { features!.Reset(); RestoreFeatureTokens(); }
+        try { Coordinator.ResetFeatures(); RestoreFeatureTokens(); }
         finally { restoring = false; }
         SuggestFeatures("");
         UpdateFeatures();
@@ -319,10 +329,20 @@ public sealed partial class TerminalSettingsPage : Page
     {
         // Don't issue a collection Reset: the token control interleaves its own editable items.
         while (selectedTags.Count > 0) selectedTags.RemoveAt(selectedTags.Count - 1);
-        foreach (var tag in features!.EnabledIndividualTags) selectedTags.Add(tag);
-        CodingLigaturesSwitch.IsOn = features.LigaturesEnabled;
+        foreach (var tag in Coordinator.EnabledIndividualFeatureTags) selectedTags.Add(tag);
+        CodingLigaturesSwitch.IsOn = Coordinator.LigaturesEnabled;
         FeaturePicker.Text = "";
     }
 
-    async void ResetFonts(object sender, RoutedEventArgs e) => await TerminalFontPicker.ClearAsync();
+    async void ResetFonts(object sender, RoutedEventArgs e)
+    {
+        if (context == null) return;
+        restoring = true;
+        try { await TerminalFontPicker.ClearAsync(); }
+        finally { restoring = false; }
+        if (context == null) return;
+        Coordinator.ResetFontFamilies();
+        context.SyncAppearance();
+        UpdateFamilies();
+    }
 }

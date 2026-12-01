@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Animation;
 using Porchlight.Core;
+using Porchlight.Core.Configuration;
 using Windows.Graphics;
 
 namespace Porchlight.App;
@@ -11,12 +12,15 @@ public sealed partial class MainWindow : Window
     sealed record Target(string MachineId, string Address);
     readonly CancellationTokenSource lifetime = new();
     readonly SpaceTabMemory spaceTabs = new();
+    readonly List<string> settingsWarnings = [];
     LaunchOptions options = new();
+    SettingsCoordinator? settingsCoordinator;
     CoreSession? session;
-    internal AppearancePreferences AppearancePreferences { get; private set; }
+    internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     HerdMachine? selectedMachine;
     TerminalSpace? selectedSpace;
+    Task<SettingsStore>? loadingSettings;
     Task? connecting;
     bool busy, closing, mayClose, active, updatingSelection, startupPending, creating;
     long selectionIntent;
@@ -27,9 +31,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         viewerHost = new(PaneHost);
         appearance.Changed += ApplyLiveAppearance;
-        AppearancePreferences = new(null, RefreshTerminalScheme);
-        PaneHost.ActualThemeChanged += (_, _) => RefreshTerminalScheme();
-        RefreshTerminalScheme();
+        PaneHost.ActualThemeChanged += (_, _) => SyncAppearance();
         ConfigureTitleBar();
         AppWindow.Resize(new SizeInt32(1440, 960));
         Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); };
@@ -42,9 +44,12 @@ public sealed partial class MainWindow : Window
             RequestViewer(null);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var stop = session?.DisposeAsync().AsTask();
+            var flush = FlushSettingsOnCloseAsync();
             if (connecting != null) await connecting;
             await changingViewer;
             if (stop != null) await stop;
+            var flushError = await flush;
+            if (flushError != null) await NotifySettingsSaveFailureAsync(flushError);
             mayClose = true; Close();
         };
         Closed += (_, _) => lifetime.Dispose();
@@ -53,16 +58,25 @@ public sealed partial class MainWindow : Window
 
     internal void Initialize(IEnumerable<string> args)
     {
+        StorageRoot? storageRoot;
         try
         {
             options = LaunchOptions.Parse(args);
-            appearance.Apply(appearance.Current with { Font = options.Font });
-            if (options.Scheme is { } scheme)
-            {
-                AppearancePreferences = new(scheme, RefreshTerminalScheme);
-                RefreshTerminalScheme();
-            }
-            else if (options.ImportedFont) Title = "Porchlight · Windows Terminal font";
+            storageRoot = SettingsHost.Resolve(options);
+        }
+        catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            ShowStatus($"Launch settings: {ex.Message} Correct the options and reopen Porchlight.");
+            return;
+        }
+
+        if (options.Appearance.ImportedScheme == null && options.Appearance.ImportedFont != null)
+            Title = "Porchlight · Windows Terminal font";
+
+        loadingSettings = LoadSettingsAsync(storageRoot);
+
+        try
+        {
             var endpoint = options.Pipe == null ? CoreEndpoint.Discover() : CoreEndpoint.Select(options.Pipe);
             connecting = ConnectTo(endpoint);
         }
@@ -70,6 +84,64 @@ public sealed partial class MainWindow : Window
         {
             ShowStatus($"Launch settings: {ex.Message} Correct the options and reopen Porchlight.");
         }
+    }
+
+    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
+    {
+        var warnings = new Progress<string>(AddSettingsWarning);
+        var store = await SettingsStore.OpenAsync(storageRoot, warnings);
+        if (closing) return store;
+        var coordinator = new SettingsCoordinator(store, options.Appearance);
+        settingsCoordinator = coordinator;
+        AppearancePreferences = new(coordinator, SyncAppearance);
+        SyncAppearance();
+        Controls();
+        return store;
+    }
+
+    async Task<Exception?> FlushSettingsOnCloseAsync()
+    {
+        if (loadingSettings == null) return null;
+        var store = await loadingSettings;
+        try
+        {
+            await store.FlushAsync();
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ex;
+        }
+    }
+
+    async Task NotifySettingsSaveFailureAsync(Exception error)
+    {
+        AddSettingsWarning($"Could not save settings: {error.Message}");
+        if (Content.XamlRoot == null) return;
+        try
+        {
+            var dialog = new ContentDialog {
+                Title = "Could not save settings",
+                Content = error.Message,
+                CloseButtonText = "Close anyway",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot
+            };
+            await dialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+    }
+
+    void AddSettingsWarning(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        if (!settingsWarnings.Contains(message, StringComparer.Ordinal))
+            settingsWarnings.Add(message);
+        SettingsStatus.Text = string.Join(Environment.NewLine, settingsWarnings);
+        SettingsStatus.Visibility = Visibility.Visible;
     }
     void ShowStatus(string message = "")
     {
@@ -292,15 +364,22 @@ public sealed partial class MainWindow : Window
         ShowScope(catalog, machine, space, enterSpace: true);
     }
 
-    void RefreshTerminalScheme() =>
-        appearance.Apply(appearance.Current with { Scheme = AppearancePreferences.Resolve(PaneHost.ActualTheme) });
+    void SyncAppearance()
+    {
+        if (settingsCoordinator is not { } coordinator) return;
+        appearance.Apply(new TerminalAppearance(
+            coordinator.ResolvedFont,
+            coordinator.ResolveScheme(PaneHost.ActualTheme == ElementTheme.Light),
+            coordinator.CursorShape,
+            coordinator.CursorBlink));
+    }
 
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
-        new(options.Font, appearance, settingsHwnd);
+        new(settingsCoordinator!, appearance, SyncAppearance, settingsHwnd);
 
     void OpenSettings(object sender, RoutedEventArgs e)
     {
-        if (closing) return;
+        if (closing || settingsCoordinator == null) return;
         if (settingsWindow == null)
         {
             settingsWindow = new SettingsWindow(this);
@@ -328,7 +407,7 @@ public sealed partial class MainWindow : Window
     {
         if (TerminalTabs == null || SettingsButton == null) return;
         bool idle = !busy && !closing;
-        SettingsButton.IsEnabled = !closing;
+        SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
         MachineBrowser.IsEnabled = idle && session != null;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selectedMachine is { Available: true };
         bool canCreate = idle && !creating && session?.SupportsCreate == true;

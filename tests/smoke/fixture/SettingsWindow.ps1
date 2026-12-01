@@ -101,12 +101,38 @@ function ChooseScheme($settings, $mode, [string[]]$expected, $current, $next) {
     }
     $dropdown = $combo.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
     $dropdown.Expand()
-    $items = @(SegmentedItems $combo)
+    $items = WaitFor "$mode color scheme items" {
+        $found = @(SegmentedItems $combo)
+        if ($found.Count -ge $expected.Count) { $found }
+    }
     $selected = $combo.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
-    if (($items.Current.Name -join ',') -cne ($expected -join ',') -or $selected[0].Current.Name -cne $current) {
+    if (($items.Current.Name -join ',') -cne ($expected -join ',') -or $selected.Count -lt 1 -or $selected[0].Current.Name -cne $current) {
         throw "Unexpected $mode schemes: [$($items.Current.Name -join ', ')] selected '$($selected[0].Current.Name)'"
     }
     ($items | Where-Object { $_.Current.Name -ceq $next }).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     if ($dropdown.Current.ExpandCollapseState -ne 'Collapsed') { $dropdown.Collapse() }
-    [void](WaitFor 'Appearance page accessible after closing the popup' { FindId ColorModePicker $settings })
+    [void](WaitFor 'Appearance page accessible after closing the popup' {
+        $picker = FindId ColorModePicker $settings
+        $picker -and @(SegmentedItems $picker).Count -eq 3
+    })
+}
+
+function NativeFace($text) {
+    $text.DocumentRange.GetAttributeValue([TextPattern]::FontNameAttribute)
+}
+function TokensAre($picker, [string[]]$expected, [switch]$ordered) {
+    if (!$picker -or $picker.GetCurrentPattern([ValuePattern]::Pattern).Current.Value) { return $false }
+    # Count committed token containers, not TextBlocks in a suggestion popup.
+    $listItem = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
+    $names = foreach ($item in $picker.FindAll('Children', $listItem)) {
+        if (FindId PART_RemoveButton $item) { $item.Current.Name }
+    }
+    if (!$ordered) { $names = $names | Sort-Object; $expected = $expected | Sort-Object }
+    ($names -join ',') -ceq ($expected -join ',')
+}
+function RemoveChip($picker, $tag) {
+    $listItem = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
+    $name = [PropertyCondition]::new([AutomationElement]::NameProperty, $tag)
+    $chip = WaitFor "$tag chip" { $picker.FindFirst('Children', [AndCondition]::new($listItem, $name)) }
+    (FindId PART_RemoveButton $chip).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }

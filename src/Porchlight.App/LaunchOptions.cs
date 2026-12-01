@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Porchlight.Core.Configuration;
 
 namespace Porchlight.App;
@@ -7,19 +8,21 @@ internal sealed class LaunchOptions
     public string? Pipe, Machine, Select;
     public bool Browse { get; private set; }
     public bool NoSidebarAnimation { get; private set; }
-    public TerminalFont Font { get; private set; } = new();
-    public bool ImportedFont { get; private set; }
-    public TerminalScheme? Scheme { get; private set; }
+    public SettingsStorageOptions Storage { get; } = new();
+    public string LaunchDirectory { get; private set; } = Environment.CurrentDirectory;
+    public LaunchAppearanceOverrides Appearance { get; private set; } = LaunchAppearanceOverrides.None;
 
     public static LaunchOptions Parse(IEnumerable<string> args)
     {
-        var options = new LaunchOptions();
-        string? fontPath = null, face = null, schemeName = null;
-        var overrides = new Dictionary<string, float>();
+        var options = new LaunchOptions { LaunchDirectory = Environment.CurrentDirectory };
+        string? fontPath = null, schemeName = null;
+        ImmutableArray<string>? families = null;
+        uint? ss01 = null, calt = null;
         foreach (var arg in args)
         {
             if (arg == "--browse") { options.Browse = true; continue; }
             if (arg == "--no-sidebar-animation") { options.NoSidebarAnimation = true; continue; }
+            if (arg == "--no-settings") { options.Storage.Disable(); continue; }
             var pair = arg.Split('=', 2);
             if (pair.Length != 2 || string.IsNullOrWhiteSpace(pair[1])) throw new FormatException("Expected --option=value. See README.");
             switch (pair[0])
@@ -27,30 +30,42 @@ internal sealed class LaunchOptions
                 case "--pipe": options.Pipe = pair[1]; break;
                 case "--machine": options.Machine = pair[1]; break;
                 case "--select": options.Select = pair[1]; break;
+                case "--settings": options.Storage.SetPath(pair[1]); break;
                 case "--wt-font": fontPath = pair[1]; break;
                 case "--wt-scheme": schemeName = pair[1]; break;
-                case "--face": face = pair[1]; break;
-                case "--ss01": overrides["ss01"] = Bit(pair[1]); break;
-                case "--calt": overrides["calt"] = Bit(pair[1]); break;
+                case "--face":
+                    var parsed = FontFamilyList.Parse(pair[1]).ToImmutableArray();
+                    if (parsed.Length == 0) throw new FormatException("Invalid --face font family list.");
+                    families = parsed;
+                    break;
+                case "--ss01": ss01 = Bit(pair[1]); break;
+                case "--calt": calt = Bit(pair[1]); break;
                 default: throw new FormatException("Unknown launch option. See README.");
             }
         }
+        TerminalFont? importedFont = null;
         if (fontPath != null)
         {
             using var input = File.OpenRead(fontPath);
-            options.Font = TerminalFont.ReadWindowsTerminalDefaults(input);
-            options.ImportedFont = true;
+            importedFont = TerminalFont.ReadWindowsTerminalDefaults(input);
         }
+        TerminalScheme? importedScheme = null;
         if (schemeName != null)
         {
             var path = fontPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 @"Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json");
             using var input = File.OpenRead(path);
-            options.Scheme = TerminalScheme.Read(input, schemeName);
+            importedScheme = TerminalScheme.Read(input, schemeName);
         }
-        if (face != null) options.Font = options.Font with { Face = face };
-        foreach (var (key, value) in overrides) options.Font.Features[key] = value;
+        options.Appearance = new() {
+            ImportedFont = importedFont,
+            ImportedScheme = importedScheme,
+            Families = families,
+            Ss01 = ss01,
+            Calt = calt
+        };
         return options;
     }
-    static int Bit(string value) => value switch { "0" => 0, "1" => 1, _ => throw new FormatException("Font features accept 0 or 1.") };
+
+    static uint Bit(string value) => value switch { "0" => 0u, "1" => 1u, _ => throw new FormatException("Font features accept 0 or 1.") };
 }

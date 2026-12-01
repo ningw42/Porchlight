@@ -26,12 +26,12 @@ public sealed partial class TerminalAppearancePreview : UserControl
 
     internal void ApplyAppearance(TerminalAppearance appearance)
     {
-        ToolTipService.SetToolTip(TerminalPreviewSample, appearance.FontFace);
         AutomationProperties.SetHelpText(TerminalPreviewSample, appearance.BlinkEnabled
             ? $"Blinking {appearance.Cursor} cursor" : $"{appearance.Cursor} cursor");
         try
         {
             var settings = appearance.CreateSettings();
+            ToolTipService.SetToolTip(TerminalPreviewSample, settings.FontFace);
             var connection = output ?? new PreviewConnection(DispatcherQueue, FitSample);
             connection.CursorBlink = appearance.BlinkEnabled;
             PreviewHost.Show(TerminalPreviewSample, OwningHwnd, settings, connection);
