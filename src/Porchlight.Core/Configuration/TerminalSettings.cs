@@ -46,7 +46,7 @@ public sealed record TerminalSettings
         other is not null &&
         FamiliesEqual(fontFamilies, other.fontFamilies) &&
         FontSize == other.FontSize &&
-        FeaturesEqual(fontFeatures, other.fontFeatures) &&
+        TerminalFont.MapsEqual(fontFeatures, other.fontFeatures) &&
         CursorShape == other.CursorShape &&
         CursorBlink == other.CursorBlink;
 
@@ -59,10 +59,7 @@ public sealed record TerminalSettings
             foreach (var family in families) hash.Add(family, StringComparer.Ordinal);
         }
         hash.Add(FontSize);
-        int featureHash = fontFeatures.Count;
-        foreach (var (tag, value) in fontFeatures)
-            featureHash ^= HashCode.Combine(StringComparer.Ordinal.GetHashCode(tag), value);
-        hash.Add(featureHash);
+        hash.Add(TerminalFont.MapHashCode(fontFeatures));
         hash.Add(CursorShape);
         hash.Add(CursorBlink);
         return hash.ToHashCode();
@@ -73,15 +70,6 @@ public sealed record TerminalSettings
         if (left is null && right is null) return true;
         if (left is null || right is null) return false;
         return left.Value.AsSpan().SequenceEqual(right.Value.AsSpan(), StringComparer.Ordinal);
-    }
-
-    static bool FeaturesEqual(ImmutableDictionary<string, uint> left, ImmutableDictionary<string, uint> right)
-    {
-        if (ReferenceEquals(left, right)) return true;
-        if (left.Count != right.Count) return false;
-        foreach (var (key, value) in left)
-            if (!right.TryGetValue(key, out var other) || value != other) return false;
-        return true;
     }
 
     static TerminalSettings Decode(TomlTable table)

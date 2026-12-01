@@ -400,4 +400,46 @@ public class SettingsStoreTests
         StringAssert.Contains(saved, "terminal = \"oops\"");
         StringAssert.Contains(saved, "tint_app = true");
     }
+
+    [TestMethod]
+    public async Task UnreadableFileAtStartupLatchesWritesBlockedAndPreservesOriginalBytes()
+    {
+        using var temp = new TempDir();
+        Directory.CreateDirectory(temp.Path);
+        byte[] original = Encoding.UTF8.GetBytes("[appearance]\nmode = \"Dark\"\n");
+        await File.WriteAllBytesAsync(temp.Root.SettingsPath, original);
+
+        var warnings = new WarningCollector();
+        SettingsStore store;
+        using (new FileStream(temp.Root.SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            store = await SettingsStore.OpenAsync(temp.Root, warnings);
+        }
+
+        Assert.HasCount(1, warnings.Snapshot());
+        StringAssert.Contains(warnings.Snapshot()[0], temp.Root.SettingsPath);
+        Assert.AreEqual(AppearanceSettings.Section.Defaults, store.Read(AppearanceSettings.Section));
+
+        // Even after the lock is released, writes stay latched blocked for the run.
+        store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+        Assert.IsTrue(store.Read(AppearanceSettings.Section).TintApp);
+        await Assert.ThrowsExactlyAsync<IOException>(() => store.FlushAsync());
+        CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
+    }
+
+    [TestMethod]
+    public async Task ThrowingFirstEditOnInvalidSectionStillReportsDecodeWarning()
+    {
+        using var temp = new TempDir();
+        Directory.CreateDirectory(temp.Path);
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, "[terminal]\nfont_size = -1\n", new UTF8Encoding(false));
+
+        var warnings = new WarningCollector();
+        var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            store.Edit<TerminalSettings>(TerminalSettings.Section, _ => throw new InvalidOperationException("cancel")));
+        Assert.HasCount(1, warnings.Snapshot());
+        StringAssert.Contains(warnings.Snapshot()[0], "terminal.font_size");
+    }
 }

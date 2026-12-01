@@ -9,24 +9,13 @@ internal sealed class LaunchOptions
     public bool NoSidebarAnimation { get; private set; }
     public SettingsStorageOptions Storage { get; } = new();
     public string LaunchDirectory { get; private set; } = Environment.CurrentDirectory;
-    public TerminalFont? ImportedFont { get; private set; }
-    public TerminalScheme? ImportedScheme { get; private set; }
-    public string? Face { get; private set; }
-    public uint? Ss01 { get; private set; }
-    public uint? Calt { get; private set; }
-
-    public LaunchAppearanceOverrides AppearanceOverrides => new() {
-        ImportedFont = ImportedFont,
-        ImportedScheme = ImportedScheme,
-        Face = Face,
-        Ss01 = Ss01,
-        Calt = Calt
-    };
+    public LaunchAppearanceOverrides Appearance { get; private set; } = LaunchAppearanceOverrides.None;
 
     public static LaunchOptions Parse(IEnumerable<string> args)
     {
         var options = new LaunchOptions { LaunchDirectory = Environment.CurrentDirectory };
-        string? fontPath = null, schemeName = null;
+        string? fontPath = null, schemeName = null, face = null;
+        uint? ss01 = null, calt = null;
         foreach (var arg in args)
         {
             if (arg == "--browse") { options.Browse = true; continue; }
@@ -42,24 +31,33 @@ internal sealed class LaunchOptions
                 case "--settings": options.Storage.SetPath(pair[1]); break;
                 case "--wt-font": fontPath = pair[1]; break;
                 case "--wt-scheme": schemeName = pair[1]; break;
-                case "--face": options.Face = pair[1]; break;
-                case "--ss01": options.Ss01 = Bit(pair[1]); break;
-                case "--calt": options.Calt = Bit(pair[1]); break;
+                case "--face": face = pair[1]; break;
+                case "--ss01": ss01 = Bit(pair[1]); break;
+                case "--calt": calt = Bit(pair[1]); break;
                 default: throw new FormatException("Unknown launch option. See README.");
             }
         }
+        TerminalFont? importedFont = null;
         if (fontPath != null)
         {
             using var input = File.OpenRead(fontPath);
-            options.ImportedFont = TerminalFont.ReadWindowsTerminalDefaults(input);
+            importedFont = TerminalFont.ReadWindowsTerminalDefaults(input);
         }
+        TerminalScheme? importedScheme = null;
         if (schemeName != null)
         {
             var path = fontPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 @"Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json");
             using var input = File.OpenRead(path);
-            options.ImportedScheme = TerminalScheme.Read(input, schemeName);
+            importedScheme = TerminalScheme.Read(input, schemeName);
         }
+        options.Appearance = new() {
+            ImportedFont = importedFont,
+            ImportedScheme = importedScheme,
+            Face = face,
+            Ss01 = ss01,
+            Calt = calt
+        };
         return options;
     }
 

@@ -14,7 +14,8 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
     sealed class NativeFont(TerminalAppearance appearance)
     {
         internal readonly TerminalFont Font = appearance.Font;
-        internal readonly string Face = appearance.FontFace;
+        internal readonly string Face = appearance.FontFamilies is { Length: > 0 } families
+            ? FontFamilyList.Format(families) : appearance.Font.Face;
         internal readonly IDictionary<string, float> Features = NativeFeatures.Create(appearance.Font.Features);
         internal readonly IDictionary<string, float> Axes = NativeFeatures.Create(appearance.Font.Axes);
     }

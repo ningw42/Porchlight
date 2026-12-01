@@ -88,9 +88,6 @@ public sealed class SettingsCoordinator
 
     public bool CanResetFonts => FontFamilies is { Length: > 0 };
 
-    public string EffectiveFontFace =>
-        FontFamilies is { Length: > 0 } families ? FontFamilyList.Format(families) : LaunchBaselineFace;
-
     public decimal FontSize
     {
         get
@@ -103,7 +100,9 @@ public sealed class SettingsCoordinator
         }
     }
 
-    public TerminalFont EffectiveFont => baseFont with {
+    /// Resolved font metrics, size, and features paired with the inherited launch/default face.
+    /// Explicit FontFamilies overrides are formatted into Windows Terminal's FontFace syntax only at the native App seam.
+    public TerminalFont ResolvedFont => baseFont with {
         Face = LaunchBaselineFace,
         Size = FontSize,
         Features = ResolveFeatures(store.Read(TerminalSettings.Section))
@@ -121,7 +120,7 @@ public sealed class SettingsCoordinator
         get
         {
             var persisted = store.Read(TerminalSettings.Section);
-            return !MapsEqual(ResolveFeatures(persisted), launchBaselineFont.Features) ||
+            return !TerminalFont.MapsEqual(ResolveFeatures(persisted), launchBaselineFont.Features) ||
                 (editedFeatureTags.Count > 0 && persisted.FontFeatures.Count > 0);
         }
     }
@@ -133,28 +132,24 @@ public sealed class SettingsCoordinator
     public void SetColorMode(ColorMode mode) =>
         store.Edit(AppearanceSettings.Section, s => s with { Mode = mode });
 
-    public void SelectLightScheme(int index)
-    {
-        if (index < 0 || index >= lightSchemes.Length || index == SelectedLightIndex) return;
-        if (launch.ImportedScheme != null && index == lightSchemes.Length - 1)
-        {
-            useImportedLight = true;
-            return;
-        }
-        useImportedLight = false;
-        store.Edit(AppearanceSettings.Section, s => s with { Light = lightSchemes[index].Name });
-    }
+    public void SelectLightScheme(int index) =>
+        SelectScheme(lightSchemes, ref useImportedLight, SelectedLightIndex, index,
+            name => store.Edit(AppearanceSettings.Section, s => s with { Light = name }));
 
-    public void SelectDarkScheme(int index)
+    public void SelectDarkScheme(int index) =>
+        SelectScheme(darkSchemes, ref useImportedDark, SelectedDarkIndex, index,
+            name => store.Edit(AppearanceSettings.Section, s => s with { Dark = name }));
+
+    void SelectScheme(TerminalScheme[] schemes, ref bool useImported, int currentIndex, int index, Action<string> persistName)
     {
-        if (index < 0 || index >= darkSchemes.Length || index == SelectedDarkIndex) return;
-        if (launch.ImportedScheme != null && index == darkSchemes.Length - 1)
+        if (index < 0 || index >= schemes.Length || index == currentIndex) return;
+        if (launch.ImportedScheme != null && index == schemes.Length - 1)
         {
-            useImportedDark = true;
+            useImported = true;
             return;
         }
-        useImportedDark = false;
-        store.Edit(AppearanceSettings.Section, s => s with { Dark = darkSchemes[index].Name });
+        useImported = false;
+        persistName(schemes[index].Name);
     }
 
     public void SetTintApp(bool tint) =>
@@ -267,13 +262,5 @@ public sealed class SettingsCoordinator
             if (string.Equals(schemes[i].Name, persistedName, StringComparison.Ordinal))
                 return i;
         return schemes.Length - 1;
-    }
-
-    static bool MapsEqual(IReadOnlyDictionary<string, uint> left, IReadOnlyDictionary<string, uint> right)
-    {
-        if (left.Count != right.Count) return false;
-        foreach (var (key, value) in left)
-            if (!right.TryGetValue(key, out var other) || value != other) return false;
-        return true;
     }
 }

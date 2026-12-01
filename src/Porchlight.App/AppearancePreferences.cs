@@ -38,13 +38,7 @@ internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Act
         get => coordinator.Mode.ToString();
         set
         {
-            var next = value switch {
-                "System" => ColorMode.System,
-                "Light" => ColorMode.Light,
-                "Dark" => ColorMode.Dark,
-                _ => (ColorMode?)null
-            };
-            if (next is not { } parsed || parsed == coordinator.Mode) return;
+            if (!AppearanceSettings.TryParseMode(value, out var parsed) || parsed == coordinator.Mode) return;
             coordinator.SetColorMode(parsed);
             schemeChanged();
         }

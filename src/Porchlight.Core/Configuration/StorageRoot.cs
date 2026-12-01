@@ -45,9 +45,6 @@ public sealed class SettingsStorageOptions
     bool disabled;
     string? explicitPath;
 
-    public bool IsDisabled => disabled;
-    public string? ExplicitPath => explicitPath;
-
     public void Disable()
     {
         if (disabled) throw new FormatException("Duplicate --no-settings option.");

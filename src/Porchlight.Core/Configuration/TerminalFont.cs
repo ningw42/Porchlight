@@ -47,7 +47,7 @@ public sealed record TerminalFont
         return hash.ToHashCode();
     }
 
-    static bool MapsEqual<TValue>(IReadOnlyDictionary<string, TValue> left, IReadOnlyDictionary<string, TValue> right)
+    internal static bool MapsEqual<TValue>(IReadOnlyDictionary<string, TValue> left, IReadOnlyDictionary<string, TValue> right)
         where TValue : IEquatable<TValue>
     {
         if (ReferenceEquals(left, right)) return true;
@@ -57,7 +57,7 @@ public sealed record TerminalFont
         return true;
     }
 
-    static int MapHashCode<TValue>(IReadOnlyDictionary<string, TValue> map)
+    internal static int MapHashCode<TValue>(IReadOnlyDictionary<string, TValue> map)
     {
         int acc = map.Count;
         foreach (var (key, value) in map)

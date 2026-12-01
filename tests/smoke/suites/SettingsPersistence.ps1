@@ -3,18 +3,6 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
-function NativeFace($text) {
-    $text.DocumentRange.GetAttributeValue([TextPattern]::FontNameAttribute)
-}
-function TokensAre($picker, [string[]]$expected, [switch]$ordered) {
-    if (!$picker -or $picker.GetCurrentPattern([ValuePattern]::Pattern).Current.Value) { return $false }
-    $listItem = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
-    $names = foreach ($item in $picker.FindAll('Children', $listItem)) {
-        if (FindId PART_RemoveButton $item) { $item.Current.Name }
-    }
-    if (!$ordered) { $names = $names | Sort-Object; $expected = $expected | Sort-Object }
-    ($names -join ',') -ceq ($expected -join ',')
-}
 function RemoveChip($picker, $tag) {
     $listItem = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
     $name = [PropertyCondition]::new([AutomationElement]::NameProperty, $tag)

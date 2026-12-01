@@ -18,17 +18,24 @@ public sealed record AppearanceSettings
 
     public static SettingsSection<AppearanceSettings> Section { get; } = new("appearance", Decode, Encode);
 
+    public static bool TryParseMode(string? text, out ColorMode mode)
+    {
+        switch (text)
+        {
+            case "System": mode = ColorMode.System; return true;
+            case "Light": mode = ColorMode.Light; return true;
+            case "Dark": mode = ColorMode.Dark; return true;
+            default: mode = default; return false;
+        }
+    }
+
     static AppearanceSettings Decode(TomlTable table)
     {
         var mode = ColorMode.System;
         if (table.TryGetValue("mode", out var rawMode))
         {
-            mode = rawMode switch {
-                "System" => ColorMode.System,
-                "Light" => ColorMode.Light,
-                "Dark" => ColorMode.Dark,
-                _ => throw new FormatException("appearance.mode must be \"System\", \"Light\", or \"Dark\".")
-            };
+            if (rawMode is not string modeText || !TryParseMode(modeText, out mode))
+                throw new FormatException("appearance.mode must be \"System\", \"Light\", or \"Dark\".");
         }
 
         var light = BuiltInTerminalSchemes.Latte.Name;

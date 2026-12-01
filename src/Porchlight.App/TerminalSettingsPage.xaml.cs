@@ -117,7 +117,7 @@ public sealed partial class TerminalSettingsPage : Page
     {
         var prefix = query.Trim();
         TerminalFontPicker.SuggestedItemsSource = installedFonts
-            .Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !families.Contains(name))
+            .Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !families.Contains(name, StringComparer.OrdinalIgnoreCase))
             .Take(12).ToArray();
     }
 
@@ -150,7 +150,7 @@ public sealed partial class TerminalSettingsPage : Page
     void FontAdding(TokenizingTextBox sender, TokenItemAddingEventArgs args)
     {
         var name = installedFonts.FirstOrDefault(name => name.Equals(args.TokenText.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (name == null || families.Contains(name)) args.Cancel = true;
+        if (name == null || families.Contains(name, StringComparer.OrdinalIgnoreCase)) args.Cancel = true;
         else args.Item = name;
     }
 

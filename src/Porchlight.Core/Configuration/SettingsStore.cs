@@ -11,11 +11,10 @@ public sealed class SettingsStore
     static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     static readonly TomlTable EmptyTable = new();
 
-    sealed class SectionState(object value, bool blocked, string? blockReason = null)
+    sealed class SectionState(object value, bool blocked)
     {
         public object Value = value;
         public readonly bool Blocked = blocked;
-        public readonly string? BlockReason = blockReason;
         public bool DirtyWhileBlocked;
     }
 
@@ -80,46 +79,52 @@ public sealed class SettingsStore
         ArgumentNullException.ThrowIfNull(change);
 
         T result;
-        string? warning;
-        lock (gate)
+        string? warning = null;
+        try
         {
-            var state = EnsureLoadedLocked(section, out warning);
-            var before = (T)state.Value;
-            var after = change(before);
-            ArgumentNullException.ThrowIfNull(after);
-
-            if (EqualityComparer<T>.Default.Equals(before, after))
+            lock (gate)
             {
-                result = before;
-            }
-            else
-            {
-                var afterEncoded = section.Encode(after);
-                _ = section.Decode(afterEncoded);
-                state.Value = after;
-                result = after;
+                var state = EnsureLoadedLocked(section, out warning);
+                var before = (T)state.Value;
+                var after = change(before);
+                ArgumentNullException.ThrowIfNull(after);
 
-                if (root != null)
+                if (EqualityComparer<T>.Default.Equals(before, after))
                 {
-                    if (fileBlocked)
+                    result = before;
+                }
+                else
+                {
+                    var afterEncoded = section.Encode(after);
+                    _ = section.Decode(afterEncoded);
+                    state.Value = after;
+                    result = after;
+
+                    if (root != null)
                     {
-                        dirtyWhileFileBlocked = true;
-                    }
-                    else if (state.Blocked)
-                    {
-                        state.DirtyWhileBlocked = true;
-                    }
-                    else
-                    {
-                        var beforeEncoded = section.Encode(before);
-                        PatchSection(document, section.Name, beforeEncoded, afterEncoded);
-                        revision++;
-                        ScheduleWriteLocked();
+                        if (fileBlocked)
+                        {
+                            dirtyWhileFileBlocked = true;
+                        }
+                        else if (state.Blocked)
+                        {
+                            state.DirtyWhileBlocked = true;
+                        }
+                        else
+                        {
+                            var beforeEncoded = section.Encode(before);
+                            PatchSection(document, section.Name, beforeEncoded, afterEncoded);
+                            revision++;
+                            ScheduleWriteLocked();
+                        }
                     }
                 }
             }
         }
-        if (warning != null) warnings?.Report(warning);
+        finally
+        {
+            if (warning != null) warnings?.Report(warning);
+        }
         return result;
     }
 
@@ -203,7 +208,7 @@ public sealed class SettingsStore
         else if (rawEntry is not TomlTable sectionTable)
         {
             warning = $"Invalid section [{section.Name}] in '{root?.SettingsPath}': expected a TOML table. Using defaults for [{section.Name}].";
-            state = new SectionState(section.Defaults, blocked: true, blockReason: $"[{section.Name}] is not a TOML table.");
+            state = new SectionState(section.Defaults, blocked: true);
         }
         else
         {
@@ -215,7 +220,7 @@ public sealed class SettingsStore
             catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidCastException or OverflowException)
             {
                 warning = $"Invalid setting in '{root?.SettingsPath}' ([{section.Name}]): {ex.Message} Using defaults for [{section.Name}].";
-                state = new SectionState(section.Defaults, blocked: true, blockReason: ex.Message);
+                state = new SectionState(section.Defaults, blocked: true);
             }
         }
 
@@ -243,6 +248,13 @@ public sealed class SettingsStore
         finally { cts.Dispose(); }
     }
 
+    void ExitWriterLocked()
+    {
+        flushRequested = false;
+        CancelDebounceLocked();
+        writerTask = null;
+    }
+
     async Task WriteLoopAsync()
     {
         while (true)
@@ -253,9 +265,7 @@ public sealed class SettingsStore
             {
                 if (persistedRevision >= revision)
                 {
-                    flushRequested = false;
-                    CancelDebounceLocked();
-                    writerTask = null;
+                    ExitWriterLocked();
                     return;
                 }
                 waitDebounce = !flushRequested && debounce > TimeSpan.Zero;
@@ -282,9 +292,7 @@ public sealed class SettingsStore
             {
                 if (persistedRevision >= revision)
                 {
-                    flushRequested = false;
-                    CancelDebounceLocked();
-                    writerTask = null;
+                    ExitWriterLocked();
                     return;
                 }
                 snapshotRevision = revision;
@@ -300,9 +308,7 @@ public sealed class SettingsStore
                     lastWriteError = null;
                     if (persistedRevision >= revision)
                     {
-                        flushRequested = false;
-                        CancelDebounceLocked();
-                        writerTask = null;
+                        ExitWriterLocked();
                         return;
                     }
                 }
@@ -313,9 +319,7 @@ public sealed class SettingsStore
                 lock (gate)
                 {
                     lastWriteError = ex;
-                    flushRequested = false;
-                    CancelDebounceLocked();
-                    writerTask = null;
+                    ExitWriterLocked();
                     return;
                 }
             }

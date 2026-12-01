@@ -116,3 +116,17 @@ function ChooseScheme($settings, $mode, [string[]]$expected, $current, $next) {
         $picker -and @(SegmentedItems $picker).Count -eq 3
     })
 }
+
+function NativeFace($text) {
+    $text.DocumentRange.GetAttributeValue([TextPattern]::FontNameAttribute)
+}
+function TokensAre($picker, [string[]]$expected, [switch]$ordered) {
+    if (!$picker -or $picker.GetCurrentPattern([ValuePattern]::Pattern).Current.Value) { return $false }
+    # Count committed token containers, not TextBlocks in a suggestion popup.
+    $listItem = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
+    $names = foreach ($item in $picker.FindAll('Children', $listItem)) {
+        if (FindId PART_RemoveButton $item) { $item.Current.Name }
+    }
+    if (!$ordered) { $names = $names | Sort-Object; $expected = $expected | Sort-Object }
+    ($names -join ',') -ceq ($expected -join ',')
+}

@@ -70,7 +70,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (options.ImportedScheme == null && options.ImportedFont != null)
+        if (options.Appearance.ImportedScheme == null && options.Appearance.ImportedFont != null)
             Title = "Porchlight · Windows Terminal font";
 
         loadingSettings = LoadSettingsAsync(storageRoot);
@@ -92,7 +92,7 @@ public sealed partial class MainWindow : Window
         var store = await SettingsStore.OpenAsync(storageRoot, warnings);
         settingsStore = store;
         if (closing) return;
-        var coordinator = new SettingsCoordinator(store, options.AppearanceOverrides);
+        var coordinator = new SettingsCoordinator(store, options.Appearance);
         settingsCoordinator = coordinator;
         AppearancePreferences = new(coordinator, SyncAppearance);
         SyncAppearance();
@@ -368,13 +368,12 @@ public sealed partial class MainWindow : Window
     void SyncAppearance()
     {
         if (settingsCoordinator is not { } coordinator) return;
-        var families = coordinator.FontFamilies;
         appearance.Apply(new TerminalAppearance(
-            coordinator.EffectiveFont,
+            coordinator.ResolvedFont,
             coordinator.ResolveScheme(PaneHost.ActualTheme == ElementTheme.Light),
             coordinator.CursorShape,
             coordinator.CursorBlink) {
-            FamilyOverride = families is { Length: > 0 } ? FontFamilyList.Format(families.Value) : null
+            FontFamilies = coordinator.FontFamilies
         });
     }
 

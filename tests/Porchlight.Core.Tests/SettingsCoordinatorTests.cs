@@ -52,8 +52,8 @@ public class SettingsCoordinatorTests
         Assert.AreEqual(16m, coord1.FontSize);
         Assert.AreEqual(CursorShape.Bar, coord1.CursorShape);
         Assert.IsFalse(coord1.CursorBlink);
-        Assert.AreEqual(1u, coord1.EffectiveFont.Features["zero"]);
-        Assert.AreEqual(0u, coord1.EffectiveFont.Features["ss01"]);
+        Assert.AreEqual(1u, coord1.ResolvedFont.Features["zero"]);
+        Assert.AreEqual(0u, coord1.ResolvedFont.Features["ss01"]);
         Assert.IsTrue(coord1.CanResetFeatures);
 
         // 2. With CLI overrides, CLI beats persisted settings per field without mutating SettingsStore.
@@ -78,19 +78,20 @@ public class SettingsCoordinatorTests
         Assert.AreEqual(importedScheme, coord2.ResolveScheme(isSystemLight: true));
         Assert.IsNull(coord2.FontFamilies); // Inheriting launch face, so picker starts empty.
         Assert.IsFalse(coord2.CanResetFonts);
-        Assert.AreEqual("JetBrains Mono", coord2.EffectiveFontFace); // --face beats --wt-font face.
+        Assert.AreEqual("JetBrains Mono", coord2.LaunchBaselineFace); // --face beats --wt-font face.
+        Assert.AreEqual("JetBrains Mono", coord2.ResolvedFont.Face);
         Assert.AreEqual(11.5m, coord2.FontSize); // --wt-font size beats persisted 16.
-        Assert.AreEqual((ushort)500, coord2.EffectiveFont.Weight);
-        Assert.AreEqual(3u, coord2.EffectiveFont.Features["cv11"]);
-        Assert.AreEqual(1u, coord2.EffectiveFont.Features["ss01"]);
-        Assert.IsFalse(coord2.EffectiveFont.Features.ContainsKey("zero"));
+        Assert.AreEqual((ushort)500, coord2.ResolvedFont.Weight);
+        Assert.AreEqual(3u, coord2.ResolvedFont.Features["cv11"]);
+        Assert.AreEqual(1u, coord2.ResolvedFont.Features["ss01"]);
+        Assert.IsFalse(coord2.ResolvedFont.Features.ContainsKey("zero"));
         Assert.IsFalse(coord2.CanResetFeatures);
 
         // 3. Deliberate in-window edits beat CLI overrides, even when choosing the same value that was persisted earlier.
         coord2.SetFontSize(16m);
         Assert.AreEqual(16m, coord2.FontSize);
         coord2.SetFontFamilies(["Consolas"]);
-        Assert.AreEqual("Consolas", coord2.EffectiveFontFace);
+        CollectionAssert.AreEqual(new[] { "Consolas" }, coord2.FontFamilies!.Value.ToArray());
         Assert.IsTrue(coord2.CanResetFonts);
     }
 
@@ -138,8 +139,8 @@ public class SettingsCoordinatorTests
         Assert.IsTrue(reopened.TintApp);
         Assert.AreEqual(BuiltInTerminalSchemes.Mocha, reopened.ResolveScheme(isSystemLight: false));
         Assert.IsNull(reopened.FontFamilies);
-        Assert.AreEqual(0u, reopened.EffectiveFont.Features["ss01"]);
-        Assert.AreEqual(1u, reopened.EffectiveFont.Features["calt"]);
+        Assert.AreEqual(0u, reopened.ResolvedFont.Features["ss01"]);
+        Assert.AreEqual(1u, reopened.ResolvedFont.Features["calt"]);
     }
 
     [TestMethod]
@@ -159,12 +160,12 @@ public class SettingsCoordinatorTests
         // Removing a chip persists explicit 0; re-adding restores original alternate selector 3.
         coord.SetFeatureEnabled("cv11", false);
         Assert.AreEqual(0u, store.Read(TerminalSettings.Section).FontFeatures["cv11"]);
-        Assert.AreEqual(0u, coord.EffectiveFont.Features["cv11"]);
+        Assert.AreEqual(0u, coord.ResolvedFont.Features["cv11"]);
         Assert.IsFalse(store.Read(TerminalSettings.Section).FontFeatures.ContainsKey("ss01"));
 
         coord.SetFeatureEnabled("cv11", true);
         Assert.AreEqual(3u, store.Read(TerminalSettings.Section).FontFeatures["cv11"]);
-        Assert.AreEqual(3u, coord.EffectiveFont.Features["cv11"]);
+        Assert.AreEqual(3u, coord.ResolvedFont.Features["cv11"]);
 
         // Toggling ligatures updates ONLY CodingLigatures.Tags in one atomic edit; --ss01 is untouched.
         coord.SetLigaturesEnabled(false);
@@ -172,7 +173,7 @@ public class SettingsCoordinatorTests
         var persistedFeatures = store.Read(TerminalSettings.Section).FontFeatures;
         foreach (var tag in CodingLigatures.Tags) Assert.AreEqual(0u, persistedFeatures[tag]);
         Assert.IsFalse(persistedFeatures.ContainsKey("ss01"));
-        Assert.AreEqual(1u, coord.EffectiveFont.Features["ss01"]); // CLI --ss01 still active in memory.
+        Assert.AreEqual(1u, coord.ResolvedFont.Features["ss01"]); // CLI --ss01 still active in memory.
 
         // Editing fonts then resetting clears persisted FontFamilies and restores launch face without writing it.
         coord.SetFontFamilies(["Consolas", "Segoe UI Emoji"]);
@@ -182,15 +183,15 @@ public class SettingsCoordinatorTests
         coord.ResetFontFamilies();
         Assert.IsNull(coord.FontFamilies);
         Assert.IsFalse(coord.CanResetFonts);
-        Assert.AreEqual("Cascadia Code", coord.EffectiveFontFace);
+        Assert.AreEqual("Cascadia Code", coord.LaunchBaselineFace);
         Assert.IsNull(store.Read(TerminalSettings.Section).FontFamilies);
 
         // Reset Features clears persisted FontFeatures and restores launch map in memory without writing it to disk.
         coord.ResetFeatures();
         Assert.IsEmpty(store.Read(TerminalSettings.Section).FontFeatures);
         Assert.IsFalse(coord.CanResetFeatures);
-        Assert.AreEqual(3u, coord.EffectiveFont.Features["cv11"]);
-        Assert.AreEqual(1u, coord.EffectiveFont.Features["ss01"]);
+        Assert.AreEqual(3u, coord.ResolvedFont.Features["cv11"]);
+        Assert.AreEqual(1u, coord.ResolvedFont.Features["ss01"]);
         Assert.IsTrue(coord.LigaturesEnabled);
 
         await store.FlushAsync();
@@ -217,8 +218,8 @@ public class SettingsCoordinatorTests
         _ = coord.TintApp;
         _ = coord.ResolveScheme(isSystemLight: true);
         _ = coord.ResolveScheme(isSystemLight: false);
-        _ = coord.EffectiveFont;
-        _ = coord.EffectiveFontFace;
+        _ = coord.ResolvedFont;
+        _ = coord.LaunchBaselineFace;
         _ = coord.FontSize;
         _ = coord.LigaturesEnabled;
         _ = coord.EnabledIndividualFeatureTags.ToArray();
@@ -257,8 +258,8 @@ public class SettingsCoordinatorTests
         var store = await SettingsStore.OpenAsync(temp.Root);
         var coord = new SettingsCoordinator(store, new LaunchAppearanceOverrides { Ss01 = 0 });
 
-        Assert.AreEqual(0u, coord.EffectiveFont.Features["ss01"]);
-        Assert.AreEqual(0u, coord.EffectiveFont.Features["calt"]);
+        Assert.AreEqual(0u, coord.ResolvedFont.Features["ss01"]);
+        Assert.AreEqual(0u, coord.ResolvedFont.Features["calt"]);
         Assert.IsFalse(coord.EnabledIndividualFeatureTags.Contains("ss01"));
 
         // Editing an unrelated field leaves persisted ss01 = 1 intact on disk.
@@ -268,7 +269,7 @@ public class SettingsCoordinatorTests
 
         // Re-enabling ss01 in-window overrides CLI --ss01=0.
         coord.SetFeatureEnabled("ss01", true);
-        Assert.AreEqual(1u, coord.EffectiveFont.Features["ss01"]);
+        Assert.AreEqual(1u, coord.ResolvedFont.Features["ss01"]);
         Assert.IsTrue(coord.EnabledIndividualFeatureTags.Contains("ss01"));
 
         foreach (var excluded in new[] { "calt", "liga", "clig", "dlig", "hlig", "rlig" })

@@ -3,19 +3,6 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
-function NativeFace($text) {
-    $text.DocumentRange.GetAttributeValue([TextPattern]::FontNameAttribute)
-}
-function TokensAre($picker, [string[]]$expected, [switch]$ordered) {
-    if (!$picker -or $picker.GetCurrentPattern([ValuePattern]::Pattern).Current.Value) { return $false }
-    # Count committed token containers, not TextBlocks in a suggestion popup.
-    $listItem = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
-    $names = foreach ($item in $picker.FindAll('Children', $listItem)) {
-        if (FindId PART_RemoveButton $item) { $item.Current.Name }
-    }
-    if (!$ordered) { $names = $names | Sort-Object; $expected = $expected | Sort-Object }
-    ($names -join ',') -ceq ($expected -join ',')
-}
 function CheckFontPicker($settings, $text, $live) {
     $picker = WaitFor 'terminal font picker' {
         $p = FindId TerminalFontPicker $settings
