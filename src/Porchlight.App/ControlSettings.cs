@@ -2,16 +2,13 @@ using Microsoft.Terminal.Control;
 using Microsoft.Terminal.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
-using System;
-using System.Collections.Generic;
-using Windows.UI.Text;
 using Porchlight.Core.Configuration;
+using Windows.UI.Text;
 
 namespace Porchlight.App;
 
-internal sealed partial class TerminalSettings(TerminalAppearance initial) : IControlSettings
+internal sealed partial class ControlSettings(TerminalAppearance initial) : IControlSettings
 {
-    internal const CursorStyle DefaultCursorShape = CursorStyle.Vintage;
     internal const uint DefaultCursorHeight = 25;
 
     sealed class NativeFont(TerminalAppearance appearance)
@@ -25,6 +22,16 @@ internal sealed partial class TerminalSettings(TerminalAppearance initial) : ICo
     internal void SetFont(TerminalAppearance appearance) => font = new(appearance);
 
     static Color Native(Rgb c) => new(c.R, c.G, c.B, 255);
+
+    static CursorStyle NativeCursorShape(Porchlight.Core.Configuration.CursorShape shape) => shape switch {
+        Porchlight.Core.Configuration.CursorShape.Vintage => CursorStyle.Vintage,
+        Porchlight.Core.Configuration.CursorShape.Bar => CursorStyle.Bar,
+        Porchlight.Core.Configuration.CursorShape.Underscore => CursorStyle.Underscore,
+        Porchlight.Core.Configuration.CursorShape.FilledBox => CursorStyle.FilledBox,
+        Porchlight.Core.Configuration.CursorShape.EmptyBox => CursorStyle.EmptyBox,
+        _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, "Unsupported cursor shape.")
+    };
+
     // ==================== ICoreScheme ====================
 
     readonly Color[] colorTable = initial.Scheme.Ansi.Select(Native).ToArray();
@@ -40,7 +47,7 @@ internal sealed partial class TerminalSettings(TerminalAppearance initial) : ICo
 
     public uint CursorHeight { get; set; } = DefaultCursorHeight;
 
-    public CursorStyle CursorShape { get; } = initial.Cursor;
+    public CursorStyle CursorShape { get; } = NativeCursorShape(initial.Cursor);
 
     public bool IntenseIsBold { get; set; } = false;
 
@@ -144,7 +151,7 @@ internal sealed partial class TerminalSettings(TerminalAppearance initial) : ICo
 
     public IDictionary<string, float> FontFeatures => font.Features;
 
-    public float FontSize => font.Font.Size;
+    public float FontSize => (float)font.Font.Size;
 
     public FontWeight FontWeight => new() { Weight = font.Font.Weight };
 

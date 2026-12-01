@@ -1,5 +1,3 @@
-using Microsoft.Terminal.Control;
-using Microsoft.Terminal.Core;
 using Porchlight.Core.Configuration;
 using System.Runtime.InteropServices;
 
@@ -8,7 +6,7 @@ namespace Porchlight.App;
 // A renderer request, not the state of the running program. Null blink leaves a newly
 // attached program alone until the user actually chooses a blink mode in Settings.
 internal sealed record TerminalAppearance(TerminalFont Font, TerminalScheme Scheme,
-    CursorStyle Cursor = TerminalSettings.DefaultCursorShape, bool? Blink = null)
+    CursorShape Cursor = CursorShape.Vintage, bool? Blink = null)
 {
     // Null inherits the launch face verbatim. An explicit family list is still a choice
     // to restore in the picker even if it happens to spell the same list as the launch font.
@@ -19,9 +17,9 @@ internal sealed record TerminalAppearance(TerminalFont Font, TerminalScheme Sche
     internal static bool IsNativeFailure(Exception ex) =>
         ex is COMException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException;
 
-    internal TerminalSettings CreateSettings() => new(this);
+    internal ControlSettings CreateSettings() => new(this);
 
-    internal TerminalSettings UpdateControl(ViewerHost control, TerminalSettings installed, TerminalAppearance previous)
+    internal ControlSettings UpdateControl(ViewerHost control, ControlSettings installed, TerminalAppearance previous)
     {
         if (Scheme == previous.Scheme && Cursor == previous.Cursor)
         {
