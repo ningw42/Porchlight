@@ -27,7 +27,7 @@ public sealed class SettingsStore
 
     readonly object gate = new();
     readonly StorageRoot? root;
-    DocumentSyntax syntax;
+    readonly DocumentSyntax syntax;
     readonly TomlTable initialModel;
     readonly IProgress<string>? warnings;
     readonly Dictionary<string, SectionState> sections = new(StringComparer.Ordinal);
@@ -108,15 +108,8 @@ public sealed class SettingsStore
                         else
                         {
                             var beforeEncoded = section.Encode(before);
-                            var candidate = Toml.Parse(syntax.ToString());
-                            TomlDocumentPatcher.PatchSection(candidate, section.Name, beforeEncoded, afterEncoded);
-                            var validated = Toml.Parse(candidate.ToString());
-                            if (validated.HasErrors)
-                            {
-                                var detail = validated.Diagnostics.FirstOrDefault()?.ToString() ?? "Invalid TOML output.";
-                                throw new FormatException($"Settings patch for [{section.Name}] produced invalid TOML: {detail}");
-                            }
-                            syntax = candidate;
+                            var patch = TomlDocumentPatcher.PrepareSection(section.Name, beforeEncoded, afterEncoded);
+                            TomlDocumentPatcher.Apply(syntax, patch);
                             state.Value = after;
                             revision++;
                             ScheduleWriteLocked();

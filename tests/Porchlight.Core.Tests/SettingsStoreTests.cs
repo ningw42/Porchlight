@@ -645,8 +645,21 @@ public class SettingsStoreTests
             StringAssert.Contains(saved, "# my regular font");
             StringAssert.Contains(saved, "# fallback");
 
-            var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+            var reopenedStore = await SettingsStore.OpenAsync(temp.Root);
+            var reopened = new SettingsCoordinator(reopenedStore, LaunchAppearanceOverrides.None);
             CollectionAssert.AreEqual(new[] { "First", "Second", "Third" }, reopened.FontFamilies!.Value.ToArray());
+
+            // Reordering retained items keeps comments on both entries as well.
+            reopened.SetFontFamilies(["Second", "First"]);
+            await reopenedStore.FlushAsync();
+
+            var reorderedSaved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(Toml.Parse(reorderedSaved).HasErrors, reorderedSaved);
+            StringAssert.Contains(reorderedSaved, "# my regular font");
+            StringAssert.Contains(reorderedSaved, "# fallback");
+
+            var afterReorder = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+            CollectionAssert.AreEqual(new[] { "Second", "First" }, afterReorder.FontFamilies!.Value.ToArray());
         }
     }
 
@@ -740,5 +753,93 @@ public class SettingsStoreTests
 
         var reopened = await SettingsStore.OpenAsync(temp.Root);
         Assert.AreEqual(expected, reopened.Read(richSection));
+    }
+
+    [TestMethod]
+    public async Task CustomSectionCreatesReopensAndUpdatesStandardTomlTableArraysWithoutCompetingKeys()
+    {
+        // P15: standard [[plugin.rules]] encoded/decoded as TomlTableArray across create, reopen, grow, edit, and shrink.
+        var rulesSection = new SettingsSection<string[]>(
+            "plugin",
+            table =>
+            {
+                if (!table.TryGetValue("rules", out var raw)) return [];
+                if (raw is not TomlTableArray array)
+                    throw new FormatException("plugin.rules must be an array of tables.");
+                return array.Select(t => (string)t["name"]).ToArray();
+            },
+            names =>
+            {
+                var table = new TomlTable();
+                if (names.Length > 0)
+                {
+                    var array = new TomlTableArray();
+                    foreach (var name in names) array.Add(new TomlTable { ["name"] = name });
+                    table["rules"] = array;
+                }
+                return table;
+            });
+
+        // 1. Update pre-existing on-disk [[plugin.rules]] while preserving surrounding unknown keys and comments.
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            const string existing = """
+                [plugin]
+                unknown = true # keep parent unknown
+
+                [[plugin.rules]]
+                name = 'One' # rule note
+                extra = 99
+                """;
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, existing, new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            CollectionAssert.AreEqual(new[] { "One" }, store.Read(rulesSection));
+            store.Edit(rulesSection, _ => ["Two"]);
+            await store.FlushAsync();
+
+            var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+            StringAssert.Contains(saved, "unknown = true # keep parent unknown");
+            StringAssert.Contains(saved, "# rule note");
+            StringAssert.Contains(saved, "extra = 99");
+            Assert.IsFalse(saved.Contains("rules =", StringComparison.Ordinal));
+
+            var warnings = new WarningCollector();
+            var reopened = await SettingsStore.OpenAsync(temp.Root, warnings);
+            CollectionAssert.AreEqual(new[] { "Two" }, reopened.Read(rulesSection));
+            Assert.IsEmpty(warnings.Snapshot());
+        }
+
+        // 2. Create missing [[plugin.rules]], reopen, edit One -> Two -> Two+Three -> Two, and clear.
+        using (var temp = new TempSettingsDirectory())
+        {
+            var store1 = await SettingsStore.OpenAsync(temp.Root);
+            store1.Edit(rulesSection, _ => ["One"]);
+            await store1.FlushAsync();
+
+            var saved1 = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(Toml.Parse(saved1).HasErrors, saved1);
+            StringAssert.Contains(saved1, "[[plugin.rules]]");
+
+            var store2 = await SettingsStore.OpenAsync(temp.Root);
+            CollectionAssert.AreEqual(new[] { "One" }, store2.Read(rulesSection));
+            store2.Edit(rulesSection, _ => ["Two", "Three"]);
+            await store2.FlushAsync();
+
+            var store3 = await SettingsStore.OpenAsync(temp.Root);
+            CollectionAssert.AreEqual(new[] { "Two", "Three" }, store3.Read(rulesSection));
+            store3.Edit(rulesSection, _ => ["Two"]);
+            await store3.FlushAsync();
+
+            var store4 = await SettingsStore.OpenAsync(temp.Root);
+            CollectionAssert.AreEqual(new[] { "Two" }, store4.Read(rulesSection));
+            store4.Edit(rulesSection, _ => []);
+            await store4.FlushAsync();
+
+            var store5 = await SettingsStore.OpenAsync(temp.Root);
+            CollectionAssert.AreEqual(Array.Empty<string>(), store5.Read(rulesSection));
+        }
     }
 }

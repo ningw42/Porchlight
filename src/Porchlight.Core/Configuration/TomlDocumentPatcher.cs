@@ -4,32 +4,71 @@ using Tomlyn.Syntax;
 
 namespace Porchlight.Core.Configuration;
 
-/// Patches leaf diffs between Encode(before) and Encode(after) directly into Tomlyn's lossless
-/// DocumentSyntax CST so untouched tables, blocked sections, comments inside arrays (unchanged or
-/// edited), comments-only files, inline tables, literal quoting, and unterminated EOF comments survive.
+/// Two-phase CST patcher for Tomlyn's lossless DocumentSyntax:
+/// Phase 1 (PrepareSection) diffs Encode(before) vs Encode(after) and pre-builds all new syntax
+/// nodes without mutating or cloning the document, ensuring transactional rollback on failure.
+/// Phase 2 (Apply) patches only the touched leaves/table-arrays in place in O(changed leaves).
 internal static class TomlDocumentPatcher
 {
     static readonly TomlTable EmptyTable = new();
 
-    readonly record struct KeyValueLocation(SyntaxList<KeyValueSyntax> OwnerList, int Index, KeyValueSyntax KeyValue, TableSyntax? OwnerTable);
-    sealed record InlineLocation(InlineTableSyntax OwnerInline, int Index, InlineTableItemSyntax Item, InlineLocation? ParentInline, KeyValueLocation RootKeyValue);
-
-    public static void PatchSection(DocumentSyntax document, string sectionName, TomlTable beforeEncoded, TomlTable afterEncoded)
+    internal sealed class PreparedPatch(List<PatchOp> ops)
     {
-        if (TomlValuesEqual(beforeEncoded, afterEncoded)) return;
-        PatchTableDiff(document, [sectionName], beforeEncoded, afterEncoded);
+        internal readonly List<PatchOp> Ops = ops;
     }
 
-    static void PatchTableDiff(DocumentSyntax document, string[] prefix, TomlTable before, TomlTable after)
+    internal abstract record PatchOp;
+    sealed record RemoveLeafOp(string[] Path) : PatchOp;
+    sealed record SetValueOp(string[] Path, ValueSyntax Value) : PatchOp;
+    sealed record SetArrayOp(string[] Path, TomlArray? Before, TomlArray After, ValueSyntax[] Elements) : PatchOp;
+    sealed record SetTableArrayOp(string[] Path, TomlTableArray? Before, TomlTableArray After, PreparedTableEntry[] Entries) : PatchOp;
+
+    sealed record PreparedField(string Key, ValueSyntax? SingleValue, TomlArray? ArrayAfter, ValueSyntax[]? ArrayElements);
+    sealed record PreparedTableEntry(PreparedField[] Fields);
+
+    readonly record struct KeyValueLocation(SyntaxList<KeyValueSyntax> OwnerList, int Index, KeyValueSyntax KeyValue, TableSyntaxBase? OwnerTable);
+    sealed record InlineLocation(InlineTableSyntax OwnerInline, int Index, InlineTableItemSyntax Item, InlineLocation? ParentInline, KeyValueLocation RootKeyValue);
+
+    public static PreparedPatch PrepareSection(string sectionName, TomlTable beforeEncoded, TomlTable afterEncoded)
+    {
+        var ops = new List<PatchOp>();
+        if (!TomlValuesEqual(beforeEncoded, afterEncoded))
+            CollectOps([sectionName], beforeEncoded, afterEncoded, ops);
+        return new PreparedPatch(ops);
+    }
+
+    public static void Apply(DocumentSyntax document, PreparedPatch patch)
+    {
+        foreach (var op in patch.Ops)
+        {
+            switch (op)
+            {
+                case RemoveLeafOp remove:
+                    RemoveLeaf(document, remove.Path);
+                    break;
+                case SetValueOp setValue:
+                    SetValueLeaf(document, setValue.Path, setValue.Value);
+                    break;
+                case SetArrayOp setArray:
+                    SetArrayLeaf(document, setArray.Path, setArray.Before, setArray.After, setArray.Elements);
+                    break;
+                case SetTableArrayOp setTableArray:
+                    SetTableArrayLeaf(document, setTableArray.Path, setTableArray.Before, setTableArray.After, setTableArray.Entries);
+                    break;
+            }
+        }
+    }
+
+    static void CollectOps(string[] prefix, TomlTable before, TomlTable after, List<PatchOp> ops)
     {
         foreach (var (key, beforeVal) in before)
         {
             if (after.ContainsKey(key)) continue;
             var path = Append(prefix, key);
             if (beforeVal is TomlTable beforeSub)
-                PatchTableDiff(document, path, beforeSub, EmptyTable);
+                CollectOps(path, beforeSub, EmptyTable, ops);
             else
-                RemoveLeaf(document, path);
+                ops.Add(new RemoveLeafOp(path));
         }
 
         foreach (var (key, afterVal) in after)
@@ -41,52 +80,212 @@ internal static class TomlDocumentPatcher
 
                 if (beforeVal is TomlTable beforeSub && afterVal is TomlTable afterSub)
                 {
-                    PatchTableDiff(document, path, beforeSub, afterSub);
+                    CollectOps(path, beforeSub, afterSub, ops);
                 }
                 else if (beforeVal is TomlTable oldSub)
                 {
-                    PatchTableDiff(document, path, oldSub, EmptyTable);
-                    SetLeaf(document, path, null, afterVal);
+                    CollectOps(path, oldSub, EmptyTable, ops);
+                    ops.Add(PrepareSetOp(path, null, afterVal));
                 }
                 else if (afterVal is TomlTable newSub)
                 {
-                    RemoveLeaf(document, path);
-                    PatchTableDiff(document, path, EmptyTable, newSub);
+                    ops.Add(new RemoveLeafOp(path));
+                    CollectOps(path, EmptyTable, newSub, ops);
                 }
                 else
                 {
-                    SetLeaf(document, path, beforeVal, afterVal);
+                    ops.Add(PrepareSetOp(path, beforeVal, afterVal));
                 }
             }
             else
             {
                 if (afterVal is TomlTable afterSub)
-                    PatchTableDiff(document, path, EmptyTable, afterSub);
+                    CollectOps(path, EmptyTable, afterSub, ops);
                 else
-                    SetLeaf(document, path, null, afterVal);
+                    ops.Add(PrepareSetOp(path, null, afterVal));
             }
         }
     }
 
-    static void SetLeaf(DocumentSyntax document, string[] path, object? beforeValue, object value)
+    static PatchOp PrepareSetOp(string[] path, object? beforeVal, object afterVal) => afterVal switch {
+        TomlArray afterArray => new SetArrayOp(path, beforeVal as TomlArray, afterArray, PrepareArrayElements(afterArray)),
+        TomlTableArray afterTableArray => new SetTableArrayOp(path, beforeVal as TomlTableArray, afterTableArray, PrepareTableArrayEntries(afterTableArray)),
+        _ => new SetValueOp(path, CreateValueSyntax(afterVal))
+    };
+
+    static ValueSyntax[] PrepareArrayElements(TomlArray array)
+    {
+        var elements = new ValueSyntax[array.Count];
+        for (int i = 0; i < array.Count; i++)
+            elements[i] = CreateValueSyntax(array[i] ?? throw new FormatException("TOML arrays cannot contain null."));
+        return elements;
+    }
+
+    static PreparedTableEntry[] PrepareTableArrayEntries(TomlTableArray tableArray)
+    {
+        var entries = new PreparedTableEntry[tableArray.Count];
+        for (int i = 0; i < tableArray.Count; i++)
+        {
+            var table = tableArray[i] ?? throw new FormatException("TOML table arrays cannot contain null.");
+            var fields = new PreparedField[table.Count];
+            int f = 0;
+            foreach (var (key, val) in table)
+            {
+                fields[f++] = val is TomlArray arr
+                    ? new PreparedField(key, null, arr, PrepareArrayElements(arr))
+                    : new PreparedField(key, CreateValueSyntax(val), null, null);
+            }
+            entries[i] = new PreparedTableEntry(fields);
+        }
+        return entries;
+    }
+
+    static void SetArrayLeaf(DocumentSyntax document, string[] path, TomlArray? beforeArray, TomlArray afterArray, ValueSyntax[] elements)
     {
         if (TryFindLeaf(document, path, out var kvLoc, out var inlineLoc))
         {
             var target = inlineLoc?.Item.KeyValue ?? kvLoc!.Value.KeyValue;
-            var oldValue = target.Value;
-            if (oldValue is ArraySyntax existingArray && beforeValue is TomlArray beforeArray && value is TomlArray afterArray &&
-                existingArray.Items.ChildrenCount == beforeArray.Count)
+            if (target.Value is ArraySyntax existingArray && beforeArray != null && existingArray.Items.ChildrenCount == beforeArray.Count)
             {
-                PatchArraySyntax(existingArray, beforeArray, afterArray);
+                PatchArraySyntax(existingArray, beforeArray, afterArray, elements);
                 return;
             }
-            var newValue = CreateValueSyntax(value);
-            if (oldValue != null)
-                CopyEdgeTrivia(oldValue, newValue);
+        }
+        SetValueLeaf(document, path, BuildArraySyntax(elements));
+    }
+
+    static void SetValueLeaf(DocumentSyntax document, string[] path, ValueSyntax newValue)
+    {
+        if (TryFindLeaf(document, path, out var kvLoc, out var inlineLoc))
+        {
+            var target = inlineLoc?.Item.KeyValue ?? kvLoc!.Value.KeyValue;
+            if (target.Value != null)
+                CopyEdgeTrivia(target.Value, newValue);
             target.Value = newValue;
             return;
         }
 
+        // Remove any competing [[path]] table array before adding a key-value at path.
+        RemoveTableArrays(document, path);
+        InsertKeyValue(document, path, newValue);
+    }
+
+    static void SetTableArrayLeaf(DocumentSyntax document, string[] path, TomlTableArray? before, TomlTableArray after, PreparedTableEntry[] entries)
+    {
+        if (after.Count == 0)
+        {
+            RemoveTableArrays(document, path);
+            SetValueLeaf(document, path, BuildArraySyntax([]));
+            return;
+        }
+
+        // If an inline table ancestor owns this path, TOML forbids external [[table.array]] headers.
+        for (int len = path.Length - 1; len >= 1; len--)
+        {
+            if (TryFindInlineTable(document, path[..len]) is { } existingInline)
+            {
+                var inlineArray = BuildInlineTableArraySyntax(entries);
+                if (TryFindLeaf(document, path, out var kvLoc, out var inlineLoc))
+                {
+                    var target = inlineLoc?.Item.KeyValue ?? kvLoc!.Value.KeyValue;
+                    if (target.Value != null) CopyEdgeTrivia(target.Value, inlineArray);
+                    target.Value = inlineArray;
+                }
+                else
+                {
+                    InsertIntoInlineTable(existingInline, path[len..], inlineArray);
+                }
+                return;
+            }
+        }
+
+        // Remove any competing scalar/array key-value at path (e.g. previously empty rules = []).
+        if (TryFindLeaf(document, path, out var existingKv, out var existingInlineLoc))
+            RemoveFoundLeaf(document, existingKv, existingInlineLoc);
+
+        var existingArrays = FindTableArrays(document, path);
+        int shared = Math.Min(existingArrays.Count, entries.Length);
+
+        for (int i = 0; i < shared; i++)
+        {
+            var beforeEntry = before != null && i < before.Count ? before[i] : null;
+            PatchTableArrayEntry(existingArrays[i], beforeEntry, after[i], entries[i]);
+        }
+
+        for (int i = existingArrays.Count; i < entries.Length; i++)
+        {
+            PrepareDocumentForNewTable(document);
+            var tableArray = new TableArraySyntax(CreateKeySyntax(path));
+            foreach (var field in entries[i].Fields)
+                tableArray.Items.Add(CreateKeyValue([field.Key], MaterializeFieldValue(field)));
+            document.Tables.Add(tableArray);
+        }
+
+        for (int i = existingArrays.Count - 1; i >= entries.Length; i--)
+            RemoveTableNode(document, existingArrays[i]);
+    }
+
+    static void PatchTableArrayEntry(TableArraySyntax target, TomlTable? before, TomlTable after, PreparedTableEntry prepared)
+    {
+        if (before != null)
+        {
+            foreach (var (key, _) in before)
+            {
+                if (after.ContainsKey(key)) continue;
+                if (SearchKeyValues(target.Items, target, [key], out var loc, out var inlineLoc))
+                    RemoveFoundLeaf(null, loc, inlineLoc);
+            }
+        }
+
+        foreach (var field in prepared.Fields)
+        {
+            var afterVal = after[field.Key];
+            if (before != null && before.TryGetValue(field.Key, out var beforeVal) && TomlValuesEqual(beforeVal, afterVal))
+                continue;
+
+            if (SearchKeyValues(target.Items, target, [field.Key], out var kvLoc, out var inlineLoc))
+            {
+                var kv = inlineLoc?.Item.KeyValue ?? kvLoc!.Value.KeyValue;
+                if (kv.Value is ArraySyntax existingArr && field.ArrayAfter != null && field.ArrayElements != null &&
+                    before != null && before.TryGetValue(field.Key, out var prevArrObj) && prevArrObj is TomlArray prevArr &&
+                    existingArr.Items.ChildrenCount == prevArr.Count)
+                {
+                    PatchArraySyntax(existingArr, prevArr, field.ArrayAfter, field.ArrayElements);
+                }
+                else
+                {
+                    var newVal = MaterializeFieldValue(field);
+                    if (kv.Value != null) CopyEdgeTrivia(kv.Value, newVal);
+                    kv.Value = newVal;
+                }
+            }
+            else
+            {
+                EnsureTrailingNewLine(target);
+                target.Items.Add(CreateKeyValue([field.Key], MaterializeFieldValue(field)));
+            }
+        }
+    }
+
+    static ValueSyntax MaterializeFieldValue(PreparedField field) =>
+        field.SingleValue ?? BuildArraySyntax(field.ArrayElements!);
+
+    static ArraySyntax BuildInlineTableArraySyntax(PreparedTableEntry[] entries)
+    {
+        var tables = new ValueSyntax[entries.Length];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var fields = entries[i].Fields;
+            var kvs = new KeyValueSyntax[fields.Length];
+            for (int f = 0; f < fields.Length; f++)
+                kvs[f] = CreateInlineKeyValue([fields[f].Key], MaterializeFieldValue(fields[f]));
+            tables[i] = new InlineTableSyntax(kvs);
+        }
+        return BuildArraySyntax(tables);
+    }
+
+    static void InsertKeyValue(DocumentSyntax document, string[] path, ValueSyntax newValue)
+    {
         var tablePath = path[..^1];
         var leafKey = path[^1];
 
@@ -94,26 +293,25 @@ internal static class TomlDocumentPatcher
         if (FindExactTable(document, tablePath) is { } existingTable)
         {
             EnsureTrailingNewLine(existingTable);
-            existingTable.Items.Add(CreateKeyValue([leafKey], value));
+            existingTable.Items.Add(CreateKeyValue([leafKey], newValue));
             return;
         }
 
-        // 2. Existing inline table at tablePath or any strict ancestor prefix
-        // (TOML 1.0 forbids reopening an inline table externally via [table.sub]).
+        // 2. Existing inline table at tablePath or any strict ancestor prefix.
         for (int len = tablePath.Length; len >= 1; len--)
         {
             if (TryFindInlineTable(document, tablePath[..len]) is { } existingInline)
             {
-                InsertIntoInlineTable(existingInline, path[len..], value);
+                InsertIntoInlineTable(existingInline, path[len..], newValue);
                 return;
             }
         }
 
-        // 3. Existing top-level dotted key under tablePath[0] (TOML forbids reopening via [table]).
+        // 3. Existing top-level dotted key under tablePath[0].
         if (HasDottedPrefix(document.KeyValues, [tablePath[0]]))
         {
             EnsureTrailingNewLine(document.KeyValues);
-            document.KeyValues.Add(CreateKeyValue(path, value));
+            document.KeyValues.Add(CreateKeyValue(path, newValue));
             return;
         }
 
@@ -124,216 +322,114 @@ internal static class TomlDocumentPatcher
                 HasDottedPrefix(parentTable.Items, tablePath[len..]))
             {
                 EnsureTrailingNewLine(parentTable);
-                parentTable.Items.Add(CreateKeyValue(path[len..], value));
+                parentTable.Items.Add(CreateKeyValue(path[len..], newValue));
                 return;
             }
         }
 
         // 5. Append a new standard [table] at the end of the document, preserving EOF / comments-only trivia.
         PrepareDocumentForNewTable(document);
-        var table = CreateTable(tablePath);
-        table.Items.Add(CreateKeyValue([leafKey], value));
+        var table = new TableSyntax(CreateKeySyntax(tablePath));
+        table.Items.Add(CreateKeyValue([leafKey], newValue));
         document.Tables.Add(table);
     }
 
-    static void PatchArraySyntax(ArraySyntax target, TomlArray before, TomlArray after)
+    static void PatchArraySyntax(ArraySyntax target, TomlArray before, TomlArray after, ValueSyntax[] preparedElements)
     {
         var oldItems = new ArrayItemSyntax[target.Items.ChildrenCount];
         for (int i = 0; i < oldItems.Length; i++)
             oldItems[i] = target.Items.GetChild(i)!;
 
-        bool multiline = ArrayIsMultiline(target, oldItems);
-        string indent = ExtractArrayIndent(target, oldItems);
-
         var used = new bool[oldItems.Length];
-        var nextItems = new List<ArrayItemSyntax>(after.Count);
+        var nextItems = new ArrayItemSyntax[after.Count];
         for (int i = 0; i < after.Count; i++)
         {
             int match = -1;
             for (int j = 0; j < before.Count; j++)
             {
-                if (!used[j] && TomlValuesEqual(before[j], after[i]))
-                {
-                    match = j;
-                    break;
-                }
+                if (!used[j] && TomlValuesEqual(before[j], after[i])) { match = j; break; }
             }
             if (match >= 0)
             {
                 used[match] = true;
-                nextItems.Add(oldItems[match]);
+                nextItems[i] = oldItems[match];
             }
             else
             {
-                nextItems.Add(new ArrayItemSyntax {
-                    Value = CreateValueSyntax(after[i] ?? throw new FormatException("TOML arrays cannot contain null."))
-                });
+                nextItems[i] = new ArrayItemSyntax { Value = preparedElements[i] };
             }
         }
 
         while (target.Items.ChildrenCount > 0)
             target.Items.RemoveChildAt(target.Items.ChildrenCount - 1);
 
-        for (int i = 0; i < nextItems.Count; i++)
+        for (int i = 0; i < nextItems.Length; i++)
         {
             var item = nextItems[i];
-            bool isLast = i == nextItems.Count - 1;
-            NormalizeArrayItemTrivia(item, isLast, multiline, indent);
+            if (i < nextItems.Length - 1)
+            {
+                if (item.Comma == null)
+                {
+                    item.Comma = SyntaxFactory.Token(TokenKind.Comma);
+                    if (item.Value != null && LastToken(item.Value) is { TrailingTrivia: { Count: > 0 } moved } valueLast)
+                    {
+                        item.Comma.TrailingTrivia = [.. moved];
+                        valueLast.TrailingTrivia = null;
+                    }
+                }
+                var trailing = item.Comma.TrailingTrivia ??= [];
+                if (trailing.Count == 0)
+                    trailing.Add(SyntaxFactory.Whitespace());
+                else if (!HasNewLineAfterLastComment(trailing))
+                    trailing.Add(SyntaxFactory.NewLineTrivia());
+            }
+            else if (item.Comma != null)
+            {
+                var trailing = item.Comma.TrailingTrivia;
+                if (trailing?.Any(t => t.Kind == TokenKind.Comment) == true)
+                {
+                    if (!HasNewLineAfterLastComment(trailing)) trailing.Add(SyntaxFactory.NewLineTrivia());
+                }
+                else
+                {
+                    item.Comma = null;
+                }
+            }
+            else if (item.Value != null && LastToken(item.Value) is { TrailingTrivia: { Count: > 0 } valTrail } &&
+                !HasNewLineAfterLastComment(valTrail))
+            {
+                valTrail.Add(SyntaxFactory.NewLineTrivia());
+            }
             target.Items.Add(item);
         }
     }
 
-    static void NormalizeArrayItemTrivia(ArrayItemSyntax item, bool isLast, bool multiline, string indent)
-    {
-        if (!isLast)
-        {
-            if (item.Comma == null)
-            {
-                var comma = SyntaxFactory.Token(TokenKind.Comma);
-                var valueLast = item.Value != null ? LastToken(item.Value) : null;
-                if (valueLast?.TrailingTrivia is { Count: > 0 } moved)
-                {
-                    comma.TrailingTrivia = [.. moved];
-                    valueLast.TrailingTrivia = null;
-                }
-                else
-                {
-                    comma.TrailingTrivia = multiline
-                        ? CreateNewLineWithIndent(indent)
-                        : [SyntaxFactory.Whitespace()];
-                }
-                item.Comma = comma;
-            }
-
-            if (multiline)
-            {
-                var trailing = item.Comma.TrailingTrivia ??= [];
-                if (!TriviaEndsWithNewLine(trailing))
-                {
-                    if (!TriviaHasIndentAfterLastNewLine(trailing))
-                        trailing.Add(SyntaxFactory.NewLineTrivia());
-                }
-                if (indent.Length > 0 && TriviaEndsWithNewLine(trailing))
-                    trailing.Add(new SyntaxTrivia(TokenKind.Whitespaces, indent));
-            }
-            else if (item.Comma.TrailingTrivia is not { Count: > 0 })
-            {
-                item.Comma.TrailingTrivia = [SyntaxFactory.Whitespace()];
-            }
-            return;
-        }
-
-        // Last item: keep trailing comma if it carries a comment (valid in TOML 1.0), else clean up.
-        if (item.Comma != null)
-        {
-            bool hasComment = item.Comma.TrailingTrivia?.Any(t => t.Kind == TokenKind.Comment) == true;
-            if (hasComment || multiline)
-            {
-                if (multiline)
-                {
-                    var trailing = item.Comma.TrailingTrivia ??= [];
-                    TrimTrailingIndentAfterNewLine(trailing);
-                    if (!TriviaEndsWithNewLine(trailing))
-                        trailing.Add(SyntaxFactory.NewLineTrivia());
-                }
-            }
-            else
-            {
-                item.Comma = null;
-            }
-        }
-        else if (multiline && item.Value != null && LastToken(item.Value) is { } valueLast)
-        {
-            var trailing = valueLast.TrailingTrivia ??= [];
-            TrimTrailingIndentAfterNewLine(trailing);
-            if (!TriviaEndsWithNewLine(trailing))
-                trailing.Add(SyntaxFactory.NewLineTrivia());
-        }
-    }
-
-    static bool ArrayIsMultiline(ArraySyntax target, ArrayItemSyntax[] items)
-    {
-        if (target.OpenBracket?.TrailingTrivia?.Any(t => t.Kind == TokenKind.NewLine) == true)
-            return true;
-        foreach (var item in items)
-        {
-            if (item.Comma?.TrailingTrivia?.Any(t => t.Kind == TokenKind.NewLine) == true) return true;
-            if (item.Value != null && LastToken(item.Value)?.TrailingTrivia?.Any(t => t.Kind == TokenKind.NewLine) == true) return true;
-        }
-        return false;
-    }
-
-    static string ExtractArrayIndent(ArraySyntax target, ArrayItemSyntax[] items)
-    {
-        if (ExtractIndentAfterLastNewLine(target.OpenBracket?.TrailingTrivia) is { } openIndent)
-            return openIndent;
-        foreach (var item in items)
-        {
-            if (ExtractIndentAfterLastNewLine(item.Comma?.TrailingTrivia) is { } itemIndent)
-                return itemIndent;
-        }
-        return "";
-    }
-
-    static string? ExtractIndentAfterLastNewLine(List<SyntaxTrivia>? trivia)
-    {
-        if (trivia is not { Count: > 0 }) return null;
-        for (int i = trivia.Count - 1; i >= 0; i--)
-        {
-            if (trivia[i].Kind == TokenKind.NewLine)
-            {
-                string indent = "";
-                for (int j = i + 1; j < trivia.Count; j++)
-                {
-                    if (trivia[j].Kind == TokenKind.Whitespaces) indent += trivia[j].Text;
-                    else return null;
-                }
-                return indent;
-            }
-        }
-        return null;
-    }
-
-    static bool TriviaHasIndentAfterLastNewLine(List<SyntaxTrivia> trivia)
+    static bool HasNewLineAfterLastComment(List<SyntaxTrivia> trivia)
     {
         for (int i = trivia.Count - 1; i >= 0; i--)
         {
-            if (trivia[i].Kind == TokenKind.NewLine)
-                return i < trivia.Count - 1 && trivia[i + 1].Kind == TokenKind.Whitespaces;
-            if (trivia[i].Kind != TokenKind.Whitespaces)
-                return false;
+            if (trivia[i].Kind == TokenKind.NewLine) return true;
+            if (trivia[i].Kind == TokenKind.Comment) return false;
         }
-        return false;
+        return true;
     }
-
-    static void TrimTrailingIndentAfterNewLine(List<SyntaxTrivia> trivia)
-    {
-        int i = trivia.Count - 1;
-        while (i >= 0 && trivia[i].Kind == TokenKind.Whitespaces) i--;
-        if (i >= 0 && trivia[i].Kind == TokenKind.NewLine && i < trivia.Count - 1)
-            trivia.RemoveRange(i + 1, trivia.Count - 1 - i);
-    }
-
-    static List<SyntaxTrivia> CreateNewLineWithIndent(string indent) =>
-        indent.Length > 0
-            ? [SyntaxFactory.NewLineTrivia(), new SyntaxTrivia(TokenKind.Whitespaces, indent)]
-            : [SyntaxFactory.NewLineTrivia()];
 
     static void RemoveLeaf(DocumentSyntax document, string[] path)
     {
-        if (!TryFindLeaf(document, path, out var kvLoc, out var inlineLoc))
-            return;
-
-        if (inlineLoc is { } inline)
-        {
-            RemoveInlineItem(document, inline);
-            return;
-        }
-
-        RemoveKeyValue(document, kvLoc!.Value);
+        RemoveTableArrays(document, path);
+        if (TryFindLeaf(document, path, out var kvLoc, out var inlineLoc))
+            RemoveFoundLeaf(document, kvLoc, inlineLoc);
     }
 
-    static void RemoveInlineItem(DocumentSyntax document, InlineLocation loc)
+    static void RemoveFoundLeaf(DocumentSyntax? document, KeyValueLocation? kvLoc, InlineLocation? inlineLoc)
+    {
+        if (inlineLoc is { } inline)
+            RemoveInlineItem(document, inline);
+        else if (kvLoc is { } kv)
+            RemoveKeyValue(document, kv);
+    }
+
+    static void RemoveInlineItem(DocumentSyntax? document, InlineLocation loc)
     {
         var items = loc.OwnerInline.Items;
         items.RemoveChildAt(loc.Index);
@@ -344,14 +440,13 @@ internal static class TomlDocumentPatcher
             return;
         }
 
-        // Only remove the immediate enclosing inline entry; remove RootKeyValue only when the outermost inline table empties.
         if (loc.ParentInline is { } parent)
             RemoveInlineItem(document, parent);
         else
             RemoveKeyValue(document, loc.RootKeyValue);
     }
 
-    static void RemoveKeyValue(DocumentSyntax document, KeyValueLocation loc)
+    static void RemoveKeyValue(DocumentSyntax? document, KeyValueLocation loc)
     {
         var trailingComments = ExtractCommentTrivia(loc.KeyValue.EndOfLineToken?.TrailingTrivia);
         if (trailingComments.Count > 0)
@@ -360,17 +455,24 @@ internal static class TomlDocumentPatcher
                 AppendTriviaToNodeEnd(prevKv, trailingComments);
             else if (loc.OwnerTable?.EndOfLineToken is { } headerEol)
                 AppendTrivia(headerEol, trailingComments);
-            else
+            else if (document != null)
                 AppendLeadingTrivia(document, trailingComments);
         }
 
         loc.OwnerList.RemoveChildAt(loc.Index);
 
-        if (loc.OwnerTable is { } table && table.Items.ChildrenCount == 0)
-            RemoveEmptyTable(document, table);
+        if (document != null && loc.OwnerTable is TableSyntax table && table.Items.ChildrenCount == 0)
+            RemoveTableNode(document, table);
     }
 
-    static void RemoveEmptyTable(DocumentSyntax document, TableSyntax table)
+    static void RemoveTableArrays(DocumentSyntax document, ReadOnlySpan<string> path)
+    {
+        var matches = FindTableArrays(document, path);
+        for (int i = matches.Count - 1; i >= 0; i--)
+            RemoveTableNode(document, matches[i]);
+    }
+
+    static void RemoveTableNode(DocumentSyntax document, TableSyntaxBase table)
     {
         int tableIndex = -1;
         for (int i = 0; i < document.Tables.ChildrenCount; i++)
@@ -383,6 +485,8 @@ internal static class TomlDocumentPatcher
         preserved.AddRange(ExtractCommentTrivia(table.LeadingTrivia));
         preserved.AddRange(ExtractCommentTrivia(FirstToken(table)?.LeadingTrivia));
         preserved.AddRange(ExtractCommentTrivia(table.EndOfLineToken?.TrailingTrivia));
+        if (table.Items.ChildrenCount > 0 && table.Items.GetChild(table.Items.ChildrenCount - 1) is { } lastItem)
+            preserved.AddRange(ExtractCommentTrivia(lastItem.EndOfLineToken?.TrailingTrivia));
 
         if (preserved.Count > 0)
         {
@@ -395,6 +499,18 @@ internal static class TomlDocumentPatcher
         }
 
         document.Tables.RemoveChildAt(tableIndex);
+    }
+
+    static List<TableArraySyntax> FindTableArrays(DocumentSyntax document, ReadOnlySpan<string> path)
+    {
+        var result = new List<TableArraySyntax>();
+        for (int i = 0; i < document.Tables.ChildrenCount; i++)
+        {
+            if (document.Tables.GetChild(i) is TableArraySyntax ta && ta.Name != null &&
+                PartsEqual(GetKeyParts(ta.Name), path))
+                result.Add(ta);
+        }
+        return result;
     }
 
     static bool TryFindLeaf(DocumentSyntax document, ReadOnlySpan<string> path,
@@ -418,7 +534,7 @@ internal static class TomlDocumentPatcher
         return false;
     }
 
-    static bool SearchKeyValues(SyntaxList<KeyValueSyntax> list, TableSyntax? ownerTable, ReadOnlySpan<string> path,
+    static bool SearchKeyValues(SyntaxList<KeyValueSyntax> list, TableSyntaxBase? ownerTable, ReadOnlySpan<string> path,
         out KeyValueLocation? kvLocation, out InlineLocation? inlineLocation)
     {
         kvLocation = null;
@@ -506,17 +622,11 @@ internal static class TomlDocumentPatcher
         return false;
     }
 
-    static void InsertIntoInlineTable(InlineTableSyntax inline, ReadOnlySpan<string> relativePath, object value)
+    static void InsertIntoInlineTable(InlineTableSyntax inline, ReadOnlySpan<string> relativePath, ValueSyntax value)
     {
-        KeyValueSyntax newKv;
-        if (relativePath.Length == 1 || InlineHasDottedPrefix(inline, relativePath[..^1]))
-        {
-            newKv = CreateInlineKeyValue(relativePath, CreateValueSyntax(value));
-        }
-        else
-        {
-            newKv = CreateInlineKeyValue([relativePath[0]], BuildNestedInlineTable(relativePath[1..], value));
-        }
+        KeyValueSyntax newKv = relativePath.Length == 1 || InlineHasDottedPrefix(inline, relativePath[..^1])
+            ? CreateInlineKeyValue(relativePath, value)
+            : CreateInlineKeyValue([relativePath[0]], BuildNestedInlineTable(relativePath[1..], value));
 
         List<SyntaxTrivia>? closingTrivia = null;
         if (inline.Items.ChildrenCount > 0 && inline.Items.GetChild(inline.Items.ChildrenCount - 1) is { } prev)
@@ -537,10 +647,10 @@ internal static class TomlDocumentPatcher
         inline.Items.Add(new InlineTableItemSyntax(newKv));
     }
 
-    static InlineTableSyntax BuildNestedInlineTable(ReadOnlySpan<string> path, object value)
+    static InlineTableSyntax BuildNestedInlineTable(ReadOnlySpan<string> path, ValueSyntax value)
     {
         var kv = path.Length == 1
-            ? CreateInlineKeyValue(path, CreateValueSyntax(value))
+            ? CreateInlineKeyValue(path, value)
             : CreateInlineKeyValue([path[0]], BuildNestedInlineTable(path[1..], value));
         return new InlineTableSyntax(kv);
     }
@@ -667,11 +777,8 @@ internal static class TomlDocumentPatcher
         return null;
     }
 
-    static TableSyntax CreateTable(ReadOnlySpan<string> tablePath) =>
-        new(CreateKeySyntax(tablePath));
-
-    static KeyValueSyntax CreateKeyValue(ReadOnlySpan<string> keyPath, object value) =>
-        new(CreateKeySyntax(keyPath), CreateValueSyntax(value));
+    static KeyValueSyntax CreateKeyValue(ReadOnlySpan<string> keyPath, ValueSyntax value) =>
+        new(CreateKeySyntax(keyPath), value);
 
     static KeySyntax CreateKeySyntax(ReadOnlySpan<string> segments)
     {
@@ -694,8 +801,8 @@ internal static class TomlDocumentPatcher
         segment.All(ch => ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-');
 
     static ValueSyntax CreateValueSyntax(object value) => value switch {
-        TomlArray array => CreateArraySyntax(array),
-        TomlTableArray tableArray => CreateTableArrayValueSyntax(tableArray),
+        TomlArray array => BuildArraySyntax(PrepareArrayElements(array)),
+        TomlTableArray tableArray => BuildInlineTableArraySyntax(PrepareTableArrayEntries(tableArray)),
         TomlTable table => CreateInlineTableSyntax(table),
         _ => CreateScalarSyntax(value)
     };
@@ -721,18 +828,16 @@ internal static class TomlDocumentPatcher
         return syntax;
     }
 
-    static ArraySyntax CreateArraySyntax(TomlArray array)
+    static ArraySyntax BuildArraySyntax(ValueSyntax[] elements)
     {
         var syntax = new ArraySyntax {
             OpenBracket = SyntaxFactory.Token(TokenKind.OpenBracket),
             CloseBracket = SyntaxFactory.Token(TokenKind.CloseBracket)
         };
-        for (int i = 0; i < array.Count; i++)
+        for (int i = 0; i < elements.Length; i++)
         {
-            var item = new ArrayItemSyntax {
-                Value = CreateValueSyntax(array[i] ?? throw new FormatException("TOML arrays cannot contain null."))
-            };
-            if (i < array.Count - 1)
+            var item = new ArrayItemSyntax { Value = elements[i] };
+            if (i < elements.Length - 1)
             {
                 var comma = SyntaxFactory.Token(TokenKind.Comma);
                 comma.TrailingTrivia = [SyntaxFactory.Whitespace()];
@@ -741,13 +846,6 @@ internal static class TomlDocumentPatcher
             syntax.Items.Add(item);
         }
         return syntax;
-    }
-
-    static ArraySyntax CreateTableArrayValueSyntax(TomlTableArray tableArray)
-    {
-        var array = new TomlArray();
-        foreach (var table in tableArray) array.Add(table);
-        return CreateArraySyntax(array);
     }
 
     static InlineTableSyntax CreateInlineTableSyntax(TomlTable table)
