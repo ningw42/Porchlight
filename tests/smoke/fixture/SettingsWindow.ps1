@@ -101,12 +101,18 @@ function ChooseScheme($settings, $mode, [string[]]$expected, $current, $next) {
     }
     $dropdown = $combo.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
     $dropdown.Expand()
-    $items = @(SegmentedItems $combo)
+    $items = WaitFor "$mode color scheme items" {
+        $found = @(SegmentedItems $combo)
+        if ($found.Count -ge $expected.Count) { $found }
+    }
     $selected = $combo.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
-    if (($items.Current.Name -join ',') -cne ($expected -join ',') -or $selected[0].Current.Name -cne $current) {
+    if (($items.Current.Name -join ',') -cne ($expected -join ',') -or $selected.Count -lt 1 -or $selected[0].Current.Name -cne $current) {
         throw "Unexpected $mode schemes: [$($items.Current.Name -join ', ')] selected '$($selected[0].Current.Name)'"
     }
     ($items | Where-Object { $_.Current.Name -ceq $next }).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     if ($dropdown.Current.ExpandCollapseState -ne 'Collapsed') { $dropdown.Collapse() }
-    [void](WaitFor 'Appearance page accessible after closing the popup' { FindId ColorModePicker $settings })
+    [void](WaitFor 'Appearance page accessible after closing the popup' {
+        $picker = FindId ColorModePicker $settings
+        $picker -and @(SegmentedItems $picker).Count -eq 3
+    })
 }
