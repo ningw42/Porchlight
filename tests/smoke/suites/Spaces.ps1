@@ -1,5 +1,12 @@
 using namespace System.Windows.Automation
 
+function ScrollIntoView($element) {
+    $scrollItem = $null
+    if ($element -and $element.TryGetCurrentPattern([ScrollItemPattern]::Pattern, [ref]$scrollItem)) {
+        $scrollItem.ScrollIntoView()
+    }
+}
+
 function ExpandGroup($machine, $expanded) {
     $id = "MachineGroup-$machine"; $pattern = [ExpandCollapsePattern]::Pattern
     $target = if ($expanded) { 'Expanded' } else { 'Collapsed' }
@@ -108,8 +115,7 @@ Invoke-SmokeFixture -BeforeConnect {
         if (!$group -or $group.Current.Name -cne $m.accessible) {
             throw "Unexpected accessible machine header for $($m.id): '$($group.Current.Name)'"
         }
-        $scrollItem = $null
-        if ($group.TryGetCurrentPattern([ScrollItemPattern]::Pattern, [ref]$scrollItem)) { $scrollItem.ScrollIntoView() }
+        ScrollIntoView $group
         $label = FindId StateLabel $group
         if ($null -eq $m.caption) {
             if ($label) { throw "Connected machine $($m.id) should not have a state caption" }
@@ -138,9 +144,7 @@ Invoke-SmokeFixture -BeforeConnect {
             throw "Non-connecting machine $($m.id) must not expose a ProgressRing"
         }
     }
-    $localGroup = FindId MachineGroup-core-local
-    $scrollItem = $null
-    if ($localGroup.TryGetCurrentPattern([ScrollItemPattern]::Pattern, [ref]$scrollItem)) { $scrollItem.ScrollIntoView() }
+    ScrollIntoView (FindId MachineGroup-core-local)
     ExpandGroup core-extra $false
     foreach ($expanded in $false,$true) {
         ExpandGroup core-studio $expanded; CheckScope core-local Work $localWork $startupTerminal
