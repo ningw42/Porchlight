@@ -27,7 +27,7 @@ public sealed class SettingsStore
 
     readonly object gate = new();
     readonly StorageRoot? root;
-    readonly DocumentSyntax syntax;
+    DocumentSyntax syntax;
     readonly TomlTable initialModel;
     readonly IProgress<string>? warnings;
     readonly Dictionary<string, SectionState> sections = new(StringComparer.Ordinal);
@@ -97,23 +97,36 @@ public sealed class SettingsStore
                 {
                     var afterEncoded = section.Encode(after);
                     _ = section.Decode(afterEncoded);
-                    state.Value = after;
-                    result = after;
 
                     if (root != null)
                     {
                         if (fileBlockReason != null || state.Blocked)
                         {
+                            state.Value = after;
                             state.DirtyWhileBlocked = true;
                         }
                         else
                         {
                             var beforeEncoded = section.Encode(before);
-                            TomlDocumentPatcher.PatchSection(syntax, section.Name, beforeEncoded, afterEncoded);
+                            var candidate = Toml.Parse(syntax.ToString());
+                            TomlDocumentPatcher.PatchSection(candidate, section.Name, beforeEncoded, afterEncoded);
+                            var validated = Toml.Parse(candidate.ToString());
+                            if (validated.HasErrors)
+                            {
+                                var detail = validated.Diagnostics.FirstOrDefault()?.ToString() ?? "Invalid TOML output.";
+                                throw new FormatException($"Settings patch for [{section.Name}] produced invalid TOML: {detail}");
+                            }
+                            syntax = candidate;
+                            state.Value = after;
                             revision++;
                             ScheduleWriteLocked();
                         }
                     }
+                    else
+                    {
+                        state.Value = after;
+                    }
+                    result = after;
                 }
             }
         }

@@ -563,4 +563,182 @@ public class SettingsStoreTests
         Assert.AreEqual(3u, reopened.Read(TerminalSettings.Section).FontFeatures["cv11"]);
         Assert.AreEqual(0u, reopened.Read(TerminalSettings.Section).FontFeatures["ss01"]);
     }
+
+    [TestMethod]
+    public async Task InlineTableNestedResetAndInsertPreserveAncestorSiblingsAndReopenCleanly()
+    {
+        // P9: removing the last entry of a nested inline table removes only that nested entry, never the parent section.
+        foreach (var initial in new[] {
+            "terminal = { font_size = 16, future_knob = true, font_features = { ss01 = 0 } }",
+            "terminal = { font_size = 16, font_features = { ss01 = 0 }, future_knob = true }"
+        })
+        {
+            using var temp = new TempSettingsDirectory();
+            Directory.CreateDirectory(temp.Path);
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, initial, new UTF8Encoding(false));
+
+            var warnings = new WarningCollector();
+            var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+            coord.ResetFeatures();
+            await store.FlushAsync();
+
+            var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+            StringAssert.Contains(saved, "future_knob = true");
+            Assert.IsFalse(saved.Contains("font_features", StringComparison.Ordinal));
+
+            var reopenWarnings = new WarningCollector();
+            var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root, reopenWarnings), LaunchAppearanceOverrides.None);
+            Assert.IsEmpty(reopenWarnings.Snapshot());
+            Assert.AreEqual(16m, reopened.FontSize);
+            Assert.IsFalse(reopened.CanResetFeatures);
+        }
+
+        // P10: adding the first nested feature inside an inline section (and dotted inline section) produces valid TOML.
+        foreach (var initial in new[] {
+            "terminal = { font_size = 16, future_knob = true }",
+            "terminal = { font_size = 16, future_knob = true, font_features.ss01 = 0 }"
+        })
+        {
+            using var temp = new TempSettingsDirectory();
+            Directory.CreateDirectory(temp.Path);
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, initial, new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+            coord.SetFeatureEnabled("cv11", true);
+            await store.FlushAsync();
+
+            var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+            StringAssert.Contains(saved, "future_knob = true");
+
+            var reopenWarnings = new WarningCollector();
+            var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root, reopenWarnings), LaunchAppearanceOverrides.None);
+            Assert.IsEmpty(reopenWarnings.Snapshot());
+            Assert.AreEqual(16m, reopened.FontSize);
+            Assert.AreEqual(1u, reopened.ResolvedFont.Features["cv11"]);
+        }
+    }
+
+    [TestMethod]
+    public async Task EditingAnnotatedArrayRetainsCommentsOnExistingEntries()
+    {
+        // P11: both trailing-comma and no-trailing-comma multiline arrays retain item comments on append/edit.
+        foreach (var initial in new[] {
+            "[terminal]\nfont_families = [\n 'First', # my regular font\n 'Second', # fallback\n]",
+            "[terminal]\nfont_families = [\n 'First', # my regular font\n 'Second' # fallback\n]"
+        })
+        {
+            using var temp = new TempSettingsDirectory();
+            Directory.CreateDirectory(temp.Path);
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, initial, new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+            coord.SetFontFamilies(["First", "Second", "Third"]);
+            await store.FlushAsync();
+
+            var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+            StringAssert.Contains(saved, "# my regular font");
+            StringAssert.Contains(saved, "# fallback");
+
+            var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+            CollectionAssert.AreEqual(new[] { "First", "Second", "Third" }, reopened.FontFamilies!.Value.ToArray());
+        }
+    }
+
+    [TestMethod]
+    public async Task FailedPatchRollsBackBothTypedStateAndPartialDocumentBeforeOtherSectionsSave()
+    {
+        // P12: leaf 1 ("count" = 42) would succeed, leaf 2 ("bad" = unsupported object) throws during CST patching.
+        var partialFailSection = new SettingsSection<int>(
+            "plugin",
+            table => table.TryGetValue("count", out var raw) && raw is long l ? (int)l : 0,
+            value => value == 0
+                ? new TomlTable()
+                : new TomlTable { ["count"] = 42L, ["bad"] = new object() });
+
+        using var temp = new TempSettingsDirectory();
+        var store = await SettingsStore.OpenAsync(temp.Root);
+
+        Assert.ThrowsExactly<NotSupportedException>(() => store.Edit(partialFailSection, _ => 1));
+        Assert.AreEqual(0, store.Read(partialFailSection));
+
+        // Saving an unrelated valid section must not leak the partial [plugin] count = 42 edit to disk.
+        store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+        await store.FlushAsync();
+
+        var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+        StringAssert.Contains(saved, "tint_app = true");
+        Assert.IsFalse(saved.Contains("plugin", StringComparison.Ordinal));
+        Assert.IsFalse(saved.Contains("count = 42", StringComparison.Ordinal));
+    }
+
+    sealed record RichCustomData(string? RuleName, long RuleCount, DateTimeOffset? UpdatedAt, DateOnly? ReviewDate);
+
+    [TestMethod]
+    public async Task CustomSectionSupportsTomlynArraysOfInlineTablesAndDateTimeScalars()
+    {
+        // P13: TomlArray containing inline TomlTable + TOML date/time scalars round-trip cleanly.
+        var richSection = new SettingsSection<RichCustomData>(
+            "rules",
+            table =>
+            {
+                string? name = null;
+                long count = 0;
+                if (table.TryGetValue("entries", out var rawEntries) && rawEntries is TomlArray { Count: > 0 } arr &&
+                    arr[0] is TomlTable first)
+                {
+                    name = first["name"] as string;
+                    count = (long)first["count"];
+                }
+                DateTimeOffset? updatedAt = table.TryGetValue("updated_at", out var rawDt)
+                    ? rawDt switch {
+                        TomlDateTime td => td.DateTime,
+                        DateTimeOffset dto => dto,
+                        _ => throw new FormatException("rules.updated_at invalid")
+                    }
+                    : null;
+                DateOnly? reviewDate = table.TryGetValue("review_date", out var rawDate)
+                    ? rawDate switch {
+                        TomlDateTime td => DateOnly.FromDateTime(td.DateTime.DateTime),
+                        DateOnly d => d,
+                        _ => throw new FormatException("rules.review_date invalid")
+                    }
+                    : null;
+                return new RichCustomData(name, count, updatedAt, reviewDate);
+            },
+            value =>
+            {
+                var table = new TomlTable();
+                if (value.RuleName != null)
+                {
+                    var entry = new TomlTable(true) { ["name"] = value.RuleName, ["count"] = value.RuleCount };
+                    table["entries"] = new TomlArray { entry };
+                }
+                if (value.UpdatedAt is { } dt) table["updated_at"] = dt;
+                if (value.ReviewDate is { } rd) table["review_date"] = rd;
+                return table;
+            });
+
+        using var temp = new TempSettingsDirectory();
+        var store = await SettingsStore.OpenAsync(temp.Root);
+        var expected = new RichCustomData(
+            "highlight",
+            7,
+            new DateTimeOffset(2026, 12, 1, 14, 30, 0, TimeSpan.Zero),
+            new DateOnly(2026, 12, 15));
+
+        store.Edit(richSection, _ => expected);
+        await store.FlushAsync();
+
+        var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+        Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+
+        var reopened = await SettingsStore.OpenAsync(temp.Root);
+        Assert.AreEqual(expected, reopened.Read(richSection));
+    }
 }
