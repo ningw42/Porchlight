@@ -80,18 +80,67 @@ function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
     [void](WaitFor "terminal.run for $address" { $state.runSpace })
 }
 
-Invoke-SmokeFixture -BeforeConnect { $state.supportsRun = $true } -Test {
+Invoke-SmokeFixture -BeforeConnect {
+    $state.supportsRun = $true
+    $state.extraMachines = @(
+        @{ id='core-dialing'; name='dialing'; state='connecting' }
+        @{ id='core-outdated'; name='outdated'; state='needs_update' }
+        @{ id='core-offline'; name='offline'; state='unreachable' }
+        @{ id='core-missing'; name='missing'; state='unavailable' }
+    )
+} -Test {
     CheckNoAttachButtons; CheckLocalOrder
-    if (!(IsExpanded core-local) -or !(IsExpanded core-studio) -or !(IsExpanded core-extra)) { throw 'Machines must start expanded' }
-    if ((FindId MachineGroup-core-local).Current.Name -cne 'Local, connected') { throw 'Missing accessible machine name or state' }
-    foreach ($id in 'MachineGroup-core-local','MachineGroup-core-studio') {
-        if (FindId StateLabel (FindId $id)) { throw 'Connected machines should not have a state caption' }
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    $ringCondition = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ProgressBar)
+    $expectedStates = @(
+        @{ id='core-local';    name='Local';    caption=$null;          accessible='Local, connected';       connecting=$false }
+        @{ id='core-studio';   name='studio';   caption=$null;          accessible='studio, connected';      connecting=$false }
+        @{ id='core-dialing';  name='dialing';  caption='connecting';   accessible='dialing, connecting';    connecting=$true }
+        @{ id='core-extra';    name='extra';    caption='needs login';  accessible='extra, needs login';     connecting=$false }
+        @{ id='core-outdated'; name='outdated'; caption='needs update'; accessible='outdated, needs update'; connecting=$false }
+        @{ id='core-offline';  name='offline';  caption='unreachable';  accessible='offline, unreachable';   connecting=$false }
+        @{ id='core-missing';  name='missing';  caption='unavailable';  accessible='missing, unavailable';   connecting=$false }
+    )
+    $nameLeft = $null
+    foreach ($m in $expectedStates) {
+        if (!(IsExpanded $m.id)) { throw "Machine $($m.id) must start expanded" }
+        $group = FindId "MachineGroup-$($m.id)"
+        if (!$group -or $group.Current.Name -cne $m.accessible) {
+            throw "Unexpected accessible machine header for $($m.id): '$($group.Current.Name)'"
+        }
+        $scrollItem = $null
+        if ($group.TryGetCurrentPattern([ScrollItemPattern]::Pattern, [ref]$scrollItem)) { $scrollItem.ScrollIntoView() }
+        $label = FindId StateLabel $group
+        if ($null -eq $m.caption) {
+            if ($label) { throw "Connected machine $($m.id) should not have a state caption" }
+        } else {
+            if (!$label -or $label.Current.Name -cne $m.caption) {
+                throw "Missing or wrong state caption for $($m.id): '$($label.Current.Name)'"
+            }
+            CheckUnavailable (SpaceButton $m.name) # non-connected: no launch armed in the peer
+        }
+        $machineName = WaitFor "visible MachineName for $($m.id)" {
+            $n = FindId MachineName $group
+            if ($n -and !$n.Current.IsOffscreen -and !$n.Current.BoundingRectangle.IsEmpty) { $n }
+        }
+        if ($null -eq $nameLeft) { $nameLeft = $machineName.Current.BoundingRectangle.Left }
+        elseif ([Math]::Abs($machineName.Current.BoundingRectangle.Left - $nameLeft) -gt 1) {
+            throw "MachineName horizontal shift on $($m.id): $($machineName.Current.BoundingRectangle.Left) vs $nameLeft"
+        }
+        $ring = $group.FindFirst('Descendants', $ringCondition)
+        if ($m.connecting) {
+            if (!$ring -or $ring.Current.IsOffscreen) { throw "Connecting machine $($m.id) must show native ProgressRing" }
+            $bounds = $ring.Current.BoundingRectangle
+            if ([Math]::Abs($bounds.Width / $scale - 16) -gt 1 -or [Math]::Abs($bounds.Height / $scale - 16) -gt 1) {
+                throw "ProgressRing must be 16x16 DIPs, got $([Math]::Round($bounds.Width / $scale, 1))x$([Math]::Round($bounds.Height / $scale, 1))"
+            }
+        } elseif ($ring) {
+            throw "Non-connecting machine $($m.id) must not expose a ProgressRing"
+        }
     }
-    $extra = FindId MachineGroup-core-extra
-    if ($extra.Current.Name -cne 'extra, needs login' -or (FindId StateLabel $extra).Current.Name -cne 'needs login') {
-        throw 'Missing unavailable machine or specific reason'
-    }
-    CheckUnavailable (SpaceButton extra) # needs login: no launch armed in the peer
+    $localGroup = FindId MachineGroup-core-local
+    $scrollItem = $null
+    if ($localGroup.TryGetCurrentPattern([ScrollItemPattern]::Pattern, [ref]$scrollItem)) { $scrollItem.ScrollIntoView() }
     ExpandGroup core-extra $false
     foreach ($expanded in $false,$true) {
         ExpandGroup core-studio $expanded; CheckScope core-local Work $localWork $startupTerminal

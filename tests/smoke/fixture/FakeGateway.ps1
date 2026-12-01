@@ -191,8 +191,12 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     switch -CaseSensitive ($request.method) {
         'machine.list' {
             if ($listed -or $subscribed) { throw 'Expected machine.list only once at startup' }; $listed = $true
-            $result = @{ machines=@(@{ id='core-studio'; name='studio'; state='connected' },
-                                    @{ id='core-extra'; name='extra'; state='needs_login' }) }
+            $machines = @(
+                @{ id='core-studio'; name='studio'; state='connected' }
+                @{ id='core-extra'; name='extra'; state='needs_login' }
+            )
+            if ($state.extraMachines) { $machines += $state.extraMachines }
+            $result = @{ machines=$machines }
         }
         'events.subscribe' {
             if ($subscribed) { throw 'Viewer subscribed a second time' }; $subscribed = $true
