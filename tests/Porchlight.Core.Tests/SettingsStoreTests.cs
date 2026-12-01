@@ -1,7 +1,7 @@
-using System.Collections.Immutable;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
+using Tomlyn;
 using Tomlyn.Model;
 
 namespace Porchlight.Core.Tests;
@@ -9,36 +9,6 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class SettingsStoreTests
 {
-    sealed class WarningCollector : IProgress<string>
-    {
-        readonly object gate = new();
-        readonly List<string> messages = [];
-
-        public void Report(string value)
-        {
-            lock (gate) messages.Add(value);
-        }
-
-        public string[] Snapshot()
-        {
-            lock (gate) return [.. messages];
-        }
-    }
-
-    sealed class TempDir : IDisposable
-    {
-        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "porchlight-settings-test-" + Guid.NewGuid().ToString("N"));
-        public StorageRoot Root => StorageRoot.InDirectory(Path);
-
-        public void Dispose()
-        {
-            if (!Directory.Exists(Path)) return;
-            foreach (var file in Directory.EnumerateFiles(Path, "*", SearchOption.AllDirectories))
-                File.SetAttributes(file, FileAttributes.Normal);
-            Directory.Delete(Path, recursive: true);
-        }
-    }
-
     sealed record CustomSectionData(int Scrollback, string? Profile);
 
     static readonly SettingsSection<CustomSectionData> CustomSection = new(
@@ -72,7 +42,7 @@ public class SettingsStoreTests
     [TestMethod]
     public async Task MissingFileAndMemoryOnlyModeLeaveFilesystemUntouched()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         var warnings = new WarningCollector();
 
         var store = await SettingsStore.OpenAsync(temp.Root, warnings);
@@ -96,9 +66,9 @@ public class SettingsStoreTests
     }
 
     [TestMethod]
-    public async Task RoundTripPreservesCommentsLiteralQuotingUnknownKeysAndUnknownTables()
+    public async Task RoundTripPreservesCommentsLiteralQuotingUnknownKeysUnknownTablesAndArrayNotes()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         const string initial = """
             # User header comment
@@ -114,7 +84,10 @@ public class SettingsStoreTests
 
             [future_plugin]
             enabled = true
-            tags = ["a", "b"]
+            colors = [
+                "red", # low contrast warning
+                "blue", # accent reserved
+            ]
             """;
         await File.WriteAllTextAsync(temp.Root.SettingsPath, initial, new UTF8Encoding(false));
 
@@ -141,6 +114,8 @@ public class SettingsStoreTests
         StringAssert.Contains(saved, "future_knob = true");
         StringAssert.Contains(saved, "[future_plugin]");
         StringAssert.Contains(saved, "enabled = true");
+        StringAssert.Contains(saved, "# low contrast warning");
+        StringAssert.Contains(saved, "# accent reserved");
         StringAssert.Contains(saved, "font_size = 12.3");
         Assert.IsFalse(saved.Contains("12.3000", StringComparison.Ordinal));
         // Untouched defaults (appearance.light, appearance.dark) were not dumped as boilerplate.
@@ -160,7 +135,7 @@ public class SettingsStoreTests
         Assert.AreEqual(CursorShape.Underscore, term.CursorShape);
         Assert.IsFalse(term.CursorBlink);
 
-        // Clearing nullable overrides removes their keys without touching unknown keys.
+        // Clearing nullable overrides removes their keys without touching unknown keys or comments.
         reopened.Edit(TerminalSettings.Section, s => s with {
             FontFamilies = null,
             FontFeatures = TerminalSettings.EmptyFeatures,
@@ -174,12 +149,60 @@ public class SettingsStoreTests
         Assert.IsFalse(afterReset.Contains("cursor_blink", StringComparison.Ordinal));
         StringAssert.Contains(afterReset, "future_knob = true");
         StringAssert.Contains(afterReset, "[future_plugin]");
+        StringAssert.Contains(afterReset, "# low contrast warning");
+    }
+
+    [TestMethod]
+    public async Task CommentsOnlyAndUnterminatedEofCommentsSurviveNewTableCreation()
+    {
+        // 1. Comments-only file without trailing newline.
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, "# notes before first edit", new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+            await store.FlushAsync();
+
+            var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(saved, "# notes before first edit");
+            var reopened = await SettingsStore.OpenAsync(temp.Root);
+            Assert.IsTrue(reopened.Read(AppearanceSettings.Section).TintApp);
+        }
+
+        // 2. Unterminated final comment after an unrelated table (including colliding key name in [plugin]).
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            const string input = "[terminal]\nfont_families = [\n    \"First\", # my regular font\n    \"Second\" # CJK fallback\n]\n[plugin]\ntint_app = false\n# end";
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, input, new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+            await store.FlushAsync();
+
+            var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(saved, "# my regular font");
+            StringAssert.Contains(saved, "# CJK fallback");
+            StringAssert.Contains(saved, "# end");
+            Assert.IsFalse(saved.Contains("# end[appearance]", StringComparison.Ordinal));
+
+            var parsed = Toml.Parse(saved);
+            Assert.IsFalse(parsed.HasErrors, saved);
+            var model = parsed.ToModel();
+            Assert.IsFalse((bool)((TomlTable)model["plugin"])["tint_app"]);
+
+            var reopened = await SettingsStore.OpenAsync(temp.Root);
+            Assert.IsTrue(reopened.Read(AppearanceSettings.Section).TintApp);
+            CollectionAssert.AreEqual(new[] { "First", "Second" }, reopened.Read(TerminalSettings.Section).FontFamilies!.Value.ToArray());
+        }
     }
 
     [TestMethod]
     public async Task EditValidatesBeforePublishingAndRollsBackOnException()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         var store = await SettingsStore.OpenAsync(temp.Root);
 
         Assert.ThrowsExactly<InvalidOperationException>(() =>
@@ -198,7 +221,7 @@ public class SettingsStoreTests
     [TestMethod]
     public async Task MalformedOrInvalidUtf8FileBlocksWritesAndPreservesOriginalBytes()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         byte[] original = Encoding.UTF8.GetBytes("[appearance\nmode = \"Dark\"\n");
         await File.WriteAllBytesAsync(temp.Root.SettingsPath, original);
@@ -220,7 +243,7 @@ public class SettingsStoreTests
         CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
 
         // Invalid UTF-8 bytes also latch writes blocked and remain intact.
-        using var utf8Temp = new TempDir();
+        using var utf8Temp = new TempSettingsDirectory();
         Directory.CreateDirectory(utf8Temp.Path);
         byte[] invalidUtf8 = [0xFF, 0xFE, 0x00, 0x80];
         await File.WriteAllBytesAsync(utf8Temp.Root.SettingsPath, invalidUtf8);
@@ -233,16 +256,18 @@ public class SettingsStoreTests
     }
 
     [TestMethod]
-    public async Task PerSectionValidationFailureIsolatesOnlyBadSectionAndPreservesItOnDisk()
+    public async Task PerSectionValidationFailureIsolatesOnlyBadSectionAndPreservesRawTomlWithComments()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         const string text = """
             [appearance]
             mode = "Light"
 
             [terminal]
-            font_size = -10
+            font_families = [
+                123, # repair this
+            ]
             cursor_shape = "Bar"
             """;
         await File.WriteAllTextAsync(temp.Root.SettingsPath, text, new UTF8Encoding(false));
@@ -257,15 +282,15 @@ public class SettingsStoreTests
         // Invalid section falls back to defaults and emits a targeted warning.
         Assert.AreEqual(TerminalSettings.Section.Defaults, store.Read(TerminalSettings.Section));
         Assert.HasCount(1, warnings.Snapshot());
-        StringAssert.Contains(warnings.Snapshot()[0], "terminal.font_size");
+        StringAssert.Contains(warnings.Snapshot()[0], "terminal.font_families");
 
-        // Editing the valid section persists without stripping the invalid section from disk.
+        // Editing the valid section persists without stripping the invalid section or its inline array comment.
         store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
         await store.FlushAsync();
 
         var afterValidEdit = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
         StringAssert.Contains(afterValidEdit, "tint_app = true");
-        StringAssert.Contains(afterValidEdit, "font_size = -10");
+        StringAssert.Contains(afterValidEdit, "123, # repair this");
         StringAssert.Contains(afterValidEdit, "cursor_shape = \"Bar\"");
 
         // Editing the blocked section updates memory only and fails FlushAsync without modifying disk.
@@ -274,39 +299,97 @@ public class SettingsStoreTests
         await Assert.ThrowsExactlyAsync<IOException>(() => store.FlushAsync());
 
         var afterBlockedEdit = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-        StringAssert.Contains(afterBlockedEdit, "font_size = -10");
+        StringAssert.Contains(afterBlockedEdit, "123, # repair this");
         Assert.IsFalse(afterBlockedEdit.Contains("EmptyBox", StringComparison.Ordinal));
+
+        // Reopen still loads the persisted valid edit while keeping the blocked section intact.
+        var reopened = await SettingsStore.OpenAsync(temp.Root);
+        Assert.IsTrue(reopened.Read(AppearanceSettings.Section).TintApp);
     }
 
     [TestMethod]
-    public async Task RapidEditBurstCoalescesAndCommitsAtomicallyOnImmediateFlush()
+    public async Task CustomSectionMalformedDataLookupExceptionIsIsolatedWithoutSwallowingCancellation()
     {
-        using var temp = new TempDir();
+        var strictKeySection = new SettingsSection<string>(
+            "custom_required",
+            table => table.Count == 0 ? "default" : (string)table["required_key"],
+            value => new TomlTable { ["required_key"] = value });
+
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, "[appearance]\nmode = \"Dark\"\n\n[custom_required]\nwrong_key = 1 # keep note\n", new UTF8Encoding(false));
+
+        var warnings = new WarningCollector();
+        var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+        Assert.AreEqual("default", store.Read(strictKeySection));
+        Assert.HasCount(1, warnings.Snapshot());
+        StringAssert.Contains(warnings.Snapshot()[0], "custom_required");
+
+        store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+        await store.FlushAsync();
+        var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+        StringAssert.Contains(saved, "tint_app = true");
+        StringAssert.Contains(saved, "wrong_key = 1 # keep note");
+
+        // OperationCanceledException is not treated as a malformed-data decode failure.
+        var cancellingSection = new SettingsSection<int>(
+            "custom_required",
+            table => table.Count == 0 ? 0 : throw new OperationCanceledException(),
+            v => new TomlTable { ["x"] = (long)v });
+        var store2 = await SettingsStore.OpenAsync(temp.Root);
+        Assert.ThrowsExactly<OperationCanceledException>(() => store2.Read(cancellingSection));
+    }
+
+    [TestMethod]
+    public async Task RapidEditBurstCoalescesAndCommitsAtomicallyViaReplacementNotInPlaceTruncation()
+    {
+        using var temp = new TempSettingsDirectory();
         var store = await SettingsStore.OpenAsync(temp.Root);
 
+        // Rapid edit burst must coalesce off the UI thread rather than eagerly writing on every edit.
         for (int i = 1; i <= 40; i++)
         {
             decimal size = 10m + i * 0.5m;
             store.Edit(TerminalSettings.Section, s => s with { FontSize = size });
         }
         store.Edit(AppearanceSettings.Section, s => s with { Mode = ColorMode.Dark, Dark = "Catppuccin Frappe" });
+        Assert.IsFalse(File.Exists(temp.Root.SettingsPath), "Edits should be debounced rather than eagerly written inline.");
 
         // FlushAsync bypasses debounce and commits immediately.
         await store.FlushAsync();
+        CollectionAssert.AreEqual(new[] { temp.Root.SettingsPath }, Directory.GetFiles(temp.Path));
 
-        // No leftover temp files in the storage root.
+        // Prove atomic file replacement (not in-place overwrite/truncation): an existing handle with
+        // ReadWrite|Delete sharing continues to read the pre-edit bytes while a fresh open sees the update.
+        using (var priorHandle = new FileStream(temp.Root.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            store.Edit(AppearanceSettings.Section, s => s with { Mode = ColorMode.Light, TintApp = true });
+            await store.FlushAsync();
+
+            priorHandle.Position = 0;
+            using var reader = new StreamReader(priorHandle, Encoding.UTF8, leaveOpen: true);
+            var oldBytesSeen = await reader.ReadToEndAsync();
+            StringAssert.Contains(oldBytesSeen, "mode = \"Dark\"");
+            Assert.IsFalse(oldBytesSeen.Contains("tint_app = true", StringComparison.Ordinal));
+
+            var freshText = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(freshText, "mode = \"Light\"");
+            StringAssert.Contains(freshText, "tint_app = true");
+        }
+
         CollectionAssert.AreEqual(new[] { temp.Root.SettingsPath }, Directory.GetFiles(temp.Path));
 
         var reopened = await SettingsStore.OpenAsync(temp.Root);
         Assert.AreEqual(30m, reopened.Read(TerminalSettings.Section).FontSize);
-        Assert.AreEqual(ColorMode.Dark, reopened.Read(AppearanceSettings.Section).Mode);
+        Assert.AreEqual(ColorMode.Light, reopened.Read(AppearanceSettings.Section).Mode);
         Assert.AreEqual("Catppuccin Frappe", reopened.Read(AppearanceSettings.Section).Dark);
+        Assert.IsTrue(reopened.Read(AppearanceSettings.Section).TintApp);
     }
 
     [TestMethod]
     public async Task FailedWriteCleansUpTempFilePreservesPriorFileAndRetriesWhenUnblocked()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         var warnings = new WarningCollector();
         var store = await SettingsStore.OpenAsync(temp.Root, warnings);
 
@@ -338,7 +421,7 @@ public class SettingsStoreTests
     [TestMethod]
     public async Task SyntheticCustomSectionWorksWithoutModifyingSettingsStore()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         var store = await SettingsStore.OpenAsync(temp.Root);
 
         Assert.AreEqual(new CustomSectionData(2000, null), store.Read(CustomSection));
@@ -354,12 +437,12 @@ public class SettingsStoreTests
     [TestMethod]
     public async Task DebouncedWriteCommitsWithoutFlushAndUtf8BomLoadsCleanly()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         await File.WriteAllTextAsync(temp.Root.SettingsPath, "[appearance]\nmode = \"Dark\"\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
         var warnings = new WarningCollector();
-        var store = await SettingsStore.OpenAsync(temp.Root, warnings, TimeSpan.FromMilliseconds(40));
+        var store = await SettingsStore.OpenAsync(temp.Root, warnings);
         Assert.IsEmpty(warnings.Snapshot());
         Assert.AreEqual(ColorMode.Dark, store.Read(AppearanceSettings.Section).Mode);
 
@@ -372,7 +455,7 @@ public class SettingsStoreTests
             var text = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
             if (text.Contains("tint_app = true", StringComparison.Ordinal) && text.Contains("font_size = 14", StringComparison.Ordinal))
                 break;
-            await Task.Delay(25);
+            await Task.Delay(30);
         }
 
         var persisted = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
@@ -383,7 +466,7 @@ public class SettingsStoreTests
     [TestMethod]
     public async Task NonTableTopLevelSectionEntryBlocksOnlyThatSection()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         await File.WriteAllTextAsync(temp.Root.SettingsPath, "terminal = \"oops\"\n[appearance]\nmode = \"Dark\"\n", new UTF8Encoding(false));
 
@@ -404,7 +487,7 @@ public class SettingsStoreTests
     [TestMethod]
     public async Task UnreadableFileAtStartupLatchesWritesBlockedAndPreservesOriginalBytes()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         byte[] original = Encoding.UTF8.GetBytes("[appearance]\nmode = \"Dark\"\n");
         await File.WriteAllBytesAsync(temp.Root.SettingsPath, original);
@@ -430,7 +513,7 @@ public class SettingsStoreTests
     [TestMethod]
     public async Task ThrowingFirstEditOnInvalidSectionStillReportsDecodeWarning()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         await File.WriteAllTextAsync(temp.Root.SettingsPath, "[terminal]\nfont_size = -1\n", new UTF8Encoding(false));
 
@@ -441,5 +524,43 @@ public class SettingsStoreTests
             store.Edit<TerminalSettings>(TerminalSettings.Section, _ => throw new InvalidOperationException("cancel")));
         Assert.HasCount(1, warnings.Snapshot());
         StringAssert.Contains(warnings.Snapshot()[0], "terminal.font_size");
+    }
+
+    [TestMethod]
+    public async Task PatcherHandlesDottedKeysInlineTablesAndCommentsAdjacentToRemovedKeys()
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        const string input = """
+            appearance.mode = 'Dark' # keep mode note
+            [terminal]
+            font_families = ["Consolas"]
+            font_features = { cv11 = 3 }
+            # comment before next section
+            [extension]
+            flag = true
+            """;
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, input, new UTF8Encoding(false));
+
+        var store = await SettingsStore.OpenAsync(temp.Root);
+        store.Edit(AppearanceSettings.Section, s => s with { Mode = ColorMode.Light, TintApp = true });
+        store.Edit(TerminalSettings.Section, s => s with {
+            FontFamilies = null,
+            FontFeatures = s.FontFeatures.SetItem("ss01", 0u)
+        });
+        await store.FlushAsync();
+
+        var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+        Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+        StringAssert.Contains(saved, "# keep mode note");
+        StringAssert.Contains(saved, "# comment before next section");
+        Assert.IsFalse(saved.Contains("font_families", StringComparison.Ordinal));
+
+        var reopened = await SettingsStore.OpenAsync(temp.Root);
+        Assert.AreEqual(ColorMode.Light, reopened.Read(AppearanceSettings.Section).Mode);
+        Assert.IsTrue(reopened.Read(AppearanceSettings.Section).TintApp);
+        Assert.IsNull(reopened.Read(TerminalSettings.Section).FontFamilies);
+        Assert.AreEqual(3u, reopened.Read(TerminalSettings.Section).FontFeatures["cv11"]);
+        Assert.AreEqual(0u, reopened.Read(TerminalSettings.Section).FontFeatures["ss01"]);
     }
 }

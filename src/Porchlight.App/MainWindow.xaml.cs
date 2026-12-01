@@ -14,15 +14,15 @@ public sealed partial class MainWindow : Window
     readonly SpaceTabMemory spaceTabs = new();
     readonly List<string> settingsWarnings = [];
     LaunchOptions options = new();
-    SettingsStore? settingsStore;
     SettingsCoordinator? settingsCoordinator;
     CoreSession? session;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     HerdMachine? selectedMachine;
     TerminalSpace? selectedSpace;
-    Task? loadingSettings, connecting;
-    bool busy, closing, mayClose, active, updatingSelection, startupPending, creating, settingsReady;
+    Task<SettingsStore>? loadingSettings;
+    Task? connecting;
+    bool busy, closing, mayClose, active, updatingSelection, startupPending, creating;
     long selectionIntent;
     string? viewerNotice;
 
@@ -86,27 +86,26 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    async Task LoadSettingsAsync(StorageRoot? storageRoot)
+    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
     {
         var warnings = new Progress<string>(AddSettingsWarning);
         var store = await SettingsStore.OpenAsync(storageRoot, warnings);
-        settingsStore = store;
-        if (closing) return;
+        if (closing) return store;
         var coordinator = new SettingsCoordinator(store, options.Appearance);
         settingsCoordinator = coordinator;
         AppearancePreferences = new(coordinator, SyncAppearance);
         SyncAppearance();
-        settingsReady = true;
         Controls();
+        return store;
     }
 
     async Task<Exception?> FlushSettingsOnCloseAsync()
     {
-        if (loadingSettings != null) await loadingSettings;
-        if (settingsStore == null) return null;
+        if (loadingSettings == null) return null;
+        var store = await loadingSettings;
         try
         {
-            await settingsStore.FlushAsync();
+            await store.FlushAsync();
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -372,9 +371,7 @@ public sealed partial class MainWindow : Window
             coordinator.ResolvedFont,
             coordinator.ResolveScheme(PaneHost.ActualTheme == ElementTheme.Light),
             coordinator.CursorShape,
-            coordinator.CursorBlink) {
-            FontFamilies = coordinator.FontFamilies
-        });
+            coordinator.CursorBlink));
     }
 
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
@@ -382,7 +379,7 @@ public sealed partial class MainWindow : Window
 
     void OpenSettings(object sender, RoutedEventArgs e)
     {
-        if (closing || !settingsReady || settingsCoordinator == null) return;
+        if (closing || settingsCoordinator == null) return;
         if (settingsWindow == null)
         {
             settingsWindow = new SettingsWindow(this);
@@ -410,7 +407,7 @@ public sealed partial class MainWindow : Window
     {
         if (TerminalTabs == null || SettingsButton == null) return;
         bool idle = !busy && !closing;
-        SettingsButton.IsEnabled = settingsReady && !closing;
+        SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
         MachineBrowser.IsEnabled = idle && session != null;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selectedMachine is { Available: true };
         bool canCreate = idle && !creating && session?.SupportsCreate == true;

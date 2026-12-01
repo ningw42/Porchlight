@@ -168,7 +168,7 @@ public sealed partial class TerminalSettingsPage : Page
         ResetFontsButton.IsEnabled = Coordinator.CanResetFonts;
         Suggest("");
         // For inherited settings an earlier listed family may not be installed.
-        var primary = families.FirstOrDefault() ?? FontFamilyList.Parse(Coordinator.LaunchBaselineFace)
+        var primary = families.FirstOrDefault() ?? Coordinator.LaunchBaselineFamilies
             .FirstOrDefault(name => Array.BinarySearch(installedFonts, name, StringComparer.OrdinalIgnoreCase) >= 0) ?? "";
         if (probedFamily == primary) return; // Editing a fallback changes the preview, not the candidates.
         probedFamily = primary;

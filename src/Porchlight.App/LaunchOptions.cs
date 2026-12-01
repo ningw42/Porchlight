@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Porchlight.Core.Configuration;
 
 namespace Porchlight.App;
@@ -14,7 +15,8 @@ internal sealed class LaunchOptions
     public static LaunchOptions Parse(IEnumerable<string> args)
     {
         var options = new LaunchOptions { LaunchDirectory = Environment.CurrentDirectory };
-        string? fontPath = null, schemeName = null, face = null;
+        string? fontPath = null, schemeName = null;
+        ImmutableArray<string>? families = null;
         uint? ss01 = null, calt = null;
         foreach (var arg in args)
         {
@@ -31,7 +33,11 @@ internal sealed class LaunchOptions
                 case "--settings": options.Storage.SetPath(pair[1]); break;
                 case "--wt-font": fontPath = pair[1]; break;
                 case "--wt-scheme": schemeName = pair[1]; break;
-                case "--face": face = pair[1]; break;
+                case "--face":
+                    var parsed = FontFamilyList.Parse(pair[1]).ToImmutableArray();
+                    if (parsed.Length == 0) throw new FormatException("Invalid --face font family list.");
+                    families = parsed;
+                    break;
                 case "--ss01": ss01 = Bit(pair[1]); break;
                 case "--calt": calt = Bit(pair[1]); break;
                 default: throw new FormatException("Unknown launch option. See README.");
@@ -54,7 +60,7 @@ internal sealed class LaunchOptions
         options.Appearance = new() {
             ImportedFont = importedFont,
             ImportedScheme = importedScheme,
-            Face = face,
+            Families = families,
             Ss01 = ss01,
             Calt = calt
         };

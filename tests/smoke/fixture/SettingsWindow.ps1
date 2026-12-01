@@ -130,3 +130,9 @@ function TokensAre($picker, [string[]]$expected, [switch]$ordered) {
     if (!$ordered) { $names = $names | Sort-Object; $expected = $expected | Sort-Object }
     ($names -join ',') -ceq ($expected -join ',')
 }
+function RemoveChip($picker, $tag) {
+    $listItem = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
+    $name = [PropertyCondition]::new([AutomationElement]::NameProperty, $tag)
+    $chip = WaitFor "$tag chip" { $picker.FindFirst('Children', [AndCondition]::new($listItem, $name)) }
+    (FindId PART_RemoveButton $chip).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}

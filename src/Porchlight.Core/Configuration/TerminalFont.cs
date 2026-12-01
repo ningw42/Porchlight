@@ -1,13 +1,24 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 
 namespace Porchlight.Core.Configuration;
 
-/// Data passed to the renderer. The face string is Windows Terminal's ordered list syntax;
-/// in particular, do not split, unquote or re-sort it.
+/// Ordered font configuration in Core domain types. Formatting into Windows Terminal's
+/// comma-quoted FontFace syntax happens only at the native control seam.
 public sealed record TerminalFont
 {
-    public string Face { get; init; } = "Cascadia Code, KaiTi, SimHei, Segoe UI Emoji, Symbols Nerd Font Mono";
+    public static ImmutableArray<string> DefaultFamilies { get; } =
+        ["Cascadia Code", "KaiTi", "SimHei", "Segoe UI Emoji", "Symbols Nerd Font Mono"];
+
+    readonly ImmutableArray<string> families = DefaultFamilies;
+
+    public ImmutableArray<string> Families
+    {
+        get => families;
+        init => families = value.IsDefault ? ImmutableArray<string>.Empty : value;
+    }
+
     public decimal Size { get; init; } = 14m;
     public ushort Weight { get; init; } = 400;
     public string CellHeight { get; init; } = "";
@@ -22,7 +33,7 @@ public sealed record TerminalFont
 
     public bool Equals(TerminalFont? other) =>
         other is not null &&
-        Face == other.Face &&
+        FontFamilyList.SequenceEqual(families, other.families) &&
         Size == other.Size &&
         Weight == other.Weight &&
         CellHeight == other.CellHeight &&
@@ -35,7 +46,7 @@ public sealed record TerminalFont
     public override int GetHashCode()
     {
         var hash = new HashCode();
-        hash.Add(Face, StringComparer.Ordinal);
+        hash.Add(FontFamilyList.SequenceHashCode(families));
         hash.Add(Size);
         hash.Add(Weight);
         hash.Add(CellHeight, StringComparer.Ordinal);
@@ -79,8 +90,20 @@ public sealed record TerminalFont
                     size <= 0m)
                     throw new FormatException("Invalid Windows Terminal font.size.");
             }
+            ImmutableArray<string> parsedFamilies;
+            if (font.TryGetProperty("face", out var face))
+            {
+                var rawFace = face.GetString() ?? throw new FormatException("Invalid font.face.");
+                parsedFamilies = [.. FontFamilyList.Parse(rawFace)];
+                if (parsedFamilies.Length == 0)
+                    throw new FormatException("Invalid font.face.");
+            }
+            else
+            {
+                parsedFamilies = ["Cascadia Mono"];
+            }
             return new() {
-                Face = font.TryGetProperty("face", out var face) ? face.GetString() ?? throw new FormatException("Invalid font.face.") : "Cascadia Mono",
+                Families = parsedFamilies,
                 Size = size, Weight = font.TryGetProperty("weight", out var weight) ? WeightValue(weight) : (ushort)400,
                 CellHeight = Dimension("cellHeight"), CellWidth = Dimension("cellWidth"),
                 BuiltinGlyphs = !font.TryGetProperty("builtinGlyphs", out var b) || b.GetBoolean(),

@@ -6,6 +6,16 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class FontPickerTests
 {
+    static async Task<SettingsCoordinator> CreateCoordinatorAsync(Dictionary<string, uint> launchFeatures)
+    {
+        var store = await SettingsStore.OpenAsync(null);
+        var imported = new TerminalFont {
+            Families = ["Cascadia Code"],
+            Features = new(launchFeatures, StringComparer.Ordinal)
+        };
+        return new SettingsCoordinator(store, new LaunchAppearanceOverrides { ImportedFont = imported });
+    }
+
     [TestMethod]
     public void ParseLaunchListForDiscoveryWithoutSplittingQuotedOrEscapedNames()
     {
@@ -16,59 +26,83 @@ public class FontPickerTests
     }
 
     [TestMethod]
-    public void IndividualChipsAndLigatureSwitchNeverCompeteForTheSameTag()
+    public async Task IndividualChipsAndLigatureSwitchNeverCompeteForTheSameTag()
     {
         var launch = new Dictionary<string, uint> { ["calt"] = 1, ["dlig"] = 0, ["rlig"] = 1, ["ss01"] = 0, ["cv11"] = 3 };
-        var preview = new FontFeatureOverrides(launch);
-        CollectionAssert.AreEquivalent(new[] { "cv11" }, preview.EnabledIndividualTags.ToArray());
-        Assert.IsFalse(preview.CanReset);
+        var coordinator = await CreateCoordinatorAsync(launch);
+        CollectionAssert.AreEquivalent(new[] { "cv11" }, coordinator.EnabledIndividualFeatureTags.ToArray());
+        Assert.IsFalse(coordinator.CanResetFeatures);
         foreach (var tag in new[] { "calt", "liga", "clig", "dlig", "hlig", "rlig" })
-            Assert.ThrowsExactly<ArgumentException>(() => preview.SetEnabled(tag, false));
+            Assert.ThrowsExactly<ArgumentException>(() => coordinator.SetFeatureEnabled(tag, false));
 
-        preview.SetEnabled("ss01", true); preview.SetEnabled("cv11", false); preview.SetEnabled("cv11", true);
+        coordinator.SetFeatureEnabled("ss01", true);
+        coordinator.SetFeatureEnabled("cv11", false);
+        coordinator.SetFeatureEnabled("cv11", true);
         foreach (var on in new[] { false, true })
         {
-            preview.SetLigaturesEnabled(on);
-            Assert.AreEqual(on, preview.LigaturesEnabled);
-            foreach (var tag in CodingLigatures.Tags) Assert.AreEqual(on ? 1u : 0u, preview.Values[tag]);
-            Assert.AreEqual(1u, preview.Values["rlig"]); Assert.AreEqual(3u, preview.Values["cv11"]);
-            CollectionAssert.AreEquivalent(new[] { "ss01", "cv11" }, preview.EnabledIndividualTags.ToArray());
+            coordinator.SetLigaturesEnabled(on);
+            Assert.AreEqual(on, coordinator.LigaturesEnabled);
+            var effective = coordinator.ResolvedFont.Features;
+            foreach (var tag in CodingLigatures.Tags) Assert.AreEqual(on ? 1u : 0u, effective[tag]);
+            Assert.AreEqual(1u, effective["rlig"]);
+            Assert.AreEqual(3u, effective["cv11"]);
+            CollectionAssert.AreEquivalent(new[] { "ss01", "cv11" }, coordinator.EnabledIndividualFeatureTags.ToArray());
         }
-        preview.Reset(); Assert.IsFalse(preview.CanReset);
-        Assert.AreEqual(0u, preview.Values["dlig"]); Assert.IsFalse(preview.Values.ContainsKey("liga"));
-        CollectionAssert.AreEquivalent(new[] { "cv11" }, preview.EnabledIndividualTags.ToArray());
+
+        coordinator.ResetFeatures();
+        Assert.IsFalse(coordinator.CanResetFeatures);
+        var restored = coordinator.ResolvedFont.Features;
+        Assert.AreEqual(0u, restored["dlig"]);
+        Assert.IsFalse(restored.ContainsKey("liga"));
+        CollectionAssert.AreEquivalent(new[] { "cv11" }, coordinator.EnabledIndividualFeatureTags.ToArray());
         Assert.AreEqual(0u, launch["ss01"]);
     }
 
     [TestMethod]
-    public void ReopenedEditorRestoresEditsButStillResetsToLaunchFeatures()
+    public async Task ReopenedSessionRestoresPersistedFeatureEditsAndStillResetsToLaunchFeatures()
     {
-        var launch = new Dictionary<string, uint> { ["cv11"] = 3, ["calt"] = 1 };
-        var current = new Dictionary<string, uint> { ["cv11"] = 0, ["zero"] = 1, ["calt"] = 1 };
-        var editor = new FontFeatureOverrides(launch, current);
-        Assert.IsTrue(editor.CanReset);
-        CollectionAssert.AreEqual(new[] { "zero" }, editor.EnabledIndividualTags.ToArray());
-        editor.SetEnabled("cv11", true);
-        Assert.AreEqual(3u, editor.Values["cv11"]);
-        editor.Reset();
-        Assert.IsFalse(editor.CanReset);
-        Assert.IsFalse(editor.Values.ContainsKey("zero"));
-        Assert.AreEqual(0u, current["cv11"]);
+        using var temp = new TempSettingsDirectory();
+        var imported = new TerminalFont {
+            Families = ["Cascadia Code"],
+            Features = new(StringComparer.Ordinal) { ["cv11"] = 3, ["calt"] = 1 }
+        };
+        var launch = new LaunchAppearanceOverrides { ImportedFont = imported };
+
+        var firstStore = await SettingsStore.OpenAsync(temp.Root);
+        var first = new SettingsCoordinator(firstStore, launch);
+        first.SetFeatureEnabled("cv11", false);
+        first.SetFeatureEnabled("zero", true);
+        await firstStore.FlushAsync();
+
+        // Reopen with persisted overrides (no launch import) and verify persisted state + reset.
+        var persistedStore = await SettingsStore.OpenAsync(temp.Root);
+        var persisted = new SettingsCoordinator(persistedStore, LaunchAppearanceOverrides.None);
+        Assert.IsTrue(persisted.CanResetFeatures);
+        CollectionAssert.AreEqual(new[] { "zero" }, persisted.EnabledIndividualFeatureTags.ToArray());
+        Assert.AreEqual(0u, persisted.ResolvedFont.Features["cv11"]);
+        persisted.ResetFeatures();
+        Assert.IsFalse(persisted.CanResetFeatures);
+        Assert.IsFalse(persisted.ResolvedFont.Features.ContainsKey("zero"));
+        Assert.IsFalse(persisted.ResolvedFont.Features.ContainsKey("cv11"));
     }
 
     [TestMethod]
-    public void ReadingTheBinarySwitchDoesNotRewriteDefaultOrMixedLaunchMaps()
+    public async Task ReadingTheBinarySwitchDoesNotRewriteDefaultOrMixedLaunchMaps()
     {
-        var launch = new Dictionary<string, uint>();
-        var preview = new FontFeatureOverrides(launch);
-        Assert.IsTrue(preview.LigaturesEnabled); Assert.IsEmpty(preview.Values);
-        launch = new() { ["liga"] = 0, ["clig"] = 0, ["calt"] = 0 };
-        preview = new(launch);
-        Assert.IsFalse(preview.LigaturesEnabled); // Optional historical/discretionary ligatures default off.
-        launch = new(launch) { ["hlig"] = 1 };
-        preview = new(launch);
-        Assert.IsTrue(preview.LigaturesEnabled); Assert.IsFalse(preview.CanReset);
-        preview.SetEnabled("kern", false); Assert.AreEqual(1u, preview.Values["hlig"]);
-        Assert.IsFalse(preview.Values.ContainsKey("dlig"));
+        var empty = await CreateCoordinatorAsync([]);
+        Assert.IsTrue(empty.LigaturesEnabled);
+        Assert.IsEmpty(empty.ResolvedFont.Features);
+
+        var allCommonOff = await CreateCoordinatorAsync(new() { ["liga"] = 0, ["clig"] = 0, ["calt"] = 0 });
+        Assert.IsFalse(allCommonOff.LigaturesEnabled); // Optional historical/discretionary ligatures default off.
+
+        var mixed = await CreateCoordinatorAsync(new() { ["liga"] = 0, ["clig"] = 0, ["calt"] = 0, ["hlig"] = 1 });
+        Assert.IsTrue(mixed.LigaturesEnabled);
+        Assert.IsFalse(mixed.CanResetFeatures);
+        mixed.SetFeatureEnabled("kern", false);
+        var afterEdit = mixed.ResolvedFont.Features;
+        Assert.AreEqual(1u, afterEdit["hlig"]);
+        Assert.AreEqual(0u, afterEdit["kern"]);
+        Assert.IsFalse(afterEdit.ContainsKey("dlig"));
     }
 }

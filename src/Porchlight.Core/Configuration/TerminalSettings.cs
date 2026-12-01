@@ -44,7 +44,7 @@ public sealed record TerminalSettings
 
     public bool Equals(TerminalSettings? other) =>
         other is not null &&
-        FamiliesEqual(fontFamilies, other.fontFamilies) &&
+        FontFamilyList.SequenceEqual(fontFamilies, other.fontFamilies) &&
         FontSize == other.FontSize &&
         TerminalFont.MapsEqual(fontFeatures, other.fontFeatures) &&
         CursorShape == other.CursorShape &&
@@ -53,11 +53,7 @@ public sealed record TerminalSettings
     public override int GetHashCode()
     {
         var hash = new HashCode();
-        if (fontFamilies is { } families)
-        {
-            hash.Add(families.Length);
-            foreach (var family in families) hash.Add(family, StringComparer.Ordinal);
-        }
+        if (fontFamilies is { } families) hash.Add(FontFamilyList.SequenceHashCode(families));
         hash.Add(FontSize);
         hash.Add(TerminalFont.MapHashCode(fontFeatures));
         hash.Add(CursorShape);
@@ -65,11 +61,32 @@ public sealed record TerminalSettings
         return hash.ToHashCode();
     }
 
-    static bool FamiliesEqual(ImmutableArray<string>? left, ImmutableArray<string>? right)
+    static ImmutableArray<string>? ValidateFontFamilies(IEnumerable<string> families)
     {
-        if (left is null && right is null) return true;
-        if (left is null || right is null) return false;
-        return left.Value.AsSpan().SequenceEqual(right.Value.AsSpan(), StringComparer.Ordinal);
+        var builder = ImmutableArray.CreateBuilder<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in families)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                throw new FormatException("terminal.font_families entries must be non-empty strings.");
+            if (!seen.Add(name))
+                throw new FormatException($"terminal.font_families contains duplicate family '{name}'.");
+            builder.Add(name);
+        }
+        return builder.Count == 0 ? null : builder.ToImmutable();
+    }
+
+    static decimal ValidateFontSize(decimal size) =>
+        size > 0m && size <= MaxFontSize
+            ? size
+            : throw new FormatException("terminal.font_size must be a finite number in (0, 128].");
+
+    static void ValidateFeature(string tag, uint value)
+    {
+        if (!TerminalFont.IsValidOpenTypeTag(tag))
+            throw new FormatException($"terminal.font_features.{tag} must be a four-character printable ASCII tag.");
+        if (value > ushort.MaxValue)
+            throw new FormatException($"terminal.font_features.{tag} must be an integer in 0..{ushort.MaxValue}.");
     }
 
     static TerminalSettings Decode(TomlTable table)
@@ -81,17 +98,14 @@ public sealed record TerminalSettings
                 throw new FormatException("terminal.font_families must be an array of font family names.");
             if (array.Count > 0)
             {
-                var builder = ImmutableArray.CreateBuilder<string>(array.Count);
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var item in array)
+                var names = new string[array.Count];
+                for (int i = 0; i < array.Count; i++)
                 {
-                    if (item is not string name || string.IsNullOrWhiteSpace(name))
+                    if (array[i] is not string name)
                         throw new FormatException("terminal.font_families entries must be non-empty strings.");
-                    if (!seen.Add(name))
-                        throw new FormatException($"terminal.font_families contains duplicate family '{name}'.");
-                    builder.Add(name);
+                    names[i] = name;
                 }
-                families = builder.MoveToImmutable();
+                families = ValidateFontFamilies(names);
             }
         }
 
@@ -103,9 +117,7 @@ public sealed record TerminalSettings
                 double d when double.IsFinite(d) && d > 0 && d <= (double)MaxFontSize => (decimal)d,
                 _ => throw new FormatException("terminal.font_size must be a finite number in (0, 128].")
             };
-            if (parsed <= 0m || parsed > MaxFontSize)
-                throw new FormatException("terminal.font_size must be a finite number in (0, 128].");
-            fontSize = parsed;
+            fontSize = ValidateFontSize(parsed);
         }
 
         var cursorShape = CursorShape.Vintage;
@@ -139,11 +151,11 @@ public sealed record TerminalSettings
                 var builder = EmptyFeatures.ToBuilder();
                 foreach (var (tag, rawValue) in featureTable)
                 {
-                    if (!TerminalFont.IsValidOpenTypeTag(tag))
-                        throw new FormatException($"terminal.font_features.{tag} must be a four-character printable ASCII tag.");
                     if (rawValue is not long intValue || intValue < 0 || intValue > ushort.MaxValue)
                         throw new FormatException($"terminal.font_features.{tag} must be an integer in 0..{ushort.MaxValue}.");
-                    builder[tag] = (uint)intValue;
+                    uint param = (uint)intValue;
+                    ValidateFeature(tag, param);
+                    builder[tag] = param;
                 }
                 features = builder.ToImmutable();
             }
@@ -167,23 +179,15 @@ public sealed record TerminalSettings
 
         if (value.FontFamilies is { Length: > 0 } families)
         {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var validated = ValidateFontFamilies(families)!.Value;
             var array = new TomlArray();
-            foreach (var name in families)
-            {
-                if (string.IsNullOrWhiteSpace(name))
-                    throw new FormatException("terminal.font_families entries must be non-empty strings.");
-                if (!seen.Add(name))
-                    throw new FormatException($"terminal.font_families contains duplicate family '{name}'.");
-                array.Add(name);
-            }
+            foreach (var name in validated) array.Add(name);
             table["font_families"] = array;
         }
 
         if (value.FontSize is decimal size)
         {
-            if (size <= 0m || size > MaxFontSize)
-                throw new FormatException("terminal.font_size must be a finite number in (0, 128].");
+            ValidateFontSize(size);
             // Tomlyn does not serialize C# decimal as a TOML scalar; emit whole numbers as long and fractions as double.
             table["font_size"] = decimal.Truncate(size) == size ? (object)(long)size : (double)size;
         }
@@ -198,10 +202,7 @@ public sealed record TerminalSettings
             var featuresTable = new TomlTable();
             foreach (var (tag, param) in value.FontFeatures.OrderBy(p => p.Key, StringComparer.Ordinal))
             {
-                if (!TerminalFont.IsValidOpenTypeTag(tag))
-                    throw new FormatException($"terminal.font_features.{tag} must be a four-character printable ASCII tag.");
-                if (param > ushort.MaxValue)
-                    throw new FormatException($"terminal.font_features.{tag} must be an integer in 0..{ushort.MaxValue}.");
+                ValidateFeature(tag, param);
                 featuresTable[tag] = (long)param;
             }
             table["font_features"] = featuresTable;

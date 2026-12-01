@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
@@ -8,13 +7,6 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class SettingsCoordinatorTests
 {
-    sealed class TempDir : IDisposable
-    {
-        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "porchlight-coord-test-" + Guid.NewGuid().ToString("N"));
-        public StorageRoot Root => StorageRoot.InDirectory(Path);
-        public void Dispose() { if (Directory.Exists(Path)) Directory.Delete(Path, recursive: true); }
-    }
-
     static TerminalScheme CustomMocha() => BuiltInTerminalSchemes.Mocha with {
         Ansi = [.. BuiltInTerminalSchemes.Mocha.Ansi.Select((c, i) => i == 1 ? new Rgb(0x12, 0x34, 0x56) : c)]
     };
@@ -22,7 +14,7 @@ public class SettingsCoordinatorTests
     [TestMethod]
     public async Task PrecedenceResolvesDefaultsThenPersistedThenCliThenInWindowEdits()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         await File.WriteAllTextAsync(temp.Root.SettingsPath, """
             [appearance]
@@ -48,6 +40,7 @@ public class SettingsCoordinatorTests
         Assert.IsTrue(coord1.TintApp);
         Assert.AreEqual(BuiltInTerminalSchemes.Dark[0], coord1.ResolveScheme(isSystemLight: true)); // Frappe
         CollectionAssert.AreEqual(new[] { "Consolas" }, coord1.FontFamilies!.Value.ToArray());
+        CollectionAssert.AreEqual(new[] { "Consolas" }, coord1.ResolvedFont.Families.ToArray());
         Assert.IsTrue(coord1.CanResetFonts);
         Assert.AreEqual(16m, coord1.FontSize);
         Assert.AreEqual(CursorShape.Bar, coord1.CursorShape);
@@ -59,7 +52,7 @@ public class SettingsCoordinatorTests
         // 2. With CLI overrides, CLI beats persisted settings per field without mutating SettingsStore.
         var importedScheme = CustomMocha();
         var importedFont = new TerminalFont {
-            Face = "Cascadia Mono",
+            Families = ["Cascadia Mono"],
             Size = 11.5m,
             Weight = 500,
             Features = new(StringComparer.Ordinal) { ["cv11"] = 3 }
@@ -67,7 +60,7 @@ public class SettingsCoordinatorTests
         var launch = new LaunchAppearanceOverrides {
             ImportedFont = importedFont,
             ImportedScheme = importedScheme,
-            Face = "JetBrains Mono",
+            Families = ["JetBrains Mono", "Family, With Comma"],
             Ss01 = 1
         };
         var store2 = await SettingsStore.OpenAsync(temp.Root);
@@ -76,33 +69,84 @@ public class SettingsCoordinatorTests
         Assert.AreEqual(ColorMode.Dark, coord2.Mode); // Persisted mode stays.
         Assert.AreEqual(importedScheme, coord2.ResolveScheme(isSystemLight: false));
         Assert.AreEqual(importedScheme, coord2.ResolveScheme(isSystemLight: true));
-        Assert.IsNull(coord2.FontFamilies); // Inheriting launch face, so picker starts empty.
-        Assert.IsFalse(coord2.CanResetFonts);
-        Assert.AreEqual("JetBrains Mono", coord2.LaunchBaselineFace); // --face beats --wt-font face.
-        Assert.AreEqual("JetBrains Mono", coord2.ResolvedFont.Face);
+        Assert.IsNull(coord2.FontFamilies); // Inheriting launch families, so picker tokens stay empty.
+        Assert.IsTrue(coord2.CanResetFonts); // Persisted font_families exists and can be cleared.
+        CollectionAssert.AreEqual(new[] { "JetBrains Mono", "Family, With Comma" }, coord2.LaunchBaselineFamilies.ToArray());
+        CollectionAssert.AreEqual(new[] { "JetBrains Mono", "Family, With Comma" }, coord2.ResolvedFont.Families.ToArray());
         Assert.AreEqual(11.5m, coord2.FontSize); // --wt-font size beats persisted 16.
         Assert.AreEqual((ushort)500, coord2.ResolvedFont.Weight);
         Assert.AreEqual(3u, coord2.ResolvedFont.Features["cv11"]);
         Assert.AreEqual(1u, coord2.ResolvedFont.Features["ss01"]);
         Assert.IsFalse(coord2.ResolvedFont.Features.ContainsKey("zero"));
-        Assert.IsFalse(coord2.CanResetFeatures);
+        Assert.IsTrue(coord2.CanResetFeatures); // Persisted font_features exists and can be cleared.
 
         // 3. Deliberate in-window edits beat CLI overrides, even when choosing the same value that was persisted earlier.
         coord2.SetFontSize(16m);
         Assert.AreEqual(16m, coord2.FontSize);
         coord2.SetFontFamilies(["Consolas"]);
         CollectionAssert.AreEqual(new[] { "Consolas" }, coord2.FontFamilies!.Value.ToArray());
+        CollectionAssert.AreEqual(new[] { "Consolas" }, coord2.ResolvedFont.Families.ToArray());
         Assert.IsTrue(coord2.CanResetFonts);
+    }
+
+    [TestMethod]
+    public async Task ResetRemainsAvailableForPersistedOverridesEvenUnderCliFaceOrBaselineMatchingFeatures()
+    {
+        // Case A: --face session with persisted font_families on disk.
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, "[terminal]\nfont_families = [\"Consolas\"]\n", new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            var coord = new SettingsCoordinator(store, new LaunchAppearanceOverrides { Families = ["Cascadia Code"] });
+
+            Assert.IsNull(coord.FontFamilies);
+            CollectionAssert.AreEqual(new[] { "Cascadia Code" }, coord.ResolvedFont.Families.ToArray());
+            Assert.IsTrue(coord.CanResetFonts);
+
+            coord.ResetFontFamilies();
+            Assert.IsFalse(coord.CanResetFonts);
+            CollectionAssert.AreEqual(new[] { "Cascadia Code" }, coord.ResolvedFont.Families.ToArray());
+            Assert.IsNull(store.Read(TerminalSettings.Section).FontFamilies);
+
+            await store.FlushAsync();
+            var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(saved.Contains("font_families", StringComparison.Ordinal));
+            Assert.IsFalse(saved.Contains("Cascadia Code", StringComparison.Ordinal));
+        }
+
+        // Case B: stored ss01 = 0 matches built-in baseline after reopen, yet Reset Features must still clear it.
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, "[terminal.font_features]\nss01 = 0\n", new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+
+            Assert.IsTrue(coord.CanResetFeatures);
+            coord.ResetFeatures();
+            Assert.IsFalse(coord.CanResetFeatures);
+            Assert.IsEmpty(store.Read(TerminalSettings.Section).FontFeatures);
+            Assert.AreEqual(0u, coord.ResolvedFont.Features["ss01"]);
+            Assert.AreEqual(1u, coord.ResolvedFont.Features["calt"]);
+
+            await store.FlushAsync();
+            var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(saved.Contains("font_features", StringComparison.Ordinal));
+            Assert.IsFalse(saved.Contains("ss01", StringComparison.Ordinal));
+        }
     }
 
     [TestMethod]
     public async Task EditingOneSettingNeverLeaksCliOverridesOrImportedSchemeToDisk()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         var importedScheme = CustomMocha();
         var launch = new LaunchAppearanceOverrides {
             ImportedScheme = importedScheme,
-            Face = "Consolas, Cascadia Code",
+            Families = ["Consolas", "Cascadia Code"],
             Ss01 = 1,
             Calt = 0
         };
@@ -126,7 +170,7 @@ public class SettingsCoordinatorTests
 
         await store.FlushAsync();
 
-        // Relaunch without CLI flags: only tint_app (and built-in dark scheme) should be persisted; zero CLI flags leaked.
+        // Relaunch without CLI flags: only tint_app should be persisted; zero CLI flags leaked.
         var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
         StringAssert.Contains(saved, "tint_app = true");
         Assert.IsFalse(saved.Contains("Consolas", StringComparison.Ordinal));
@@ -146,9 +190,9 @@ public class SettingsCoordinatorTests
     [TestMethod]
     public async Task FeatureGesturesLigaturesAlternatesAndResetsPreserveIntentWithoutLeakingLaunchBaseline()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         var importedFont = new TerminalFont {
-            Face = "Cascadia Code",
+            Families = ["Cascadia Code"],
             Size = 13m,
             Features = new(StringComparer.Ordinal) { ["cv11"] = 3, ["calt"] = 1 }
         };
@@ -175,7 +219,7 @@ public class SettingsCoordinatorTests
         Assert.IsFalse(persistedFeatures.ContainsKey("ss01"));
         Assert.AreEqual(1u, coord.ResolvedFont.Features["ss01"]); // CLI --ss01 still active in memory.
 
-        // Editing fonts then resetting clears persisted FontFamilies and restores launch face without writing it.
+        // Editing fonts then resetting clears persisted FontFamilies and restores launch families without writing them.
         coord.SetFontFamilies(["Consolas", "Segoe UI Emoji"]);
         await store.FlushAsync();
         StringAssert.Contains(await File.ReadAllTextAsync(temp.Root.SettingsPath), "font_families");
@@ -183,7 +227,8 @@ public class SettingsCoordinatorTests
         coord.ResetFontFamilies();
         Assert.IsNull(coord.FontFamilies);
         Assert.IsFalse(coord.CanResetFonts);
-        Assert.AreEqual("Cascadia Code", coord.LaunchBaselineFace);
+        CollectionAssert.AreEqual(new[] { "Cascadia Code" }, coord.LaunchBaselineFamilies.ToArray());
+        CollectionAssert.AreEqual(new[] { "Cascadia Code" }, coord.ResolvedFont.Families.ToArray());
         Assert.IsNull(store.Read(TerminalSettings.Section).FontFamilies);
 
         // Reset Features clears persisted FontFeatures and restores launch map in memory without writing it to disk.
@@ -205,7 +250,7 @@ public class SettingsCoordinatorTests
     [TestMethod]
     public async Task ReadingResolvingAndThemeChangesNeverWriteToDiskAndTriStateBlinkStaysNullUntilEdited()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         var store = await SettingsStore.OpenAsync(temp.Root);
         var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
 
@@ -219,7 +264,7 @@ public class SettingsCoordinatorTests
         _ = coord.ResolveScheme(isSystemLight: true);
         _ = coord.ResolveScheme(isSystemLight: false);
         _ = coord.ResolvedFont;
-        _ = coord.LaunchBaselineFace;
+        _ = coord.LaunchBaselineFamilies;
         _ = coord.FontSize;
         _ = coord.LigaturesEnabled;
         _ = coord.EnabledIndividualFeatureTags.ToArray();
@@ -247,7 +292,7 @@ public class SettingsCoordinatorTests
     [TestMethod]
     public async Task CliFeatureFlagOverridesPersistedTagUntilDeliberatelyEditedAndExcludedTagsThrow()
     {
-        using var temp = new TempDir();
+        using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
         await File.WriteAllTextAsync(temp.Root.SettingsPath, """
             [terminal.font_features]

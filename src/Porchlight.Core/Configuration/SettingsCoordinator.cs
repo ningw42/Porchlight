@@ -7,11 +7,36 @@ public sealed record LaunchAppearanceOverrides
 {
     public static LaunchAppearanceOverrides None { get; } = new();
 
+    readonly ImmutableArray<string>? families;
+
     public TerminalFont? ImportedFont { get; init; }
     public TerminalScheme? ImportedScheme { get; init; }
-    public string? Face { get; init; }
+    public ImmutableArray<string>? Families
+    {
+        get => families;
+        init => families = value is { IsDefault: false, Length: > 0 } names ? names : null;
+    }
     public uint? Ss01 { get; init; }
     public uint? Calt { get; init; }
+
+    public bool Equals(LaunchAppearanceOverrides? other) =>
+        other is not null &&
+        ImportedFont == other.ImportedFont &&
+        ImportedScheme == other.ImportedScheme &&
+        FontFamilyList.SequenceEqual(families, other.families) &&
+        Ss01 == other.Ss01 &&
+        Calt == other.Calt;
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(ImportedFont);
+        hash.Add(ImportedScheme);
+        if (families is { } names) hash.Add(FontFamilyList.SequenceHashCode(names));
+        hash.Add(Ss01);
+        hash.Add(Calt);
+        return hash.ToHashCode();
+    }
 }
 
 /// Resolves effective appearance and terminal settings in strict per-field precedence:
@@ -45,10 +70,9 @@ public sealed class SettingsCoordinator
 
         baseFont = launch.ImportedFont ?? DefaultFont;
         var launchFeatures = new Dictionary<string, uint>(baseFont.Features, StringComparer.Ordinal);
-        if (launch.Ss01 is uint ss01) launchFeatures["ss01"] = ss01;
-        if (launch.Calt is uint calt) launchFeatures["calt"] = calt;
+        ApplyLaunchFeatureFlags(launchFeatures);
         launchBaselineFont = baseFont with {
-            Face = launch.Face ?? baseFont.Face,
+            Families = launch.Families ?? baseFont.Families,
             Features = launchFeatures
         };
 
@@ -78,15 +102,18 @@ public sealed class SettingsCoordinator
         _ => isSystemLight ? lightSchemes[SelectedLightIndex] : darkSchemes[SelectedDarkIndex]
     };
 
-    bool HasLaunchFaceOverride => launch.Face != null || launch.ImportedFont != null;
-    public string LaunchBaselineFace => launchBaselineFont.Face;
+    bool HasLaunchFaceOverride => launch.Families != null || launch.ImportedFont != null;
+    public ImmutableArray<string> LaunchBaselineFamilies => launchBaselineFont.Families;
 
+    /// Active explicit family list for the picker UI, or null while inheriting launch/default families.
     public ImmutableArray<string>? FontFamilies =>
         HasLaunchFaceOverride && !fontFamiliesEditedInWindow
             ? null
             : store.Read(TerminalSettings.Section).FontFamilies;
 
-    public bool CanResetFonts => FontFamilies is { Length: > 0 };
+    /// Reset is available whenever an explicit in-window or persisted font-family override exists.
+    public bool CanResetFonts =>
+        fontFamiliesEditedInWindow || store.Read(TerminalSettings.Section).FontFamilies is { Length: > 0 };
 
     public decimal FontSize
     {
@@ -100,13 +127,20 @@ public sealed class SettingsCoordinator
         }
     }
 
-    /// Resolved font metrics, size, and features paired with the inherited launch/default face.
-    /// Explicit FontFamilies overrides are formatted into Windows Terminal's FontFace syntax only at the native App seam.
-    public TerminalFont ResolvedFont => baseFont with {
-        Face = LaunchBaselineFace,
-        Size = FontSize,
-        Features = ResolveFeatures(store.Read(TerminalSettings.Section))
-    };
+    /// Fully resolved font for rendering: ordered effective families, size, metrics, and features.
+    public TerminalFont ResolvedFont
+    {
+        get
+        {
+            var persisted = store.Read(TerminalSettings.Section);
+            var effectiveFamilies = FontFamilies ?? LaunchBaselineFamilies;
+            return baseFont with {
+                Families = effectiveFamilies,
+                Size = FontSize,
+                Features = ResolveFeatures(persisted)
+            };
+        }
+    }
 
     public bool LigaturesEnabled => CodingLigatures.IsEnabled(ResolveFeatures(store.Read(TerminalSettings.Section)));
 
@@ -115,13 +149,14 @@ public sealed class SettingsCoordinator
             .Where(p => p.Value != 0 && !CodingLigatures.IsExcludedFromPicker(p.Key))
             .Select(p => p.Key);
 
+    /// Reset is available whenever any persisted feature override exists or effective features differ from launch baseline.
     public bool CanResetFeatures
     {
         get
         {
             var persisted = store.Read(TerminalSettings.Section);
-            return !TerminalFont.MapsEqual(ResolveFeatures(persisted), launchBaselineFont.Features) ||
-                (editedFeatureTags.Count > 0 && persisted.FontFeatures.Count > 0);
+            return persisted.FontFeatures.Count > 0 ||
+                !TerminalFont.MapsEqual(ResolveFeatures(persisted), launchBaselineFont.Features);
         }
     }
 
@@ -219,6 +254,12 @@ public sealed class SettingsCoordinator
     public void SetCursorBlink(bool enabled) =>
         store.Edit(TerminalSettings.Section, s => s with { CursorBlink = enabled });
 
+    void ApplyLaunchFeatureFlags(Dictionary<string, uint> target)
+    {
+        if (launch.Ss01 is uint ss01) target["ss01"] = ss01;
+        if (launch.Calt is uint calt) target["calt"] = calt;
+    }
+
     Dictionary<string, uint> ResolveFeatures(TerminalSettings persisted)
     {
         Dictionary<string, uint> result;
@@ -232,8 +273,7 @@ public sealed class SettingsCoordinator
             foreach (var (tag, value) in persisted.FontFeatures)
                 result[tag] = value;
         }
-        if (launch.Ss01 is uint ss01) result["ss01"] = ss01;
-        if (launch.Calt is uint calt) result["calt"] = calt;
+        ApplyLaunchFeatureFlags(result);
         foreach (var tag in editedFeatureTags)
         {
             if (persisted.FontFeatures.TryGetValue(tag, out var value))

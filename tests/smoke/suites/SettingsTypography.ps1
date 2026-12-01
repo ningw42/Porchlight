@@ -70,11 +70,6 @@ function CheckOpenTypePicker($settings) {
     $fixturePid = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $viewer.Id)
 
     function ChipsAre([string[]]$expected) { TokensAre $picker $expected }
-    function RemoveChip($tag) {
-        $name = [PropertyCondition]::new([AutomationElement]::NameProperty, $tag)
-        $chip = $picker.FindFirst('Children', [AndCondition]::new($listItem, $name))
-        (FindId PART_RemoveButton $chip).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
-    }
     function QueryFeatures($prefix) {
         $edit = FindId TextBox $picker
         $edit.SetFocus()
@@ -87,7 +82,7 @@ function CheckOpenTypePicker($settings) {
     }
 
     [void](WaitFor 'launch ss01 override and ligatures on' { (ChipsAre ss01) -and $switch.Current.ToggleState -eq 'On' -and !$reset.Current.IsEnabled })
-    RemoveChip ss01
+    RemoveChip $picker ss01
     [void](WaitFor 'removed launch chip can be reset' { (ChipsAre @()) -and $reset.Current.IsEnabled })
     $switch.Toggle()
     [void](WaitFor 'disabling ligatures is independent of feature chips' { (ChipsAre @()) -and $switch.Current.ToggleState -eq 'Off' -and $reset.Current.IsEnabled })
@@ -146,7 +141,7 @@ function CheckOpenTypePicker($settings) {
     $family.SetValue('Cascadia Code,')
     $added = [PropertyCondition]::new([AutomationElement]::NameProperty, 'Cascadia Code')
     [void](WaitFor 'fallback token committed' { $fonts.FindFirst('Children', [AndCondition]::new($listItem, $added)) })
-    RemoveChip zero
+    RemoveChip $picker zero
     [void](WaitFor 'remove chip even with no candidates' { ChipsAre ss01 })
     $value.SetValue('zero,')
     [void](WaitFor 'fallback font cannot supply zero' { ChipsAre ss01 })
@@ -158,7 +153,7 @@ function CheckOpenTypePicker($settings) {
     $value.SetValue('')
     [void](WaitFor 'edited chips survive restoring the launch font' { (ChipsAre ss01) -and $reset.Current.IsEnabled })
     # Close with both feature controls different from the explicit launch map. Reset them only after a reopen.
-    RemoveChip ss01
+    RemoveChip $picker ss01
     [void](WaitFor 'launch chip removed' { ChipsAre @() })
     $value.SetValue('zero,')
     [void](WaitFor 'edited features ready to retain' { (ChipsAre zero) -and $switch.Current.ToggleState -eq 'Off' -and $reset.Current.IsEnabled })

@@ -1,15 +1,15 @@
 using System.Text;
 using Tomlyn;
 using Tomlyn.Model;
+using Tomlyn.Syntax;
 
 namespace Porchlight.Core.Configuration;
 
-/// Debounced, atomic TOML settings store with per-section typed adapters and fidelity-preserving patching.
+/// Debounced, atomic TOML settings store with per-section typed adapters and CST-preserving patching.
 public sealed class SettingsStore
 {
     static readonly TimeSpan DefaultDebounce = TimeSpan.FromMilliseconds(250);
     static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-    static readonly TomlTable EmptyTable = new();
 
     sealed class SectionState(object value, bool blocked)
     {
@@ -18,16 +18,21 @@ public sealed class SettingsStore
         public bool DirtyWhileBlocked;
     }
 
+    readonly record struct LoadResult(DocumentSyntax Syntax, TomlTable Model, string? BlockReason, string? Warning)
+    {
+        public static LoadResult Blocked(StorageRoot root, string action, string reason) =>
+            new(new DocumentSyntax(), new TomlTable(), reason,
+                $"Could not {action} settings in '{root.SettingsPath}': {reason} Using defaults; file will not be overwritten.");
+    }
+
     readonly object gate = new();
     readonly StorageRoot? root;
-    readonly TomlTable document;
+    readonly DocumentSyntax syntax;
+    readonly TomlTable initialModel;
     readonly IProgress<string>? warnings;
-    readonly TimeSpan debounce;
     readonly Dictionary<string, SectionState> sections = new(StringComparer.Ordinal);
-    readonly bool fileBlocked;
     readonly string? fileBlockReason;
 
-    bool dirtyWhileFileBlocked;
     long revision;
     long persistedRevision;
     bool flushRequested;
@@ -35,28 +40,23 @@ public sealed class SettingsStore
     Task? writerTask;
     Exception? lastWriteError;
 
-    private SettingsStore(StorageRoot? root, TomlTable document, bool fileBlocked, string? fileBlockReason,
-        IProgress<string>? warnings, TimeSpan debounce)
+    private SettingsStore(StorageRoot? root, LoadResult loaded, IProgress<string>? warnings)
     {
         this.root = root;
-        this.document = document;
-        this.fileBlocked = fileBlocked;
-        this.fileBlockReason = fileBlockReason;
+        syntax = loaded.Syntax;
+        initialModel = loaded.Model;
+        fileBlockReason = loaded.BlockReason;
         this.warnings = warnings;
-        this.debounce = debounce;
     }
 
-    public static Task<SettingsStore> OpenAsync(StorageRoot? root, IProgress<string>? warnings = null) =>
-        OpenAsync(root, warnings, DefaultDebounce);
-
-    internal static async Task<SettingsStore> OpenAsync(StorageRoot? root, IProgress<string>? warnings, TimeSpan debounce)
+    public static async Task<SettingsStore> OpenAsync(StorageRoot? root, IProgress<string>? warnings = null)
     {
         if (root == null)
-            return new SettingsStore(null, new TomlTable(), false, null, warnings, debounce);
+            return new SettingsStore(null, new LoadResult(new DocumentSyntax(), new TomlTable(), null, null), warnings);
 
-        var (doc, blocked, reason, warning) = await Task.Run(() => LoadDocument(root)).ConfigureAwait(false);
-        if (warning != null) warnings?.Report(warning);
-        return new SettingsStore(root, doc, blocked, reason, warnings, debounce);
+        var loaded = await Task.Run(() => LoadDocument(root)).ConfigureAwait(false);
+        if (loaded.Warning != null) warnings?.Report(loaded.Warning);
+        return new SettingsStore(root, loaded, warnings);
     }
 
     public T Read<T>(SettingsSection<T> section) where T : notnull
@@ -102,18 +102,14 @@ public sealed class SettingsStore
 
                     if (root != null)
                     {
-                        if (fileBlocked)
-                        {
-                            dirtyWhileFileBlocked = true;
-                        }
-                        else if (state.Blocked)
+                        if (fileBlockReason != null || state.Blocked)
                         {
                             state.DirtyWhileBlocked = true;
                         }
                         else
                         {
                             var beforeEncoded = section.Encode(before);
-                            PatchSection(document, section.Name, beforeEncoded, afterEncoded);
+                            TomlDocumentPatcher.PatchSection(syntax, section.Name, beforeEncoded, afterEncoded);
                             revision++;
                             ScheduleWriteLocked();
                         }
@@ -169,21 +165,16 @@ public sealed class SettingsStore
         string? blockedMessage = null;
         lock (gate)
         {
-            if (fileBlocked && dirtyWhileFileBlocked)
+            var dirtyBlocked = sections
+                .Where(p => p.Value.DirtyWhileBlocked)
+                .Select(p => $"[{p.Key}]")
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToArray();
+            if (dirtyBlocked.Length > 0)
             {
-                blockedMessage = $"Settings changes could not be saved because '{root.SettingsPath}' could not be loaded ({fileBlockReason}).";
-            }
-            else
-            {
-                var blockedSections = sections
-                    .Where(p => p.Value.Blocked && p.Value.DirtyWhileBlocked)
-                    .Select(p => $"[{p.Key}]")
-                    .OrderBy(n => n, StringComparer.Ordinal)
-                    .ToArray();
-                if (blockedSections.Length > 0)
-                {
-                    blockedMessage = $"Settings changes for {string.Join(", ", blockedSections)} could not be saved because '{root.SettingsPath}' contains invalid values.";
-                }
+                blockedMessage = fileBlockReason != null
+                    ? $"Settings changes could not be saved because '{root.SettingsPath}' could not be loaded ({fileBlockReason})."
+                    : $"Settings changes for {string.Join(", ", dirtyBlocked)} could not be saved because '{root.SettingsPath}' contains invalid values.";
             }
         }
         if (blockedMessage != null)
@@ -201,7 +192,7 @@ public sealed class SettingsStore
         }
 
         SectionState state;
-        if (fileBlocked || !document.TryGetValue(section.Name, out var rawEntry))
+        if (fileBlockReason != null || !initialModel.TryGetValue(section.Name, out var rawEntry))
         {
             state = new SectionState(section.Defaults, blocked: false);
         }
@@ -217,7 +208,7 @@ public sealed class SettingsStore
                 var decoded = section.Decode(sectionTable);
                 state = new SectionState(decoded, blocked: false);
             }
-            catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidCastException or OverflowException)
+            catch (Exception ex) when (IsSectionDecodeException(ex))
             {
                 warning = $"Invalid setting in '{root?.SettingsPath}' ([{section.Name}]): {ex.Message} Using defaults for [{section.Name}].";
                 state = new SectionState(section.Defaults, blocked: true);
@@ -227,6 +218,10 @@ public sealed class SettingsStore
         sections[section.Name] = state;
         return state;
     }
+
+    static bool IsSectionDecodeException(Exception ex) =>
+        ex is FormatException or InvalidDataException or KeyNotFoundException
+            or InvalidOperationException or ArgumentException or InvalidCastException or OverflowException;
 
     void ScheduleWriteLocked()
     {
@@ -260,15 +255,12 @@ public sealed class SettingsStore
         while (true)
         {
             CancellationToken delayToken;
+            long scheduledRevision;
             bool waitDebounce;
             lock (gate)
             {
-                if (persistedRevision >= revision)
-                {
-                    ExitWriterLocked();
-                    return;
-                }
-                waitDebounce = !flushRequested && debounce > TimeSpan.Zero;
+                scheduledRevision = revision;
+                waitDebounce = !flushRequested;
                 if (waitDebounce)
                 {
                     debounceCts ??= new CancellationTokenSource();
@@ -282,7 +274,7 @@ public sealed class SettingsStore
 
             if (waitDebounce)
             {
-                try { await Task.Delay(debounce, delayToken).ConfigureAwait(false); }
+                try { await Task.Delay(DefaultDebounce, delayToken).ConfigureAwait(false); }
                 catch (OperationCanceledException) { continue; }
             }
 
@@ -290,13 +282,12 @@ public sealed class SettingsStore
             string serialized;
             lock (gate)
             {
-                if (persistedRevision >= revision)
-                {
-                    ExitWriterLocked();
-                    return;
-                }
+                // If another edit arrived just as the delay elapsed (before reacquiring the lock),
+                // give the newest revision its own full quiet period unless FlushAsync was requested.
+                if (waitDebounce && !flushRequested && (delayToken.IsCancellationRequested || revision != scheduledRevision))
+                    continue;
                 snapshotRevision = revision;
-                serialized = Toml.FromModel(document);
+                serialized = syntax.ToString();
             }
 
             try
@@ -326,7 +317,7 @@ public sealed class SettingsStore
         }
     }
 
-    static (TomlTable Document, bool Blocked, string? Reason, string? Warning) LoadDocument(StorageRoot root)
+    static LoadResult LoadDocument(StorageRoot root)
     {
         byte[] bytes;
         try
@@ -335,16 +326,15 @@ public sealed class SettingsStore
         }
         catch (FileNotFoundException)
         {
-            return (new TomlTable(), false, null, null);
+            return new LoadResult(new DocumentSyntax(), new TomlTable(), null, null);
         }
         catch (DirectoryNotFoundException)
         {
-            return (new TomlTable(), false, null, null);
+            return new LoadResult(new DocumentSyntax(), new TomlTable(), null, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return (new TomlTable(), true, ex.Message,
-                $"Could not read settings from '{root.SettingsPath}': {ex.Message} Using defaults; file will not be overwritten.");
+            return LoadResult.Blocked(root, "read", ex.Message);
         }
 
         string text;
@@ -356,25 +346,22 @@ public sealed class SettingsStore
         }
         catch (DecoderFallbackException ex)
         {
-            return (new TomlTable(), true, ex.Message,
-                $"Could not decode UTF-8 settings in '{root.SettingsPath}': {ex.Message} Using defaults; file will not be overwritten.");
+            return LoadResult.Blocked(root, "decode UTF-8", ex.Message);
         }
 
         try
         {
-            var syntax = Toml.Parse(text, root.SettingsPath);
-            if (syntax.HasErrors)
+            var parsed = Toml.Parse(text, root.SettingsPath);
+            if (parsed.HasErrors)
             {
-                var detail = syntax.Diagnostics.FirstOrDefault()?.ToString() ?? "Invalid TOML syntax.";
-                return (new TomlTable(), true, detail,
-                    $"Could not parse settings in '{root.SettingsPath}': {detail} Using defaults; file will not be overwritten.");
+                var detail = parsed.Diagnostics.FirstOrDefault()?.ToString() ?? "Invalid TOML syntax.";
+                return LoadResult.Blocked(root, "parse", detail);
             }
-            return (syntax.ToModel(), false, null, null);
+            return new LoadResult(parsed, parsed.ToModel(), null, null);
         }
         catch (TomlException ex)
         {
-            return (new TomlTable(), true, ex.Message,
-                $"Could not parse settings in '{root.SettingsPath}': {ex.Message} Using defaults; file will not be overwritten.");
+            return LoadResult.Blocked(root, "parse", ex.Message);
         }
     }
 
@@ -391,27 +378,13 @@ public sealed class SettingsStore
                 stream.Flush(flushToDisk: true);
             }
 
-            if (File.Exists(root.SettingsPath))
+            try
             {
-                try
-                {
-                    File.Replace(tempPath, root.SettingsPath, destinationBackupFileName: null, ignoreMetadataErrors: true);
-                }
-                catch (FileNotFoundException)
-                {
-                    File.Move(tempPath, root.SettingsPath, overwrite: false);
-                }
+                File.Replace(tempPath, root.SettingsPath, destinationBackupFileName: null, ignoreMetadataErrors: true);
             }
-            else
+            catch (FileNotFoundException)
             {
-                try
-                {
-                    File.Move(tempPath, root.SettingsPath, overwrite: false);
-                }
-                catch (IOException) when (File.Exists(root.SettingsPath))
-                {
-                    File.Replace(tempPath, root.SettingsPath, destinationBackupFileName: null, ignoreMetadataErrors: true);
-                }
+                File.Move(tempPath, root.SettingsPath, overwrite: true);
             }
         }
         catch
@@ -420,130 +393,5 @@ public sealed class SettingsStore
             catch { }
             throw;
         }
-    }
-
-    static void PatchSection(TomlTable document, string sectionName, TomlTable beforeEncoded, TomlTable afterEncoded)
-    {
-        if (TomlValuesEqual(beforeEncoded, afterEncoded)) return;
-
-        if (document.TryGetValue(sectionName, out var existingRaw) && existingRaw is TomlTable existing)
-        {
-            PatchTable(existing, beforeEncoded, afterEncoded);
-            if (existing.Count == 0 && !HasMetadataTrivia(document, sectionName))
-                document.Remove(sectionName);
-            return;
-        }
-
-        var created = new TomlTable();
-        PatchTable(created, beforeEncoded, afterEncoded);
-        if (created.Count > 0)
-            document[sectionName] = created;
-    }
-
-    static void PatchTable(TomlTable target, TomlTable before, TomlTable after)
-    {
-        foreach (var (key, beforeVal) in before)
-        {
-            if (after.ContainsKey(key)) continue;
-
-            if (beforeVal is TomlTable beforeSub && target.TryGetValue(key, out var existing) && existing is TomlTable targetSub)
-            {
-                PatchTable(targetSub, beforeSub, EmptyTable);
-                if (targetSub.Count == 0 && !HasMetadataTrivia(target, key))
-                    target.Remove(key);
-            }
-            else
-            {
-                target.Remove(key);
-            }
-        }
-
-        foreach (var (key, afterVal) in after)
-        {
-            if (before.TryGetValue(key, out var beforeVal))
-            {
-                if (TomlValuesEqual(beforeVal, afterVal)) continue;
-
-                if (beforeVal is TomlTable beforeSub && afterVal is TomlTable afterSub)
-                {
-                    var targetSub = target.TryGetValue(key, out var existing) && existing is TomlTable table
-                        ? table
-                        : (TomlTable)(target[key] = new TomlTable());
-                    PatchTable(targetSub, beforeSub, afterSub);
-                    if (targetSub.Count == 0 && !HasMetadataTrivia(target, key))
-                        target.Remove(key);
-                }
-                else
-                {
-                    target[key] = CloneTomlValue(afterVal);
-                }
-            }
-            else
-            {
-                if (afterVal is TomlTable afterSub)
-                {
-                    var targetSub = target.TryGetValue(key, out var existing) && existing is TomlTable table
-                        ? table
-                        : (TomlTable)(target[key] = new TomlTable());
-                    PatchTable(targetSub, EmptyTable, afterSub);
-                }
-                else
-                {
-                    target[key] = CloneTomlValue(afterVal);
-                }
-            }
-        }
-    }
-
-    static bool HasMetadataTrivia(TomlTable table, string key) =>
-        table.PropertiesMetadata is { } metadata &&
-        metadata.TryGetProperty(key, out var prop) &&
-        prop is not null &&
-        (HasComment(prop.LeadingTrivia) || HasComment(prop.TrailingTrivia));
-
-    static bool HasComment(List<TomlSyntaxTriviaMetadata>? trivia) =>
-        trivia is not null && trivia.Any(t => t.Kind == Tomlyn.Syntax.TokenKind.Comment);
-
-    static bool TomlValuesEqual(object? left, object? right)
-    {
-        if (ReferenceEquals(left, right)) return true;
-        if (left is null || right is null || left.GetType() != right.GetType()) return false;
-
-        if (left is TomlTable lt && right is TomlTable rt)
-        {
-            if (lt.Count != rt.Count) return false;
-            foreach (var (key, value) in lt)
-                if (!rt.TryGetValue(key, out var other) || !TomlValuesEqual(value, other)) return false;
-            return true;
-        }
-
-        if (left is TomlArray la && right is TomlArray ra)
-        {
-            if (la.Count != ra.Count) return false;
-            for (int i = 0; i < la.Count; i++)
-                if (!TomlValuesEqual(la[i], ra[i])) return false;
-            return true;
-        }
-
-        return Equals(left, right);
-    }
-
-    static object CloneTomlValue(object value)
-    {
-        if (value is TomlTable table)
-        {
-            var copy = new TomlTable();
-            foreach (var (key, item) in table)
-                copy[key] = CloneTomlValue(item);
-            return copy;
-        }
-        if (value is TomlArray array)
-        {
-            var copy = new TomlArray();
-            foreach (var item in array)
-                copy.Add(item is null ? null : CloneTomlValue(item));
-            return copy;
-        }
-        return value;
     }
 }

@@ -3,18 +3,42 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
-function RemoveChip($picker, $tag) {
-    $listItem = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
-    $name = [PropertyCondition]::new([AutomationElement]::NameProperty, $tag)
-    $chip = WaitFor "$tag chip" { $picker.FindFirst('Children', [AndCondition]::new($listItem, $name)) }
-    (FindId PART_RemoveButton $chip).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+# Launch Porchlight without any gateway listener so we can edit Settings and immediately
+# request MainWindow close without waiting for a gateway handshake or the debounce timer.
+function Invoke-OfflineSettingsSession([Parameter(Mandatory)][string]$SettingsPath, [Parameter(Mandatory)][scriptblock]$EditAndClose) {
+    $name = 'porchlight-smoke-offline-' + [guid]::NewGuid().ToString('N')
+    $peer = [pscustomobject]@{ State = 'Running' }
+    $viewer = $root = $null
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new($exePath); $start.UseShellExecute = $false
+        $start.Environment['HERDR_APP_HOME'] = Join-Path ([IO.Path]::GetTempPath()) $name
+        $start.ArgumentList.Add("--pipe=\\.\pipe\$name")
+        $start.ArgumentList.Add("--settings=$SettingsPath")
+        $viewer = [Diagnostics.Process]::Start($start)
+        $hwnd = WaitFor 'offline viewer HWND' { $viewer.Refresh(); if ($viewer.MainWindowHandle -ne [IntPtr]::Zero) { $viewer.MainWindowHandle } }
+        $root = [AutomationElement]::FromHandle($hwnd)
+        if ($root.Current.ProcessId -ne $viewer.Id) { throw 'Wrong HWND owner' }
+        $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
+        if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
+
+        & $EditAndClose
+
+        if (!$viewer.WaitForExit(5000)) { throw 'Offline viewer did not close normally' }
+        if ($viewer.ExitCode -ne 0) { throw "Offline viewer exit code $($viewer.ExitCode)" }
+    } finally {
+        try {
+            if ($viewer -and !$viewer.HasExited) { $viewer.Kill(); $viewer.WaitForExit() }
+        } finally {
+            if ($viewer) { $viewer.Dispose() }
+        }
+    }
 }
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-settings-' + [guid]::NewGuid().ToString('N'))
 try {
-    # 1. Pre-connect Settings edits persist across immediate close and restart.
+    # 1. Pre-connect Settings edits persist across immediate MainWindow close (no gateway, no debounce wait) and restart.
     $roundTripFile = Join-Path $scratch 'roundtrip\settings.toml'
-    Invoke-SmokeFixture -SettingsPath $roundTripFile -BeforeConnect {
+    Invoke-OfflineSettingsSession -SettingsPath $roundTripFile -EditAndClose {
         $settings = OpenSettings
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
         $modes = @(SegmentedItems (FindId ColorModePicker $settings))
@@ -64,11 +88,19 @@ try {
         RemoveChip $features ss01
         [void](WaitFor 'ss01 chip explicitly disabled' { TokensAre $features zero })
 
-        SetSteadyCursor $settings Underscore
-        CloseSettings $settings
-    } -Test { }
+        # Make the final deliberate edit and immediately request MainWindow closure
+        # without closing Settings first, connecting to a gateway, or waiting for debounce.
+        $closeButton = Pattern Close ([InvokePattern]::Pattern)
+        $underscore = WaitFor 'Underscore cursor option' {
+            SegmentedItems (FindId CursorShapePicker $settings) | Where-Object { $_.Current.Name -ceq 'Underscore' }
+        }
+        $underscore.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+        $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
+        if ($blink.Current.ToggleState -eq 'On') { $blink.Toggle() }
+        $closeButton.Invoke()
+    }
 
-    if (!(Test-Path -LiteralPath $roundTripFile)) { throw 'Expected settings.toml to be written on close' }
+    if (!(Test-Path -LiteralPath $roundTripFile)) { throw 'Expected settings.toml to be written on immediate close' }
     $saved = Get-Content -LiteralPath $roundTripFile -Raw
     foreach ($expected in @(
         'mode = "Dark"',
@@ -158,11 +190,9 @@ try {
     }
 
     $cliSaved = Get-Content -LiteralPath $cliFile -Raw
-    if (!$cliSaved.Contains('tint_app = true')) { throw "Expected tint_app = true in settings.toml:`n$cliSaved" }
-    foreach ($leaked in 'Consolas','ss01','font_families','font_size','font_features','imported') {
-        if ($cliSaved.Contains($leaked, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "CLI override '$leaked' leaked into settings.toml:`n$cliSaved"
-        }
+    $cliLines = @($cliSaved -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (($cliLines -join '|') -cne '[appearance]|tint_app = true') {
+        throw "Expected only [appearance] tint_app = true in settings.toml (no leaked light/dark or CLI overrides), got:`n$cliSaved"
     }
 
     Invoke-SmokeFixture -SettingsPath $cliFile -Test {
