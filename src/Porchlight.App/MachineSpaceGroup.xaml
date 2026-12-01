@@ -7,32 +7,39 @@
     </Expander.Resources>
     <VisualStateManager.VisualStateGroups>
       <VisualStateGroup x:Name="MachineStates">
-        <VisualState x:Name="Connected">
+        <VisualState x:Name="ConnectedLocal">
           <VisualState.Setters>
-            <Setter Target="StatusDot.Fill" Value="{ThemeResource SystemFillColorSuccessBrush}" />
+            <Setter Target="LocalIcon.Visibility" Value="Visible" />
+          </VisualState.Setters>
+        </VisualState>
+        <VisualState x:Name="ConnectedRemote">
+          <VisualState.Setters>
+            <Setter Target="RackTop.Visibility" Value="Visible" />
+            <Setter Target="RackBottom.Visibility" Value="Visible" />
+          </VisualState.Setters>
+        </VisualState>
+        <VisualState x:Name="Connecting">
+          <VisualState.Setters>
+            <Setter Target="ConnectingRing.Visibility" Value="Visible" />
+            <Setter Target="ConnectingRing.IsActive" Value="True" />
           </VisualState.Setters>
         </VisualState>
         <VisualState x:Name="NeedsAttention">
           <VisualState.Setters>
-            <Setter Target="StatusDot.Fill" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            <Setter Target="RackTop.Visibility" Value="Visible" />
+            <Setter Target="RackTop.Foreground" Value="{ThemeResource TextFillColorDisabledBrush}" />
+            <Setter Target="RackBottomCaution.Visibility" Value="Visible" />
+            <Setter Target="CautionBadge.Visibility" Value="Visible" />
+            <Setter Target="MachineName.Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
           </VisualState.Setters>
         </VisualState>
-        <VisualState x:Name="Offline" />
-        <VisualState x:Name="Connecting">
+        <VisualState x:Name="Offline">
           <VisualState.Setters>
-            <Setter Target="StatusDot.Visibility" Value="Collapsed" />
-            <Setter Target="LoadingDots.Visibility" Value="Visible" />
-          </VisualState.Setters>
-          <Storyboard>
-            <DoubleAnimation Storyboard.TargetName="Orbit" Storyboard.TargetProperty="Angle" From="0" To="360" Duration="0:0:1.4" RepeatBehavior="Forever">
-              <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
-            </DoubleAnimation>
-          </Storyboard>
-        </VisualState>
-        <VisualState x:Name="ConnectingStill">
-          <VisualState.Setters>
-            <Setter Target="StatusDot.Visibility" Value="Collapsed" />
-            <Setter Target="LoadingDots.Visibility" Value="Visible" />
+            <Setter Target="RackTop.Visibility" Value="Visible" />
+            <Setter Target="RackTop.Foreground" Value="{ThemeResource TextFillColorDisabledBrush}" />
+            <Setter Target="RackBottomCritical.Visibility" Value="Visible" />
+            <Setter Target="CriticalBadge.Visibility" Value="Visible" />
+            <Setter Target="MachineName.Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
           </VisualState.Setters>
         </VisualState>
       </VisualStateGroup>
@@ -54,25 +61,24 @@
     <Expander.Header>
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Padding="0,4" Loaded="HeaderLoaded">
         <Grid x:Name="Indicator" Width="16" Height="16" VerticalAlignment="Center" Background="Transparent">
-          <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
-          <Canvas x:Name="LoadingDots" Visibility="Collapsed">
-            <Canvas.RenderTransform><RotateTransform x:Name="Orbit" CenterX="8" CenterY="8" /></Canvas.RenderTransform>
-            <Canvas.Resources>
-              <Style TargetType="Ellipse">
-                <Setter Property="Width" Value="2.5" />
-                <Setter Property="Height" Value="2.5" />
-                <Setter Property="Fill" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-              </Style>
-            </Canvas.Resources>
-            <Ellipse Canvas.Left="6.75" Canvas.Top="0.5" />
-            <Ellipse Canvas.Left="3.2" Canvas.Top="1.6" Opacity="0.9" />
-            <Ellipse Canvas.Left="0.9" Canvas.Top="4.6" Opacity="0.8" />
-            <Ellipse Canvas.Left="0.7" Canvas.Top="8.4" Opacity="0.65" />
-            <Ellipse Canvas.Left="2.7" Canvas.Top="11.5" Opacity="0.5" />
-          </Canvas>
+          <FontIcon x:Name="LocalIcon" Glyph="&#xE977;" FontSize="16" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed" />
+          <!-- 16x16 2U rack (shared upper 1U + lower 1U variants); badges punch out ! and x so the translucent header shows through cleanly. -->
+          <PathIcon x:Name="RackTop" Width="16" Height="16" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed"
+                    Data="F1 M 3.2,1.625 H 12.8 A 1.775,1.775 0 0 1 14.575,3.4 V 6 A 1.775,1.775 0 0 1 12.8,7.775 H 3.2 A 1.775,1.775 0 0 1 1.425,6 V 3.4 A 1.775,1.775 0 0 1 3.2,1.625 Z M 3.2,2.775 A 0.625,0.625 0 0 0 2.575,3.4 V 6 A 0.625,0.625 0 0 0 3.2,6.625 H 12.8 A 0.625,0.625 0 0 0 13.425,6 V 3.4 A 0.625,0.625 0 0 0 12.8,2.775 Z M 5.15,4.7 A 0.65,0.65 0 1 1 3.85,4.7 A 0.65,0.65 0 1 1 5.15,4.7 Z M 8.2,4.125 H 11.8 A 0.575,0.575 0 0 1 11.8,5.275 H 8.2 A 0.575,0.575 0 0 1 8.2,4.125 Z" />
+          <PathIcon x:Name="RackBottom" Width="16" Height="16" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed"
+                    Data="F1 M 3.2,8.225 H 12.8 A 1.775,1.775 0 0 1 14.575,10 V 12.6 A 1.775,1.775 0 0 1 12.8,14.375 H 3.2 A 1.775,1.775 0 0 1 1.425,12.6 V 10 A 1.775,1.775 0 0 1 3.2,8.225 Z M 3.2,9.375 A 0.625,0.625 0 0 0 2.575,10 V 12.6 A 0.625,0.625 0 0 0 3.2,13.225 H 12.8 A 0.625,0.625 0 0 0 13.425,12.6 V 10 A 0.625,0.625 0 0 0 12.8,9.375 Z M 5.15,11.3 A 0.65,0.65 0 1 1 3.85,11.3 A 0.65,0.65 0 1 1 5.15,11.3 Z M 8.2,10.725 H 11.8 A 0.575,0.575 0 0 1 11.8,11.875 H 8.2 A 0.575,0.575 0 0 1 8.2,10.725 Z" />
+          <PathIcon x:Name="RackBottomCaution" Width="16" Height="16" Foreground="{ThemeResource TextFillColorDisabledBrush}" Visibility="Collapsed"
+                    Data="F1 M 3.2,8.225 H 10.884 A 1.75,1.75 0 0 0 10.513,8.693 L 10.142,9.375 H 3.2 A 0.625,0.625 0 0 0 2.575,10 V 12.6 A 0.625,0.625 0 0 0 3.2,13.225 H 8.046 L 7.563,14.113 A 1.75,1.75 0 0 0 7.447,14.375 H 3.2 A 1.775,1.775 0 0 1 1.425,12.6 V 10 A 1.775,1.775 0 0 1 3.2,8.225 Z M 5.15,11.3 A 0.65,0.65 0 1 1 3.85,11.3 A 0.65,0.65 0 1 1 5.15,11.3 Z" />
+          <PathIcon x:Name="RackBottomCritical" Width="16" Height="16" Foreground="{ThemeResource TextFillColorDisabledBrush}" Visibility="Collapsed"
+                    Data="F1 M 3.2,8.225 H 10.352 A 4.45,4.45 0 0 0 8.853,9.375 H 3.2 A 0.625,0.625 0 0 0 2.575,10 V 12.6 A 0.625,0.625 0 0 0 3.2,13.225 H 7.908 A 4.45,4.45 0 0 0 8.34,14.375 H 3.2 A 1.775,1.775 0 0 1 1.425,12.6 V 10 A 1.775,1.775 0 0 1 3.2,8.225 Z M 5.15,11.3 A 0.65,0.65 0 1 1 3.85,11.3 A 0.65,0.65 0 1 1 5.15,11.3 Z" />
+          <PathIcon x:Name="CautionBadge" Width="16" Height="16" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="Collapsed"
+                    Data="F1 M 11.303,9.124 A 0.85,0.85 0 0 1 12.797,9.124 L 15.747,14.544 A 0.85,0.85 0 0 1 15,15.8 H 9.1 A 0.85,0.85 0 0 1 8.353,14.544 Z M 11.57,11.43 V 12.47 A 0.48,0.48 0 0 0 12.53,12.47 V 11.43 A 0.48,0.48 0 0 0 11.57,11.43 Z M 12.61,14.3 A 0.56,0.56 0 1 0 11.49,14.3 A 0.56,0.56 0 1 0 12.61,14.3 Z" />
+          <PathIcon x:Name="CriticalBadge" Width="16" Height="16" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed"
+                    Data="F1 M 15.8,12.25 A 3.55,3.55 0 1 1 8.7,12.25 A 3.55,3.55 0 1 1 15.8,12.25 Z M 12.25,12.957 L 12.957,13.664 A 0.5,0.5 0 0 0 13.664,12.957 L 12.957,12.25 L 13.664,11.543 A 0.5,0.5 0 0 0 12.957,10.836 L 12.25,11.543 L 11.543,10.836 A 0.5,0.5 0 0 0 10.836,11.543 L 11.543,12.25 L 10.836,12.957 A 0.5,0.5 0 0 0 11.543,13.664 Z" />
+          <ProgressRing x:Name="ConnectingRing" Width="16" Height="16" IsActive="False" Visibility="Collapsed" />
         </Grid>
         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-          <TextBlock x:Name="MachineName" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+          <TextBlock x:Name="MachineName" Style="{ThemeResource BodyStrongTextBlockStyle}" Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" />
           <TextBlock x:Name="StateLabel" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </StackPanel>
         <Button x:Name="CreateSpaceButton" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}"

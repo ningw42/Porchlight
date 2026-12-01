@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Porchlight.Core;
-using Windows.UI.ViewManagement;
 
 namespace Porchlight.App;
 
@@ -54,10 +53,10 @@ public sealed partial class MachineSpaceGroup : UserControl
             StateLabel.Visibility = machine.Available ? Visibility.Collapsed : Visibility.Visible;
             VisualStateManager.GoToState(this, machine.State switch
             {
-                "connected" => "Connected",
-                "connecting" => new UISettings().AnimationsEnabled ? "Connecting" : "ConnectingStill",
-                "needs_login" or "needs_update" => "NeedsAttention",
-                _ => "Offline"
+                "connected" => machine.IsLocal ? nameof(ConnectedLocal) : nameof(ConnectedRemote),
+                "connecting" => nameof(Connecting),
+                "needs_login" or "needs_update" => nameof(NeedsAttention),
+                _ => nameof(Offline)
             }, false);
             ToolTipService.SetToolTip(Indicator, machine.Available ? "Connected" : StateLabel.Text);
             AutomationProperties.SetName(Group, $"{machine.DisplayName}, {StateLabel.Text}");
