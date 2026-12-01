@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Porchlight.Core;
-using Windows.UI.ViewManagement;
 
 namespace Porchlight.App;
 
@@ -54,8 +53,8 @@ public sealed partial class MachineSpaceGroup : UserControl
             StateLabel.Visibility = machine.Available ? Visibility.Collapsed : Visibility.Visible;
             VisualStateManager.GoToState(this, machine.State switch
             {
-                "connected" => "Connected",
-                "connecting" => new UISettings().AnimationsEnabled ? "Connecting" : "ConnectingStill",
+                "connected" => machine.IsLocal ? "ConnectedLocal" : "ConnectedRemote",
+                "connecting" => "Connecting",
                 "needs_login" or "needs_update" => "NeedsAttention",
                 _ => "Offline"
             }, false);
