@@ -25,11 +25,35 @@ public class TerminalFontTests
             } }, "list": [{ "font": { "face": "Not the shared default" } }] } }
             """);
         Assert.AreEqual("'A, B', 'C', 'D'",font.Face);
-        Assert.AreEqual(14f,font.Size); Assert.AreEqual((ushort)375,font.Weight);
+        Assert.AreEqual(14m,font.Size); Assert.AreEqual((ushort)375,font.Weight);
         Assert.AreEqual("1.18",font.CellHeight); Assert.AreEqual("1.05",font.CellWidth);
         Assert.IsFalse(font.BuiltinGlyphs); Assert.IsTrue(font.ColorGlyphs);
-        Assert.AreEqual(2,font.Features.Count); Assert.AreEqual(1f,font.Features["ss02"]); Assert.AreEqual(0f,font.Features["zero"]);
+        Assert.AreEqual(2,font.Features.Count); Assert.AreEqual(1u,font.Features["ss02"]); Assert.AreEqual(0u,font.Features["zero"]);
         Assert.AreEqual(92.5f,font.Axes["wdth"]);
+    }
+
+    [TestMethod]
+    public void ImportRejectsFractionalOrOutOfRangeOpenTypeFeatureValuesAndPreservesDecimalSize()
+    {
+        var font = Read("""{"profiles":{"defaults":{"font":{"size":12.3,"features":{"cv11":3,"ss01":0,"maxf":65535}}}}}""");
+        Assert.AreEqual(12.3m, font.Size);
+        Assert.AreEqual(3u, font.Features["cv11"]);
+        Assert.AreEqual(0u, font.Features["ss01"]);
+        Assert.AreEqual(65535u, font.Features["maxf"]);
+
+        foreach (var bad in new[] {
+            """{"profiles":{"defaults":{"font":{"features":{"ss01":1.5}}}}}""",
+            """{"profiles":{"defaults":{"font":{"features":{"ss01":-1}}}}}""",
+            """{"profiles":{"defaults":{"font":{"features":{"ss01":65536}}}}}"""
+        })
+        {
+            Assert.ThrowsExactly<FormatException>(() => Read(bad), bad);
+        }
+
+        // Value equality compares Features and Axes contents rather than Dictionary reference identity.
+        var copy = font with { Features = new(font.Features, StringComparer.Ordinal), Axes = new(font.Axes, StringComparer.Ordinal) };
+        Assert.AreEqual(font, copy);
+        Assert.AreEqual(font.GetHashCode(), copy.GetHashCode());
     }
 
     [TestMethod]

@@ -18,7 +18,7 @@ public class FontPickerTests
     [TestMethod]
     public void IndividualChipsAndLigatureSwitchNeverCompeteForTheSameTag()
     {
-        var launch = new Dictionary<string, float> { ["calt"] = 1, ["dlig"] = 0, ["rlig"] = 1, ["ss01"] = 0, ["cv11"] = 3 };
+        var launch = new Dictionary<string, uint> { ["calt"] = 1, ["dlig"] = 0, ["rlig"] = 1, ["ss01"] = 0, ["cv11"] = 3 };
         var preview = new FontFeatureOverrides(launch);
         CollectionAssert.AreEquivalent(new[] { "cv11" }, preview.EnabledIndividualTags.ToArray());
         Assert.IsFalse(preview.CanReset);
@@ -30,36 +30,36 @@ public class FontPickerTests
         {
             preview.SetLigaturesEnabled(on);
             Assert.AreEqual(on, preview.LigaturesEnabled);
-            foreach (var tag in CodingLigatures.Tags) Assert.AreEqual(on ? 1f : 0f, preview.Values[tag]);
-            Assert.AreEqual(1f, preview.Values["rlig"]); Assert.AreEqual(3f, preview.Values["cv11"]);
+            foreach (var tag in CodingLigatures.Tags) Assert.AreEqual(on ? 1u : 0u, preview.Values[tag]);
+            Assert.AreEqual(1u, preview.Values["rlig"]); Assert.AreEqual(3u, preview.Values["cv11"]);
             CollectionAssert.AreEquivalent(new[] { "ss01", "cv11" }, preview.EnabledIndividualTags.ToArray());
         }
         preview.Reset(); Assert.IsFalse(preview.CanReset);
-        Assert.AreEqual(0f, preview.Values["dlig"]); Assert.IsFalse(preview.Values.ContainsKey("liga"));
+        Assert.AreEqual(0u, preview.Values["dlig"]); Assert.IsFalse(preview.Values.ContainsKey("liga"));
         CollectionAssert.AreEquivalent(new[] { "cv11" }, preview.EnabledIndividualTags.ToArray());
-        Assert.AreEqual(0f, launch["ss01"]);
+        Assert.AreEqual(0u, launch["ss01"]);
     }
 
     [TestMethod]
     public void ReopenedEditorRestoresEditsButStillResetsToLaunchFeatures()
     {
-        var launch = new Dictionary<string, float> { ["cv11"] = 3, ["calt"] = 1 };
-        var current = new Dictionary<string, float> { ["cv11"] = 0, ["zero"] = 1, ["calt"] = 1 };
+        var launch = new Dictionary<string, uint> { ["cv11"] = 3, ["calt"] = 1 };
+        var current = new Dictionary<string, uint> { ["cv11"] = 0, ["zero"] = 1, ["calt"] = 1 };
         var editor = new FontFeatureOverrides(launch, current);
         Assert.IsTrue(editor.CanReset);
         CollectionAssert.AreEqual(new[] { "zero" }, editor.EnabledIndividualTags.ToArray());
         editor.SetEnabled("cv11", true);
-        Assert.AreEqual(3f, editor.Values["cv11"]);
+        Assert.AreEqual(3u, editor.Values["cv11"]);
         editor.Reset();
         Assert.IsFalse(editor.CanReset);
         Assert.IsFalse(editor.Values.ContainsKey("zero"));
-        Assert.AreEqual(0f, current["cv11"]);
+        Assert.AreEqual(0u, current["cv11"]);
     }
 
     [TestMethod]
     public void ReadingTheBinarySwitchDoesNotRewriteDefaultOrMixedLaunchMaps()
     {
-        var launch = new Dictionary<string, float>();
+        var launch = new Dictionary<string, uint>();
         var preview = new FontFeatureOverrides(launch);
         Assert.IsTrue(preview.LigaturesEnabled); Assert.IsEmpty(preview.Values);
         launch = new() { ["liga"] = 0, ["clig"] = 0, ["calt"] = 0 };
@@ -68,7 +68,7 @@ public class FontPickerTests
         launch = new(launch) { ["hlig"] = 1 };
         preview = new(launch);
         Assert.IsTrue(preview.LigaturesEnabled); Assert.IsFalse(preview.CanReset);
-        preview.SetEnabled("kern", false); Assert.AreEqual(1f, preview.Values["hlig"]);
+        preview.SetEnabled("kern", false); Assert.AreEqual(1u, preview.Values["hlig"]);
         Assert.IsFalse(preview.Values.ContainsKey("dlig"));
     }
 }

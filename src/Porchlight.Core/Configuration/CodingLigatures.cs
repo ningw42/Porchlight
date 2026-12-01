@@ -12,6 +12,6 @@ public static class CodingLigatures
 
     // Missing common ligature tags are default-on in the terminal; discretionary and
     // historical ligatures are opt-in. A mixed launch map is left intact until edited.
-    public static bool IsEnabled(IReadOnlyDictionary<string, float> values) => Tags.Any(tag =>
+    public static bool IsEnabled(IReadOnlyDictionary<string, uint> values) => Tags.Any(tag =>
         values.TryGetValue(tag, out var value) ? value != 0 : DefaultOnTags.Contains(tag));
 }

@@ -2,11 +2,11 @@ namespace Porchlight.Core.Configuration;
 
 /// Window-local overrides, independent of which family supplies the candidate list.
 /// Missing is the font/shaper default, distinct from an explicit zero.
-public sealed class FontFeatureOverrides(IReadOnlyDictionary<string, float> launch, IReadOnlyDictionary<string, float>? current = null)
+public sealed class FontFeatureOverrides(IReadOnlyDictionary<string, uint> launch, IReadOnlyDictionary<string, uint>? current = null)
 {
-    readonly Dictionary<string, float> values = new(current ?? launch, StringComparer.Ordinal);
+    readonly Dictionary<string, uint> values = new(current ?? launch, StringComparer.Ordinal);
 
-    public IReadOnlyDictionary<string, float> Values => values;
+    public IReadOnlyDictionary<string, uint> Values => values;
     public bool CanReset => values.Count != launch.Count || launch.Any(entry =>
         !values.TryGetValue(entry.Key, out var value) || value != entry.Value);
 
@@ -14,7 +14,7 @@ public sealed class FontFeatureOverrides(IReadOnlyDictionary<string, float> laun
 
     public void SetLigaturesEnabled(bool enabled)
     {
-        foreach (var tag in CodingLigatures.Tags) values[tag] = enabled ? 1 : 0;
+        foreach (var tag in CodingLigatures.Tags) values[tag] = enabled ? 1u : 0u;
     }
 
     public IEnumerable<string> EnabledIndividualTags => values
@@ -25,8 +25,8 @@ public sealed class FontFeatureOverrides(IReadOnlyDictionary<string, float> laun
     public void SetEnabled(string tag, bool enabled)
     {
         if (CodingLigatures.IsExcludedFromPicker(tag)) throw new ArgumentException("Not an individual feature.", nameof(tag));
-        if (!enabled) values[tag] = 0;
-        else values[tag] = launch.TryGetValue(tag, out var original) && original != 0 ? original : 1;
+        if (!enabled) values[tag] = 0u;
+        else values[tag] = launch.TryGetValue(tag, out var original) && original != 0 ? original : 1u;
     }
 
     public void Reset()
