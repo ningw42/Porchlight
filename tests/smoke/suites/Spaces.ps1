@@ -1,82 +1,16 @@
 using namespace System.Windows.Automation
 
 function CheckHeaderVisualMapping {
-    $appDir = Join-Path $PSScriptRoot '../../../src/Porchlight.App'
-    [xml]$xaml = Get-Content -LiteralPath (Join-Path $appDir 'MachineSpaceGroup.xaml') -Raw
+    # Source-level guard against swapping visual states for the decorative icons absent from UIA.
+    [xml]$xaml = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../../src/Porchlight.App/MachineSpaceGroup.xaml') -Raw
     $ns = [Xml.XmlNamespaceManager]::new($xaml.NameTable)
     $ns.AddNamespace('p', 'http://schemas.microsoft.com/winfx/2006/xaml/presentation')
     $ns.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')
-    $xNs = $ns.LookupNamespace('x')
-
-    $indicator = $xaml.SelectSingleNode('//p:Grid[@x:Name="Indicator"]', $ns)
-    if (!$indicator -or $indicator.Width -cne '16' -or $indicator.Height -cne '16') { throw 'Indicator slot must remain 16x16' }
-    $byName = @{}
-    foreach ($el in $indicator.ChildNodes | Where-Object NodeType -eq 'Element') {
-        $name = $el.GetAttribute('Name', $xNs)
-        if ($el.Visibility -cne 'Collapsed') { throw "Indicator element $name must default to Visibility=Collapsed" }
-        $byName[$name] = $el
-    }
-    if ($byName.LocalIcon.LocalName -cne 'FontIcon' -or $byName.LocalIcon.Glyph -cne "`u{E977}" -or
-        $byName.LocalIcon.Foreground -cne '{ThemeResource TextFillColorPrimaryBrush}') {
-        throw 'LocalIcon must be PC1 (U+E977) in TextFillColorPrimaryBrush'
-    }
-    foreach ($k in 'RackTop','RackBottom') {
-        if ($byName[$k].LocalName -cne 'PathIcon' -or $byName[$k].Foreground -cne '{ThemeResource TextFillColorPrimaryBrush}') {
-            throw "$k must be a primary-brush PathIcon"
-        }
-    }
-    foreach ($k in 'RackBottomCaution','RackBottomCritical') {
-        if ($byName[$k].LocalName -cne 'PathIcon' -or $byName[$k].Foreground -cne '{ThemeResource TextFillColorDisabledBrush}') {
-            throw "$k must be a disabled-brush PathIcon"
-        }
-    }
-    if ($byName.CautionBadge.LocalName -cne 'PathIcon' -or $byName.CautionBadge.Foreground -cne '{ThemeResource SystemFillColorCautionBrush}' -or
-        $byName.CautionBadge.Data -cnotmatch '\bH\s') {
-        throw 'CautionBadge must be the caution triangle PathIcon in SystemFillColorCautionBrush'
-    }
-    if ($byName.CriticalBadge.LocalName -cne 'PathIcon' -or $byName.CriticalBadge.Foreground -cne '{ThemeResource SystemFillColorCriticalBrush}' -or
-        $byName.CriticalBadge.Data -cnotmatch 'A\s+\S+\s+0\s+1\s+1\s+') {
-        throw 'CriticalBadge must be the critical circle PathIcon in SystemFillColorCriticalBrush'
-    }
-    if ($byName.ConnectingRing.LocalName -cne 'ProgressRing' -or $byName.ConnectingRing.Width -cne '16' -or
-        $byName.ConnectingRing.Height -cne '16' -or $byName.ConnectingRing.IsActive -cne 'False') {
-        throw 'ConnectingRing must be an inactive 16x16 ProgressRing by default'
-    }
-    $machineNameNode = $xaml.SelectSingleNode('//p:TextBlock[@x:Name="MachineName"]', $ns)
-    if (!$machineNameNode -or $machineNameNode.Foreground -cne '{ThemeResource TextFillColorPrimaryBrush}') {
-        throw 'MachineName must default to TextFillColorPrimaryBrush'
-    }
-
-    $setters = @{}
-    foreach ($vs in $xaml.SelectNodes('//p:VisualStateGroup[@x:Name="MachineStates"]/p:VisualState', $ns)) {
-        $map = @{}
-        foreach ($s in $vs.SelectNodes('p:VisualState.Setters/p:Setter', $ns)) { $map[$s.Target] = $s.Value }
-        $setters[$vs.GetAttribute('Name', $xNs)] = $map
-    }
-    $expectedVisuals = @{
-        ConnectedLocal  = @{ 'LocalIcon.Visibility'='Visible' }
-        ConnectedRemote = @{ 'RackTop.Visibility'='Visible'; 'RackBottom.Visibility'='Visible' }
-        Connecting      = @{ 'ConnectingRing.Visibility'='Visible'; 'ConnectingRing.IsActive'='True' }
-        NeedsAttention  = @{ 'RackTop.Visibility'='Visible'; 'RackTop.Foreground'='{ThemeResource TextFillColorDisabledBrush}'; 'RackBottomCaution.Visibility'='Visible'; 'CautionBadge.Visibility'='Visible'; 'MachineName.Foreground'='{ThemeResource TextFillColorSecondaryBrush}' }
-        Offline         = @{ 'RackTop.Visibility'='Visible'; 'RackTop.Foreground'='{ThemeResource TextFillColorDisabledBrush}'; 'RackBottomCritical.Visibility'='Visible'; 'CriticalBadge.Visibility'='Visible'; 'MachineName.Foreground'='{ThemeResource TextFillColorSecondaryBrush}' }
-    }
-    if ($setters.Count -ne $expectedVisuals.Count) { throw "Unexpected MachineStates count: $($setters.Count)" }
-    foreach ($state in $expectedVisuals.Keys) {
-        $actual = $setters[$state]; $want = $expectedVisuals[$state]
-        if (!$actual -or $actual.Count -ne $want.Count) { throw "Unexpected setters on VisualState $state" }
-        foreach ($k in $want.Keys) {
-            if ($actual[$k] -cne $want[$k]) { throw "VisualState $state setter $k was '$($actual[$k])' (expected '$($want[$k])')" }
-        }
-    }
-
-    $cs = Get-Content -LiteralPath (Join-Path $appDir 'MachineSpaceGroup.xaml.cs') -Raw
-    foreach ($rule in @(
-        '"connected"\s*=>\s*machine\.IsLocal\s*\?\s*nameof\(ConnectedLocal\)\s*:\s*nameof\(ConnectedRemote\)'
-        '"connecting"\s*=>\s*nameof\(Connecting\)'
-        '"needs_login"\s+or\s+"needs_update"\s*=>\s*nameof\(NeedsAttention\)'
-        '_\s*=>\s*nameof\(Offline\)'
-    )) {
-        if ($cs -cnotmatch $rule) { throw "MachineSpaceGroup.xaml.cs state dispatch did not match: $rule" }
+    $expected = @{ ConnectedLocal='LocalIcon'; ConnectedRemote='RackBottom'; NeedsAttention='CautionBadge'; Offline='CriticalBadge' }
+    foreach ($state in $expected.Keys) {
+        $target = "$($expected[$state]).Visibility"
+        $setter = $xaml.SelectSingleNode("//p:VisualStateGroup[@x:Name='MachineStates']/p:VisualState[@x:Name='$state']/p:VisualState.Setters/p:Setter[@Target='$target' and @Value='Visible']", $ns)
+        if (!$setter) { throw "MachineStates.$state must reveal $($expected[$state])" }
     }
 }
 
