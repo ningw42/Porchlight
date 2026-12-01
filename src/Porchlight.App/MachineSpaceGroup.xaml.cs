@@ -53,10 +53,10 @@ public sealed partial class MachineSpaceGroup : UserControl
             StateLabel.Visibility = machine.Available ? Visibility.Collapsed : Visibility.Visible;
             VisualStateManager.GoToState(this, machine.State switch
             {
-                "connected" => machine.IsLocal ? "ConnectedLocal" : "ConnectedRemote",
-                "connecting" => "Connecting",
-                "needs_login" or "needs_update" => "NeedsAttention",
-                _ => "Offline"
+                "connected" => machine.IsLocal ? nameof(ConnectedLocal) : nameof(ConnectedRemote),
+                "connecting" => nameof(Connecting),
+                "needs_login" or "needs_update" => nameof(NeedsAttention),
+                _ => nameof(Offline)
             }, false);
             ToolTipService.SetToolTip(Indicator, machine.Available ? "Connected" : StateLabel.Text);
             AutomationProperties.SetName(Group, $"{machine.DisplayName}, {StateLabel.Text}");
