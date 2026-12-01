@@ -38,11 +38,11 @@ If a connection fails, check the selected core or remote route in HerdR, then re
 
 Reattaching shows the program’s current screen, not a transcript. Ctrl+C copies selected text; with no selection it goes to the program.
 
-## Terminal appearance
+## Terminal appearance and settings
 
-Use **Settings → Appearance** for colors and **Settings → Terminal** for fonts and cursor. Edits apply to the live pane without clearing it and last only for this run.
+Use **Settings → Appearance** for colors and **Settings → Terminal** for fonts and cursor. Edits apply to the live pane without clearing it and are saved automatically to `settings.toml` (`%LOCALAPPDATA%\Porchlight\settings.toml` for unpackaged builds, or `LocalState\settings.toml` for packaged MSIX builds). Use `--settings=<path>` for an alternate or portable file, or `--no-settings` for a clean memory-only run.
 
-To start with Windows Terminal’s shared font defaults and a named color scheme:
+To start with Windows Terminal’s shared font defaults and a named color scheme for this run only (without modifying `settings.toml`):
 
 ```powershell
 $wt = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'

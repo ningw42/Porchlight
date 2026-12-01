@@ -15,7 +15,7 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 .\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite Spaces,TabClose  # just the affected suites
 ```
 
-Run the standard set for changes to startup or the shared fixture. For Settings, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, or `SettingsTypography`. Use `Sidebar` for title bar or sidebar layout. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
+Run the standard set for changes to startup or the shared fixture. For Settings, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. Use `Sidebar` for title bar or sidebar layout. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
 
 | For changes to… | Pass to the same script |
 | --- | --- |

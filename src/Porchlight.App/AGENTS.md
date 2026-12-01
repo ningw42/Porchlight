@@ -12,6 +12,12 @@
 - The live pane and Settings preview use separate native controls with one shared appearance snapshot. The preview renders sample text without connecting to a gateway.
 - Apply appearance edits in place. Font-only edits preserve program colors; blink changes go to the renderer at a safe VT boundary, never to the program.
 - Allow only user-initiated clipboard access. Disable VT-requested clipboard writes and keep terminal input, output, and clipboard contents out of logs.
+- Confine WinRT control types (`CursorStyle`, `float` font size, comma-formatted `FontFace`, widened `NativeFeatures`) to `ControlSettings` and the native adapter boundary.
+
+# Settings lifecycle
+
+- Await `SettingsStore.OpenAsync` independently of gateway connection before enabling Settings or mounting the first pane. Display settings warnings in `SettingsStatus`, separate from transient gateway `Status`.
+- On `AppWindow.Closing`, close `SettingsWindow`, await any in-progress startup settings load, and await `SettingsStore.FlushAsync()` alongside teardown without passing the cancelled window lifetime token; notify the user if flush fails.
 
 # Guides
 
