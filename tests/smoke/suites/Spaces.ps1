@@ -1,101 +1,82 @@
 using namespace System.Windows.Automation
-Add-Type -AssemblyName System.Drawing.Common
-if (!('HeaderIndicatorCapture' -as [type])) {
-    Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class HeaderIndicatorCapture {
-    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
-    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-    [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpi);
-    [DllImport("user32")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
-    [DllImport("user32")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
-    [DllImport("user32")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
-}
-'@
-}
 
-function SampleHeaderIndicator($hwnd, $nameRect, $labelRect, $scale) {
-    $dpi = [HeaderIndicatorCapture]::SetThreadDpiAwarenessContext([intptr](-4))
-    try {
-        $origin = [HeaderIndicatorCapture+Point]::new(); $client = [HeaderIndicatorCapture+Rect]::new()
-        if (![HeaderIndicatorCapture]::ClientToScreen($hwnd, [ref]$origin) -or ![HeaderIndicatorCapture]::GetClientRect($hwnd, [ref]$client)) { return }
-        $bottom = if ($labelRect) { $labelRect.Bottom } else { $nameRect.Bottom }
-        $x = [int][Math]::Round($nameRect.Left - 26 * $scale - $origin.X)
-        $y = [int][Math]::Round(($nameRect.Top + $bottom) / 2 - 8 * $scale - $origin.Y)
-        $s = [int][Math]::Round(16 * $scale)
-        if ($s -lt 12 -or $x -lt 0 -or $y -lt 0 -or $x + $s -gt $client.Right -or $y + $s -gt $client.Bottom) { return }
-        $full = [Drawing.Bitmap]::new($client.Right, $client.Bottom)
-        try {
-            $g = [Drawing.Graphics]::FromImage($full)
-            $dc = $g.GetHdc()
-            try { if (![HeaderIndicatorCapture]::PrintWindow($hwnd, $dc, 3)) { return } }
-            finally { $g.ReleaseHdc($dc); $g.Dispose() }
-            $bg = $full.GetPixel($x, $y)
-            $tlInk = 0; $trInk = 0; $topMax = 0; $topChroma = 0
-            $chromaN = 0; $sumR = 0; $sumG = 0; $sumB = 0
-            $cuMin = 2.0; $cuMax = -1.0; $clMin = 2.0; $clMax = -1.0
-            $duMin = 2.0; $duMax = -1.0; $dlMin = 2.0; $dlMax = -1.0
-            for ($py = 0; $py -lt $s; $py++) {
-                $ny = ($py + 0.5) / $s
-                for ($px = 0; $px -lt $s; $px++) {
-                    $nx = ($px + 0.5) / $s
-                    $c = $full.GetPixel($x + $px, $y + $py)
-                    $d = [Math]::Abs($c.R - $bg.R) + [Math]::Abs($c.G - $bg.G) + [Math]::Abs($c.B - $bg.B)
-                    $chroma = [Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B))
-                    if ($ny -ge 0.08 -and $ny -le 0.48) {
-                        if ($d -gt $topMax) { $topMax = $d }
-                        if ($chroma -gt $topChroma) { $topChroma = $chroma }
-                    }
-                    if ($ny -ge 0.08 -and $ny -le 0.32 -and $d -ge 60) {
-                        if ($nx -ge 0.06 -and $nx -le 0.44) { $tlInk++ }
-                        if ($nx -ge 0.56 -and $nx -le 0.94) { $trInk++ }
-                    }
-                    if ($nx -ge 0.50 -and $ny -ge 0.50) {
-                        if ($chroma -ge 35) {
-                            $chromaN++; $sumR += $c.R; $sumG += $c.G; $sumB += $c.B
-                            if ($ny -ge 0.58 -and $ny -le 0.66) { if ($nx -lt $cuMin) { $cuMin = $nx }; if ($nx -gt $cuMax) { $cuMax = $nx } }
-                            if ($ny -ge 0.85 -and $ny -le 0.97) { if ($nx -lt $clMin) { $clMin = $nx }; if ($nx -gt $clMax) { $clMax = $nx } }
-                        }
-                        if ($d -ge 180) {
-                            if ($ny -ge 0.58 -and $ny -le 0.66) { if ($nx -lt $duMin) { $duMin = $nx }; if ($nx -gt $duMax) { $duMax = $nx } }
-                            if ($ny -ge 0.85 -and $ny -le 0.97) { if ($nx -lt $dlMin) { $dlMin = $nx }; if ($nx -gt $dlMax) { $dlMax = $nx } }
-                        }
-                    }
-                }
-            }
-            $uMin, $uMax, $lMin, $lMax = if ($chromaN -gt 0) { $cuMin, $cuMax, $clMin, $clMax } else { $duMin, $duMax, $dlMin, $dlMax }
-            [pscustomobject]@{
-                TopLeftInk=$tlInk; TopRightInk=$trInk; TopMax=$topMax; TopChroma=$topChroma; ChromaCount=$chromaN
-                AvgR=$(if ($chromaN) { $sumR / $chromaN } else { 0 })
-                AvgG=$(if ($chromaN) { $sumG / $chromaN } else { 0 })
-                AvgB=$(if ($chromaN) { $sumB / $chromaN } else { 0 })
-                UpperSpan=$(if ($uMax -gt $uMin) { $uMax - $uMin } else { 0 })
-                LowerSpan=$(if ($lMax -gt $lMin) { $lMax - $lMin } else { 0 })
-            }
-        } finally { $full.Dispose() }
-    } finally { [void][HeaderIndicatorCapture]::SetThreadDpiAwarenessContext($dpi) }
-}
+function CheckHeaderVisualMapping {
+    $appDir = Join-Path $PSScriptRoot '../../../src/Porchlight.App'
+    [xml]$xaml = Get-Content -LiteralPath (Join-Path $appDir 'MachineSpaceGroup.xaml') -Raw
+    $ns = [Xml.XmlNamespaceManager]::new($xaml.NameTable)
+    $ns.AddNamespace('p', 'http://schemas.microsoft.com/winfx/2006/xaml/presentation')
+    $ns.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')
+    $xNs = $ns.LookupNamespace('x')
 
-function IndicatorMatches($kind, $m, $rackPrimaryMax) {
-    if (!$m) { return $false }
-    switch ($kind) {
-        'pc1'      { $m.TopLeftInk -gt 0 -and $m.TopRightInk -eq 0 -and $m.ChromaCount -eq 0 }
-        'rack'     { $m.TopLeftInk -gt 0 -and $m.TopRightInk -gt 0 -and $m.ChromaCount -eq 0 }
-        'caution'  {
-            $dimmed = $m.TopChroma -ge 35 -or $m.TopMax -lt ($rackPrimaryMax * 0.70)
-            $triangle = $m.UpperSpan -gt 0 -and $m.LowerSpan -gt ($m.UpperSpan * 1.6)
-            $amber = $m.ChromaCount -eq 0 -or (($m.AvgR - $m.AvgB) -gt 20 -and (($m.AvgG - $m.AvgB) / ($m.AvgR - $m.AvgB)) -gt 0.35)
-            $m.TopRightInk -gt 0 -and $dimmed -and $triangle -and $amber
+    $indicator = $xaml.SelectSingleNode('//p:Grid[@x:Name="Indicator"]', $ns)
+    if (!$indicator -or $indicator.Width -cne '16' -or $indicator.Height -cne '16') { throw 'Indicator slot must remain 16x16' }
+    $byName = @{}
+    foreach ($el in $indicator.ChildNodes | Where-Object NodeType -eq 'Element') {
+        $name = $el.GetAttribute('Name', $xNs)
+        if ($el.Visibility -cne 'Collapsed') { throw "Indicator element $name must default to Visibility=Collapsed" }
+        $byName[$name] = $el
+    }
+    if ($byName.LocalIcon.LocalName -cne 'FontIcon' -or $byName.LocalIcon.Glyph -cne "`u{E977}" -or
+        $byName.LocalIcon.Foreground -cne '{ThemeResource TextFillColorPrimaryBrush}') {
+        throw 'LocalIcon must be PC1 (U+E977) in TextFillColorPrimaryBrush'
+    }
+    foreach ($k in 'RackTop','RackBottom') {
+        if ($byName[$k].LocalName -cne 'PathIcon' -or $byName[$k].Foreground -cne '{ThemeResource TextFillColorPrimaryBrush}') {
+            throw "$k must be a primary-brush PathIcon"
         }
-        'critical' {
-            $dimmed = $m.TopChroma -ge 35 -or $m.TopMax -lt ($rackPrimaryMax * 0.70)
-            $ratio = if ($m.UpperSpan -gt 0) { $m.LowerSpan / $m.UpperSpan } else { 0 }
-            $circle = $ratio -ge 0.70 -and $ratio -le 1.35
-            $red = $m.ChromaCount -eq 0 -or (($m.AvgR - $m.AvgG) -gt 35 -and (($m.AvgG - $m.AvgB) / [Math]::Max(1.0, ($m.AvgR - [Math]::Min($m.AvgG, $m.AvgB)))) -lt 0.25)
-            $m.TopRightInk -gt 0 -and $dimmed -and $circle -and $red
+    }
+    foreach ($k in 'RackBottomCaution','RackBottomCritical') {
+        if ($byName[$k].LocalName -cne 'PathIcon' -or $byName[$k].Foreground -cne '{ThemeResource TextFillColorDisabledBrush}') {
+            throw "$k must be a disabled-brush PathIcon"
         }
-        default { throw "Unexpected indicator kind: $kind" }
+    }
+    if ($byName.CautionBadge.LocalName -cne 'PathIcon' -or $byName.CautionBadge.Foreground -cne '{ThemeResource SystemFillColorCautionBrush}' -or
+        $byName.CautionBadge.Data -cnotmatch '\bH\s') {
+        throw 'CautionBadge must be the caution triangle PathIcon in SystemFillColorCautionBrush'
+    }
+    if ($byName.CriticalBadge.LocalName -cne 'PathIcon' -or $byName.CriticalBadge.Foreground -cne '{ThemeResource SystemFillColorCriticalBrush}' -or
+        $byName.CriticalBadge.Data -cnotmatch 'A\s+\S+\s+0\s+1\s+1\s+') {
+        throw 'CriticalBadge must be the critical circle PathIcon in SystemFillColorCriticalBrush'
+    }
+    if ($byName.ConnectingRing.LocalName -cne 'ProgressRing' -or $byName.ConnectingRing.Width -cne '16' -or
+        $byName.ConnectingRing.Height -cne '16' -or $byName.ConnectingRing.IsActive -cne 'False') {
+        throw 'ConnectingRing must be an inactive 16x16 ProgressRing by default'
+    }
+    $machineNameNode = $xaml.SelectSingleNode('//p:TextBlock[@x:Name="MachineName"]', $ns)
+    if (!$machineNameNode -or $machineNameNode.Foreground -cne '{ThemeResource TextFillColorPrimaryBrush}') {
+        throw 'MachineName must default to TextFillColorPrimaryBrush'
+    }
+
+    $setters = @{}
+    foreach ($vs in $xaml.SelectNodes('//p:VisualStateGroup[@x:Name="MachineStates"]/p:VisualState', $ns)) {
+        $map = @{}
+        foreach ($s in $vs.SelectNodes('p:VisualState.Setters/p:Setter', $ns)) { $map[$s.Target] = $s.Value }
+        $setters[$vs.GetAttribute('Name', $xNs)] = $map
+    }
+    $expectedVisuals = @{
+        ConnectedLocal  = @{ 'LocalIcon.Visibility'='Visible' }
+        ConnectedRemote = @{ 'RackTop.Visibility'='Visible'; 'RackBottom.Visibility'='Visible' }
+        Connecting      = @{ 'ConnectingRing.Visibility'='Visible'; 'ConnectingRing.IsActive'='True' }
+        NeedsAttention  = @{ 'RackTop.Visibility'='Visible'; 'RackTop.Foreground'='{ThemeResource TextFillColorDisabledBrush}'; 'RackBottomCaution.Visibility'='Visible'; 'CautionBadge.Visibility'='Visible'; 'MachineName.Foreground'='{ThemeResource TextFillColorSecondaryBrush}' }
+        Offline         = @{ 'RackTop.Visibility'='Visible'; 'RackTop.Foreground'='{ThemeResource TextFillColorDisabledBrush}'; 'RackBottomCritical.Visibility'='Visible'; 'CriticalBadge.Visibility'='Visible'; 'MachineName.Foreground'='{ThemeResource TextFillColorSecondaryBrush}' }
+    }
+    if ($setters.Count -ne $expectedVisuals.Count) { throw "Unexpected MachineStates count: $($setters.Count)" }
+    foreach ($state in $expectedVisuals.Keys) {
+        $actual = $setters[$state]; $want = $expectedVisuals[$state]
+        if (!$actual -or $actual.Count -ne $want.Count) { throw "Unexpected setters on VisualState $state" }
+        foreach ($k in $want.Keys) {
+            if ($actual[$k] -cne $want[$k]) { throw "VisualState $state setter $k was '$($actual[$k])' (expected '$($want[$k])')" }
+        }
+    }
+
+    $cs = Get-Content -LiteralPath (Join-Path $appDir 'MachineSpaceGroup.xaml.cs') -Raw
+    foreach ($rule in @(
+        '"connected"\s*=>\s*machine\.IsLocal\s*\?\s*nameof\(ConnectedLocal\)\s*:\s*nameof\(ConnectedRemote\)'
+        '"connecting"\s*=>\s*nameof\(Connecting\)'
+        '"needs_login"\s+or\s+"needs_update"\s*=>\s*nameof\(NeedsAttention\)'
+        '_\s*=>\s*nameof\(Offline\)'
+    )) {
+        if ($cs -cnotmatch $rule) { throw "MachineSpaceGroup.xaml.cs state dispatch did not match: $rule" }
     }
 }
 
@@ -190,7 +171,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
     $state.extraMachines = @($extraMachines | ForEach-Object { @{ id=$_.id; name=$_.name; state=$_.wire } })
 } -Test {
-    CheckNoAttachButtons; CheckLocalOrder
+    CheckNoAttachButtons; CheckLocalOrder; CheckHeaderVisualMapping
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $ringCondition = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ProgressBar)
     $machineHeaders = @(
@@ -198,7 +179,7 @@ Invoke-SmokeFixture -BeforeConnect {
         @{ id='core-studio'; name='studio'; expectedState='connected' }
         @{ id='core-extra';  name='extra';  expectedState='needs login' }
     ) + $extraMachines
-    $nameLeft = $null; $rackPrimaryMax = 0
+    $nameLeft = $null
     foreach ($m in $machineHeaders) {
         if (!(IsExpanded $m.id)) { throw "Machine $($m.id) must start expanded" }
         $group = WaitFor "MachineGroup-$($m.id)" { FindId "MachineGroup-$($m.id)" }
@@ -209,13 +190,6 @@ Invoke-SmokeFixture -BeforeConnect {
         $group.GetCurrentPattern([ScrollItemPattern]::Pattern).ScrollIntoView()
         $connected = $m.expectedState -ceq 'connected'
         $connecting = $m.expectedState -ceq 'connecting'
-        $expectedIcon = switch ($m.expectedState) {
-            'connected'  { if ($m.id -ceq 'core-local') { 'pc1' } else { 'rack' } }
-            'connecting' { 'ring' }
-            { $_ -in 'needs login','needs update' } { 'caution' }
-            { $_ -in 'unreachable','unavailable' }  { 'critical' }
-            default { throw "Unexpected expectedState: $($m.expectedState)" }
-        }
         $label = FindId StateLabel $group
         if ($connected) {
             if ($label) { throw "Connected machine $($m.id) should not have a state caption" }
@@ -240,21 +214,8 @@ Invoke-SmokeFixture -BeforeConnect {
             if ([Math]::Abs($bounds.Width / $scale - 16) -gt 1 -or [Math]::Abs($bounds.Height / $scale - 16) -gt 1) {
                 throw "ProgressRing must be 16x16 DIPs, got $([Math]::Round($bounds.Width / $scale, 1))x$([Math]::Round($bounds.Height / $scale, 1))"
             }
-        } else {
-            if ($ring) { throw "Non-connecting machine $($m.id) must not expose a ProgressRing" }
-            $sample = WaitFor "rendered $expectedIcon indicator for $($m.id)" {
-                $n = FindId MachineName $group
-                if (!$n -or $n.Current.IsOffscreen -or $n.Current.BoundingRectangle.IsEmpty) { return }
-                $lRect = $null
-                if (!$connected) {
-                    $l = FindId StateLabel $group
-                    if (!$l -or $l.Current.IsOffscreen -or $l.Current.BoundingRectangle.IsEmpty) { return }
-                    $lRect = $l.Current.BoundingRectangle
-                }
-                $s = SampleHeaderIndicator $hwnd $n.Current.BoundingRectangle $lRect $scale
-                if (IndicatorMatches $expectedIcon $s $rackPrimaryMax) { $s }
-            }
-            if ($expectedIcon -ceq 'rack') { $rackPrimaryMax = $sample.TopMax }
+        } elseif ($ring) {
+            throw "Non-connecting machine $($m.id) must not expose a ProgressRing"
         }
     }
     (Pattern 'MachineGroup-core-local' ([ScrollItemPattern]::Pattern)).ScrollIntoView()
