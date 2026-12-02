@@ -30,7 +30,7 @@ function SendClose($step) {
             # Only if the viewer still holds the killed program's stream.
             if ($kill.channel -and $kill.channel -eq $active -and !$holdingClose) {
                 WriteFrame $active 2 ($utf8.GetBytes('{"reason":"killed"}'))
-                $script:active = 0; $state.activeAddress = $null
+                $script:active = 0; $state.activeAddress = $null; $state.activeChannel = $null
             }
         }
         'accept' { WriteFrame 0 0 (Reply $kill.id @{ address=$kill.address; state='finished'; reason='killed' }) }
@@ -84,7 +84,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     $read = $pipe.ReadAsync($header, 0, $header.Length)
     if ($holdingClose -and !$read.Wait([Math]::Max(0, 500 - [int]$holdingClose.ElapsedMilliseconds))) {
         WriteFrame $active 2 ([byte[]]@())
-        $active = 0; $state.activeAddress = $null; $holdingClose = $null
+        $active = 0; $state.activeAddress = $null; $state.activeChannel = $null; $holdingClose = $null
     }
     # A test command can arrive on an idle pipe. Keep the same outstanding read and a single writer.
     while ([Threading.Tasks.Task]::WhenAny($state.catalogEdit.Task, $read).GetAwaiter().GetResult() -ne $read) {
@@ -167,7 +167,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 if ($n -or $holdingClose) { throw "Expected one empty CLOSE on channel $active" }
                 if ($state.closing -or $state.expectDetach) {
                     WriteFrame $active 2 ([byte[]]@())
-                    $active = 0; $state.activeAddress = $null; $state.expectDetach = $false
+                    $active = 0; $state.activeAddress = $null; $state.activeChannel = $null; $state.expectDetach = $false
                 } elseif ($state.nextTerminal) { $holdingClose = [Diagnostics.Stopwatch]::StartNew() }
                 else { throw "Unrequested CLOSE on channel $active" }
             }

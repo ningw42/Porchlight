@@ -16,6 +16,23 @@ public class TerminalOutputStreamTests
         return (stream, calls);
     }
 
+    static async Task AssertAllSplitsAsync(string input, string expected, int firstSplit = 1, bool includeSingleChar = false)
+    {
+        for (int split = firstSplit; split < input.Length; split++)
+        {
+            var (stream, calls) = await StartRecording();
+            stream.Render(input[..split].ToCharArray());
+            stream.Render(input[split..].ToCharArray());
+            Assert.AreEqual(expected, string.Concat(calls), $"split={split}");
+        }
+        if (includeSingleChar)
+        {
+            var (single, singleCalls) = await StartRecording();
+            foreach (char c in input) single.Render([c]);
+            Assert.AreEqual(expected, string.Concat(singleCalls), "char-by-char");
+        }
+    }
+
     [TestMethod]
     public async Task DropsXtwinopsWindowResizeAndPreservesAdjacentOutput()
     {
@@ -33,37 +50,14 @@ public class TerminalOutputStreamTests
     [DataRow("\x1b[8;;80t")]
     [DataRow("\x1b[8;24;80;99t")]
     [DataRow("\x1b[8;\u009b24;80t")] // disabled C1 ignored inside CSI
-    public async Task DropsSplitXtwinopsWindowResizeAcrossEveryBoundary(string sequence)
-    {
-        string input = "before" + sequence + "after";
-        for (int split = 1; split < input.Length; split++)
-        {
-            var (stream, calls) = await StartRecording();
-            stream.Render(input[..split].ToCharArray());
-            stream.Render(input[split..].ToCharArray());
-            Assert.AreEqual("beforeafter", string.Concat(calls), $"seq={sequence} split={split}");
-        }
-
-        // Single-character streaming must produce the same result.
-        var (single, singleCalls) = await StartRecording();
-        foreach (char c in input) single.Render([c]);
-        Assert.AreEqual("beforeafter", string.Concat(singleCalls), $"seq={sequence} char-by-char");
-    }
+    public async Task DropsSplitXtwinopsWindowResizeAcrossEveryBoundary(string sequence) =>
+        await AssertAllSplitsAsync("before" + sequence + "after", "beforeafter", includeSingleChar: true);
 
     [TestMethod]
     [DataRow("\x1b 7", "\u009b8;59;248t")]
     [DataRow("\x1b%@", "\u009b08;24;80t")]
-    public async Task DropsEightBitC1WindowResizeWhenC1ControlsAreEnabled(string setup, string sequence)
-    {
-        string input = setup + "before" + sequence + "after";
-        for (int split = setup.Length; split < input.Length; split++)
-        {
-            var (stream, calls) = await StartRecording();
-            stream.Render(input[..split].ToCharArray());
-            stream.Render(input[split..].ToCharArray());
-            Assert.AreEqual(setup + "beforeafter", string.Concat(calls), $"split={split}");
-        }
-    }
+    public async Task DropsEightBitC1WindowResizeWhenC1ControlsAreEnabled(string setup, string sequence) =>
+        await AssertAllSplitsAsync(setup + "before" + sequence + "after", setup + "beforeafter", firstSplit: setup.Length);
 
     [TestMethod]
     [DataRow("", "\u009b8;59;248t")] // C1 ignored by default
@@ -72,10 +66,11 @@ public class TerminalOutputStreamTests
     [DataRow("\x1b G", "\u009b8;59;248t")] // S8C1T changes replies, not output parsing
     public async Task PreservesEightBitC1BytesWhenC1ControlsAreDisabled(string setup, string sequence)
     {
-        var (stream, calls) = await StartRecording();
         string input = setup + "before" + sequence + "after";
+        var (stream, calls) = await StartRecording();
         stream.Render(input.ToCharArray());
         Assert.AreEqual(input, string.Concat(calls));
+        await AssertAllSplitsAsync(input, input, firstSplit: Math.Max(1, setup.Length));
     }
 
     [TestMethod]
@@ -106,25 +101,46 @@ public class TerminalOutputStreamTests
     {
         string input = "A" + sequence + "B";
         var (whole, wholeCalls) = await StartRecording();
-        var buffer = input.ToCharArray();
-        whole.Render(buffer);
+        whole.Render(input.ToCharArray());
         CollectionAssert.AreEqual(new[] { input }, wholeCalls);
-
-        for (int split = 1; split < input.Length; split++)
-        {
-            var (stream, calls) = await StartRecording();
-            stream.Render(input[..split].ToCharArray());
-            stream.Render(input[split..].ToCharArray());
-            Assert.AreEqual(input, string.Concat(calls), $"seq={sequence} split={split}");
-        }
+        await AssertAllSplitsAsync(input, input);
     }
 
     [TestMethod]
     public async Task DropsResizeAfterReturningFromVt52ToAnsi()
     {
         var (stream, calls) = await StartRecording();
-        stream.Render("\x1b[?2l\x1b[8;24;80t\x1b<\x1b[8;59;248tdone".ToCharArray());
-        Assert.AreEqual("\x1b[?2l\x1b[8;24;80t\x1b<done", string.Concat(calls));
+        // VT52 ESC Y consumes two parameter bytes, so ESC Y ' ' '<' must not exit VT52 early.
+        stream.Render("\x1b[?2l\x1bY <\x1b[8;24;80t\x1b<\x1b[8;59;248tdone".ToCharArray());
+        Assert.AreEqual("\x1b[?2l\x1bY <\x1b[8;24;80t\x1b<done", string.Concat(calls));
+    }
+
+    [TestMethod]
+    [DataRow("\x1b\u2500")] // stray non-ASCII ESC final returns to ANSI ground in Windows Terminal
+    [DataRow("\x1b[\u2500")] // stray non-ASCII CSI final returns to ANSI ground in Windows Terminal
+    [DataRow("\x1b[4*z")] // DECINVM locks optional blink edits, but must not fail open for resize filtering
+    public async Task NonAsciiFinalsAndMacrosDoNotBypassSubsequentResizeFiltering(string prefix)
+    {
+        var (stream, calls) = await StartRecording();
+        stream.Render((prefix + "A\x1b[8;59;248tB\x1b[?40hC").ToCharArray());
+        Assert.AreEqual(prefix + "ABC", string.Concat(calls));
+    }
+
+    [TestMethod]
+    public async Task BlocksNonAsciiPackedFinalThatMatchesDecSetId()
+    {
+        // Windows Terminal VTIDBuilder::Finalize('\u683f') == ('h' << 8) | '?' == VTID("?h").
+        var (only40, only40Calls) = await StartRecording();
+        only40.Render("A\x1b[40\u683fB".ToCharArray());
+        string outOnly40 = string.Concat(only40Calls);
+        Assert.IsFalse(outOnly40.Contains('\u683f'), "Packed DECSET ?40 final must not reach the renderer.");
+        Assert.IsTrue(outOnly40.EndsWith("\u0018B", StringComparison.Ordinal), $"Unexpected output: {outOnly40}");
+
+        var (withSibling, siblingCalls) = await StartRecording();
+        withSibling.Render("A\x1b[40;25\u683fB".ToCharArray());
+        string outSibling = string.Concat(siblingCalls);
+        Assert.IsFalse(outSibling.Contains('\u683f'));
+        Assert.IsTrue(outSibling.EndsWith("\u0018\x1b[?25hB", StringComparison.Ordinal), $"Unexpected output: {outSibling}");
     }
 
     [TestMethod]
@@ -137,22 +153,8 @@ public class TerminalOutputStreamTests
     [DataRow("\x1b[?40;3h", "\x1b[?3h")]
     [DataRow("\x1b[?1049;40;2004h", "\x1b[?1049;2004h")]
     [DataRow("\x1b[?1;040;1006;40;2004h", "\x1b[?1;1006;2004h")]
-    public async Task StripsAllowDeccolmModeAcrossEverySplitBoundary(string sequence, string expectedSequence)
-    {
-        string input = "before" + sequence + "after";
-        string expected = "before" + expectedSequence + "after";
-        for (int split = 1; split < input.Length; split++)
-        {
-            var (stream, calls) = await StartRecording();
-            stream.Render(input[..split].ToCharArray());
-            stream.Render(input[split..].ToCharArray());
-            Assert.AreEqual(expected, string.Concat(calls), $"seq={sequence} split={split}");
-        }
-
-        var (single, singleCalls) = await StartRecording();
-        foreach (char c in input) single.Render([c]);
-        Assert.AreEqual(expected, string.Concat(singleCalls), $"seq={sequence} char-by-char");
-    }
+    public async Task StripsAllowDeccolmModeAcrossEverySplitBoundary(string sequence, string expectedSequence) =>
+        await AssertAllSplitsAsync("before" + sequence + "after", "before" + expectedSequence + "after", includeSingleChar: true);
 
     [TestMethod]
     public async Task StripsEightBitC1AllowDeccolmWhenC1ControlsAreEnabled()
@@ -188,10 +190,11 @@ public class TerminalOutputStreamTests
     [DataRow("\x1b[40h")]
     public async Task PreservesSafeDeccolmLookalikesUnchanged(string sequence)
     {
-        var (stream, calls) = await StartRecording();
         string input = "A" + sequence + "B";
+        var (stream, calls) = await StartRecording();
         stream.Render(input.ToCharArray());
         CollectionAssert.AreEqual(new[] { input }, calls);
+        await AssertAllSplitsAsync(input, input);
     }
 
     [TestMethod]
@@ -201,16 +204,8 @@ public class TerminalOutputStreamTests
     [DataRow("A\x1b[?40;\rhB", "A\rB")]
     [DataRow("A\x1b[8;\u001824;80tB", "A\x1b[8;\u001824;80tB")] // CAN aborts CSI before 't'
     [DataRow("A\x1b[8;\u001a24;80tB", "A\x1b[8;\u001a24;80tB")] // SUB aborts CSI before 't'
-    public async Task PreservesEmbeddedC0ControlsAndIgnoresDelInsideSuppressedSequences(string input, string expected)
-    {
-        for (int split = 1; split < input.Length; split++)
-        {
-            var (stream, calls) = await StartRecording();
-            stream.Render(input[..split].ToCharArray());
-            stream.Render(input[split..].ToCharArray());
-            Assert.AreEqual(expected, string.Concat(calls), $"input={input} split={split}");
-        }
-    }
+    public async Task PreservesEmbeddedC0ControlsAndIgnoresDelInsideSuppressedSequences(string input, string expected) =>
+        await AssertAllSplitsAsync(input, expected);
 
     [TestMethod]
     [DataRow("\x1b]0;title\x1b[8;24;80tHello", "\x1b]0;title\x18Hello")]
@@ -223,16 +218,8 @@ public class TerminalOutputStreamTests
     [DataRow("\x1b]0;title\x1b[?40;25hHello", "\x1b]0;title\x1b[?25hHello")]
     [DataRow("\x1b]0;title\x1b[?40;\r25hHello", "\x1b]0;title\x18\r\x1b[?25hHello")]
     [DataRow("\x1b 7\x1b]0;title\u009b8;24;80tHello", "\x1b 7\x1b]0;title\x18Hello")]
-    public async Task CancelsInterruptedSequenceWhenSuppressedResizeAbortsIt(string input, string expected)
-    {
-        for (int split = 1; split < input.Length; split++)
-        {
-            var (stream, calls) = await StartRecording();
-            stream.Render(input[..split].ToCharArray());
-            stream.Render(input[split..].ToCharArray());
-            Assert.AreEqual(expected, string.Concat(calls), $"split={split}");
-        }
-    }
+    public async Task CancelsInterruptedSequenceWhenSuppressedResizeAbortsIt(string input, string expected) =>
+        await AssertAllSplitsAsync(input, expected);
 
     [TestMethod]
     public async Task OversizedResizeCandidateStaysBoundedAndCancelsBeforeDispatch()
@@ -443,7 +430,7 @@ public class TerminalOutputStreamTests
             await stream.SetCursorBlinkAsync(true); await stream.SetCursorBlinkAsync(false);
             Assert.IsFalse(string.Concat(calls).Contains(Off, StringComparison.Ordinal), $"early inject split={split}");
             // Frames don't need to end in ground; a safe cut inside one suffices.
-            string next = On + "text";
+            string next = On + "text\x1b[4;";
             stream.Render((sequence[split..] + next).ToCharArray());
             Assert.AreEqual(sequence + Off + next, string.Concat(calls), $"split={split}");
         }
@@ -495,9 +482,9 @@ public class TerminalOutputStreamTests
         var (stream, calls) = await StartRecording();
         stream.Render(change.ToCharArray()); await stream.SetCursorBlinkAsync(false);
         stream.Render(extra.ToCharArray()); stream.Render(['\x1b']);
-        CollectionAssert.AreEqual(new[] { change, extra, "\x1b" }, calls);
+        Assert.IsFalse(string.Concat(calls).Contains(Off, StringComparison.Ordinal));
         stream.Render("<prompt".ToCharArray());
-        Assert.AreEqual("<" + Off + "prompt", calls[^1]);
+        Assert.AreEqual(change + extra + "\x1b<" + Off + "prompt", string.Concat(calls));
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
@@ -630,10 +617,18 @@ public class TerminalOutputStreamTests
         CollectionAssert.AreEqual("\x1b[8;30;80t"u8.ToArray(), await peer.Expect(4, 6));
         await peer.Credit(4, part2.Length);
 
+        byte[] deccolm1 = "\x1b[?40;"u8.ToArray();
+        await peer.Write(4, 0, deccolm1);
+        await peer.Credit(4, deccolm1.Length);
+
+        byte[] deccolm2 = "25h\x1b[?3h!"u8.ToArray();
+        await peer.Write(4, 0, deccolm2);
+        await peer.Credit(4, deccolm2.Length);
+
         lease.Input("typed"u8);
         CollectionAssert.AreEqual("typed"u8.ToArray(), await peer.Expect(4, 0));
         await peer.Fence();
-        CollectionAssert.AreEqual(new[] { "hi", "\x1b[18tok" }, calls);
+        CollectionAssert.AreEqual(new[] { "hi", "\x1b[18tok", "\x1b[?25h\x1b[?3h!" }, calls);
         await stream.CloseAsync(); await peer.Detach(lease, 4);
     }
 }
