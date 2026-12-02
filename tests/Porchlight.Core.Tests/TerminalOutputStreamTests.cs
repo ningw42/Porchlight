@@ -198,13 +198,13 @@ public class TerminalOutputStreamTests
     }
 
     [TestMethod]
-    [DataRow("A\x1b[8;\r24;\a80\x7ftB", "A\r\aB")]
-    [DataRow("A\x1b\r[8;24;80tB", "A\rB")]
-    [DataRow("A\x1b[?40;\r25\x7fhB", "A\r\x1b[?25hB")]
-    [DataRow("A\x1b[?40;\rhB", "A\rB")]
+    [DataRow("A\x1b[8;\r24;\a80\x7ftB", "A\x1b[8;\r24;\a80\x7f\u0018B")]
+    [DataRow("A\x1b\r[8;24;80tB", "A\x1b\r[8;24;80\u0018B")]
+    [DataRow("A\x1b[?40;\r25\x7fhB", "A\x1b[?40;\r25\x7f\u0018\x1b[?25hB")]
+    [DataRow("A\x1b[?40;\rhB", "A\x1b[?40;\r\u0018B")]
     [DataRow("A\x1b[8;\u001824;80tB", "A\x1b[8;\u001824;80tB")] // CAN aborts CSI before 't'
     [DataRow("A\x1b[8;\u001a24;80tB", "A\x1b[8;\u001a24;80tB")] // SUB aborts CSI before 't'
-    public async Task PreservesEmbeddedC0ControlsAndIgnoresDelInsideSuppressedSequences(string input, string expected) =>
+    public async Task PreservesEmbeddedC0ControlsAndCancelsSuppressedSequencesBeforeDispatch(string input, string expected) =>
         await AssertAllSplitsAsync(input, expected);
 
     [TestMethod]
@@ -216,29 +216,43 @@ public class TerminalOutputStreamTests
     [DataRow("\x1b\x1b[8;24;80tHello", "\x1b\x18Hello")]
     [DataRow("\x1b]0;title\x1b[?40hHello", "\x1b]0;title\x18Hello")]
     [DataRow("\x1b]0;title\x1b[?40;25hHello", "\x1b]0;title\x1b[?25hHello")]
-    [DataRow("\x1b]0;title\x1b[?40;\r25hHello", "\x1b]0;title\x18\r\x1b[?25hHello")]
+    [DataRow("\x1b]0;title\x1b[?40;\r25hHello", "\x1b]0;title\x1b[?40;\r25\u0018\x1b[?25hHello")]
     [DataRow("\x1b 7\x1b]0;title\u009b8;24;80tHello", "\x1b 7\x1b]0;title\x18Hello")]
     public async Task CancelsInterruptedSequenceWhenSuppressedResizeAbortsIt(string input, string expected) =>
         await AssertAllSplitsAsync(input, expected);
 
     [TestMethod]
-    public async Task EmbeddedC0InsideSplitCandidateExecutesInOriginatingReadWithoutDelay()
+    public async Task EmbeddedC0InsideBenignCandidateExecutesImmediatelyWithoutReordering()
     {
-        // Benign split CUP starting with '8': embedded CR must reach the renderer on frame 1 even before any suffix arrives.
+        // Whole benign CUP with embedded CR passes through untouched with exact array identity.
+        var wholeCalls = new List<char[]>();
+        var whole = new TerminalOutputStream(wholeCalls.Add, null);
+        await whole.StartAsync();
+        var wholeInput = "A\x1b[8;\r1H".ToCharArray();
+        whole.Render(wholeInput);
+        Assert.HasCount(1, wholeCalls);
+        Assert.AreSame(wholeInput, wholeCalls[0]);
+
+        // Split benign CUP starting with '8': prefix+CR reach the renderer on frame 1 before any suffix,
+        // and concatenated output equals the original sequence verbatim.
         var (cup, cupCalls) = await StartRecording();
         cup.Render("A\x1b[8;\r".ToCharArray());
-        CollectionAssert.AreEqual(new[] { "A\r" }, cupCalls);
+        CollectionAssert.AreEqual(new[] { "A\x1b[8;\r" }, cupCalls);
         cup.Render("1H".ToCharArray());
-        CollectionAssert.AreEqual(new[] { "A\r", "\x1b[8;1H" }, cupCalls);
+        CollectionAssert.AreEqual(new[] { "A\x1b[8;\r", "1H" }, cupCalls);
+        Assert.AreEqual("A\x1b[8;\r1H", string.Concat(cupCalls));
+        await AssertAllSplitsAsync("A\x1b[8;\r1H", "A\x1b[8;\r1H");
 
-        // Interrupted OSC + unfinished candidate + embedded CR: CAN aborts the OSC and CR executes on frame 1.
+        // Interrupted OSC + benign split CUP with embedded CR: forwarded verbatim on frame 1 and overall.
         var (osc, oscCalls) = await StartRecording();
         osc.Render("\x1b]0;title\x1b[8;\r".ToCharArray());
-        CollectionAssert.AreEqual(new[] { "\x1b]0;title\x18\r" }, oscCalls);
+        CollectionAssert.AreEqual(new[] { "\x1b]0;title\x1b[8;\r" }, oscCalls);
         osc.Render("1H".ToCharArray());
-        CollectionAssert.AreEqual(new[] { "\x1b]0;title\x18\r", "\x1b[8;1H" }, oscCalls);
+        CollectionAssert.AreEqual(new[] { "\x1b]0;title\x1b[8;\r", "1H" }, oscCalls);
+        Assert.AreEqual("\x1b]0;title\x1b[8;\r1H", string.Concat(oscCalls));
+        await AssertAllSplitsAsync("\x1b]0;title\x1b[8;\r1H", "\x1b]0;title\x1b[8;\r1H");
 
-        // Wire seam: embedded CR reaches the renderer BEFORE original bytes are credited even with no suffix arriving.
+        // Wire seam: embedded CR reaches the renderer BEFORE original bytes are credited with no suffix arriving.
         using var peer = new Peer(); await using var core = await peer.Connect();
         var wireCalls = new List<string>();
         var wireStream = new TerminalOutputStream(c => wireCalls.Add(new(c)), null);
@@ -247,11 +261,11 @@ public class TerminalOutputStreamTests
         byte[] prefix = "A\x1b[8;\r"u8.ToArray();
         await peer.Write(4, 0, prefix);
         await peer.Credit(4, prefix.Length);
-        CollectionAssert.AreEqual(new[] { "A\r" }, wireCalls);
+        CollectionAssert.AreEqual(new[] { "A\x1b[8;\r" }, wireCalls);
         byte[] suffix = "1H"u8.ToArray();
         await peer.Write(4, 0, suffix);
         await peer.Credit(4, suffix.Length);
-        CollectionAssert.AreEqual(new[] { "A\r", "\x1b[8;1H" }, wireCalls);
+        CollectionAssert.AreEqual(new[] { "A\x1b[8;\r", "1H" }, wireCalls);
         await wireStream.CloseAsync(); await peer.Detach(lease, 4);
     }
 
@@ -309,12 +323,12 @@ public class TerminalOutputStreamTests
         combo.Render("\x1b[?40;12h\x1b[?12$p".ToCharArray());
         CollectionAssert.AreEqual(new[] { "prompt", Off + On + "\x1b[?12$p" }, comboCalls);
 
-        // DECSET 12 with an embedded CR still lets program blink win over an older deferred user Off.
+        // DECSET 12 with an embedded CR passes through unchanged after the older deferred user Off.
         var (crBlink, crBlinkCalls) = await StartRecording();
         crBlink.Render("prompt".ToCharArray());
         await crBlink.SetCursorBlinkAsync(false);
         crBlink.Render("\x1b[?12;\rh".ToCharArray());
-        CollectionAssert.AreEqual(new[] { "prompt", "\r" + Off + "\x1b[?12;h" }, crBlinkCalls);
+        CollectionAssert.AreEqual(new[] { "prompt", Off + "\x1b[?12;\rh" }, crBlinkCalls);
 
         // Empty input without a pending blink edit does not invoke the renderer.
         var (empty, emptyCalls) = await StartRecording();

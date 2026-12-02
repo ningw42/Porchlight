@@ -147,12 +147,16 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         if ($channel -ne $active) { throw "Unexpected stream channel $channel (active: $active, kind: $kind)" }
         switch ($kind) {
             0 {
-                # No automatic-input capability advertised. Only an expected probe reply or one-shot test input is legal DATA.
-                $part = $utf8.GetString($body)
-                if ($n -and $remainingReply -and $remainingReply.StartsWith($part, [StringComparison]::Ordinal)) {
-                    $remainingReply = $remainingReply.Substring($part.Length)
-                } elseif ($n -and $state.expectInput -and $part -ceq $state.expectInput) {
-                    $state.expectInput = $null
+                # No automatic-input capability advertised. Only an expected probe reply or one-shot exact byte input is legal DATA.
+                if ($n -and $remainingReply) {
+                    $part = $utf8.GetString($body)
+                    if ($remainingReply.StartsWith($part, [StringComparison]::Ordinal)) {
+                        $remainingReply = $remainingReply.Substring($part.Length)
+                        break
+                    }
+                }
+                if ($null -ne $state.expectInputByte -and $n -eq 1 -and $body.Length -eq 1 -and $body[0] -eq [byte]$state.expectInputByte) {
+                    $state.expectInputByte = $null
                 } else {
                     throw "Unexpected terminal DATA on channel $active (hex: $([Convert]::ToHexString($body)))"
                 }

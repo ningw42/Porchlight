@@ -134,7 +134,7 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
         readonly List<char> chars = new(32);
 
         public bool Active => chars.Count != 0;
-        public bool Interrupted { get; set; }
+        public bool Interrupted { get; private set; }
 
         public void Begin(char introducer, bool nonGround, List<char> output, ref int commandStart)
         {
@@ -290,19 +290,15 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
                 if (candidate.Active)
                 {
                     if (c == '\x7f') { candidate.Append(c, output, ref commandStart); return; }
-                    // Execute embedded C0 controls in their originating read instead of delaying
-                    // them behind an unfinished candidate prefix.
-                    if (candidate.Interrupted) { output.Add('\x18'); candidate.Interrupted = false; }
+                    // Release the pending prefix in order so embedded C0 executes in its originating read
+                    // without reordering benign sequences; if it later matches a resize, !candidate.Active
+                    // cancels it with CAN before the final byte dispatches.
+                    candidate.FlushAndReset(output);
                     output.Add(c);
-                    modified = true;
-                    repeatable = false;
-                    if (commandStart >= 0) commandStart = output.Count;
+                    return;
                 }
-                else
-                {
-                    output.Add(c);
-                    if (state == State.Ground) repeatable = false;
-                }
+                output.Add(c);
+                if (state == State.Ground) repeatable = false;
                 return;
             }
 

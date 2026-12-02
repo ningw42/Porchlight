@@ -54,9 +54,9 @@ Invoke-SmokeFixture -Test {
     }
 
     # Keystrokes still reach the same attached terminal without reconnecting.
-    $state.expectInput = 'k'
+    $state.expectInputByte = [byte][char]'k'
     SendKeyToViewer 75 # VK_K -> 'k'
-    [void](WaitFor 'keystroke on the same channel after resize requests' { $null -eq $state.expectInput })
+    [void](WaitFor 'keystroke on the same channel after resize requests' { $null -eq $state.expectInputByte })
 
     # Resizing the Porchlight window still updates the remote terminal's dimensions and CSI 18t reports them.
     $bounds = $root.Current.BoundingRectangle
