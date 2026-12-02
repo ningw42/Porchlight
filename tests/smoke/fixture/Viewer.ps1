@@ -25,6 +25,18 @@ public static class PorchlightChrome {
 function FindId($id, $within = $root) {
     $within.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id))
 }
+function WaitForTerminalText($hostId, $within, [string[]]$expected) {
+    WaitFor "$hostId native terminal buffer: $($expected -join ' / ')" {
+        $frame = FindId $hostId $within
+        if (!$frame) { return }
+        $pane = $frame.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
+        $text = $null
+        if (!$pane -or !$pane.TryGetCurrentPattern([TextPattern]::Pattern, [ref]$text)) { return }
+        $screen = $text.DocumentRange.GetText(-1)
+        foreach ($line in $expected) { if (!$screen.Contains($line)) { return } }
+        $text
+    }
+}
 function WaitFor($description, [scriptblock]$condition) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {

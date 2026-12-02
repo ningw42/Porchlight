@@ -15,11 +15,11 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 .\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite Spaces,TabClose  # just the affected suites
 ```
 
-Run the standard set for changes to startup or the shared fixture. For Settings, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. Use `Sidebar` for title bar or sidebar layout. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
+Run the standard set for changes to startup or the shared fixture. For Settings, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
 
 | For changes to… | Pass to the same script |
 | --- | --- |
-| Sidebar animation or terminal resizing | `-Suite SidebarPixels` (or add `-CheckSidebarPixels` to a standard run). Enable Windows animations and keep both successive windows visible on the same monitor. |
+| Sidebar animation or sidebar-driven resize-repaint pixels | `-Suite SidebarPixels` (or add `-CheckSidebarPixels` to a standard run). Enable Windows animations and keep both successive windows visible on the same monitor. |
 | Viewer teardown or recovery after a failed mount | `-Suite ViewerLifetime` or `-Suite ViewerRecovery`. Add `-ViewerLifetimeBatches 6` to the lifetime suite for a longer soak. |
 | Settings preview teardown | `-Suite PreviewLifetime` |
 | Rendered glyphs or variable font axes | `-Suite FontRendering`. Install variable Cascadia Code and leave the specimen unobscured. |

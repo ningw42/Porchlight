@@ -12,7 +12,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
     [ThreadStatic] static PaneConnection? dispatching;
     readonly CoreSession session;
     readonly string machineId, address;
-    readonly CursorBlinkStream output;
+    readonly TerminalOutputStream output;
 
     readonly object gate = new();
     readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);

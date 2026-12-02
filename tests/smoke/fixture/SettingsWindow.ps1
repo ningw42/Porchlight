@@ -38,18 +38,6 @@ function CloseSettings($settings) {
 }
 
 $previewLines = @('C:\work> git diff', '└─ != => ffi 0123456789 日本語')
-function WaitForTerminalText($hostId, $within, [string[]]$expected) {
-    WaitFor "$hostId native terminal buffer: $($expected -join ' / ')" {
-        $frame = FindId $hostId $within
-        if (!$frame) { return }
-        $pane = $frame.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
-        $text = $null
-        if (!$pane -or !$pane.TryGetCurrentPattern([TextPattern]::Pattern, [ref]$text)) { return }
-        $screen = $text.DocumentRange.GetText(-1)
-        foreach ($line in $expected) { if (!$screen.Contains($line)) { return } }
-        $text
-    }
-}
 
 function TerminalRowHeight($text, $word) {
     # TermControl exposes cell geometry through text ranges, not the FontSize attribute.
