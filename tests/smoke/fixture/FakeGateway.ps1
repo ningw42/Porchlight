@@ -147,12 +147,17 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         if ($channel -ne $active) { throw "Unexpected stream channel $channel (active: $active, kind: $kind)" }
         switch ($kind) {
             0 {
-                # No automatic-input capability advertised. Only the exact pending reply is legal DATA.
+                # No automatic-input capability advertised. Only an expected probe reply or test input is legal DATA.
                 $part = $utf8.GetString($body)
-                if (!$n -or !$remainingReply -or !$remainingReply.StartsWith($part, [StringComparison]::Ordinal)) {
+                if ($n -and $remainingReply -and $remainingReply.StartsWith($part, [StringComparison]::Ordinal)) {
+                    $remainingReply = $remainingReply.Substring($part.Length)
+                } elseif ($n -and $state.inputProbe -and !$state.inputProbe.done.Task.IsCompleted -and
+                          $state.inputProbe.expected.StartsWith($part, [StringComparison]::Ordinal)) {
+                    $state.inputProbe.expected = $state.inputProbe.expected.Substring($part.Length)
+                    if (!$state.inputProbe.expected) { $state.inputProbe.done.SetResult($true) }
+                } else {
                     throw "Unexpected terminal DATA on channel $active (hex: $([Convert]::ToHexString($body)))"
                 }
-                $remainingReply = $remainingReply.Substring($part.Length)
             }
             1 {
                 if ($n -ne 4) { throw 'Invalid terminal credit' }
@@ -170,12 +175,13 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 if ($n -ne 4) { throw 'Invalid terminal resize' }
                 $previous = $state.columns
                 $state.columns = [BitConverter]::ToUInt16($body, 0)
+                $state.rows = [BitConverter]::ToUInt16($body, 2)
                 $state.resizeCount++
                 $wide = $state.columns -gt $previous
                 # On shrink, null leaves renderer flashes exposed; zero requests an immediate fixture repaint.
                 if ($state.paintCells -and ($wide -or $null -ne $state.repaintDelayMs)) {
                     if ($wide -and $state.repaintDelayMs) { [Threading.Thread]::Sleep([int]$state.repaintDelayMs) }
-                    PaintCells ([BitConverter]::ToUInt16($body, 2)) $wide
+                    PaintCells $state.rows $wide
                 }
             }
             4 { if ($n -ne 1 -or $body[0] -gt 1) { throw 'Invalid terminal focus' } }
@@ -208,8 +214,8 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             if (!$subscribed -or !$state.nextTerminal -or $address -cne $state.nextTerminal -or !$targets.ContainsKey($address)) {
                 throw "Unexpected terminal.attach: $address (authorized selection: '$($state.nextTerminal)')"
             }
-            $active = $nextChannel++; $state.activeAddress = $address; $state.nextTerminal = $null
-            $state.columns = $request.params.cols
+            $active = $nextChannel++; $state.activeAddress = $address; $state.activeChannel = $active; $state.nextTerminal = $null
+            $state.columns = $request.params.cols; $state.rows = $request.params.rows
             $result = @{ channel=$active; terminal=$targets[$address] }
         }
         'terminal.run' {

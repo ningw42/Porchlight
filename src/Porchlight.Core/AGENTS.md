@@ -7,6 +7,7 @@
 
 - The gateway session owns the catalog. Each attachment owns its decoder and bounded queue of ordered writes.
 - Credit original bytes only after the decoder and renderer accept them, not on pipe read.
+- `TerminalOutputStream` owns the single VT output state machine per attachment: it filters program-issued window resize sequences (`CSI 8;...t` and `DECSET ?40`) across chunk boundaries without delaying unrelated traffic or size queries, and injects renderer-local cursor blink edits at safe VT boundaries.
 - Distinguish detach, transport loss, and confirmed program exit.
 - The control cannot identify input origin. Only writes nested in the same attachment’s synchronous output callback qualify as automatic input, and only if both the handshake and attach reply advertise support. Send all other writes as ordinary input.
 
