@@ -2,8 +2,9 @@ using System.Runtime.InteropServices;
 
 namespace Porchlight.Core;
 
-/// Filters unsafe program-issued window resize sequences and injects one-shot local
-/// DEC mode 12 requests on a single Windows Terminal output stream.
+/// Filters direct program-issued window resize sequences (XTWINOPS CSI 8;...t and DECSET ?40)
+/// and injects one-shot local DEC mode 12 requests on a single Windows Terminal output stream.
+/// Does not intercept renderer-internal VT420 macro playback (DECDMAC/DECINVM).
 /// Start after the renderer is installed, before giving Render to the attachment reader.
 /// A plain-text prompt may defer a blink request: the program can still repeat its last graphic (REP).
 /// An explicit program blink mode or cursor style takes precedence at dispatch.
@@ -75,16 +76,9 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
                 if (closed) return;
                 mode = started && cut != OutputParser.Deferred ? TakePending() : null;
             }
-            if (!modified)
-            {
-                if (cut >= 0 && mode.HasValue) chars = Insert(chars, cut, CursorBlinkMode(mode.Value));
-                else if (chars.Length == 0) return;
-                render(chars);
-                return;
-            }
-            var filtered = parser.Output;
-            if (cut >= 0 && mode.HasValue) render(Insert(filtered, cut, CursorBlinkMode(mode.Value)));
-            else if (filtered.Length != 0) render(filtered.ToArray());
+            ReadOnlySpan<char> source = modified ? parser.Output : chars;
+            if (cut >= 0 && mode.HasValue) render(Insert(source, cut, CursorBlinkMode(mode.Value)));
+            else if (!source.IsEmpty) render(modified ? source.ToArray() : chars);
         }
         finally { writer.Release(); }
     }
@@ -133,23 +127,20 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
     }
 
     // Holds only an in-flight Escape or potentially-resize CSI sequence up to a fixed cap.
+    // Executable C0 controls are emitted directly to output rather than held here.
     sealed class CandidateBuffer
     {
         const int MaxLength = 1024;
         readonly List<char> chars = new(32);
 
-        public bool Active { get; private set; }
-        public bool Interrupted { get; private set; }
-        public bool Overflowed { get; private set; }
+        public bool Active => chars.Count != 0;
+        public bool Interrupted { get; set; }
 
         public void Begin(char introducer, bool nonGround, List<char> output, ref int commandStart)
         {
             if (Active) FlushTo(output);
-            bool interrupted = nonGround || Overflowed;
-            Active = true;
-            Interrupted = interrupted;
-            Overflowed = false;
-            commandStart = !interrupted ? output.Count : OutputParser.Superseded;
+            Interrupted = nonGround;
+            commandStart = !nonGround ? output.Count : OutputParser.Superseded;
             chars.Add(introducer);
         }
 
@@ -157,7 +148,6 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
         {
             if (chars.Count < MaxLength) { chars.Add(c); return; }
             FlushTo(output);
-            Overflowed = true;
             commandStart = OutputParser.Superseded;
             output.Add(c);
         }
@@ -166,41 +156,23 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
         {
             for (int i = 0; i < chars.Count; ++i) output.Add(chars[i]);
             chars.Clear();
-            Active = false;
         }
 
         public void FlushAndReset(List<char> output)
         {
             if (Active) FlushTo(output);
             Interrupted = false;
-            Overflowed = false;
         }
 
-        public bool HasEmbeddedC0()
+        public void Drop(List<char> output, bool emitCan)
         {
-            for (int i = 0; i < chars.Count; ++i)
-                if (chars[i] < ' ' && chars[i] != '\x1b') return true;
-            return false;
-        }
-
-        public bool Drop(List<char> output, bool emitCan)
-        {
-            bool emittedControl = false;
-            if (emitCan) { output.Add('\x18'); emittedControl = true; }
-            for (int i = 0; i < chars.Count; ++i)
-            {
-                char ch = chars[i];
-                if (ch < ' ' && ch != '\x1b') { output.Add(ch); emittedControl = true; }
-            }
+            if (emitCan) output.Add('\x18');
             chars.Clear();
-            Active = false;
             Interrupted = false;
-            Overflowed = false;
-            return emittedControl;
         }
     }
 
-    // Output VT parser and resize-request filter mirroring
+    // Output VT parser and direct resize-request filter mirroring
     // winui3-terminal 7a83c0f, src/terminal/parser/stateMachine.cpp.
     sealed class OutputParser
     {
@@ -217,7 +189,6 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
         readonly CandidateBuffer candidate = new();
         readonly List<char> output = new();
         bool vt52Escape, blinkLocked, repeatable;
-        int vt52ParamsRemaining;
         public const int Deferred = -1;
         public const int Superseded = -2;
 
@@ -228,212 +199,213 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
         public (bool Modified, int Cut) Process(ReadOnlySpan<char> chars)
         {
             output.Clear();
-            bool modified = candidate.Active || candidate.Overflowed;
+            bool modified = candidate.Active;
             int first = Safe ? 0 : Deferred;
             int commandStart = Superseded; // can't insert before a partial command from an earlier frame
 
             for (int i = 0; i < chars.Length; ++i)
             {
-                char c = chars[i];
-                if (state == State.Vt52)
-                {
-                    output.Add(c);
-                    StepVt52(c);
-                    if (first == Deferred && Safe) first = output.Count;
-                    continue;
-                }
-
-                if (state == State.Ground && Graphic(c))
-                {
-                    if (first == Deferred && !blinkLocked && !char.IsLowSurrogate(c)) first = output.Count;
-                    output.Add(c);
-                    repeatable = true;
-                    continue;
-                }
-
-                if (c is '\x18' or '\x1a') // CAN, SUB execute from any ANSI state
-                {
-                    candidate.FlushAndReset(output);
-                    output.Add(c);
-                    state = State.Ground;
-                    repeatable = false;
-                    if (first == Deferred && Safe) first = output.Count;
-                    continue;
-                }
-
-                if (c is >= '\u0080' and <= '\u009f')
-                {
-                    if (acceptC1 == null)
-                    {
-                        candidate.FlushAndReset(output);
-                        output.Add(c);
-                        blinkLocked = true;
-                        continue;
-                    }
-                    if (acceptC1 == false)
-                    {
-                        if (candidate.Active) candidate.Append(c, output, ref commandStart);
-                        else output.Add(c);
-                        continue;
-                    }
-                    char sevenBit = (char)(c - 0x40);
-                    if (sevenBit == '[')
-                    {
-                        candidate.Begin(c, state != State.Ground, output, ref commandStart);
-                        state = State.Csi;
-                        escapeId.Clear();
-                        csi.Start();
-                        continue;
-                    }
-                    candidate.FlushAndReset(output);
-                    output.Add(c);
-                    BeginEscape();
-                    DispatchEscape(sevenBit);
-                    if (first == Deferred && Safe) first = output.Count;
-                    continue;
-                }
-
-                if (c == '\x1b')
-                {
-                    candidate.Begin(c, state != State.Ground, output, ref commandStart);
-                    BeginEscape();
-                    continue;
-                }
-
-                if (state == State.Osc && c == '\a')
-                {
-                    output.Add(c);
-                    state = State.Ground;
-                    repeatable = false;
-                    if (first == Deferred && Safe) first = output.Count;
-                    continue;
-                }
-
-                if (c < ' ' || c == '\x7f')
-                {
-                    if (candidate.Active) candidate.Append(c, output, ref commandStart);
-                    else
-                    {
-                        output.Add(c);
-                        if (state == State.Ground) repeatable = false;
-                        if (first == Deferred && Safe) first = output.Count;
-                    }
-                    continue;
-                }
-
-                switch (state)
-                {
-                    case State.Escape:
-                        if (c is >= ' ' and <= '/')
-                        {
-                            escapeId.AddIntermediate(c);
-                            candidate.FlushAndReset(output);
-                            output.Add(c);
-                            break;
-                        }
-                        if (escapeId.IsEmpty && c == '[')
-                        {
-                            state = State.Csi;
-                            csi.Start();
-                            if (candidate.Active) candidate.Append(c, output, ref commandStart);
-                            else output.Add(c);
-                            break;
-                        }
-                        ulong escId = escapeId.Finalize(c);
-                        if (escId == RisId && first == Deferred && !blinkLocked)
-                            first = candidate.Overflowed ? Superseded : commandStart;
-                        candidate.FlushAndReset(output);
-                        output.Add(c);
-                        DispatchEscape(c);
-                        if (first == Deferred && Safe) first = output.Count;
-                        break;
-
-                    case State.Csi:
-                        if (c < '@')
-                        {
-                            csi.Collect(c);
-                            if (candidate.Active)
-                            {
-                                candidate.Append(c, output, ref commandStart);
-                                if (candidate.Active && !csi.CanBeResizeCandidate) candidate.FlushTo(output);
-                            }
-                            else output.Add(c);
-                            break;
-                        }
-                        ulong csiId = csi.Finalize(c);
-                        if (csi.IsWindowResize(csiId))
-                        {
-                            modified = true;
-                            bool emitted = candidate.Drop(output, emitCan: !candidate.Active || candidate.Interrupted);
-                            if (emitted) repeatable = false;
-                            state = State.Ground;
-                            if (first == Deferred && Safe) first = output.Count;
-                            break;
-                        }
-                        if (csi.HasDeccolmEnable(csiId))
-                        {
-                            modified = true;
-                            bool hasRemaining = csi.TryFormatWithoutDeccolm(out string rewritten);
-                            if (csi.SetsBlink(csiId) && first == Deferred && !blinkLocked)
-                                first = candidate.Active ? commandStart : Superseded;
-                            bool needCan = !candidate.Active || (candidate.Interrupted && (!hasRemaining || candidate.HasEmbeddedC0()));
-                            bool emitted = candidate.Drop(output, emitCan: needCan);
-                            if (emitted) repeatable = false;
-                            if (hasRemaining)
-                            {
-                                for (int j = 0; j < rewritten.Length; ++j) output.Add(rewritten[j]);
-                                repeatable = false;
-                            }
-                            state = State.Ground;
-                            if (first == Deferred && Safe) first = output.Count;
-                            break;
-                        }
-                        if (csi.SetsBlink(csiId) && first == Deferred && !blinkLocked)
-                            first = candidate.Overflowed ? Superseded : commandStart;
-                        candidate.FlushAndReset(output);
-                        output.Add(c);
-                        if (csi.EntersVt52(csiId))
-                        {
-                            state = State.Vt52;
-                            vt52Escape = false;
-                            vt52ParamsRemaining = 0;
-                        }
-                        else
-                        {
-                            state = State.Ground;
-                            if (csi.InvokesMacro(csiId))
-                            {
-                                blinkLocked = true;
-                                acceptC1 = null;
-                            }
-                            else if (csi.PlainDispatch) repeatable = false;
-                        }
-                        if (first == Deferred && Safe) first = output.Count;
-                        break;
-
-                    default:
-                        output.Add(c);
-                        break;
-                }
+                Step(chars[i], ref modified, ref first, ref commandStart);
+                if (first == Deferred && Safe) first = output.Count;
             }
 
             if (candidate.Active) modified = true;
             return (modified, first);
         }
 
+        void Step(char c, ref bool modified, ref int first, ref int commandStart)
+        {
+            if (state == State.Vt52)
+            {
+                output.Add(c);
+                StepVt52(c);
+                return;
+            }
+
+            if (state == State.Ground && Graphic(c))
+            {
+                if (first == Deferred && !blinkLocked && !char.IsLowSurrogate(c)) first = output.Count;
+                output.Add(c);
+                repeatable = true;
+                return;
+            }
+
+            if (c is '\x18' or '\x1a') // CAN, SUB execute from any ANSI state
+            {
+                candidate.FlushAndReset(output);
+                output.Add(c);
+                state = State.Ground;
+                repeatable = false;
+                return;
+            }
+
+            if (c is >= '\u0080' and <= '\u009f')
+            {
+                if (acceptC1 == null)
+                {
+                    candidate.FlushAndReset(output);
+                    output.Add(c);
+                    blinkLocked = true;
+                    return;
+                }
+                if (acceptC1 == false)
+                {
+                    if (candidate.Active) candidate.Append(c, output, ref commandStart);
+                    else output.Add(c);
+                    return;
+                }
+                char sevenBit = (char)(c - 0x40);
+                if (sevenBit == '[')
+                {
+                    candidate.Begin(c, state != State.Ground, output, ref commandStart);
+                    state = State.Csi;
+                    escapeId.Clear();
+                    csi.Start();
+                    return;
+                }
+                candidate.FlushAndReset(output);
+                output.Add(c);
+                BeginEscape();
+                DispatchEscape(sevenBit);
+                return;
+            }
+
+            if (c == '\x1b')
+            {
+                candidate.Begin(c, state != State.Ground, output, ref commandStart);
+                BeginEscape();
+                return;
+            }
+
+            if (state == State.Osc && c == '\a')
+            {
+                output.Add(c);
+                state = State.Ground;
+                repeatable = false;
+                return;
+            }
+
+            if (c < ' ' || c == '\x7f')
+            {
+                if (candidate.Active)
+                {
+                    if (c == '\x7f') { candidate.Append(c, output, ref commandStart); return; }
+                    // Execute embedded C0 controls in their originating read instead of delaying
+                    // them behind an unfinished candidate prefix.
+                    if (candidate.Interrupted) { output.Add('\x18'); candidate.Interrupted = false; }
+                    output.Add(c);
+                    modified = true;
+                    repeatable = false;
+                    if (commandStart >= 0) commandStart = output.Count;
+                }
+                else
+                {
+                    output.Add(c);
+                    if (state == State.Ground) repeatable = false;
+                }
+                return;
+            }
+
+            switch (state)
+            {
+                case State.Escape:
+                    if (c is >= ' ' and <= '/')
+                    {
+                        escapeId.AddIntermediate(c);
+                        candidate.FlushAndReset(output);
+                        output.Add(c);
+                        break;
+                    }
+                    if (escapeId.IsEmpty && c == '[')
+                    {
+                        state = State.Csi;
+                        csi.Start();
+                        if (candidate.Active) candidate.Append(c, output, ref commandStart);
+                        else output.Add(c);
+                        break;
+                    }
+                    ulong escId = escapeId.Finalize(c);
+                    if (escId == RisId && first == Deferred && !blinkLocked) first = commandStart;
+                    candidate.FlushAndReset(output);
+                    output.Add(c);
+                    DispatchEscape(c);
+                    break;
+
+                case State.Csi:
+                    if (c < '@')
+                    {
+                        csi.Collect(c);
+                        if (candidate.Active)
+                        {
+                            candidate.Append(c, output, ref commandStart);
+                            if (candidate.Active && !csi.CanBeResizeCandidate) candidate.FlushTo(output);
+                        }
+                        else output.Add(c);
+                        break;
+                    }
+                    ulong csiId = csi.Finalize(c);
+                    if (csi.IsWindowResize(csiId))
+                    {
+                        modified = true;
+                        bool emitCan = !candidate.Active || candidate.Interrupted;
+                        candidate.Drop(output, emitCan);
+                        if (emitCan) repeatable = false;
+                        state = State.Ground;
+                        break;
+                    }
+                    if (csi.HasDeccolmEnable(csiId))
+                    {
+                        modified = true;
+                        bool hasRemaining = csi.TryFormatWithoutDeccolm(out string rewritten);
+                        if (csi.SetsBlink(csiId) && first == Deferred && !blinkLocked)
+                            first = candidate.Active ? commandStart : Superseded;
+                        bool emitCan = !candidate.Active || (candidate.Interrupted && !hasRemaining);
+                        candidate.Drop(output, emitCan);
+                        if (emitCan) repeatable = false;
+                        if (hasRemaining)
+                        {
+                            for (int j = 0; j < rewritten.Length; ++j) output.Add(rewritten[j]);
+                            repeatable = false;
+                        }
+                        state = State.Ground;
+                        break;
+                    }
+                    if (csi.SetsBlink(csiId) && first == Deferred && !blinkLocked) first = commandStart;
+                    candidate.FlushAndReset(output);
+                    output.Add(c);
+                    if (csi.EntersVt52(csiId))
+                    {
+                        state = State.Vt52;
+                        vt52Escape = false;
+                    }
+                    else
+                    {
+                        state = State.Ground;
+                        if (csi.InvokesMacro(csiId))
+                        {
+                            blinkLocked = true;
+                            acceptC1 = null;
+                        }
+                        else if (csi.PlainDispatch) repeatable = false;
+                    }
+                    break;
+
+                default:
+                    output.Add(c);
+                    break;
+            }
+        }
+
         void BeginEscape() { state = State.Escape; escapeId.Clear(); }
 
         void StepVt52(char c)
         {
-            if (c is '\x18' or '\x1a') { vt52Escape = false; vt52ParamsRemaining = 0; return; }
-            if (c == '\x1b') { vt52Escape = true; vt52ParamsRemaining = 0; return; }
-            if (c < ' ' || c == '\x7f') return;
-            if (vt52ParamsRemaining > 0) { --vt52ParamsRemaining; return; }
-            if (!vt52Escape) return;
-            if (c is >= ' ' and <= '/') return;
+            if (c is '\x18' or '\x1a') { vt52Escape = false; return; }
+            if (c == '\x1b') { vt52Escape = true; return; }
+            if (c < ' ' || c == '\x7f' || !vt52Escape) return;
+            if (c is >= ' ' and <= '/') { vt52Escape = false; return; }
             vt52Escape = false;
-            if (c == 'Y') vt52ParamsRemaining = 2;
-            else if (c == '<') { state = State.Ground; blinkLocked = false; repeatable = true; }
+            if (c == '<') { state = State.Ground; blinkLocked = false; repeatable = true; }
         }
 
         void DispatchEscape(char c)

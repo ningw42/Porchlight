@@ -110,9 +110,9 @@ public class TerminalOutputStreamTests
     public async Task DropsResizeAfterReturningFromVt52ToAnsi()
     {
         var (stream, calls) = await StartRecording();
-        // VT52 ESC Y consumes two parameter bytes, so ESC Y ' ' '<' must not exit VT52 early.
-        stream.Render("\x1b[?2l\x1bY <\x1b[8;24;80t\x1b<\x1b[8;59;248tdone".ToCharArray());
-        Assert.AreEqual("\x1b[?2l\x1bY <\x1b[8;24;80t\x1b<done", string.Concat(calls));
+        // VT52 ESC Y consumes coordinates, ESC SP < has an intermediate, and CAN cancels ESC; none exit VT52 early.
+        stream.Render("\x1b[?2l\x1bY <\x1b <\x1b\u0018<\x1b[8;24;80t\x1b<\x1b[8;59;248tdone".ToCharArray());
+        Assert.AreEqual("\x1b[?2l\x1bY <\x1b <\x1b\u0018<\x1b[8;24;80t\x1b<done", string.Concat(calls));
     }
 
     [TestMethod]
@@ -222,6 +222,40 @@ public class TerminalOutputStreamTests
         await AssertAllSplitsAsync(input, expected);
 
     [TestMethod]
+    public async Task EmbeddedC0InsideSplitCandidateExecutesInOriginatingReadWithoutDelay()
+    {
+        // Benign split CUP starting with '8': embedded CR must reach the renderer on frame 1 even before any suffix arrives.
+        var (cup, cupCalls) = await StartRecording();
+        cup.Render("A\x1b[8;\r".ToCharArray());
+        CollectionAssert.AreEqual(new[] { "A\r" }, cupCalls);
+        cup.Render("1H".ToCharArray());
+        CollectionAssert.AreEqual(new[] { "A\r", "\x1b[8;1H" }, cupCalls);
+
+        // Interrupted OSC + unfinished candidate + embedded CR: CAN aborts the OSC and CR executes on frame 1.
+        var (osc, oscCalls) = await StartRecording();
+        osc.Render("\x1b]0;title\x1b[8;\r".ToCharArray());
+        CollectionAssert.AreEqual(new[] { "\x1b]0;title\x18\r" }, oscCalls);
+        osc.Render("1H".ToCharArray());
+        CollectionAssert.AreEqual(new[] { "\x1b]0;title\x18\r", "\x1b[8;1H" }, oscCalls);
+
+        // Wire seam: embedded CR reaches the renderer BEFORE original bytes are credited even with no suffix arriving.
+        using var peer = new Peer(); await using var core = await peer.Connect();
+        var wireCalls = new List<string>();
+        var wireStream = new TerminalOutputStream(c => wireCalls.Add(new(c)), null);
+        await wireStream.StartAsync();
+        var lease = await peer.Attach(core, wireStream.Render);
+        byte[] prefix = "A\x1b[8;\r"u8.ToArray();
+        await peer.Write(4, 0, prefix);
+        await peer.Credit(4, prefix.Length);
+        CollectionAssert.AreEqual(new[] { "A\r" }, wireCalls);
+        byte[] suffix = "1H"u8.ToArray();
+        await peer.Write(4, 0, suffix);
+        await peer.Credit(4, suffix.Length);
+        CollectionAssert.AreEqual(new[] { "A\r", "\x1b[8;1H" }, wireCalls);
+        await wireStream.CloseAsync(); await peer.Detach(lease, 4);
+    }
+
+    [TestMethod]
     public async Task OversizedResizeCandidateStaysBoundedAndCancelsBeforeDispatch()
     {
         var pad = new string('0', 2000);
@@ -239,6 +273,15 @@ public class TerminalOutputStreamTests
         deccolm.Render(";25hDone".ToCharArray());
         string dOut = string.Concat(dCalls);
         Assert.IsTrue(dOut.EndsWith("\u0018\x1b[?25hDone", StringComparison.Ordinal), $"Unexpected output tail: {dOut[^30..]}");
+
+        // Unchanged continuation chunk after hitting the candidate cap preserves exact array identity.
+        var rawCalls = new List<char[]>();
+        var passthrough = new TerminalOutputStream(rawCalls.Add, null);
+        await passthrough.StartAsync();
+        passthrough.Render(("\x1b[8;" + pad).ToCharArray());
+        var continuation = ";80m".ToCharArray();
+        passthrough.Render(continuation);
+        Assert.AreSame(continuation, rawCalls[^1]);
     }
 
     [TestMethod]
@@ -265,6 +308,18 @@ public class TerminalOutputStreamTests
         await combo.SetCursorBlinkAsync(false);
         combo.Render("\x1b[?40;12h\x1b[?12$p".ToCharArray());
         CollectionAssert.AreEqual(new[] { "prompt", Off + On + "\x1b[?12$p" }, comboCalls);
+
+        // DECSET 12 with an embedded CR still lets program blink win over an older deferred user Off.
+        var (crBlink, crBlinkCalls) = await StartRecording();
+        crBlink.Render("prompt".ToCharArray());
+        await crBlink.SetCursorBlinkAsync(false);
+        crBlink.Render("\x1b[?12;\rh".ToCharArray());
+        CollectionAssert.AreEqual(new[] { "prompt", "\r" + Off + "\x1b[?12;h" }, crBlinkCalls);
+
+        // Empty input without a pending blink edit does not invoke the renderer.
+        var (empty, emptyCalls) = await StartRecording();
+        empty.Render([]);
+        Assert.IsEmpty(emptyCalls);
 
         // Split DECSET 40 + 12 supersedes an edit requested mid-sequence.
         var (splitCombo, splitComboCalls) = await StartRecording();

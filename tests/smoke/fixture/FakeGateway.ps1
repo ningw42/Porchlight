@@ -30,7 +30,7 @@ function SendClose($step) {
             # Only if the viewer still holds the killed program's stream.
             if ($kill.channel -and $kill.channel -eq $active -and !$holdingClose) {
                 WriteFrame $active 2 ($utf8.GetBytes('{"reason":"killed"}'))
-                $script:active = 0; $state.activeAddress = $null; $state.activeChannel = $null
+                $script:active = 0; $state.activeAddress = $null
             }
         }
         'accept' { WriteFrame 0 0 (Reply $kill.id @{ address=$kill.address; state='finished'; reason='killed' }) }
@@ -84,7 +84,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     $read = $pipe.ReadAsync($header, 0, $header.Length)
     if ($holdingClose -and !$read.Wait([Math]::Max(0, 500 - [int]$holdingClose.ElapsedMilliseconds))) {
         WriteFrame $active 2 ([byte[]]@())
-        $active = 0; $state.activeAddress = $null; $state.activeChannel = $null; $holdingClose = $null
+        $active = 0; $state.activeAddress = $null; $holdingClose = $null
     }
     # A test command can arrive on an idle pipe. Keep the same outstanding read and a single writer.
     while ([Threading.Tasks.Task]::WhenAny($state.catalogEdit.Task, $read).GetAwaiter().GetResult() -ne $read) {
@@ -147,14 +147,12 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         if ($channel -ne $active) { throw "Unexpected stream channel $channel (active: $active, kind: $kind)" }
         switch ($kind) {
             0 {
-                # No automatic-input capability advertised. Only an expected probe reply or test input is legal DATA.
+                # No automatic-input capability advertised. Only an expected probe reply or one-shot test input is legal DATA.
                 $part = $utf8.GetString($body)
                 if ($n -and $remainingReply -and $remainingReply.StartsWith($part, [StringComparison]::Ordinal)) {
                     $remainingReply = $remainingReply.Substring($part.Length)
-                } elseif ($n -and $state.inputProbe -and !$state.inputProbe.done.Task.IsCompleted -and
-                          $state.inputProbe.expected.StartsWith($part, [StringComparison]::Ordinal)) {
-                    $state.inputProbe.expected = $state.inputProbe.expected.Substring($part.Length)
-                    if (!$state.inputProbe.expected) { $state.inputProbe.done.SetResult($true) }
+                } elseif ($n -and $state.expectInput -and $part -ceq $state.expectInput) {
+                    $state.expectInput = $null
                 } else {
                     throw "Unexpected terminal DATA on channel $active (hex: $([Convert]::ToHexString($body)))"
                 }
@@ -167,7 +165,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 if ($n -or $holdingClose) { throw "Expected one empty CLOSE on channel $active" }
                 if ($state.closing -or $state.expectDetach) {
                     WriteFrame $active 2 ([byte[]]@())
-                    $active = 0; $state.activeAddress = $null; $state.activeChannel = $null; $state.expectDetach = $false
+                    $active = 0; $state.activeAddress = $null; $state.expectDetach = $false
                 } elseif ($state.nextTerminal) { $holdingClose = [Diagnostics.Stopwatch]::StartNew() }
                 else { throw "Unrequested CLOSE on channel $active" }
             }
@@ -214,7 +212,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             if (!$subscribed -or !$state.nextTerminal -or $address -cne $state.nextTerminal -or !$targets.ContainsKey($address)) {
                 throw "Unexpected terminal.attach: $address (authorized selection: '$($state.nextTerminal)')"
             }
-            $active = $nextChannel++; $state.activeAddress = $address; $state.activeChannel = $active; $state.nextTerminal = $null
+            $active = $nextChannel++; $state.activeAddress = $address; $state.nextTerminal = $null
             $state.columns = $request.params.cols; $state.rows = $request.params.rows
             $result = @{ channel=$active; terminal=$targets[$address] }
         }
