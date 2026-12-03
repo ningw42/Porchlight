@@ -58,10 +58,12 @@ inline void applyHostedScrollbarState(
     }
 
     scrollBar.Visibility(Visibility::Visible);
-    // Pulsing IndicatorMode runs ScrollBar::RefreshTrackLayout -> ChangeVisualState ->
-    // ScrollBarVisualStateManager::GoToStateCore against the live ScrollState.
+    // Pulsing IndicatorMode through TouchIndicator (rather than None, whose NoIndicator
+    // storyboard zeroes track/arrow opacities even when already in ExpandedWithoutAnimation)
+    // runs ScrollBar::RefreshTrackLayout -> ChangeVisualState -> ScrollBarVisualStateManager::GoToStateCore
+    // against the live ScrollState without clobbering an already-expanded Always scrollbar.
     if (scrollBar.IndicatorMode() == ScrollingIndicatorMode::MouseIndicator)
-        scrollBar.IndicatorMode(ScrollingIndicatorMode::None);
+        scrollBar.IndicatorMode(ScrollingIndicatorMode::TouchIndicator);
     scrollBar.IndicatorMode(ScrollingIndicatorMode::MouseIndicator);
 }
 
