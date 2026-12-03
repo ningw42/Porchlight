@@ -63,17 +63,8 @@ internal sealed class AppTheme
         if (coordinator.Mode != mode)
         {
             mode = coordinator.Mode;
-            bool wasApplying = applying;
-            applying = true;
-            try
-            {
-                foreach (var entry in attached)
-                    Apply(entry.Window, entry.Root);
-            }
-            finally
-            {
-                applying = wasApplying;
-            }
+            foreach (var entry in attached)
+                Apply(entry.Window, entry.Root);
         }
         bool isLight = attached.Count > 0 && attached[0].Root.ActualTheme == ElementTheme.Light;
         return coordinator.ResolveScheme(isLight);

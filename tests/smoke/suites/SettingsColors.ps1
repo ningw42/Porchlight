@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/ThemePixels.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
 function CheckAppearance($settings, $mode, $tint) {
@@ -92,17 +93,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckColor t75 '4;1' '#ED8796' 'to restore Macchiato before reset checks'
     WaitForAppTheme $settings Dark 'restored Dark before reset checks'
     # Confirm runtime PreferredTheme changes did not disturb MainWindow's collapsed custom title bar.
-    [void](WaitFor 'custom title bar height and caption hit-testing intact after theme switches' {
-        $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-        $row = (FindId AppTitleBar).Current.BoundingRectangle
-        if (!$row -or $row.IsEmpty -or [Math]::Abs($row.Height / $scale - 40) -gt 1) { return $false }
-        $roles = @{ Minimize=8; Maximize=9; Close=20 }
-        foreach ($id in $roles.Keys) {
-            $r = (FindId $id).Current.BoundingRectangle
-            if (!$r -or $r.IsEmpty -or [PorchlightChrome]::Hit($hwnd, $r.Left + $r.Width / 2, $r.Bottom - 2 * $scale) -ne $roles[$id]) { return $false }
-        }
-        $true
-    })
+    [void](WaitFor 'custom title bar height and caption hit-testing intact after theme switches' { CaptionFits 40 })
     CheckMacchiatoResets t75 # Verify the original pane's reset defaults, not just its current colors.
     SelectSettingsPage $settings Terminal
     WaitForSettingsWindowTheme $settings Dark 'Terminal settings page in Dark'

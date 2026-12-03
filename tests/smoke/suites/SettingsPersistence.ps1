@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/ThemePixels.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
 # Launch Porchlight without any gateway listener so we can edit Settings and immediately
