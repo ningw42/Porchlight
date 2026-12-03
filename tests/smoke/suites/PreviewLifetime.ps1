@@ -16,6 +16,9 @@ try {
             # First isolate the preview; then sweep while a live pane and one retired pane exist.
             if ($cycle -eq 9) { CommitTerminal $localWork t74; CommitTerminal $localWork t76 }
             $settings = OpenSettings
+            # Exercise live AppTheme switching across open/close/GC cycles (Light, Dark, System).
+            $modes = @(SegmentedItems (WaitFor 'color mode picker' { FindId ColorModePicker $settings }))
+            $modes[$cycle % 3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
             SelectSettingsPage $settings Terminal
             [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
             # Unload the preview alternately through page navigation and window destruction.

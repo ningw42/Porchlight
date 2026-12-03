@@ -19,19 +19,19 @@ internal sealed class SchemeChoices(string[] names, Func<int> getIndex, Action<i
     }
 }
 
-internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Action schemeChanged)
+internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Action appearanceChanged)
 {
     public SchemeChoices Light { get; } = new(
         coordinator.LightSchemeNames,
         () => coordinator.SelectedLightIndex,
         coordinator.SelectLightScheme,
-        schemeChanged);
+        appearanceChanged);
 
     public SchemeChoices Dark { get; } = new(
         coordinator.DarkSchemeNames,
         () => coordinator.SelectedDarkIndex,
         coordinator.SelectDarkScheme,
-        schemeChanged);
+        appearanceChanged);
 
     public string Mode
     {
@@ -40,7 +40,7 @@ internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Act
         {
             if (!AppearanceSettings.TryParseMode(value, out var parsed) || parsed == coordinator.Mode) return;
             coordinator.SetColorMode(parsed);
-            schemeChanged();
+            appearanceChanged();
         }
     }
 

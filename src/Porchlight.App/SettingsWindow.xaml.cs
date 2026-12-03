@@ -11,10 +11,11 @@ public sealed partial class SettingsWindow : Window
     internal sealed record EditorContext(SettingsCoordinator Coordinator, TerminalAppearanceState Appearance, Action SyncAppearance, ulong Hwnd);
     readonly MainWindow owner;
 
-    internal SettingsWindow(MainWindow owner)
+    internal SettingsWindow(MainWindow owner, AppTheme appTheme)
     {
         this.owner = owner;
         InitializeComponent();
+        appTheme.Attach(this);
         // Give the window a focus target before the page chooses its first editor.
         CategoryPage.Loaded += (_, _) => AppearanceCategory.Focus(FocusState.Programmatic);
         Categories.SelectedItem = AppearanceCategory;

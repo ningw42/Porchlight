@@ -12,16 +12,46 @@
                       BorderThickness="{ThemeResource TabViewButtonBorderThickness}" BorderBrush="{ThemeResource TabViewButtonBorderBrush}"
                       AutomationProperties.Name="Machine and space sidebar" ToolTipService.ToolTip="Show or hide the sidebar">
           <ToggleButton.Resources>
-            <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="TabViewButtonBackgroundPointerOver" />
-            <StaticResource x:Key="ToggleButtonForegroundPointerOver" ResourceKey="TabViewButtonForegroundPointerOver" />
-            <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="TabViewButtonBackgroundPressed" />
-            <StaticResource x:Key="ToggleButtonForegroundPressed" ResourceKey="TabViewButtonForegroundPressed" />
-            <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="TabViewButtonBackground" />
-            <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="TabViewButtonForeground" />
-            <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="TabViewButtonBackgroundPointerOver" />
-            <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="TabViewButtonForegroundPointerOver" />
-            <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="TabViewButtonBackgroundPressed" />
-            <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="TabViewButtonForegroundPressed" />
+            <ResourceDictionary>
+              <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                  <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="TabViewButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonForegroundPointerOver" ResourceKey="TabViewButtonForegroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="TabViewButtonBackgroundPressed" />
+                  <StaticResource x:Key="ToggleButtonForegroundPressed" ResourceKey="TabViewButtonForegroundPressed" />
+                  <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="TabViewButtonBackground" />
+                  <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="TabViewButtonForeground" />
+                  <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="TabViewButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="TabViewButtonForegroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="TabViewButtonBackgroundPressed" />
+                  <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="TabViewButtonForegroundPressed" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                  <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="TabViewButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonForegroundPointerOver" ResourceKey="TabViewButtonForegroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="TabViewButtonBackgroundPressed" />
+                  <StaticResource x:Key="ToggleButtonForegroundPressed" ResourceKey="TabViewButtonForegroundPressed" />
+                  <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="TabViewButtonBackground" />
+                  <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="TabViewButtonForeground" />
+                  <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="TabViewButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="TabViewButtonForegroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="TabViewButtonBackgroundPressed" />
+                  <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="TabViewButtonForegroundPressed" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                  <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="TabViewButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonForegroundPointerOver" ResourceKey="TabViewButtonForegroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="TabViewButtonBackgroundPressed" />
+                  <StaticResource x:Key="ToggleButtonForegroundPressed" ResourceKey="TabViewButtonForegroundPressed" />
+                  <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="TabViewButtonBackground" />
+                  <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="TabViewButtonForeground" />
+                  <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="TabViewButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="TabViewButtonForegroundPointerOver" />
+                  <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="TabViewButtonBackgroundPressed" />
+                  <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="TabViewButtonForegroundPressed" />
+                </ResourceDictionary>
+              </ResourceDictionary.ThemeDictionaries>
+            </ResourceDictionary>
           </ToggleButton.Resources>
           <FontIcon Glyph="&#xE700;" FontSize="16" />
         </ToggleButton>
@@ -69,10 +99,28 @@
         <Button x:Name="CloseButton" Style="{StaticResource CaptionButtonStyle}" Content="&#xE8BB;" Click="CaptionButtonClicked"
                 AutomationProperties.AutomationId="Close" AutomationProperties.Name="Close" ToolTipService.ToolTip="Close">
           <Button.Resources>
-            <StaticResource x:Key="SubtleButtonBackgroundPointerOver" ResourceKey="CloseButtonBackgroundPointerOver" />
-            <StaticResource x:Key="SubtleButtonForegroundPointerOver" ResourceKey="CloseButtonStrokePointerOver" />
-            <StaticResource x:Key="SubtleButtonBackgroundPressed" ResourceKey="CloseButtonBackgroundPressed" />
-            <StaticResource x:Key="SubtleButtonForegroundPressed" ResourceKey="CloseButtonStrokePressed" />
+            <ResourceDictionary>
+              <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                  <StaticResource x:Key="SubtleButtonBackgroundPointerOver" ResourceKey="CloseButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="SubtleButtonForegroundPointerOver" ResourceKey="CloseButtonStrokePointerOver" />
+                  <StaticResource x:Key="SubtleButtonBackgroundPressed" ResourceKey="CloseButtonBackgroundPressed" />
+                  <StaticResource x:Key="SubtleButtonForegroundPressed" ResourceKey="CloseButtonStrokePressed" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                  <StaticResource x:Key="SubtleButtonBackgroundPointerOver" ResourceKey="CloseButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="SubtleButtonForegroundPointerOver" ResourceKey="CloseButtonStrokePointerOver" />
+                  <StaticResource x:Key="SubtleButtonBackgroundPressed" ResourceKey="CloseButtonBackgroundPressed" />
+                  <StaticResource x:Key="SubtleButtonForegroundPressed" ResourceKey="CloseButtonStrokePressed" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                  <StaticResource x:Key="SubtleButtonBackgroundPointerOver" ResourceKey="CloseButtonBackgroundPointerOver" />
+                  <StaticResource x:Key="SubtleButtonForegroundPointerOver" ResourceKey="CloseButtonStrokePointerOver" />
+                  <StaticResource x:Key="SubtleButtonBackgroundPressed" ResourceKey="CloseButtonBackgroundPressed" />
+                  <StaticResource x:Key="SubtleButtonForegroundPressed" ResourceKey="CloseButtonStrokePressed" />
+                </ResourceDictionary>
+              </ResourceDictionary.ThemeDictionaries>
+            </ResourceDictionary>
           </Button.Resources>
         </Button>
       </StackPanel>

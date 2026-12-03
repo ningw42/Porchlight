@@ -150,6 +150,7 @@ try {
         CheckLiveCursor t75 Steady Underscore
         [void](WaitFor 'persisted ordered font face on live pane' { (NativeFace $live) -ceq 'Cascadia Code, Consolas' })
         [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $false 'relaunched live pane (persisted Hidden)')
+        WaitForMainWindowTheme Dark 'persisted Dark startup'
 
         $settings = OpenSettings
         [void](WaitFor 'persisted Appearance controls' {
@@ -160,6 +161,7 @@ try {
             $tint = $tintControl.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState
             $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'Dark' -and $tint -eq 'On'
         })
+        WaitForSettingsWindowTheme $settings Dark 'persisted Dark startup'
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Macchiato' 'Catppuccin Macchiato'
 
         SelectSettingsPage $settings Terminal
@@ -315,12 +317,28 @@ try {
             $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
             $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'System'
         })
+        WaitForAppTheme $settings (ExpectedSystemTheme) 'malformed settings fallback System mode'
         CloseSettings $settings
     }
 
     $afterBadBytes = [IO.File]::ReadAllBytes($badFile)
     if ($afterBadBytes.Length -ne $badBytes.Length -or [Linq.Enumerable]::SequenceEqual($badBytes, $afterBadBytes) -ne $true) {
         throw 'Malformed settings.toml bytes were altered on close'
+    }
+
+    # 5. Persisted Light mode also applies to both MainWindow and a freshly opened SettingsWindow on startup.
+    $lightDir = Join-Path $scratch 'persisted-light'
+    New-Item -ItemType Directory -Path $lightDir -Force | Out-Null
+    $lightFile = Join-Path $lightDir 'settings.toml'
+    [IO.File]::WriteAllText($lightFile, "[appearance]`nmode = `"Light`"`n", [Text.UTF8Encoding]::new($false))
+
+    Invoke-SmokeFixture -SettingsPath $lightFile -Test {
+        SelectSpace core-local Personal $personal t75
+        CheckColor t75 '4;1' '#D20F39' 'to launch with persisted Light Latte red'
+        WaitForMainWindowTheme Light 'persisted Light startup'
+        $settings = OpenSettings
+        WaitForSettingsWindowTheme $settings Light 'persisted Light startup'
+        CloseSettings $settings
     }
 } finally {
     if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }

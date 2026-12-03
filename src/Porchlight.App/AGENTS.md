@@ -19,6 +19,8 @@
 
 - Await `SettingsStore.OpenAsync` independently of gateway connection before enabling Settings or mounting the first pane. Display settings warnings in `SettingsStatus`, separate from transient gateway `Status`.
 - On `AppWindow.Closing`, close `SettingsWindow`, await any in-progress startup settings load, and await `SettingsStore.FlushAsync()` alongside teardown without passing the cancelled window lifetime token; notify the user if flush fails.
+- Attach every window to `AppTheme` after `InitializeComponent()` (and after `ConfigureTitleBar()` on `MainWindow`) and before `Activate()`; `AppTheme` owns `RequestedTheme` and `AppWindowTitleBar.PreferredTheme`, detaches automatically on `Window.Closed`, and updates `RequestedTheme` under a re-entrancy guard before reading the primary root's `ActualTheme` to resolve the terminal scheme.
+- Place control-level `<StaticResource>` brush aliases inside `<ResourceDictionary.ThemeDictionaries>` (`Default`, `Light`, `HighContrast`) so runtime `RequestedTheme` switches re-evaluate them instead of freezing startup-theme brushes.
 
 # Guides
 

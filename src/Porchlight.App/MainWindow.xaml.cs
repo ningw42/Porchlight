@@ -13,6 +13,7 @@ public sealed partial class MainWindow : Window
     readonly CancellationTokenSource lifetime = new();
     readonly SpaceTabMemory spaceTabs = new();
     readonly List<string> settingsWarnings = [];
+    readonly AppTheme appTheme = new();
     LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
     CoreSession? session;
@@ -31,8 +32,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         viewerHost = new(PaneHost);
         appearance.Changed += ApplyLiveAppearance;
-        PaneHost.ActualThemeChanged += (_, _) => SyncAppearance();
         ConfigureTitleBar();
+        appTheme.Attach(this, SyncAppearance);
         AppWindow.Resize(new SizeInt32(1440, 960));
         Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); };
         AppWindow.Closing += async (_, e) =>
@@ -125,6 +126,7 @@ public sealed partial class MainWindow : Window
                 Content = error.Message,
                 CloseButtonText = "Close anyway",
                 DefaultButton = ContentDialogButton.Close,
+                RequestedTheme = appTheme.RequestedTheme,
                 XamlRoot = Content.XamlRoot
             };
             await dialog.ShowAsync();
@@ -367,7 +369,7 @@ public sealed partial class MainWindow : Window
     void SyncAppearance()
     {
         if (settingsCoordinator is not { } coordinator) return;
-        appearance.Apply(TerminalAppearance.Resolve(coordinator, PaneHost.ActualTheme == ElementTheme.Light));
+        appearance.Apply(TerminalAppearance.Resolve(coordinator, appTheme.Sync(coordinator)));
     }
 
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
@@ -378,7 +380,7 @@ public sealed partial class MainWindow : Window
         if (closing || settingsCoordinator == null) return;
         if (settingsWindow == null)
         {
-            settingsWindow = new SettingsWindow(this);
+            settingsWindow = new SettingsWindow(this, appTheme);
             settingsWindow.Closed += (_, _) => settingsWindow = null;
         }
         settingsWindow.Activate();
