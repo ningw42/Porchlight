@@ -45,10 +45,10 @@ public sealed partial class TerminalAppearancePreview : UserControl
         }
     }
 
-    void FitSample(PreviewConnection source)
+    void FitSample(PreviewConnection source, uint prefixLines)
     {
         if (source != output) return;
-        var cell = PreviewHost.Fit(TerminalPreviewSample);
+        var cell = PreviewHost.Fit(TerminalPreviewSample, prefixLines);
         CellMeasured?.Invoke(cell);
     }
 }

@@ -74,6 +74,16 @@
         <ToggleSwitch x:Name="CursorBlinkSwitch" AutomationProperties.Name="Cursor blink" IsOn="True"
                       Toggled="BlinkToggled" MinWidth="0" OnContent="" OffContent="" />
       </controls:SettingsCard>
+
+      <TextBlock x:Name="ScrollingHeading" Text="Scrolling" Margin="0,24,0,8" Style="{ThemeResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+      <controls:SettingsCard Header="Scrollbar visibility">
+        <local:AccessibleSegmented x:Name="ScrollbarVisibilityPicker" AutomationProperties.Name="Scrollbar visibility"
+                                   SelectionMode="Single" SelectionChanged="ScrollbarVisibilityChanged">
+          <x:String>Visible</x:String>
+          <x:String>Hidden</x:String>
+          <x:String>Always</x:String>
+        </local:AccessibleSegmented>
+      </controls:SettingsCard>
     </StackPanel>
   </ScrollViewer>
 </Page>

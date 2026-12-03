@@ -70,6 +70,7 @@ public sealed partial class TerminalSettingsPage : Page
             CursorShapePicker.SelectedItem = CursorShapePicker.Items.Cast<SegmentedItem>()
                 .First(item => ((CursorVisual)item.Content).Shape == Coordinator.CursorShape);
             CursorBlinkSwitch.IsOn = Coordinator.CursorBlinkEnabled;
+            ScrollbarVisibilityPicker.SelectedItem = Coordinator.ScrollbarVisibility.ToString();
         }
         finally { restoring = false; }
         ShowInitialAppearance();
@@ -111,6 +112,16 @@ public sealed partial class TerminalSettingsPage : Page
             Coordinator.SetCursorBlink(CursorBlinkSwitch.IsOn);
             context.SyncAppearance();
         }
+    }
+
+    void ScrollbarVisibilityChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (restoring || context == null ||
+            ScrollbarVisibilityPicker.SelectedItem is not string selected ||
+            !TerminalSettings.TryParseScrollbarVisibility(selected, out var visibility))
+            return;
+        if (Coordinator.SetScrollbarVisibility(visibility))
+            context.SyncAppearance();
     }
 
     void Suggest(string query)

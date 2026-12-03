@@ -1,5 +1,7 @@
+#define NOMINMAX
 #include <unknwn.h>
 #undef GetCurrentTime // WinBase macro conflicts with the WinUI animation projection.
+#include <algorithm>
 #include <cmath>
 #include <winrt/Windows.Foundation.h>
 #include "TerminalHost.h"
@@ -18,7 +20,10 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ShowTerminalPreview(void* hos
         auto terminal = host.Child().try_as<control::TermControl>();
         if (terminal)
         {
+            const auto previousScrollState = terminal.Settings().ScrollState();
             terminal.UpdateControlSettings(settings, settings);
+            if (previousScrollState != settings.ScrollState())
+                syncHostedScrollbar(terminal);
         }
         else
         {
@@ -26,13 +31,12 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ShowTerminalPreview(void* hos
             winrt::copy_from_abi(connection, connectionAbi);
             terminal = control::TermControl(settings, settings, connection);
             terminal.OwningHwnd(hwnd);
-            terminal.IsEnabled(false);
             terminal.IsTabStop(false);
-            terminal.AllowFocusWhenDisabled(false);
             terminal.IsHitTestVisible(false);
             terminal.SetReadOnly(true);
             terminal.CursorVisibility(control::CursorDisplayState::Shown);
             host.Child(terminal);
+            syncHostedScrollbar(terminal);
         }
         return S_OK;
     }
@@ -40,8 +44,9 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ShowTerminalPreview(void* hos
 }
 
 // Called after replaying the sample, whose cursor is just after its last character.
-// Include any rows that wrapped into history while the viewport was still short.
-extern "C" __declspec(dllexport) HRESULT __stdcall FitTerminalPreview(void* hostAbi, float* cellWidth, float* cellHeight) noexcept
+// Exclude the intentional blank scrollback prefix while still counting any specimen rows
+// that wrapped into history while the viewport was still short.
+extern "C" __declspec(dllexport) HRESULT __stdcall FitTerminalPreview(void* hostAbi, uint32_t prefixLines, float* cellWidth, float* cellHeight) noexcept
 {
     try
     {
@@ -50,9 +55,12 @@ extern "C" __declspec(dllexport) HRESULT __stdcall FitTerminalPreview(void* host
         *cellWidth = cell.Width;
         *cellHeight = cell.Height;
         const auto history = terminal.BufferHeight() - terminal.ViewHeight();
-        const auto lastRowTop = history * cell.Height + terminal.CursorPositionInDips().Y;
+        const double lastRowTop = std::max(0.0,
+            (static_cast<double>(history) - static_cast<double>(prefixLines)) * cell.Height +
+            terminal.CursorPositionInDips().Y);
         // MinimumSize reserves one whole cell plus padding, including the bottom inset.
-        terminal.Height(std::ceil(lastRowTop + terminal.MinimumSize().Height));
+        // Clamp to at least 72 DIPs (matching MinHeight="72") so ScrollBar trackLength - 32 > 30 DIPs.
+        terminal.Height(std::max(72.0, std::ceil(lastRowTop + terminal.MinimumSize().Height)));
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }
