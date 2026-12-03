@@ -65,12 +65,29 @@ public class SettingsSectionTests
         Assert.IsEmpty(defaults.FontFeatures);
         Assert.AreEqual(CursorShape.Vintage, defaults.CursorShape);
         Assert.IsNull(defaults.CursorBlink);
+        Assert.AreEqual(ScrollbarVisibility.Visible, defaults.ScrollbarVisibility);
+
+        Assert.IsTrue(TerminalSettings.TryParseScrollbarVisibility("Visible", out var parsedVisible));
+        Assert.AreEqual(ScrollbarVisibility.Visible, parsedVisible);
+        Assert.IsTrue(TerminalSettings.TryParseScrollbarVisibility("Hidden", out var parsedHidden));
+        Assert.AreEqual(ScrollbarVisibility.Hidden, parsedHidden);
+        Assert.IsTrue(TerminalSettings.TryParseScrollbarVisibility("Always", out var parsedAlways));
+        Assert.AreEqual(ScrollbarVisibility.Always, parsedAlways);
+        foreach (var badText in new[] { null, "", "visible", "HIDDEN", "Auto", "0", "1" })
+            Assert.IsFalse(TerminalSettings.TryParseScrollbarVisibility(badText, out _), badText ?? "<null>");
+
+        foreach (var mode in new[] { ScrollbarVisibility.Visible, ScrollbarVisibility.Hidden, ScrollbarVisibility.Always })
+        {
+            var encodedMode = TerminalSettings.Section.Encode(defaults with { ScrollbarVisibility = mode });
+            Assert.AreEqual(mode, TerminalSettings.Section.Decode(encodedMode).ScrollbarVisibility);
+        }
 
         var decoded = TerminalSettings.Section.Decode(ParseTable("""
             font_families = ['Family, One', 'Has "quotes"', 'With  spaces', 'Segoe UI Emoji']
             font_size = 12.3
             cursor_shape = "Underscore"
             cursor_blink = false
+            scrollbar_visibility = "Hidden"
 
             [font_features]
             ss01 = 0
@@ -83,6 +100,7 @@ public class SettingsSectionTests
         Assert.AreEqual(12.3m, decoded.FontSize);
         Assert.AreEqual(CursorShape.Underscore, decoded.CursorShape);
         Assert.IsFalse(decoded.CursorBlink);
+        Assert.AreEqual(ScrollbarVisibility.Hidden, decoded.ScrollbarVisibility);
         Assert.AreEqual(0u, decoded.FontFeatures["ss01"]);
         Assert.AreEqual(3u, decoded.FontFeatures["cv11"]);
         Assert.AreEqual(65535u, decoded.FontFeatures["zero"]);
@@ -103,6 +121,7 @@ public class SettingsSectionTests
 
         // Tri-state cursor_blink distinguishes omitted (null), false, and true.
         Assert.IsNull(TerminalSettings.Section.Decode(ParseTable("")).CursorBlink);
+        Assert.AreEqual(ScrollbarVisibility.Visible, TerminalSettings.Section.Decode(ParseTable("")).ScrollbarVisibility);
         Assert.IsFalse(TerminalSettings.Section.Decode(ParseTable("cursor_blink = false")).CursorBlink);
         Assert.IsTrue(TerminalSettings.Section.Decode(ParseTable("cursor_blink = true")).CursorBlink);
     }
@@ -138,6 +157,19 @@ public class SettingsSectionTests
             Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Decode(ParseTable(bad)), bad);
         }
 
+        foreach (var badScrollbar in new[] {
+            """scrollbar_visibility = "visible" """,
+            """scrollbar_visibility = "HIDDEN" """,
+            """scrollbar_visibility = "Auto" """,
+            """scrollbar_visibility = "0" """,
+            "scrollbar_visibility = 0",
+            "scrollbar_visibility = true"
+        })
+        {
+            var ex = Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Decode(ParseTable(badScrollbar)), badScrollbar);
+            StringAssert.Contains(ex.Message, "terminal.scrollbar_visibility");
+        }
+
         var defaults = TerminalSettings.Section.Defaults;
         Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Encode(defaults with { FontSize = 0m }));
         Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Encode(defaults with { FontSize = 128.5m }));
@@ -145,6 +177,10 @@ public class SettingsSectionTests
         Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Encode(defaults with {
             FontFeatures = TerminalSettings.EmptyFeatures.Add("ss01", 70000u)
         }));
+        var encodeEx = Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Encode(defaults with {
+            ScrollbarVisibility = (ScrollbarVisibility)99
+        }));
+        StringAssert.Contains(encodeEx.Message, "terminal.scrollbar_visibility");
     }
 
     [TestMethod]
@@ -155,17 +191,24 @@ public class SettingsSectionTests
             FontSize = 13.5m,
             FontFeatures = TerminalSettings.EmptyFeatures.Add("ss01", 0u).Add("cv11", 3u),
             CursorShape = CursorShape.Bar,
-            CursorBlink = true
+            CursorBlink = true,
+            ScrollbarVisibility = ScrollbarVisibility.Always
         };
         var b = new TerminalSettings {
             FontFamilies = ["Cascadia Code", "Segoe UI Emoji"],
             FontSize = 13.50m,
             FontFeatures = TerminalSettings.EmptyFeatures.Add("cv11", 3u).Add("ss01", 0u),
             CursorShape = CursorShape.Bar,
-            CursorBlink = true
+            CursorBlink = true,
+            ScrollbarVisibility = ScrollbarVisibility.Always
         };
         Assert.AreEqual(a, b);
         Assert.AreEqual(a.GetHashCode(), b.GetHashCode());
+
+        // ScrollbarVisibility participates in equality and hashing.
+        var differentScrollbar = a with { ScrollbarVisibility = ScrollbarVisibility.Hidden };
+        Assert.AreNotEqual(a, differentScrollbar);
+        Assert.AreNotEqual(a.GetHashCode(), differentScrollbar.GetHashCode());
 
         // Order matters for FontFamilies.
         var reordered = a with { FontFamilies = ["Segoe UI Emoji", "Cascadia Code"] };

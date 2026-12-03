@@ -12,6 +12,13 @@ public enum CursorShape
     EmptyBox
 }
 
+public enum ScrollbarVisibility
+{
+    Visible,
+    Hidden,
+    Always
+}
+
 public sealed record TerminalSettings
 {
     public const decimal MaxFontSize = 128m;
@@ -39,8 +46,20 @@ public sealed record TerminalSettings
 
     public CursorShape CursorShape { get; init; } = CursorShape.Vintage;
     public bool? CursorBlink { get; init; }
+    public ScrollbarVisibility ScrollbarVisibility { get; init; } = ScrollbarVisibility.Visible;
 
     public static SettingsSection<TerminalSettings> Section { get; } = new("terminal", Decode, Encode);
+
+    public static bool TryParseScrollbarVisibility(string? text, out ScrollbarVisibility visibility)
+    {
+        switch (text)
+        {
+            case "Visible": visibility = ScrollbarVisibility.Visible; return true;
+            case "Hidden": visibility = ScrollbarVisibility.Hidden; return true;
+            case "Always": visibility = ScrollbarVisibility.Always; return true;
+            default: visibility = default; return false;
+        }
+    }
 
     public bool Equals(TerminalSettings? other) =>
         other is not null &&
@@ -48,7 +67,8 @@ public sealed record TerminalSettings
         FontSize == other.FontSize &&
         TerminalFont.MapsEqual(fontFeatures, other.fontFeatures) &&
         CursorShape == other.CursorShape &&
-        CursorBlink == other.CursorBlink;
+        CursorBlink == other.CursorBlink &&
+        ScrollbarVisibility == other.ScrollbarVisibility;
 
     public override int GetHashCode()
     {
@@ -58,6 +78,7 @@ public sealed record TerminalSettings
         hash.Add(TerminalFont.MapHashCode(fontFeatures));
         hash.Add(CursorShape);
         hash.Add(CursorBlink);
+        hash.Add(ScrollbarVisibility);
         return hash.ToHashCode();
     }
 
@@ -141,6 +162,13 @@ public sealed record TerminalSettings
             cursorBlink = b;
         }
 
+        var scrollbarVisibility = ScrollbarVisibility.Visible;
+        if (table.TryGetValue("scrollbar_visibility", out var rawScrollbar))
+        {
+            if (rawScrollbar is not string scrollbarText || !TryParseScrollbarVisibility(scrollbarText, out scrollbarVisibility))
+                throw new FormatException("terminal.scrollbar_visibility must be \"Visible\", \"Hidden\", or \"Always\".");
+        }
+
         var features = EmptyFeatures;
         if (table.TryGetValue("font_features", out var rawFeatures))
         {
@@ -166,7 +194,8 @@ public sealed record TerminalSettings
             FontSize = fontSize,
             FontFeatures = features,
             CursorShape = cursorShape,
-            CursorBlink = cursorBlink
+            CursorBlink = cursorBlink,
+            ScrollbarVisibility = scrollbarVisibility
         };
     }
 
@@ -174,6 +203,8 @@ public sealed record TerminalSettings
     {
         if (!Enum.IsDefined(value.CursorShape))
             throw new FormatException("terminal.cursor_shape must be Vintage, Bar, Underscore, FilledBox, or EmptyBox.");
+        if (!Enum.IsDefined(value.ScrollbarVisibility))
+            throw new FormatException("terminal.scrollbar_visibility must be \"Visible\", \"Hidden\", or \"Always\".");
 
         var table = new TomlTable();
 
@@ -196,6 +227,8 @@ public sealed record TerminalSettings
 
         if (value.CursorBlink is bool blink)
             table["cursor_blink"] = blink;
+
+        table["scrollbar_visibility"] = value.ScrollbarVisibility.ToString();
 
         if (value.FontFeatures.Count > 0)
         {
