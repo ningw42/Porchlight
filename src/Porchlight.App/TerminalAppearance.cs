@@ -21,9 +21,9 @@ internal sealed record TerminalAppearance(
 
     internal bool BlinkEnabled => Blink ?? true;
 
-    internal static TerminalAppearance Resolve(SettingsCoordinator coordinator, bool isSystemLight) => new(
+    internal static TerminalAppearance Resolve(SettingsCoordinator coordinator, TerminalScheme scheme) => new(
         coordinator.ResolvedFont,
-        coordinator.ResolveScheme(isSystemLight),
+        scheme,
         coordinator.CursorShape,
         coordinator.CursorBlink,
         coordinator.ScrollbarVisibility);

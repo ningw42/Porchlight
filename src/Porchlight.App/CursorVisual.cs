@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Data;
 using Porchlight.Core.Configuration;
 
 namespace Porchlight.App;
@@ -45,13 +44,17 @@ internal sealed class CursorVisual : UserControl
         IsHitTestVisible = false;
         IsTabStop = false;
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
-        ink.SetBinding(Border.BorderBrushProperty, new Binding { Source = this, Path = new PropertyPath(nameof(Foreground)) });
         Shape = shape;
-        Loaded += (_, _) => { root = XamlRoot; root.Changed += RootChanged; UpdateGeometry(); };
+        Loaded += (_, _) => { root = XamlRoot; root.Changed += RootChanged; SyncInk(); UpdateGeometry(); };
         Unloaded += (_, _) => { if (root != null) root.Changed -= RootChanged; root = null; };
+        ActualThemeChanged += (_, _) => SyncInk();
+        RegisterPropertyChangedCallback(ForegroundProperty, (_, _) => SyncInk());
         RegisterPropertyChangedCallback(FontSizeProperty, (_, _) => UpdateGeometry());
+        SyncInk();
         UpdateGeometry();
     }
+
+    void SyncInk() => ink.BorderBrush = Foreground;
 
     public void UseFont(CursorFont value) { font = value; UpdateGeometry(); }
     // Cell dimensions in ems come from the actual terminal, not a second CSS-length parser.

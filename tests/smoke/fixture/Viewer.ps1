@@ -66,6 +66,19 @@ function StatusHidden {
     $status = FindId Status
     !$status -or $status.Current.IsOffscreen
 }
+function CaptionFits($expectedHeight) {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    $row = (FindId AppTitleBar).Current.BoundingRectangle
+    if (!$row -or $row.IsEmpty -or [Math]::Abs($row.Height / $scale - $expectedHeight) -gt 1) { return $false }
+    # Check the visual bounds AND the native hit at the bottom of each button, not just its center.
+    $roles = @{ Minimize=8; Maximize=9; Close=20 }
+    foreach ($id in $roles.Keys) {
+        $r = (FindId $id).Current.BoundingRectangle
+        if (!$r -or $r.IsEmpty -or [Math]::Abs($r.Top - $row.Top) -gt 1 -or [Math]::Abs($r.Bottom - $row.Bottom) -gt 1 -or
+            [PorchlightChrome]::Hit($hwnd, $r.Left + $r.Width / 2, $r.Bottom - 2 * $scale) -ne $roles[$id]) { return $false }
+    }
+    return $true
+}
 function TabsMatch([string[]]$expected, [string]$selected) {
     $tabs = FindId TerminalTabs
     if (!$tabs -or !$tabs.Current.IsEnabled) { return $false }
