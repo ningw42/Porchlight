@@ -38,15 +38,14 @@ internal sealed class AppTheme
             root.ActualThemeChanged += themeChanged;
         }
 
-        TypedEventHandler<object, WindowEventArgs> onClosed = null!;
-        onClosed = (_, _) =>
+        void OnClosed(object sender, WindowEventArgs args)
         {
-            window.Closed -= onClosed;
+            window.Closed -= OnClosed;
             if (themeChanged != null)
                 root.ActualThemeChanged -= themeChanged;
             attached.Remove(entry);
-        };
-        window.Closed += onClosed;
+        }
+        window.Closed += OnClosed;
     }
 
     internal TerminalScheme Sync(SettingsCoordinator coordinator)
