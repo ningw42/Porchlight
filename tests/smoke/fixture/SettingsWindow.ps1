@@ -124,3 +124,156 @@ function RemoveChip($picker, $tag) {
     $chip = WaitFor "$tag chip" { $picker.FindFirst('Children', [AndCondition]::new($listItem, $name)) }
     (FindId PART_RemoveButton $chip).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }
+
+function SelectScrollbarVisibility($settings, [ValidateSet('Visible','Hidden','Always')]$mode) {
+    $option = WaitFor "$mode scrollbar visibility option" {
+        SegmentedItems (FindId ScrollbarVisibilityPicker $settings) | Where-Object { $_.Current.Name -ceq $mode }
+    }
+    $pattern = $option.GetCurrentPattern([SelectionItemPattern]::Pattern)
+    $pattern.Select()
+    [void](WaitFor "scrollbar visibility $mode selected" { $pattern.Current.IsSelected })
+}
+
+function SelectedScrollbarVisibility($settings) {
+    $picker = FindId ScrollbarVisibilityPicker $settings
+    if (!$picker) { return }
+    $selected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+    if ($selected.Count -eq 1) { $selected[0].Current.Name }
+}
+
+function TerminalScrollBar($pane) {
+    $pane.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ScrollBar))
+}
+
+function WaitForScrollbarGutter($pane, [bool]$visible, $label, [switch]$requireScrollback) {
+    WaitFor "$label scrollbar gutter $(if ($visible) { 'shown' } else { 'hidden' })" {
+        $sb = TerminalScrollBar $pane
+        if (!$visible) {
+            return !$sb -or $sb.Current.IsOffscreen -or $sb.Current.BoundingRectangle.Width -le 0
+        }
+        if (!$sb -or $sb.Current.IsOffscreen -or !$sb.Current.IsEnabled) { return }
+        $r = $sb.Current.BoundingRectangle
+        if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) { return }
+        if ($requireScrollback) {
+            $rv = $null
+            if (!$sb.TryGetCurrentPattern([RangeValuePattern]::Pattern, [ref]$rv) -or $rv.Current.Maximum -le 0) { return }
+        }
+        $sb
+    }
+}
+
+function WindowsAutoHideScrollBars {
+    $val = (Get-ItemProperty -Path 'HKCU:\Control Panel\Accessibility' -Name DynamicScrollbars -ErrorAction SilentlyContinue).DynamicScrollbars
+    ($null -eq $val) -or ([int]$val -ne 0)
+}
+
+function EnsureScrollbarPixelHelpers {
+    if ('PorchlightSmoke.ScrollbarPixels' -as [type]) { return }
+    Add-Type -AssemblyName System.Drawing.Common,System.Windows.Forms
+    Add-Type -Namespace PorchlightSmoke -Name ScrollbarPixels -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+[DllImport("user32")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+[DllImport("user32")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+[DllImport("user32")] public static extern bool GetCursorPos(out System.Drawing.Point point);
+'@
+}
+
+function SaveWindowRect([IntPtr]$targetHwnd) {
+    EnsureScrollbarPixelHelpers
+    $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
+    try {
+        $rect = New-Object PorchlightSmoke.ScrollbarPixels+Rect
+        if (![PorchlightSmoke.ScrollbarPixels]::GetWindowRect($targetHwnd, [ref]$rect)) {
+            throw 'Could not read window bounds'
+        }
+        [pscustomobject]@{ X = $rect.Left; Y = $rect.Top; Width = $rect.Right - $rect.Left; Height = $rect.Bottom - $rect.Top }
+    } finally {
+        [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
+    }
+}
+
+function MeasureScrollbarArrowContrast($scrollBar) {
+    EnsureScrollbarPixelHelpers
+    $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
+    try {
+        $r = $scrollBar.Current.BoundingRectangle
+        if ($r.IsEmpty -or $r.Width -lt 8 -or $r.Height -lt 32) { return -1 }
+        $x = [int][Math]::Floor($r.X); $y = [int][Math]::Floor($r.Y)
+        $w = [int][Math]::Ceiling($r.Width); $boxH = [Math]::Min($w, [int][Math]::Ceiling($r.Height))
+        $pt = [Drawing.Point]::Empty
+        if ([PorchlightSmoke.ScrollbarPixels]::GetCursorPos([ref]$pt) -and
+            $pt.X -ge $x - 4 -and $pt.X -le $x + $w + 4 -and
+            $pt.Y -ge $y - 4 -and $pt.Y -le $y + [int][Math]::Ceiling($r.Height) + 4) {
+            throw "Pointer at ($($pt.X),$($pt.Y)) overlaps sampled scrollbar ($x,$y,${w}x$([int]$r.Height))."
+        }
+        $bmp = [Drawing.Bitmap]::new($w, $boxH, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.CopyFromScreen($x, $y, 0, 0, [Drawing.Size]::new($w, $boxH))
+            $bg = $bmp.GetPixel(1, 1)
+            $maxDiff = 0
+            $x0 = [Math]::Max(2, [int]($w / 5)); $x1 = [Math]::Min($w - 2, [int](4 * $w / 5))
+            $y0 = [Math]::Max(2, [int]($boxH / 5)); $y1 = [Math]::Min($boxH - 2, [int](4 * $boxH / 5))
+            for ($py = $y0; $py -lt $y1; $py++) {
+                for ($px = $x0; $px -lt $x1; $px++) {
+                    $c = $bmp.GetPixel($px, $py)
+                    $diff = [Math]::Abs([int]$c.R - [int]$bg.R) + [Math]::Abs([int]$c.G - [int]$bg.G) + [Math]::Abs([int]$c.B - [int]$bg.B)
+                    if ($diff -gt $maxDiff) { $maxDiff = $diff }
+                }
+            }
+            $maxDiff
+        } finally { $g.Dispose(); $bmp.Dispose() }
+    } finally {
+        [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
+    }
+}
+
+function WaitForScrollbarExpandedState($pane, [bool]$expanded, $label) {
+    $sb = WaitForScrollbarGutter $pane $true $label
+    WaitFor "$label scrollbar $(if ($expanded) { 'expanded' } else { 'collapsed (thin indicator)' })" {
+        $contrast = MeasureScrollbarArrowContrast $sb
+        if ($expanded) { $contrast -ge 120 } else { $contrast -ge 0 -and $contrast -lt 60 }
+    }
+}
+
+function PositionWindowAvoidCursor([IntPtr]$targetHwnd, [int]$width, [int]$height, [ValidateSet('Left','Right')]$prefer) {
+    EnsureScrollbarPixelHelpers
+    $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
+    try {
+        $area = [Windows.Forms.Screen]::FromHandle($targetHwnd).WorkingArea
+        $w = [Math]::Min($width, $area.Width); $h = [Math]::Min($height, $area.Height)
+        $x = if ($prefer -eq 'Left') { $area.X } else { $area.X + $area.Width - $w }
+        $y = $area.Y
+        $pt = [Drawing.Point]::Empty
+        if ([PorchlightSmoke.ScrollbarPixels]::GetCursorPos([ref]$pt) -and
+            $pt.X -ge $x -and $pt.X -lt $x + $w -and $pt.Y -ge $y -and $pt.Y -lt $y + $h) {
+            # Shift vertically if possible so the stationary cursor stays outside the scrollbar edge.
+            $altY = if ($pt.Y - $area.Y -gt $area.Height / 2) { $area.Y } else { $area.Y + $area.Height - $h }
+            if ($pt.Y -lt $altY -or $pt.Y -ge $altY + $h) { $y = $altY }
+        }
+        if (![PorchlightSmoke.ScrollbarPixels]::SetWindowPos($targetHwnd, [intptr](-1), $x, $y, $w, $h, 0x0040)) {
+            throw 'Could not position fixture window topmost for scrollbar pixel check'
+        }
+    } finally {
+        [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
+    }
+}
+
+function RestoreWindowNotTopMost([IntPtr]$targetHwnd, $originalRect = $null) {
+    EnsureScrollbarPixelHelpers
+    if ($originalRect) {
+        $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
+        try {
+            [void][PorchlightSmoke.ScrollbarPixels]::SetWindowPos(
+                $targetHwnd, [intptr](-2),
+                [int][Math]::Round($originalRect.X), [int][Math]::Round($originalRect.Y),
+                [int][Math]::Round($originalRect.Width), [int][Math]::Round($originalRect.Height),
+                0x0010)
+            return
+        } finally {
+            [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
+        }
+    }
+    [void][PorchlightSmoke.ScrollbarPixels]::SetWindowPos($targetHwnd, [intptr](-2), 0, 0, 0, 0, 0x13)
+}

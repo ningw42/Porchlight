@@ -19,7 +19,8 @@ function CheckNoGatewayControls($within) {
 }
 function CheckPreviewPointer($settings, $text) {
     $pane = $text.DocumentRange.GetEnclosingElement()
-    if ($pane.Current.ClassName -cne 'TermControl' -or $pane.Current.IsEnabled) { throw 'Expected a disabled native preview' }
+    if ($pane.Current.ClassName -cne 'TermControl' -or !$pane.Current.IsEnabled) { throw 'Expected an enabled native preview for faithful scrollbar rendering' }
+    if ($pane.Current.IsKeyboardFocusable) { throw 'Expected a non-focusable read-only preview' }
     if (!$CheckFocus) { return } # Like Tab, screen hit-testing requires the foreground fixture.
     Add-Type -Namespace PorchlightSmoke -Name PreviewPointer -MemberDefinition @'
 [DllImport("user32")] public static extern IntPtr WindowFromPhysicalPoint(System.Drawing.Point point);
@@ -29,7 +30,7 @@ function CheckPreviewPointer($settings, $text) {
     $ancestor = [TreeWalker]::new([OrCondition]::new(
         [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'),
         [PropertyCondition]::new([AutomationElement]::NativeWindowHandleProperty, $window)))
-    [void](WaitFor 'Settings owns the preview point and hits outside the disabled terminal' {
+    [void](WaitFor 'Settings owns the preview point and hits outside the hit-test-transparent terminal' {
         $r = $pane.Current.BoundingRectangle
         if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) { return }
         $p = [Drawing.Point]::new($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
@@ -44,6 +45,7 @@ function CheckPreviewViewport($settings, $text, $launchHeight) {
     $scale = [PorchlightChrome]::GetDpiForWindow($window) / 96.0
     $original = $settings.Current.BoundingRectangle
     $frame = FindId TerminalPreviewSample $settings
+    $pane = $text.DocumentRange.GetEnclosingElement()
     $scrollable = [TreeWalker]::new([PropertyCondition]::new([AutomationElement]::IsScrollPatternAvailableProperty, $true))
     $page = $scrollable.GetParent($frame) # Only scroll the enclosing Settings page, never the terminal.
     $scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern)
@@ -55,12 +57,16 @@ function CheckPreviewViewport($settings, $text, $launchHeight) {
         if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
         [PorchlightChrome]::Resize($window, $width * $scale, $original.Height)
         $size.SetValue($pt)
-        $cell = WaitFor "visible specimen and end cursor at $width DIPs / $pt pt" {
+        $cell = WaitFor "visible specimen, real scrollback, and end cursor at $width DIPs / $pt pt" {
             $bounds = $frame.Current.BoundingRectangle
             if ($scroll.Current.VerticalScrollPercent -gt 0) { $scroll.SetScrollPercent(-1, 0); return }
             if ($size.Current.Value -ne $pt -or $bounds.IsEmpty -or
                 [Math]::Abs($settings.Current.BoundingRectangle.Width / $scale - $width) -gt 16 -or
                 ($bounds.Width / $scale -gt 550) -ne ($width -eq 920)) { return }
+            $sb = TerminalScrollBar $pane
+            $rv = $null
+            if (!$sb -or $sb.Current.IsOffscreen -or !$sb.Current.IsEnabled -or $sb.Current.BoundingRectangle.Width -le 0 -or
+                !$sb.TryGetCurrentPattern([RangeValuePattern]::Pattern, [ref]$rv) -or $rv.Current.Maximum -le 0) { return }
             # GetVisibleRanges excludes scrollback. Tiny grids can insert line breaks/padding between glyphs.
             $visible = ($text.GetVisibleRanges() | ForEach-Object { $_.GetText(-1) }) -join ''
             if (($visible -creplace '\s', '') -cne $specimen) { return }
@@ -97,6 +103,43 @@ function CheckPreviewViewport($settings, $text, $launchHeight) {
         })
     }
     [PorchlightChrome]::Resize($window, $original.Width, $original.Height)
+}
+function CheckPreviewScrollbarParity($settings, $text) {
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    $original = SaveWindowRect $settingsHwnd
+    $frame = FindId TerminalPreviewSample $settings
+    $pane = $text.DocumentRange.GetEnclosingElement()
+    $scrollable = [TreeWalker]::new([PropertyCondition]::new([AutomationElement]::IsScrollPatternAvailableProperty, $true))
+    $page = $scrollable.GetParent($frame)
+    $scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern)
+    if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
+    $visibleExpanded = !(WindowsAutoHideScrollBars)
+    PositionWindowAvoidCursor $settingsHwnd ([int]$original.Width) ([int]$original.Height) Right
+    try {
+        [void](WaitForScrollbarGutter $pane $true 'preview (Visible)' -requireScrollback)
+        [void](WaitForScrollbarExpandedState $pane $visibleExpanded 'preview (initial Visible)')
+
+        SelectScrollbarVisibility $settings Always
+        [void](WaitForScrollbarGutter $pane $true 'preview (Always)' -requireScrollback)
+        [void](WaitForScrollbarExpandedState $pane $true 'preview (Always)')
+
+        SelectScrollbarVisibility $settings Visible
+        [void](WaitForScrollbarGutter $pane $true 'preview (Visible again)' -requireScrollback)
+        [void](WaitForScrollbarExpandedState $pane $visibleExpanded 'preview (Visible again)')
+
+        SelectScrollbarVisibility $settings Hidden
+        [void](WaitForScrollbarGutter $pane $false 'preview (Hidden)')
+
+        SelectScrollbarVisibility $settings Always
+        [void](WaitForScrollbarGutter $pane $true 'preview (Hidden -> Always)' -requireScrollback)
+        [void](WaitForScrollbarExpandedState $pane $true 'preview (Hidden -> Always)')
+
+        SelectScrollbarVisibility $settings Visible
+        [void](WaitForScrollbarGutter $pane $true 'preview (restored Visible)' -requireScrollback)
+        [void](WaitForScrollbarExpandedState $pane $visibleExpanded 'preview (restored Visible)')
+    } finally {
+        RestoreWindowNotTopMost $settingsHwnd $original
+    }
 }
 function CheckSettingsLayout($settings) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
@@ -142,6 +185,27 @@ function CheckSettingsLayout($settings) {
     }
     if ([Math]::Abs($paneWidths[0] - $paneWidths[1]) -gt 2 * $scale) { throw 'Settings navigation width changed on resize' }
     [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
+
+    # Verify the Scrolling section below Cursor with accessible Level 2 heading and Visible/Hidden/Always choices.
+    $frame = FindId TerminalPreviewSample $settings
+    $scrollable = [TreeWalker]::new([PropertyCondition]::new([AutomationElement]::IsScrollPatternAvailableProperty, $true))
+    $page = $scrollable.GetParent($frame)
+    $scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern)
+    if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 100) }
+    [void](WaitFor 'Scrolling section below Cursor with Scrollbar visibility segmented control' {
+        $scrolling = FindId ScrollingHeading $settings
+        $picker = FindId ScrollbarVisibilityPicker $settings
+        $cursorPicker = FindId CursorShapePicker $settings
+        if (!$scrolling -or !$picker -or !$cursorPicker -or $scrolling.Current.IsOffscreen -or $picker.Current.IsOffscreen) { return }
+        if ($scrolling.Current.Name -cne 'Scrolling' -or $scrolling.GetCurrentPropertyValue([AutomationElement]::HeadingLevelProperty) -ne 'Level2') { return }
+        if ($picker.Current.Name -cne 'Scrollbar visibility') { return }
+        $items = @(SegmentedItems $picker)
+        if (($items.Current.Name -join ',') -cne 'Visible,Hidden,Always') { return }
+        if ((SelectedScrollbarVisibility $settings) -cne 'Visible') { return }
+        $cursorPicker.Current.BoundingRectangle.Bottom -lt $scrolling.Current.BoundingRectangle.Top -and
+            $scrolling.Current.BoundingRectangle.Bottom -lt $picker.Current.BoundingRectangle.Top
+    })
+    if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
 }
 
 Invoke-SmokeFixture -BeforeConnect {
@@ -174,6 +238,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckScope core-local Personal $personal t75
     CheckSettingsLayout $settings
     CheckPreviewViewport $settings $text $liveHeight
+    CheckPreviewScrollbarParity $settings $text
     if ($CheckFocus) {
         [void](WaitFor 'main window active with Settings open' {
             [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -or [PorchlightChrome]::SetForegroundWindow($hwnd)

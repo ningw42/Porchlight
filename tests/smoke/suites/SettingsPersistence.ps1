@@ -36,6 +36,24 @@ function Invoke-OfflineSettingsSession([Parameter(Mandatory)][string]$SettingsPa
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-settings-' + [guid]::NewGuid().ToString('N'))
 try {
+    # 0. Opening Settings, switching pages, and re-selecting the active scrollbar choice never writes settings.toml.
+    $noopFile = Join-Path $scratch 'noop\settings.toml'
+    Invoke-OfflineSettingsSession -SettingsPath $noopFile -EditAndClose {
+        $settings = OpenSettings
+        SelectSettingsPage $settings Terminal
+        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        SelectScrollbarVisibility $settings Visible
+        SelectSettingsPage $settings Appearance
+        SelectSettingsPage $settings Terminal
+        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        SelectScrollbarVisibility $settings Visible
+        CloseSettings $settings
+        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
+    }
+    if (Test-Path -LiteralPath (Split-Path $noopFile)) {
+        throw "Browsing Settings and clicking unchanged scrollbar visibility must not create $(Split-Path $noopFile)"
+    }
+
     # 1. Pre-connect Settings edits persist across immediate MainWindow close (no gateway, no debounce wait) and restart.
     $roundTripFile = Join-Path $scratch 'roundtrip\settings.toml'
     Invoke-OfflineSettingsSession -SettingsPath $roundTripFile -EditAndClose {
@@ -97,6 +115,7 @@ try {
         $underscore.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
         $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
         if ($blink.Current.ToggleState -eq 'On') { $blink.Toggle() }
+        SelectScrollbarVisibility $settings Hidden
         $closeButton.Invoke()
     }
 
@@ -110,6 +129,7 @@ try {
         'font_size = 12.3',
         'cursor_shape = "Underscore"',
         'cursor_blink = false',
+        'scrollbar_visibility = "Hidden"',
         'zero = 1',
         'ss01 = 0',
         'calt = 0',
@@ -120,6 +140,7 @@ try {
     )) {
         if (!$saved.Contains($expected)) { throw "Missing '$expected' in persisted settings.toml:`n$saved" }
     }
+    if ($saved.Contains('[terminal.scrolling]')) { throw "Unexpected nested [terminal.scrolling] table in settings.toml:`n$saved" }
     if ($saved.Contains('12.3000')) { throw "Unexpected floating-point drift in settings.toml:`n$saved" }
 
     Invoke-SmokeFixture -SettingsPath $roundTripFile -Test {
@@ -128,6 +149,7 @@ try {
         CheckColor t75 '4;1' '#ED8796' 'to launch with persisted Macchiato red'
         CheckLiveCursor t75 Steady Underscore
         [void](WaitFor 'persisted ordered font face on live pane' { (NativeFace $live) -ceq 'Cascadia Code, Consolas' })
+        [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $false 'relaunched live pane (persisted Hidden)')
 
         $settings = OpenSettings
         [void](WaitFor 'persisted Appearance controls' {
@@ -141,7 +163,8 @@ try {
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Macchiato' 'Catppuccin Macchiato'
 
         SelectSettingsPage $settings Terminal
-        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        $previewText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+        [void](WaitForScrollbarGutter ($previewText.DocumentRange.GetEnclosingElement()) $false 'relaunched preview (persisted Hidden)')
         [void](WaitFor 'persisted Terminal controls' {
             $cursorPicker = FindId CursorShapePicker $settings
             $fontPicker = FindId TerminalFontPicker $settings
@@ -163,6 +186,7 @@ try {
                 $resetFeatures.Current.IsEnabled -and
                 $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
                 $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
+                (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and
                 $sample.Current.HelpText -ceq 'Underscore cursor'
         })
         CloseSettings $settings
@@ -226,12 +250,48 @@ try {
                 $ligatureSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'On' -and
                 (TokensAre $featurePicker @()) -and
                 !$resetFeatures.Current.IsEnabled -and
+                (SelectedScrollbarVisibility $settings) -ceq 'Visible' -and
                 $sample.Current.HelpText -ceq 'Blinking Vintage cursor'
         })
         CloseSettings $settings
     }
 
-    # 3. Malformed settings.toml surfaces a dedicated warning and preserves exact file bytes on close.
+    # 3. Invalid terminal.scrollbar_visibility isolates [terminal], surfaces a targeted warning, preserves raw bytes, and keeps [appearance] working.
+    $badScrollbarDir = Join-Path $scratch 'bad-scrollbar'
+    New-Item -ItemType Directory -Path $badScrollbarDir -Force | Out-Null
+    $badScrollbarFile = Join-Path $badScrollbarDir 'settings.toml'
+    $badScrollbarBytes = [Text.UTF8Encoding]::new($false).GetBytes("[appearance]`nmode = `"Dark`"`n`n[terminal]`nscrollbar_visibility = `"visible`" # wrong casing`n")
+    [IO.File]::WriteAllBytes($badScrollbarFile, $badScrollbarBytes)
+
+    Invoke-SmokeFixture -SettingsPath $badScrollbarFile -BeforeConnect {
+        [void](WaitFor 'SettingsStatus warning naming terminal.scrollbar_visibility' {
+            $notice = FindId SettingsStatus
+            $notice -and !$notice.Current.IsOffscreen -and $notice.Current.Name.Contains('terminal.scrollbar_visibility')
+        })
+    } -Test {
+        SelectSpace core-local Personal $personal t75
+        $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+        [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $true 'live pane fallback (Visible)')
+        $settings = OpenSettings
+        [void](WaitFor 'valid [appearance] still loaded alongside broken [terminal]' {
+            $picker = FindId ColorModePicker $settings
+            if (!$picker) { return }
+            $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'Dark'
+        })
+        SelectSettingsPage $settings Terminal
+        $preview = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+        [void](WaitForScrollbarGutter ($preview.DocumentRange.GetEnclosingElement()) $true 'preview fallback (Visible)' -requireScrollback)
+        if ((SelectedScrollbarVisibility $settings) -cne 'Visible') { throw 'Expected [terminal] fallback to Visible scrollbar' }
+        CloseSettings $settings
+    }
+
+    $afterBadScrollbarBytes = [IO.File]::ReadAllBytes($badScrollbarFile)
+    if ($afterBadScrollbarBytes.Length -ne $badScrollbarBytes.Length -or [Linq.Enumerable]::SequenceEqual($badScrollbarBytes, $afterBadScrollbarBytes) -ne $true) {
+        throw 'settings.toml with invalid terminal.scrollbar_visibility was altered on close'
+    }
+
+    # 4. Malformed settings.toml surfaces a dedicated warning and preserves exact file bytes on close.
     $badDir = Join-Path $scratch 'malformed'
     New-Item -ItemType Directory -Path $badDir -Force | Out-Null
     $badFile = Join-Path $badDir 'settings.toml'
