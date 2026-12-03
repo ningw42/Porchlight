@@ -69,6 +69,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewerWithClipboardText(
             });
         });
         hostBorder(host).Child(control);
+        syncHostedScrollbar(control);
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }
@@ -92,6 +93,17 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RefreshViewerFont(void* host,
         auto control = hostBorder(host).Child().as<term::TermControl>();
         if (resetZoom) control.ResetFontSize();
         else control.AdjustFontSize(0);
+        return S_OK;
+    }
+    catch (...) { return winrt::to_hresult(); }
+}
+
+extern "C" __declspec(dllexport) HRESULT __stdcall RefreshViewerScrollbar(void* host) noexcept
+{
+    try
+    {
+        auto control = hostBorder(host).Child().as<term::TermControl>();
+        syncHostedScrollbar(control);
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }

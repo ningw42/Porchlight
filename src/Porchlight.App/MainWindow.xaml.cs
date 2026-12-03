@@ -225,7 +225,7 @@ public sealed partial class MainWindow : Window
         // its origin has arrived. Otherwise DWM can show the narrow buffer at the old origin.
         // Hold only the drawing surface so the padding and scrollbar still fit.
         // Cleanup uses ClearValue, so don't replace an existing local MinWidth or binding.
-        if (open && mountedAppearance != null && viewerHost.Surface() is SwapChainPanel { ActualWidth: > 0 } surface &&
+        if (open && mountedViewer != null && viewerHost.Surface() is SwapChainPanel { ActualWidth: > 0 } surface &&
             surface.ReadLocalValue(FrameworkElement.MinWidthProperty) == DependencyProperty.UnsetValue)
         {
             expandingSurface = surface;
@@ -367,11 +367,7 @@ public sealed partial class MainWindow : Window
     void SyncAppearance()
     {
         if (settingsCoordinator is not { } coordinator) return;
-        appearance.Apply(new TerminalAppearance(
-            coordinator.ResolvedFont,
-            coordinator.ResolveScheme(PaneHost.ActualTheme == ElementTheme.Light),
-            coordinator.CursorShape,
-            coordinator.CursorBlink));
+        appearance.Apply(TerminalAppearance.Resolve(coordinator, PaneHost.ActualTheme == ElementTheme.Light));
     }
 
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
