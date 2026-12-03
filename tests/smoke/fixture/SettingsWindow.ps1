@@ -167,6 +167,13 @@ function WindowsAutoHideScrollBars {
     ($null -eq $val) -or ([int]$val -ne 0)
 }
 
+function SettingsPageScrollContainer($settings) {
+    $frame = FindId TerminalPreviewSample $settings
+    $scrollable = [TreeWalker]::new([PropertyCondition]::new([AutomationElement]::IsScrollPatternAvailableProperty, $true))
+    $page = $scrollable.GetParent($frame) # Only scroll the enclosing Settings page, never the terminal.
+    [pscustomobject]@{ Page = $page; Scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern) }
+}
+
 function EnsureScrollbarPixelHelpers {
     if ('PorchlightSmoke.ScrollbarPixels' -as [type]) { return }
     Add-Type -AssemblyName System.Drawing.Common,System.Windows.Forms
@@ -179,24 +186,29 @@ function EnsureScrollbarPixelHelpers {
 '@
 }
 
-function SaveWindowRect([IntPtr]$targetHwnd) {
+function WithPerMonitorDpi([scriptblock]$Action) {
     EnsureScrollbarPixelHelpers
     $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
-    try {
+    try { & $Action }
+    finally { [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi) }
+}
+
+function ScreenWorkingArea([IntPtr]$targetHwnd) {
+    WithPerMonitorDpi { [Windows.Forms.Screen]::FromHandle($targetHwnd).WorkingArea }
+}
+
+function SaveWindowRect([IntPtr]$targetHwnd) {
+    WithPerMonitorDpi {
         $rect = New-Object PorchlightSmoke.ScrollbarPixels+Rect
         if (![PorchlightSmoke.ScrollbarPixels]::GetWindowRect($targetHwnd, [ref]$rect)) {
             throw 'Could not read window bounds'
         }
         [pscustomobject]@{ X = $rect.Left; Y = $rect.Top; Width = $rect.Right - $rect.Left; Height = $rect.Bottom - $rect.Top }
-    } finally {
-        [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
     }
 }
 
 function MeasureScrollbarArrowContrast($scrollBar) {
-    EnsureScrollbarPixelHelpers
-    $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
-    try {
+    WithPerMonitorDpi {
         $r = $scrollBar.Current.BoundingRectangle
         if ($r.IsEmpty -or $r.Width -lt 8 -or $r.Height -lt 32) { return -1 }
         $x = [int][Math]::Floor($r.X); $y = [int][Math]::Floor($r.Y)
@@ -224,8 +236,6 @@ function MeasureScrollbarArrowContrast($scrollBar) {
             }
             $maxDiff
         } finally { $g.Dispose(); $bmp.Dispose() }
-    } finally {
-        [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
     }
 }
 
@@ -238,9 +248,7 @@ function WaitForScrollbarExpandedState($pane, [bool]$expanded, $label) {
 }
 
 function PositionWindowAvoidCursor([IntPtr]$targetHwnd, [int]$width, [int]$height, [ValidateSet('Left','Right')]$prefer) {
-    EnsureScrollbarPixelHelpers
-    $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
-    try {
+    WithPerMonitorDpi {
         $area = [Windows.Forms.Screen]::FromHandle($targetHwnd).WorkingArea
         $w = [Math]::Min($width, $area.Width); $h = [Math]::Min($height, $area.Height)
         $x = if ($prefer -eq 'Left') { $area.X } else { $area.X + $area.Width - $w }
@@ -255,25 +263,15 @@ function PositionWindowAvoidCursor([IntPtr]$targetHwnd, [int]$width, [int]$heigh
         if (![PorchlightSmoke.ScrollbarPixels]::SetWindowPos($targetHwnd, [intptr](-1), $x, $y, $w, $h, 0x0040)) {
             throw 'Could not position fixture window topmost for scrollbar pixel check'
         }
-    } finally {
-        [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
     }
 }
 
-function RestoreWindowNotTopMost([IntPtr]$targetHwnd, $originalRect = $null) {
-    EnsureScrollbarPixelHelpers
-    if ($originalRect) {
-        $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
-        try {
-            [void][PorchlightSmoke.ScrollbarPixels]::SetWindowPos(
-                $targetHwnd, [intptr](-2),
-                [int][Math]::Round($originalRect.X), [int][Math]::Round($originalRect.Y),
-                [int][Math]::Round($originalRect.Width), [int][Math]::Round($originalRect.Height),
-                0x0010)
-            return
-        } finally {
-            [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
-        }
+function RestoreWindowNotTopMost([IntPtr]$targetHwnd, [Parameter(Mandatory)]$originalRect) {
+    WithPerMonitorDpi {
+        [void][PorchlightSmoke.ScrollbarPixels]::SetWindowPos(
+            $targetHwnd, [intptr](-2),
+            [int][Math]::Round($originalRect.X), [int][Math]::Round($originalRect.Y),
+            [int][Math]::Round($originalRect.Width), [int][Math]::Round($originalRect.Height),
+            0x0010)
     }
-    [void][PorchlightSmoke.ScrollbarPixels]::SetWindowPos($targetHwnd, [intptr](-2), 0, 0, 0, 0, 0x13)
 }

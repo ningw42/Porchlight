@@ -189,18 +189,11 @@ function CheckLiveScrollbarCycle($settings, $previewText, $liveText, $address) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
     $origMain = SaveWindowRect $hwnd
     $origSettings = SaveWindowRect $settingsHwnd
-    $frame = FindId TerminalPreviewSample $settings
-    $scrollable = [TreeWalker]::new([PropertyCondition]::new([AutomationElement]::IsScrollPatternAvailableProperty, $true))
-    $page = $scrollable.GetParent($frame)
-    $scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern)
+    $scroll = (SettingsPageScrollContainer $settings).Scroll
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
 
     # Place MainWindow and Settings side by side unobscured so stationary-pointer pixel checks observe both controls live.
-    EnsureScrollbarPixelHelpers
-    $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
-    $area = try { [Windows.Forms.Screen]::FromHandle($hwnd).WorkingArea } finally {
-        [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi)
-    }
+    $area = ScreenWorkingArea $hwnd
     $mainW = [Math]::Min($origMain.Width, [int]($area.Width / 2))
     $mainH = [Math]::Min($origMain.Height, $area.Height)
     $settingsW = [Math]::Min($origSettings.Width, [int]($area.Width - $mainW))
@@ -222,7 +215,7 @@ function CheckLiveScrollbarCycle($settings, $previewText, $liveText, $address) {
         [void](WaitForScrollbarExpandedState $livePane $visibleExpanded 'live (initial Visible)')
         [void](WaitForScrollbarExpandedState $previewPane $visibleExpanded 'preview (initial Visible)')
 
-        # Cycle Visible -> Always -> Visible -> Hidden -> Visible -> Always on the original pane.
+        # Cycle Visible -> Always -> Visible -> Hidden -> Always -> Visible -> Always on the original pane.
         SelectScrollbarVisibility $settings Always
         [void](WaitForScrollbarExpandedState $livePane $true 'live (Always)')
         [void](WaitForScrollbarExpandedState $previewPane $true 'preview (Always)')
@@ -237,10 +230,17 @@ function CheckLiveScrollbarCycle($settings, $previewText, $liveText, $address) {
         [void](WaitForScrollbarGutter $previewPane $false 'preview (Hidden)')
         [void](WaitFor "reclaimed 16-DIP gutter widens live grid beyond $visibleCols columns" { $state.columns -gt $visibleCols })
 
+        SelectScrollbarVisibility $settings Always
+        [void](WaitForScrollbarGutter $livePane $true 'live (Hidden -> Always)' -requireScrollback)
+        [void](WaitForScrollbarGutter $previewPane $true 'preview (Hidden -> Always)' -requireScrollback)
+        [void](WaitForScrollbarExpandedState $livePane $true 'live (Hidden -> Always)')
+        [void](WaitForScrollbarExpandedState $previewPane $true 'preview (Hidden -> Always)')
+        [void](WaitFor "Hidden -> Always restores $visibleCols columns" { $state.columns -eq $visibleCols })
+
         SelectScrollbarVisibility $settings Visible
-        [void](WaitForScrollbarGutter $livePane $true 'live (restored Visible)' -requireScrollback)
-        [void](WaitForScrollbarGutter $previewPane $true 'preview (restored Visible)' -requireScrollback)
-        [void](WaitFor "restored Visible grid returns to $visibleCols columns" { $state.columns -eq $visibleCols })
+        [void](WaitForScrollbarExpandedState $livePane $visibleExpanded 'live (Always -> Visible)')
+        [void](WaitForScrollbarExpandedState $previewPane $visibleExpanded 'preview (Always -> Visible)')
+        if ($state.columns -ne $visibleCols) { throw "Expected Visible column count $visibleCols, got $($state.columns)" }
 
         SelectScrollbarVisibility $settings Always
         [void](WaitForScrollbarExpandedState $livePane $true 'live (final Always)')

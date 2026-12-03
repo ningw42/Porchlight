@@ -50,7 +50,8 @@ extern "C" __declspec(dllexport) HRESULT __stdcall FitTerminalPreview(void* host
 {
     try
     {
-        auto terminal = hostBorder(hostAbi).Child().as<control::TermControl>();
+        auto host = hostBorder(hostAbi);
+        auto terminal = host.Child().as<control::TermControl>();
         const auto cell = terminal.CharacterDimensions();
         *cellWidth = cell.Width;
         *cellHeight = cell.Height;
@@ -59,8 +60,9 @@ extern "C" __declspec(dllexport) HRESULT __stdcall FitTerminalPreview(void* host
             (static_cast<double>(history) - static_cast<double>(prefixLines)) * cell.Height +
             terminal.CursorPositionInDips().Y);
         // MinimumSize reserves one whole cell plus padding, including the bottom inset.
-        // Clamp to at least 72 DIPs (matching MinHeight="72") so ScrollBar trackLength - 32 > 30 DIPs.
-        terminal.Height(std::max(72.0, std::ceil(lastRowTop + terminal.MinimumSize().Height)));
+        // Honor the preview host's MinHeight (at least 72 DIPs) so ScrollBar trackLength - 32 > 30 DIPs.
+        const double minHeight = std::max(72.0, host.MinHeight());
+        terminal.Height(std::max(minHeight, std::ceil(lastRowTop + terminal.MinimumSize().Height)));
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }

@@ -20,7 +20,8 @@ function CheckNoGatewayControls($within) {
 function CheckPreviewPointer($settings, $text) {
     $pane = $text.DocumentRange.GetEnclosingElement()
     if ($pane.Current.ClassName -cne 'TermControl' -or !$pane.Current.IsEnabled) { throw 'Expected an enabled native preview for faithful scrollbar rendering' }
-    if ($pane.Current.IsKeyboardFocusable) { throw 'Expected a non-focusable read-only preview' }
+    if ($pane.Current.IsKeyboardFocusable -or $pane.Current.HasKeyboardFocus) { throw 'Expected a non-focusable read-only preview' }
+    $sb = WaitForScrollbarGutter $pane $true 'preview pointer check' -requireScrollback
     if (!$CheckFocus) { return } # Like Tab, screen hit-testing requires the foreground fixture.
     Add-Type -Namespace PorchlightSmoke -Name PreviewPointer -MemberDefinition @'
 [DllImport("user32")] public static extern IntPtr WindowFromPhysicalPoint(System.Drawing.Point point);
@@ -30,15 +31,25 @@ function CheckPreviewPointer($settings, $text) {
     $ancestor = [TreeWalker]::new([OrCondition]::new(
         [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'),
         [PropertyCondition]::new([AutomationElement]::NativeWindowHandleProperty, $window)))
-    [void](WaitFor 'Settings owns the preview point and hits outside the hit-test-transparent terminal' {
-        $r = $pane.Current.BoundingRectangle
-        if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) { return }
-        $p = [Drawing.Point]::new($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
-        $under = [PorchlightSmoke.PreviewPointer]::WindowFromPhysicalPoint($p)
-        if ([PorchlightSmoke.PreviewPointer]::GetAncestor($under, 2) -ne [IntPtr]$window) { return }
-        $hit = [AutomationElement]::FromPoint([Windows.Point]::new($p.X, $p.Y))
-        $hit -and $hit.Current.ProcessId -eq $viewer.Id -and $settings.Equals($ancestor.Normalize($hit))
-    })
+    foreach ($target in @(
+        @{ Name = 'preview body'; Element = $pane },
+        @{ Name = 'preview scrollbar'; Element = $sb }
+    )) {
+        [void](WaitFor "Settings owns the $($target.Name) point and hits outside the hit-test-transparent terminal" {
+            $r = $target.Element.Current.BoundingRectangle
+            if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) { return }
+            $p = [Drawing.Point]::new($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
+            $under = [PorchlightSmoke.PreviewPointer]::WindowFromPhysicalPoint($p)
+            if ([PorchlightSmoke.PreviewPointer]::GetAncestor($under, 2) -ne [IntPtr]$window) { return }
+            $hit = [AutomationElement]::FromPoint([Windows.Point]::new($p.X, $p.Y))
+            $hit -and $hit.Current.ProcessId -eq $viewer.Id -and $settings.Equals($ancestor.Normalize($hit))
+        })
+    }
+    # Confirm read-only / non-interactive invariant: the preview cannot take keyboard focus and its specimen remains unmodified.
+    if ($pane.Current.HasKeyboardFocus) { throw 'Preview unexpectedly acquired keyboard focus' }
+    $specimen = ($previewLines -join '') -creplace '\s', ''
+    $visible = (($text.GetVisibleRanges() | ForEach-Object { $_.GetText(-1) }) -join '') -creplace '\s', ''
+    if ($visible -cne $specimen) { throw "Preview specimen unexpectedly changed: '$visible'" }
 }
 function CheckPreviewViewport($settings, $text, $launchHeight) {
     $window = [IntPtr]$settings.Current.NativeWindowHandle
@@ -46,9 +57,9 @@ function CheckPreviewViewport($settings, $text, $launchHeight) {
     $original = $settings.Current.BoundingRectangle
     $frame = FindId TerminalPreviewSample $settings
     $pane = $text.DocumentRange.GetEnclosingElement()
-    $scrollable = [TreeWalker]::new([PropertyCondition]::new([AutomationElement]::IsScrollPatternAvailableProperty, $true))
-    $page = $scrollable.GetParent($frame) # Only scroll the enclosing Settings page, never the terminal.
-    $scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern)
+    $pageContainer = SettingsPageScrollContainer $settings
+    $page = $pageContainer.Page
+    $scroll = $pageContainer.Scroll
     $size = (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern)
     $specimen = ($previewLines -join '') -creplace '\s', ''
     # Return to a smaller effective size between 100 and 128: a stale 100-pt frame must not pass.
@@ -107,11 +118,8 @@ function CheckPreviewViewport($settings, $text, $launchHeight) {
 function CheckPreviewScrollbarParity($settings, $text) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
     $original = SaveWindowRect $settingsHwnd
-    $frame = FindId TerminalPreviewSample $settings
     $pane = $text.DocumentRange.GetEnclosingElement()
-    $scrollable = [TreeWalker]::new([PropertyCondition]::new([AutomationElement]::IsScrollPatternAvailableProperty, $true))
-    $page = $scrollable.GetParent($frame)
-    $scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern)
+    $scroll = (SettingsPageScrollContainer $settings).Scroll
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
     $visibleExpanded = !(WindowsAutoHideScrollBars)
     PositionWindowAvoidCursor $settingsHwnd ([int]$original.Width) ([int]$original.Height) Right
@@ -187,10 +195,7 @@ function CheckSettingsLayout($settings) {
     [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
 
     # Verify the Scrolling section below Cursor with accessible Level 2 heading and Visible/Hidden/Always choices.
-    $frame = FindId TerminalPreviewSample $settings
-    $scrollable = [TreeWalker]::new([PropertyCondition]::new([AutomationElement]::IsScrollPatternAvailableProperty, $true))
-    $page = $scrollable.GetParent($frame)
-    $scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern)
+    $scroll = (SettingsPageScrollContainer $settings).Scroll
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 100) }
     [void](WaitFor 'Scrolling section below Cursor with Scrollbar visibility segmented control' {
         $scrolling = FindId ScrollingHeading $settings
