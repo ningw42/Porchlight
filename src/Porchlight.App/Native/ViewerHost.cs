@@ -18,7 +18,7 @@ internal sealed class ViewerHost(Border host)
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int RefreshViewerFont(nint host, [MarshalAs(UnmanagedType.U1)] bool resetZoom);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
-    static extern int RefreshViewerScrollbar(nint host);
+    static extern int RefreshHostedScrollbar(nint host);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int FocusViewer(nint host);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -132,7 +132,7 @@ internal sealed class ViewerHost(Border host)
     void RefreshScrollbar()
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        Marshal.ThrowExceptionForHR(RefreshViewerScrollbar(parent.ThisPtr));
+        Marshal.ThrowExceptionForHR(RefreshHostedScrollbar(parent.ThisPtr));
     }
 
     internal void Focus()

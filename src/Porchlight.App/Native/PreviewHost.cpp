@@ -27,7 +27,6 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ShowTerminalPreview(void* hos
             ITerminalConnection connection{ nullptr };
             winrt::copy_from_abi(connection, connectionAbi);
             terminal = control::TermControl(settings, settings, connection);
-            bool attached = false;
             try
             {
                 terminal.OwningHwnd(hwnd);
@@ -36,12 +35,10 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ShowTerminalPreview(void* hos
                 terminal.SetReadOnly(true);
                 terminal.CursorVisibility(control::CursorDisplayState::Shown);
                 host.Child(terminal);
-                attached = true;
             }
             catch (...)
             {
                 try { terminal.Close(); } catch (...) {}
-                if (attached) { try { host.Child(nullptr); } catch (...) {} }
                 throw;
             }
         }

@@ -9,8 +9,8 @@
 
 # Rendering and privacy
 
-- The live pane and Settings preview use separate native controls with one shared appearance snapshot. The preview renders sample text without connecting to a gateway and shares the same scrollbar policy and presentation as live panes while staying read-only, non-tab-stop, and hit-test-transparent.
-- Apply appearance edits in place. Font-only and scrollbar edits preserve program colors, cursor shape, and blink (scrollbar edits also preserve font zoom); blink changes go to the renderer at a safe VT boundary, never to the program.
+- The live pane and Settings preview use separate native controls with one shared appearance snapshot. The preview renders sample text without connecting to a gateway and shares the same native scrollbar policy and presentation as live panes while staying read-only, non-tab-stop, and hit-test-transparent.
+- Apply appearance edits in place. Font-only edits preserve program colors, cursor shape, and blink. Scrollbar-only edits on both live panes and the Settings preview follow Windows Terminal's native scrollbar visibility policy through one shared native helper (`RefreshHostedScrollbar`, without forcing stationary-pointer repaints or calling `UpdateControlSettings`), preserving live program colors, cursor shape, blink, and font zoom; blink changes go to the renderer at a safe VT boundary, never to the program.
 - Keep window sizing under user control. Filter direct program-issued terminal resize requests (`CSI 8;...t` and `DECSET ?40`) in `TerminalOutputStream` before they reach the native renderer (leaving VT420 macro playback untouched), while preserving size queries and user-driven window resizing.
 - Allow only user-initiated clipboard access. Disable VT-requested clipboard writes and keep terminal input, output, and clipboard contents out of logs.
 - Confine WinRT control types (`CursorStyle`, `ScrollbarState`, `float` font size, comma-formatted `FontFace`, widened `NativeFeatures`) to `ControlSettings` and the native adapter boundary.

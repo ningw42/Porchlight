@@ -55,8 +55,6 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewerWithClipboardText(
     {
         term::ControlInteractivity content(fromAbi<term::IControlSettings>(settings), nullptr, fromAbi<ITerminalConnection>(connection));
         term::TermControl control(content);
-        bool attached = false;
-        auto border = hostBorder(host);
         try
         {
             control.OwningHwnd(hwnd);
@@ -72,14 +70,12 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewerWithClipboardText(
                     if (auto target = core.get()) target.PasteText(text);
                 });
             });
-            border.Child(control);
-            attached = true;
+            hostBorder(host).Child(control);
             return S_OK;
         }
         catch (...)
         {
             try { control.Close(); } catch (...) {}
-            if (attached) { try { border.Child(nullptr); } catch (...) {} }
             try { control.Detach(); } catch (...) {}
             throw;
         }
@@ -110,11 +106,12 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RefreshViewerFont(void* host,
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall RefreshViewerScrollbar(void* host) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall RefreshHostedScrollbar(void* host) noexcept
 {
     try
     {
-        auto control = hostBorder(host).Child().as<term::TermControl>();
+        auto control = hostBorder(host).Child().try_as<term::TermControl>();
+        if (!control) winrt::throw_hresult(E_FAIL);
         applyHostedScrollbar(control);
         return S_OK;
     }

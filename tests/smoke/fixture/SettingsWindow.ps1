@@ -187,6 +187,23 @@ function EnsureScrollbarPixelHelpers {
 [DllImport("user32")] public static extern IntPtr WindowFromPhysicalPoint(System.Drawing.Point point);
 [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
 [DllImport("user32")] public static extern bool ScreenToClient(IntPtr hwnd, ref ClientPoint point);
+
+public static bool VerifyPixelsOwned(IntPtr ownerHwnd, int x, int y, int[] ys, int xStart, int xEnd, int refX, out IntPtr occluder, out int badX, out int badY) {
+    foreach (int py in ys) {
+        if (refX >= 0) {
+            var rp = new System.Drawing.Point(x + refX, y + py);
+            var rr = GetAncestor(WindowFromPhysicalPoint(rp), 2);
+            if (rr != ownerHwnd) { occluder = rr; badX = rp.X; badY = rp.Y; return false; }
+        }
+        for (int px = xStart; px < xEnd; px++) {
+            var p = new System.Drawing.Point(x + px, y + py);
+            var r = GetAncestor(WindowFromPhysicalPoint(p), 2);
+            if (r != ownerHwnd) { occluder = r; badX = p.X; badY = p.Y; return false; }
+        }
+    }
+    occluder = IntPtr.Zero; badX = 0; badY = 0;
+    return true;
+}
 '@
 }
 
@@ -207,34 +224,12 @@ function SaveWindowRect([IntPtr]$targetHwnd) {
     }
 }
 
-function Test-RectOwnedByHwnd([IntPtr]$ownerHwnd, [int]$x, [int]$y, [int]$w, [int]$h) {
-    $midX = $x + [int]($w / 2)
-    $arrowY = [Math]::Min($h - 2, [Math]::Max(1, [int]($w / 2)))
-    $points = @(
-        [Drawing.Point]::new($x + 1, $y + 1),
-        [Drawing.Point]::new($x + $w - 2, $y + 1),
-        [Drawing.Point]::new($x + 1, $y + $h - 2),
-        [Drawing.Point]::new($x + $w - 2, $y + $h - 2),
-        [Drawing.Point]::new($midX, $y + $arrowY),
-        [Drawing.Point]::new($midX, $y + [int]($h / 4)),
-        [Drawing.Point]::new($midX, $y + [int]($h / 2)),
-        [Drawing.Point]::new($midX, $y + [int](3 * $h / 4)),
-        [Drawing.Point]::new($midX, $y + $h - $arrowY)
-    )
-    foreach ($p in $points) {
-        $under = [PorchlightSmoke.ScrollbarPixels]::WindowFromPhysicalPoint($p)
-        $rootHwnd = [PorchlightSmoke.ScrollbarPixels]::GetAncestor($under, 2)
-        if ($rootHwnd -ne $ownerHwnd) {
-            return [pscustomobject]@{ Owned = $false; OccludedBy = $rootHwnd; Point = "$($p.X),$($p.Y)" }
-        }
-    }
-    [pscustomobject]@{ Owned = $true; OccludedBy = [IntPtr]::Zero; Point = '' }
-}
-
 function MeasureScrollbarRect([IntPtr]$ownerHwnd, [int]$x, [int]$y, [int]$w, [int]$h) {
     WithPerMonitorDpi {
-        if ($w -lt 8 -or $h -lt 32 -or $h -le 2 * $w + 6) {
-            return [pscustomobject]@{ Owned = $false; Reason = "scrollbar rect too small for arrow+thumb separation (${w}x${h})" }
+        $bodyTop = $w + 2; $bodyBottom = $h - $w - 2
+        $step = [Math]::Max(4, [int]($w / 4))
+        if ($w -lt 8 -or $h -lt 32 -or ($bodyBottom - 3 * $step) -lt $bodyTop) {
+            return [pscustomobject]@{ Owned = $false; Reason = "scrollbar rect too small for arrow+thumb scanlines (${w}x${h})" }
         }
         $pt = [Drawing.Point]::Empty
         if ([PorchlightSmoke.ScrollbarPixels]::GetCursorPos([ref]$pt) -and
@@ -242,43 +237,49 @@ function MeasureScrollbarRect([IntPtr]$ownerHwnd, [int]$x, [int]$y, [int]$w, [in
             $pt.Y -ge $y - 4 -and $pt.Y -le $y + $h + 4) {
             throw "Pointer at ($($pt.X),$($pt.Y)) overlaps sampled scrollbar ($x,$y,${w}x${h})."
         }
-        $beforeOwn = Test-RectOwnedByHwnd $ownerHwnd $x $y $w $h
-        if (!$beforeOwn.Owned) {
-            return [pscustomobject]@{ Owned = $false; Reason = "occluded before capture at ($($beforeOwn.Point)) by HWND $($beforeOwn.OccludedBy) (expected $ownerHwnd)" }
+
+        $ax0 = [Math]::Max(2, [int]($w / 5)); $ax1 = [Math]::Min($w - 2, [int](4 * $w / 5))
+        [int[]]$arrowYs = @([Math]::Max(1, [int]($w / 2) - 1), [Math]::Min($w - 2, [int]($w / 2)))
+        [int[]]$thumbYs = @(($bodyBottom - $step), ($bodyBottom - 2 * $step), ($bodyBottom - 3 * $step))
+
+        # Prove HWND ownership of every exact pixel coordinate read across all arrow and thumb scanlines before capture.
+        $occ = [IntPtr]::Zero; $bx = 0; $by = 0
+        if (![PorchlightSmoke.ScrollbarPixels]::VerifyPixelsOwned($ownerHwnd, $x, $y, $arrowYs, $ax0, $ax1, 1, [ref]$occ, [ref]$bx, [ref]$by) -or
+            ![PorchlightSmoke.ScrollbarPixels]::VerifyPixelsOwned($ownerHwnd, $x, $y, $thumbYs, 2, $w - 2, -1, [ref]$occ, [ref]$bx, [ref]$by)) {
+            return [pscustomobject]@{ Owned = $false; Reason = "occluded before capture at ($bx,$by) by HWND $occ (expected $ownerHwnd)" }
         }
+
         $bmp = [Drawing.Bitmap]::new($w, $h, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
         $g = [Drawing.Graphics]::FromImage($bmp)
         try {
             $g.CopyFromScreen($x, $y, 0, 0, [Drawing.Size]::new($w, $h))
-            $afterOwn = Test-RectOwnedByHwnd $ownerHwnd $x $y $w $h
-            if (!$afterOwn.Owned) {
-                return [pscustomobject]@{ Owned = $false; Reason = "occluded during capture at ($($afterOwn.Point)) by HWND $($afterOwn.OccludedBy) (expected $ownerHwnd)" }
+            # Re-verify ownership of every exact read pixel after capture so transient overlays stay inconclusive.
+            if (![PorchlightSmoke.ScrollbarPixels]::VerifyPixelsOwned($ownerHwnd, $x, $y, $arrowYs, $ax0, $ax1, 1, [ref]$occ, [ref]$bx, [ref]$by) -or
+                ![PorchlightSmoke.ScrollbarPixels]::VerifyPixelsOwned($ownerHwnd, $x, $y, $thumbYs, 2, $w - 2, -1, [ref]$occ, [ref]$bx, [ref]$by)) {
+                return [pscustomobject]@{ Owned = $false; Reason = "occluded during capture at ($bx,$by) by HWND $occ (expected $ownerHwnd)" }
             }
-            # 1. Top arrow region (0..w-1, 0..w-1): measures expanded arrow/track vs collapsed background.
-            $arrowBg = $bmp.GetPixel(1, 1)
+
             $arrowDiff = 0
-            $ax0 = [Math]::Max(2, [int]($w / 5)); $ax1 = [Math]::Min($w - 2, [int](4 * $w / 5))
-            $ay0 = [Math]::Max(2, [int]($w / 5)); $ay1 = [Math]::Min($w - 2, [int](4 * $w / 5))
-            for ($py = $ay0; $py -lt $ay1; $py++) {
+            foreach ($py in $arrowYs) {
+                $bg = $bmp.GetPixel(1, $py)
                 for ($px = $ax0; $px -lt $ax1; $px++) {
                     $c = $bmp.GetPixel($px, $py)
-                    $diff = [Math]::Abs([int]$c.R - [int]$arrowBg.R) + [Math]::Abs([int]$c.G - [int]$arrowBg.G) + [Math]::Abs([int]$c.B - [int]$arrowBg.B)
-                    if ($diff -gt $arrowDiff) { $arrowDiff = $diff }
+                    $d = [Math]::Abs([int]$c.R - [int]$bg.R) + [Math]::Abs([int]$c.G - [int]$bg.G) + [Math]::Abs([int]$c.B - [int]$bg.B)
+                    if ($d -gt $arrowDiff) { $arrowDiff = $d }
                 }
             }
-            # 2. Body-only interior (strictly between top and bottom arrows, inset from 1-px track borders):
-            #    independently verifies a visible thumb in both thin Visible and expanded Always modes.
-            $bodyTop = $w + 2; $bodyBottom = $h - $w - 2
-            $bodyBg = $bmp.GetPixel(2, $bodyTop)
+
             $thumbDiff = 0; $thumbPixels = 0
-            for ($py = $bodyTop; $py -lt $bodyBottom; $py++) {
+            foreach ($py in $thumbYs) {
+                $bg = $bmp.GetPixel(2, $py)
                 for ($px = 2; $px -lt ($w - 2); $px++) {
                     $c = $bmp.GetPixel($px, $py)
-                    $diff = [Math]::Abs([int]$c.R - [int]$bodyBg.R) + [Math]::Abs([int]$c.G - [int]$bodyBg.G) + [Math]::Abs([int]$c.B - [int]$bodyBg.B)
-                    if ($diff -gt $thumbDiff) { $thumbDiff = $diff }
-                    if ($diff -ge 30) { $thumbPixels++ }
+                    $d = [Math]::Abs([int]$c.R - [int]$bg.R) + [Math]::Abs([int]$c.G - [int]$bg.G) + [Math]::Abs([int]$c.B - [int]$bg.B)
+                    if ($d -gt $thumbDiff) { $thumbDiff = $d }
+                    if ($d -ge 30) { $thumbPixels++ }
                 }
             }
+
             [pscustomobject]@{
                 Owned = $true
                 Reason = ''
@@ -308,7 +309,7 @@ function WaitForScrollbarVisual($pane, [IntPtr]$ownerHwnd, [bool]$expanded, $lab
             $script:lastScrollbarSample = $sample
             if (!$sample.Owned) { return }
             $arrowOk = if ($expanded) { $sample.ArrowContrast -ge 120 } else { $sample.ArrowContrast -lt 60 }
-            $thumbOk = !$requireThumb -or ($sample.ThumbContrast -ge 30 -and $sample.ThumbPixels -ge 40)
+            $thumbOk = !$requireThumb -or ($sample.ThumbContrast -ge 30 -and $sample.ThumbPixels -ge 6)
             if ($arrowOk -and $thumbOk) { $sample }
         }
     } catch {

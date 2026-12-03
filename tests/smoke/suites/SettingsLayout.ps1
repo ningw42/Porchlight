@@ -149,10 +149,10 @@ function CheckPreviewScrollbarParity($settings, $text) {
 
         SelectScrollbarVisibility $settings Hidden
         [void](WaitForScrollbarGutter $pane $false 'preview (Hidden)')
-        # Confirm the exact same detector observes no thumb pixels at the same right-edge strip when hidden.
-        [void](WaitFor 'hidden preview strip shows no thumb pixels' {
+        # Confirm the exact same detector observes zero thumb pixels at the same scanlines when hidden.
+        [void](WaitFor 'hidden preview strip shows zero thumb pixels' {
             $hiddenSample = MeasureScrollbarRect $settingsHwnd $sbRect.X $sbRect.Y $sbRect.Width $sbRect.Height
-            $hiddenSample.Owned -and $hiddenSample.ThumbPixels -lt 10
+            $hiddenSample.Owned -and $hiddenSample.ThumbPixels -eq 0
         })
 
         # Hidden -> Always uses native TermControl::_ApplyUISettings (None -> MouseIndicator); verify expanded track + wider thumb.
@@ -224,8 +224,10 @@ function CheckSettingsLayout($settings) {
 
     # Verify the Scrolling section below Cursor with accessible Level 2 heading and Visible/Hidden/Always choices.
     $scroll = (SettingsPageScrollContainer $settings).Scroll
-    if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 100) }
     [void](WaitFor 'Scrolling section below Cursor with Scrollbar visibility segmented control' {
+        if ($scroll.Current.VerticallyScrollable -and $scroll.Current.VerticalScrollPercent -lt 100) {
+            $scroll.SetScrollPercent(-1, 100); return
+        }
         $scrolling = FindId ScrollingHeading $settings
         $picker = FindId ScrollbarVisibilityPicker $settings
         $cursorPicker = FindId CursorShapePicker $settings

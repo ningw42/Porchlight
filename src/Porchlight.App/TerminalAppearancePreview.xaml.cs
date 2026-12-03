@@ -8,6 +8,8 @@ public sealed partial class TerminalAppearancePreview : UserControl
 {
     internal ulong OwningHwnd { private get; set; }
     PreviewConnection? output;
+    ControlSettings? installed;
+    TerminalAppearance? applied;
     internal event Action<Size>? CellMeasured;
 
     public TerminalAppearancePreview()
@@ -18,11 +20,12 @@ public sealed partial class TerminalAppearancePreview : UserControl
 
     internal void Close()
     {
-        var current = output;
+        if (output == null) return;
+        output.Close();
         output = null;
-        current?.Close();
-        if (current != null || TerminalPreviewSample.Child is not (null or TextBlock))
-            PreviewHost.Close(TerminalPreviewSample);
+        installed = null;
+        applied = null;
+        PreviewHost.Close(TerminalPreviewSample);
     }
 
     internal void ApplyAppearance(TerminalAppearance appearance)
@@ -32,6 +35,20 @@ public sealed partial class TerminalAppearancePreview : UserControl
         PreviewConnection? pendingConnection = null;
         try
         {
+            if (output is not null && installed is { } currentSettings && applied is { } previous)
+            {
+                var (prevFont, prevScheme, prevCursor, prevBlink, prevScrollbar) = previous;
+                var (nextFont, nextScheme, nextCursor, nextBlink, nextScrollbar) = appearance;
+                if (nextFont == prevFont && nextScheme == prevScheme && nextCursor == prevCursor && nextBlink == prevBlink)
+                {
+                    if (nextScrollbar == prevScrollbar) return;
+                    currentSettings.SetScrollbar(appearance);
+                    PreviewHost.RefreshScrollbar(TerminalPreviewSample);
+                    applied = appearance;
+                    return;
+                }
+            }
+
             var settings = appearance.CreateSettings();
             ToolTipService.SetToolTip(TerminalPreviewSample, settings.FontFace);
             var connection = output ?? (pendingConnection = new PreviewConnection(DispatcherQueue, FitSample));
@@ -39,24 +56,17 @@ public sealed partial class TerminalAppearancePreview : UserControl
             PreviewHost.Show(TerminalPreviewSample, OwningHwnd, settings, connection);
             output = connection;
             pendingConnection = null;
+            installed = settings;
+            applied = appearance;
             connection.Refresh();
         }
         catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex))
         {
             pendingConnection?.Close();
-            FailPreview();
+            try { Close(); }
+            catch (Exception closeEx) when (TerminalAppearance.IsNativeFailure(closeEx)) { }
+            TerminalPreviewSample.Child = new TextBlock { Text = "Terminal preview unavailable.", Margin = new(12) };
         }
-    }
-
-    void FailPreview()
-    {
-        try { Close(); }
-        catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex))
-        {
-            output = null;
-            TerminalPreviewSample.Child = null;
-        }
-        TerminalPreviewSample.Child = new TextBlock { Text = "Terminal preview unavailable.", Margin = new(12) };
     }
 
     void FitSample(PreviewConnection source, uint prefixLines)

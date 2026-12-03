@@ -18,6 +18,10 @@ internal static class PreviewHost
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     [DllImport("Porchlight.NativeFeatures.dll", ExactSpelling = true)]
+    static extern int RefreshHostedScrollbar(nint host);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [DllImport("Porchlight.NativeFeatures.dll", ExactSpelling = true)]
     static extern int CloseTerminalPreview(nint host);
 
     internal static void Show(Border host, ulong hwnd, IControlSettings settings, ITerminalConnection connection)
@@ -26,6 +30,12 @@ internal static class PreviewHost
         using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
         Marshal.ThrowExceptionForHR(ShowTerminalPreview(parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr));
+    }
+
+    internal static void RefreshScrollbar(Border host)
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        Marshal.ThrowExceptionForHR(RefreshHostedScrollbar(parent.ThisPtr));
     }
 
     internal static Windows.Foundation.Size Fit(Border host, uint prefixLines)
