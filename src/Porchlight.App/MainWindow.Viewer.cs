@@ -10,7 +10,7 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     readonly TerminalAppearanceState appearance = new();
-    (TerminalAppearance Appearance, ControlSettings Settings)? mountedAppearance;
+    ViewerHost.MountedViewer? mountedViewer;
     Target? requested;
     PaneConnection? connection;
     readonly ViewerHost viewerHost;
@@ -20,20 +20,16 @@ public sealed partial class MainWindow
 
     void ApplyLiveAppearance(TerminalAppearance next)
     {
-        if (closing) return;
-        if (mountedAppearance is not { } mounted || mounted.Appearance == next || connection is not { } bridge) return;
+        if (closing || mountedViewer is not { } viewer) return;
         const string failure = "Could not apply the appearance to this terminal.";
         try
         {
-            var settings = next.UpdateControl(viewerHost, mounted.Settings, mounted.Appearance);
-            if (next.Blink is bool blink && (next.Scheme != mounted.Appearance.Scheme || next.Blink != mounted.Appearance.Blink))
-                bridge.SetCursorBlink(blink); // Explicit blink is renderer-local, not part of IControlSettings.
-            mountedAppearance = (next, settings);
+            if (!viewer.Apply(next)) return;
             if (Status.Text == failure) ShowStatus();
         }
         catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex))
         {
-            // Leave the attachment alive. The next edit retries from the last successful appearance.
+            // Leave the attachment alive. The next edit retries from the last successful state.
             ShowStatus(failure);
         }
     }
@@ -44,7 +40,8 @@ public sealed partial class MainWindow
     {
         if (requested == target) return;
         requested = target;
-        mountedAppearance = null; // Stop applying edits to the outgoing control immediately.
+        mountedViewer?.Revoke();
+        mountedViewer = null; // Stop applying edits to the outgoing control immediately.
         long version = ++revision;
         if (connection != null) _ = connection.CloseAsync();
         AutomationProperties.SetName(PaneHost, "");
@@ -89,7 +86,6 @@ public sealed partial class MainWindow
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
         var initial = appearance.Current;
-        var settings = initial.CreateSettings();
         var bridge = connection = new PaneConnection(gateway, target.MachineId, target.Address, initial);
         bool Current() => version == revision && connection == bridge && !closing;
         void Copy(object _, string text) {
@@ -107,8 +103,7 @@ public sealed partial class MainWindow
                 }
             } catch { if (Current()) ShowStatus("Clipboard unavailable."); }
         }
-        viewerHost.Mount((ulong)WinRT.Interop.WindowNative.GetWindowHandle(this), settings, bridge, Copy, Paste);
-        mountedAppearance = (initial, settings);
+        mountedViewer = viewerHost.Mount((ulong)WinRT.Interop.WindowNative.GetWindowHandle(this), initial, bridge, Copy, Paste);
         _ = WatchPane();
 
         async Task WatchPane()
@@ -145,7 +140,8 @@ public sealed partial class MainWindow
     async Task RemovePane()
     {
         var bridge = connection;
-        mountedAppearance = null; connection = null; insidePane = false;
+        mountedViewer?.Revoke();
+        mountedViewer = null; connection = null; insidePane = false;
         if (bridge != null) await bridge.CloseAsync();
         // Release any size held on the outgoing surface; mount the next viewer at its settled grid.
         if (sidebarAnimation != null) UpdateSidebar(animate: false);

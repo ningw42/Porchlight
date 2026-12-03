@@ -163,6 +163,7 @@ public sealed class SettingsCoordinator
     public CursorShape CursorShape => store.Read(TerminalSettings.Section).CursorShape;
     public bool? CursorBlink => store.Read(TerminalSettings.Section).CursorBlink;
     public bool CursorBlinkEnabled => CursorBlink ?? true;
+    public ScrollbarVisibility ScrollbarVisibility => store.Read(TerminalSettings.Section).ScrollbarVisibility;
 
     public void SetColorMode(ColorMode mode) =>
         store.Edit(AppearanceSettings.Section, s => s with { Mode = mode });
@@ -253,6 +254,15 @@ public sealed class SettingsCoordinator
 
     public void SetCursorBlink(bool enabled) =>
         store.Edit(TerminalSettings.Section, s => s with { CursorBlink = enabled });
+
+    public bool SetScrollbarVisibility(ScrollbarVisibility value)
+    {
+        if (!Enum.IsDefined(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "Unsupported scrollbar visibility.");
+        if (value == ScrollbarVisibility) return false;
+        store.Edit(TerminalSettings.Section, s => s with { ScrollbarVisibility = value });
+        return true;
+    }
 
     void ApplyLaunchFeatureFlags(Dictionary<string, uint> target)
     {

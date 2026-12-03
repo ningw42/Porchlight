@@ -842,4 +842,87 @@ public class SettingsStoreTests
             CollectionAssert.AreEqual(Array.Empty<string>(), store5.Read(rulesSection));
         }
     }
+
+    [TestMethod]
+    public async Task ScrollbarVisibilityPatchesFlatLeafPreservesOmissionAndIsolatesInvalidSection()
+    {
+        // 1. Omitted default stays absent on unrelated edits; editing patches flat leaf while preserving comments and unknown keys.
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            const string initial = """
+                [terminal]
+                # keep comment
+                font_size = 14
+                unknown_key = "preserve"
+                """;
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, initial, new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            Assert.AreEqual(ScrollbarVisibility.Visible, store.Read(TerminalSettings.Section).ScrollbarVisibility);
+
+            store.Edit(TerminalSettings.Section, s => s with { FontSize = 15m });
+            await store.FlushAsync();
+
+            var afterUnrelated = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(afterUnrelated.Contains("scrollbar_visibility", StringComparison.Ordinal));
+            StringAssert.Contains(afterUnrelated, "# keep comment");
+            StringAssert.Contains(afterUnrelated, "unknown_key = \"preserve\"");
+
+            store.Edit(TerminalSettings.Section, s => s with { ScrollbarVisibility = ScrollbarVisibility.Hidden });
+            await store.FlushAsync();
+
+            var afterHidden = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(afterHidden, "scrollbar_visibility = \"Hidden\"");
+            Assert.IsFalse(afterHidden.Contains("[terminal.scrolling]", StringComparison.Ordinal));
+            StringAssert.Contains(afterHidden, "# keep comment");
+            StringAssert.Contains(afterHidden, "unknown_key = \"preserve\"");
+
+            var reopened = await SettingsStore.OpenAsync(temp.Root);
+            Assert.AreEqual(ScrollbarVisibility.Hidden, reopened.Read(TerminalSettings.Section).ScrollbarVisibility);
+
+            reopened.Edit(TerminalSettings.Section, s => s with { ScrollbarVisibility = ScrollbarVisibility.Always });
+            await reopened.FlushAsync();
+
+            var reopenedAgain = await SettingsStore.OpenAsync(temp.Root);
+            Assert.AreEqual(ScrollbarVisibility.Always, reopenedAgain.Read(TerminalSettings.Section).ScrollbarVisibility);
+        }
+
+        // 2. Invalid terminal.scrollbar_visibility isolates [terminal], warns clearly, preserves raw bytes, and leaves [appearance] working.
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            byte[] originalBytes = new UTF8Encoding(false).GetBytes("""
+                [appearance]
+                mode = "Dark"
+
+                [terminal]
+                scrollbar_visibility = "visible" # wrong casing
+                font_size = 18
+                """);
+            await File.WriteAllBytesAsync(temp.Root.SettingsPath, originalBytes);
+
+            var warnings = new WarningCollector();
+            var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+            Assert.AreEqual(ColorMode.Dark, store.Read(AppearanceSettings.Section).Mode);
+            Assert.AreEqual(TerminalSettings.Section.Defaults, store.Read(TerminalSettings.Section));
+            Assert.HasCount(1, warnings.Snapshot());
+            StringAssert.Contains(warnings.Snapshot()[0], "terminal.scrollbar_visibility");
+
+            // Unchanged coordinator selection returns false and flush preserves exact raw bytes on disk.
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(ScrollbarVisibility.Visible, coord.ScrollbarVisibility);
+            Assert.IsFalse(coord.SetScrollbarVisibility(ScrollbarVisibility.Visible));
+            await store.FlushAsync();
+            CollectionAssert.AreEqual(originalBytes, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
+
+            // Editing [appearance] succeeds and keeps the broken [terminal] raw TOML intact.
+            store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+            await store.FlushAsync();
+            var afterAppearanceEdit = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(afterAppearanceEdit, "tint_app = true");
+            StringAssert.Contains(afterAppearanceEdit, "scrollbar_visibility = \"visible\" # wrong casing");
+            StringAssert.Contains(afterAppearanceEdit, "font_size = 18");
+        }
+    }
 }

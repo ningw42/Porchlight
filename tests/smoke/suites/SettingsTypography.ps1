@@ -159,8 +159,8 @@ function CheckOpenTypePicker($settings) {
     [void](WaitFor 'edited features ready to retain' { (ChipsAre zero) -and $switch.Current.ToggleState -eq 'Off' -and $reset.Current.IsEnabled })
 }
 
-function CheckRetainedSettings($settings, $text, $pt, $height, $face) {
-    [void](WaitFor "reopened Settings: ordered families, $pt pt, features, ligatures and steady Underscore" {
+function CheckRetainedSettings($settings, $text, $pt, $height, $face, $scrollbar = 'Visible') {
+    [void](WaitFor "reopened Settings: ordered families, $pt pt, features, ligatures, steady Underscore, and $scrollbar scrollbar" {
         $options = @(SegmentedItems (FindId CursorShapePicker $settings))
         $options.Count -eq 5 -and $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
             (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
@@ -170,8 +170,54 @@ function CheckRetainedSettings($settings, $text, $pt, $height, $face) {
             (TokensAre (FindId FeaturePicker $settings) zero) -and
             (FindId CodingLigaturesSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
             (FindId ResetFontsButton $settings).Current.IsEnabled -and (FindId ResetFeaturesButton $settings).Current.IsEnabled -and
+            (SelectedScrollbarVisibility $settings) -ceq $scrollbar -and
             (NativeFace $text) -ceq $face -and (TerminalRowHeight $text 'git') -eq $height
     })
+}
+
+function CheckProgramColors($address) {
+    CheckColor $address '4;1' '#123456' 'to retain program-defined ANSI red (OSC 4;1)'
+    CheckColor $address '10' '#abcdef' 'to retain program-defined foreground (OSC 10)'
+    CheckColor $address '11' '#112233' 'to retain program-defined background (OSC 11)'
+    CheckColor $address '12' '#445566' 'to retain program-defined cursor color (OSC 12)'
+    CheckColor $address '17' '#778899' 'to retain program-defined selection color (OSC 17)'
+}
+
+function CheckLiveScrollbarCycle($settings, $liveText, $address) {
+    $livePane = $liveText.DocumentRange.GetEnclosingElement()
+    # Clear the initial top banner before emitting scrollback so 'Fixture t75' remains visible at the bottom.
+    $scrollback = "`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback row $_`r`n" }) -join '') + "Fixture $address`r`n"
+    CursorProbe $address $scrollback '' 'to populate live scrollback history'
+    [void](WaitForScrollbarGutter $livePane $true 'live (initial Visible)' -requireScrollback)
+
+    $visibleCols = WaitFor 'settled Visible column count' {
+        $c = $state.columns; if ($c -gt 0) { $c }
+    }
+
+    # Cycle Visible -> Always -> Visible -> Hidden -> Visible -> Hidden -> Always on the original pane,
+    # verifying native gutter toggling, scrollback retention, and 16-DIP column widening/restoration.
+    SelectScrollbarVisibility $settings Always
+    [void](WaitForScrollbarGutter $livePane $true 'live (Always)' -requireScrollback)
+    if ($state.columns -ne $visibleCols) { throw "Expected Visible/Always column count $visibleCols, got $($state.columns)" }
+
+    SelectScrollbarVisibility $settings Visible
+    [void](WaitForScrollbarGutter $livePane $true 'live (Visible again)' -requireScrollback)
+
+    SelectScrollbarVisibility $settings Hidden
+    [void](WaitForScrollbarGutter $livePane $false 'live (Hidden)')
+    [void](WaitFor "reclaimed 16-DIP gutter widens live grid beyond $visibleCols columns" { $state.columns -gt $visibleCols })
+
+    SelectScrollbarVisibility $settings Visible
+    [void](WaitForScrollbarGutter $livePane $true 'live (Hidden -> Visible preserves scrollback)' -requireScrollback)
+    [void](WaitFor "Hidden -> Visible restores $visibleCols columns" { $state.columns -eq $visibleCols })
+
+    SelectScrollbarVisibility $settings Hidden
+    [void](WaitForScrollbarGutter $livePane $false 'live (Hidden before Always)')
+    [void](WaitFor "Hidden again widens live grid beyond $visibleCols columns" { $state.columns -gt $visibleCols })
+
+    SelectScrollbarVisibility $settings Always
+    [void](WaitForScrollbarGutter $livePane $true 'live (Hidden -> Always)' -requireScrollback)
+    [void](WaitFor "Hidden -> Always restores $visibleCols columns" { $state.columns -eq $visibleCols })
 }
 
 Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Code, Consolas', '--ss01=1') -Test {
@@ -191,16 +237,19 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     CheckOpenTypePicker $settings
     SetSteadyCursor $settings Underscore
     CheckLiveCursor t75 Steady Underscore
-    # The program overrides the configured steady underline AND an ANSI palette slot.
-    CursorProbe t75 "`e[5 q`e]4;1;rgb:12/34/56`a" '' 'to choose a blinking bar and a custom palette entry'
+    # The program overrides the configured steady underline AND OSC 4/10/11/12/17 colors.
+    CursorProbe t75 "`e[5 q`e]4;1;rgb:12/34/56`a`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to choose a blinking bar and custom OSC 4/10/11/12/17 colors'
     CheckLiveCursor t75 Blinking Bar
-    CheckProgramColor t75
+    CheckProgramColors t75
+    CheckLiveScrollbarCycle $settings $live t75
+    CheckLiveCursor t75 Blinking Bar
+    CheckProgramColors t75
     $ligatures = (FindId CodingLigaturesSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
     foreach ($expected in 'On','Off') {
         $ligatures.Toggle()
         [void](WaitFor "ligatures $expected" { $ligatures.Current.ToggleState -eq $expected })
         CheckLiveCursor t75 Blinking Bar
-        CheckProgramColor t75
+        CheckProgramColors t75
     }
     $fonts = FindId TerminalFontPicker $settings
     $family = $fonts.GetCurrentPattern([ValuePattern]::Pattern)
@@ -216,14 +265,14 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
         $h = TerminalRowHeight $live 'Fixture'; if ($h -gt 0 -and $h -eq (TerminalRowHeight $text 'git')) { $h }
     }
     CheckLiveCursor t75 Blinking Bar
-    CheckProgramColor t75
+    CheckProgramColors t75
     CloseSettings $settings
     foreach ($cycle in 1..6) {
         $settings = OpenSettings
         SelectSettingsPage $settings Terminal
         $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
-        CheckRetainedSettings $settings $text $pt $height $face
-        if ($cycle -eq 1) { CheckLiveCursor t75 Blinking Bar; CheckProgramColor t75 } # Opening Settings is not an edit.
+        CheckRetainedSettings $settings $text $pt $height $face Always
+        if ($cycle -eq 1) { CheckLiveCursor t75 Blinking Bar; CheckProgramColors t75 } # Opening Settings is not an edit.
         $pt = if ($pt -eq 13.5) { 24 } else { 13.5 }
         (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern).SetValue($pt)
         $height = WaitFor "fresh $pt pt edit in both native buffers before close $cycle" {
@@ -240,17 +289,32 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
         throw 'Settings replaced the active terminal or replayed the specimen into its buffer'
     }
     CheckLiveCursor t75 Blinking Bar # No CLOSE/attach was authorized throughout these edits.
-    CheckProgramColor t75
+    CheckProgramColors t75
 
     SelectSpace core-local Unassigned $unassigned t77
     $next = WaitForTerminalText PaneHost $root 'Fixture t77'
+    $nextPane = $next.DocumentRange.GetEnclosingElement()
     [void](WaitFor 'later mount uses the edited font face and cell height' { (NativeFace $next) -ceq $face -and (TerminalRowHeight $next 'Fixture') -eq $height })
     CheckColor t77 '4;1' '#ED8796' 'to mount the retained Macchiato palette'
     CheckLiveCursor t77 Steady Underscore # A fresh pane gets the saved steady underline, not t75's override.
+    # Verify newly mounted pane inherits active Always scrollbar visibility immediately on mount.
+    CursorProbe t77 ("`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback t77 $_`r`n" }) -join '') + "Fixture t77`r`n") '' 'to populate t77 scrollback'
+    $origMainForNext = SaveWindowRect $hwnd
+    $sidebarWasOpenNext = $toggle.Current.ToggleState -eq 'On'
+    PositionWindowAvoidCursor $hwnd ([int]$origMainForNext.Width) ([int]$origMainForNext.Height) Left
+    try {
+        [void](WaitForScrollbarVisual $nextPane $hwnd $true 'fresh pane t77 (Always)' -requireThumb)
+    } finally {
+        RestoreWindowNotTopMost $hwnd $origMainForNext
+        if ($sidebarWasOpenNext -and $toggle.Current.ToggleState -ne 'On') {
+            $toggle.Toggle()
+            [void](WaitFor 'sidebar reopened after t77 scrollbar check' { SettingsButton })
+        }
+    }
     $settings = OpenSettings
     SelectSettingsPage $settings Terminal
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
-    CheckRetainedSettings $settings $text $pt $height $face
+    CheckRetainedSettings $settings $text $pt $height $face Always
     CheckLiveCursor t77 Blinking Underscore -programBlinks
     (FindId ResetFontsButton $settings).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'reset to original launch family list, without resetting feature edits' {

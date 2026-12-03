@@ -55,21 +55,30 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewerWithClipboardText(
     {
         term::ControlInteractivity content(fromAbi<term::IControlSettings>(settings), nullptr, fromAbi<ITerminalConnection>(connection));
         term::TermControl control(content);
-        control.OwningHwnd(hwnd);
-        control.KeyBindings(winrt::make<ViewerKeys>(control));
-        using ClipboardText = TypedEventHandler<IInspectable, winrt::hstring>;
-        auto onCopy = fromAbi<ClipboardText>(copy);
-        auto onPaste = fromAbi<TypedEventHandler<IInspectable, ClipboardText>>(paste);
-        control.WriteToClipboard([onCopy](auto&&, auto&& args) { onCopy(nullptr, args.Plain()); });
-        control.PasteFromClipboard([onPaste, core = winrt::make_weak(content.Core())](auto&&, auto&&) {
-            // The original paste args capture a *strong* core. Pass only a weak destination
-            // across the asynchronous clipboard read, then use the same native PasteText path.
-            onPaste(nullptr, [core](auto&&, winrt::hstring const& text) {
-                if (auto target = core.get()) target.PasteText(text);
+        try
+        {
+            control.OwningHwnd(hwnd);
+            control.KeyBindings(winrt::make<ViewerKeys>(control));
+            using ClipboardText = TypedEventHandler<IInspectable, winrt::hstring>;
+            auto onCopy = fromAbi<ClipboardText>(copy);
+            auto onPaste = fromAbi<TypedEventHandler<IInspectable, ClipboardText>>(paste);
+            control.WriteToClipboard([onCopy](auto&&, auto&& args) { onCopy(nullptr, args.Plain()); });
+            control.PasteFromClipboard([onPaste, core = winrt::make_weak(content.Core())](auto&&, auto&&) {
+                // The original paste args capture a *strong* core. Pass only a weak destination
+                // across the asynchronous clipboard read, then use the same native PasteText path.
+                onPaste(nullptr, [core](auto&&, winrt::hstring const& text) {
+                    if (auto target = core.get()) target.PasteText(text);
+                });
             });
-        });
-        hostBorder(host).Child(control);
-        return S_OK;
+            hostBorder(host).Child(control);
+            return S_OK;
+        }
+        catch (...)
+        {
+            try { control.Close(); } catch (...) {}
+            try { control.Detach(); } catch (...) {}
+            throw;
+        }
     }
     catch (...) { return winrt::to_hresult(); }
 }
@@ -92,6 +101,18 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RefreshViewerFont(void* host,
         auto control = hostBorder(host).Child().as<term::TermControl>();
         if (resetZoom) control.ResetFontSize();
         else control.AdjustFontSize(0);
+        return S_OK;
+    }
+    catch (...) { return winrt::to_hresult(); }
+}
+
+extern "C" __declspec(dllexport) HRESULT __stdcall RefreshHostedScrollbar(void* host) noexcept
+{
+    try
+    {
+        auto control = hostBorder(host).Child().try_as<term::TermControl>();
+        if (!control) winrt::throw_hresult(E_FAIL);
+        applyHostedScrollbar(control);
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }

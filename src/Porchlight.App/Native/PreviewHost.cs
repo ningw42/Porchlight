@@ -14,7 +14,11 @@ internal static class PreviewHost
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     [DllImport("Porchlight.NativeFeatures.dll", ExactSpelling = true)]
-    static extern int FitTerminalPreview(nint host, out float cellWidth, out float cellHeight);
+    static extern int FitTerminalPreview(nint host, uint prefixLines, out float cellWidth, out float cellHeight);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [DllImport("Porchlight.NativeFeatures.dll", ExactSpelling = true)]
+    static extern int RefreshHostedScrollbar(nint host);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     [DllImport("Porchlight.NativeFeatures.dll", ExactSpelling = true)]
@@ -28,10 +32,16 @@ internal static class PreviewHost
         Marshal.ThrowExceptionForHR(ShowTerminalPreview(parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr));
     }
 
-    internal static Windows.Foundation.Size Fit(Border host)
+    internal static void RefreshScrollbar(Border host)
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        Marshal.ThrowExceptionForHR(FitTerminalPreview(parent.ThisPtr, out var width, out var height));
+        Marshal.ThrowExceptionForHR(RefreshHostedScrollbar(parent.ThisPtr));
+    }
+
+    internal static Windows.Foundation.Size Fit(Border host, uint prefixLines)
+    {
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        Marshal.ThrowExceptionForHR(FitTerminalPreview(parent.ThisPtr, prefixLines, out var width, out var height));
         return new(width, height);
     }
 

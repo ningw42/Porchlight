@@ -28,4 +28,4 @@
 - `SettingsStore` owns TOML fidelity, debounced atomic replacement, and lazy directory creation. Each domain owns a `SettingsSection<T>` adapter (`Name`, `Decode`, `Encode`, `Defaults`); `SettingsStore` stays section-agnostic.
 - Unreadable, invalid-UTF-8, or syntactically invalid files latch writes blocked for the run and never overwrite disk bytes. Per-section decode failures isolate only that section and preserve its raw TOML on disk.
 - `SettingsCoordinator` resolves each field in strict order: built-in defaults → persisted `SettingsStore` → explicit CLI launch overrides → deliberate in-window edits. Never reconstruct persisted intent from resolved renderer state.
-- Keep WinRT renderer types out of `Porchlight.Core`: use `decimal` for font sizes, `uint` in `0..65535` for OpenType features, ordered string arrays for font families, and `CursorShape` for cursors.
+- Keep WinRT renderer types out of `Porchlight.Core`: use `decimal` for font sizes, `uint` in `0..65535` for OpenType features, ordered string arrays for font families, `CursorShape` for cursors, and `ScrollbarVisibility` for scrollbar visibility.

@@ -269,6 +269,7 @@ public class SettingsCoordinatorTests
         _ = coord.LigaturesEnabled;
         _ = coord.EnabledIndividualFeatureTags.ToArray();
         _ = coord.CursorShape;
+        Assert.AreEqual(ScrollbarVisibility.Visible, coord.ScrollbarVisibility);
         Assert.IsNull(coord.CursorBlink);
         Assert.IsTrue(coord.CursorBlinkEnabled);
 
@@ -319,5 +320,58 @@ public class SettingsCoordinatorTests
 
         foreach (var excluded in new[] { "calt", "liga", "clig", "dlig", "hlig", "rlig" })
             Assert.ThrowsExactly<ArgumentException>(() => coord.SetFeatureEnabled(excluded, true));
+    }
+
+    [TestMethod]
+    public async Task ScrollbarVisibilityShortCircuitsUnchangedValidatesEnumAndRoundTripsWithoutLeakingDefaults()
+    {
+        // 1. Default Visible, unchanged Set returns false without creating files or directories, and invalid enum throws.
+        using (var temp = new TempSettingsDirectory())
+        {
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+
+            Assert.AreEqual(ScrollbarVisibility.Visible, coord.ScrollbarVisibility);
+            Assert.IsFalse(coord.SetScrollbarVisibility(ScrollbarVisibility.Visible));
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => coord.SetScrollbarVisibility((ScrollbarVisibility)99));
+            await store.FlushAsync();
+            Assert.IsFalse(Directory.Exists(temp.Path));
+
+            // Unrelated edit keeps scrollbar_visibility omitted on disk.
+            coord.SetFontSize(16m);
+            await store.FlushAsync();
+            var afterFont = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(afterFont.Contains("scrollbar_visibility", StringComparison.Ordinal));
+
+            // Real change returns true, persists flat key, and repeating the same value returns false.
+            Assert.IsTrue(coord.SetScrollbarVisibility(ScrollbarVisibility.Hidden));
+            Assert.AreEqual(ScrollbarVisibility.Hidden, coord.ScrollbarVisibility);
+            Assert.IsFalse(coord.SetScrollbarVisibility(ScrollbarVisibility.Hidden));
+            await store.FlushAsync();
+
+            var afterHidden = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(afterHidden, "scrollbar_visibility = \"Hidden\"");
+
+            // Reopen restores Hidden, and switching to Always persists and reloads cleanly.
+            var reopenedStore = await SettingsStore.OpenAsync(temp.Root);
+            var reopened = new SettingsCoordinator(reopenedStore, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(ScrollbarVisibility.Hidden, reopened.ScrollbarVisibility);
+            Assert.IsFalse(reopened.SetScrollbarVisibility(ScrollbarVisibility.Hidden));
+            Assert.IsTrue(reopened.SetScrollbarVisibility(ScrollbarVisibility.Always));
+            Assert.AreEqual(ScrollbarVisibility.Always, reopened.ScrollbarVisibility);
+            await reopenedStore.FlushAsync();
+
+            var finalStore = await SettingsStore.OpenAsync(temp.Root);
+            var finalCoord = new SettingsCoordinator(finalStore, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(ScrollbarVisibility.Always, finalCoord.ScrollbarVisibility);
+        }
+
+        // 2. Memory-only mode updates live coordinator state without filesystem I/O.
+        var memoryStore = await SettingsStore.OpenAsync(null);
+        var memoryCoord = new SettingsCoordinator(memoryStore, LaunchAppearanceOverrides.None);
+        Assert.AreEqual(ScrollbarVisibility.Visible, memoryCoord.ScrollbarVisibility);
+        Assert.IsTrue(memoryCoord.SetScrollbarVisibility(ScrollbarVisibility.Always));
+        Assert.AreEqual(ScrollbarVisibility.Always, memoryCoord.ScrollbarVisibility);
+        await memoryStore.FlushAsync();
     }
 }

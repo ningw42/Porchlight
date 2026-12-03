@@ -5,42 +5,40 @@ namespace Porchlight.App;
 
 // A renderer request, not the state of the running program. Null blink leaves a newly
 // attached program alone until the user actually chooses a blink mode in Settings.
-internal sealed record TerminalAppearance(TerminalFont Font, TerminalScheme Scheme,
-    CursorShape Cursor = CursorShape.Vintage, bool? Blink = null)
+internal sealed record TerminalAppearance(
+    TerminalFont Font,
+    TerminalScheme Scheme,
+    CursorShape Cursor,
+    bool? Blink,
+    ScrollbarVisibility Scrollbar)
 {
+    internal static TerminalAppearance Default { get; } = new(
+        new(),
+        BuiltInTerminalSchemes.Mocha,
+        CursorShape.Vintage,
+        null,
+        ScrollbarVisibility.Visible);
+
     internal bool BlinkEnabled => Blink ?? true;
+
+    internal static TerminalAppearance Resolve(SettingsCoordinator coordinator, bool isSystemLight) => new(
+        coordinator.ResolvedFont,
+        coordinator.ResolveScheme(isSystemLight),
+        coordinator.CursorShape,
+        coordinator.CursorBlink,
+        coordinator.ScrollbarVisibility);
 
     internal static bool IsNativeFailure(Exception ex) =>
         ex is COMException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException;
 
     internal ControlSettings CreateSettings() => new(this);
-
-    internal ControlSettings UpdateControl(ViewerHost control, ControlSettings installed, TerminalAppearance previous)
-    {
-        if (Scheme == previous.Scheme && Cursor == previous.Cursor)
-        {
-            if (Font == previous.Font) return installed; // Blink only.
-            if (Font.CellHeight == previous.Font.CellHeight && Font.CellWidth == previous.Font.CellWidth &&
-                Font.BuiltinGlyphs == previous.Font.BuiltinGlyphs && Font.ColorGlyphs == previous.Font.ColorGlyphs)
-            {
-                // A font-only refresh leaves program colors/cursor alone, and keeps zoom unless size changed.
-                installed.SetFont(this);
-                control.RefreshFont(resetZoom: Font.Size != previous.Font.Size);
-                return installed;
-            }
-        }
-        // A scheme change must also seed the renderer defaults used by OSC color resets.
-        var settings = CreateSettings();
-        control.ApplySettings(settings); // No distinct unfocused appearance.
-        return settings;
-    }
 }
 
 // Both renderers observe the same UI-thread snapshot, including system theme changes
 // while the terminal editor is open. An edit always starts from the latest snapshot.
 internal sealed class TerminalAppearanceState
 {
-    internal TerminalAppearance Current { get; private set; } = new(new(), BuiltInTerminalSchemes.Mocha);
+    internal TerminalAppearance Current { get; private set; } = TerminalAppearance.Default;
     internal event Action<TerminalAppearance>? Changed;
 
     internal void Apply(TerminalAppearance next)

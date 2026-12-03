@@ -20,6 +20,7 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
     }
     NativeFont font = new(initial);
     internal void SetFont(TerminalAppearance appearance) => font = new(appearance);
+    internal void SetScrollbar(TerminalAppearance appearance) => ScrollState = NativeScrollbarState(appearance.Scrollbar);
 
     static Color Native(Rgb c) => new(c.R, c.G, c.B, 255);
 
@@ -30,6 +31,13 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
         Porchlight.Core.Configuration.CursorShape.FilledBox => CursorStyle.FilledBox,
         Porchlight.Core.Configuration.CursorShape.EmptyBox => CursorStyle.EmptyBox,
         _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, "Unsupported cursor shape.")
+    };
+
+    static ScrollbarState NativeScrollbarState(ScrollbarVisibility visibility) => visibility switch {
+        ScrollbarVisibility.Visible => ScrollbarState.Visible,
+        ScrollbarVisibility.Hidden => ScrollbarState.Hidden,
+        ScrollbarVisibility.Always => ScrollbarState.Always,
+        _ => throw new ArgumentOutOfRangeException(nameof(visibility), visibility, "Unsupported scrollbar visibility.")
     };
 
     // ==================== ICoreScheme ====================
@@ -165,7 +173,7 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     public bool RightClickContextMenu { get; set; } = false;
 
-    public ScrollbarState ScrollState { get; set; } = ScrollbarState.Visible;
+    public ScrollbarState ScrollState { get; set; } = NativeScrollbarState(initial.Scrollbar);
 
     public bool ScrollToChangeOpacity { get; set; } = true;
 
