@@ -20,23 +20,30 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ShowTerminalPreview(void* hos
         auto terminal = host.Child().try_as<control::TermControl>();
         if (terminal)
         {
-            const auto previousScrollState = terminal.Settings().ScrollState();
             terminal.UpdateControlSettings(settings, settings);
-            if (previousScrollState != settings.ScrollState())
-                syncHostedScrollbar(terminal);
         }
         else
         {
             ITerminalConnection connection{ nullptr };
             winrt::copy_from_abi(connection, connectionAbi);
             terminal = control::TermControl(settings, settings, connection);
-            terminal.OwningHwnd(hwnd);
-            terminal.IsTabStop(false);
-            terminal.IsHitTestVisible(false);
-            terminal.SetReadOnly(true);
-            terminal.CursorVisibility(control::CursorDisplayState::Shown);
-            host.Child(terminal);
-            syncHostedScrollbar(terminal);
+            bool attached = false;
+            try
+            {
+                terminal.OwningHwnd(hwnd);
+                terminal.IsTabStop(false);
+                terminal.IsHitTestVisible(false);
+                terminal.SetReadOnly(true);
+                terminal.CursorVisibility(control::CursorDisplayState::Shown);
+                host.Child(terminal);
+                attached = true;
+            }
+            catch (...)
+            {
+                try { terminal.Close(); } catch (...) {}
+                if (attached) { try { host.Child(nullptr); } catch (...) {} }
+                throw;
+            }
         }
         return S_OK;
     }

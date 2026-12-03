@@ -183,76 +183,41 @@ function CheckProgramColors($address) {
     CheckColor $address '17' '#778899' 'to retain program-defined selection color (OSC 17)'
 }
 
-function CheckLiveScrollbarCycle($settings, $previewText, $liveText, $address) {
+function CheckLiveScrollbarCycle($settings, $liveText, $address) {
     $livePane = $liveText.DocumentRange.GetEnclosingElement()
-    $previewPane = $previewText.DocumentRange.GetEnclosingElement()
-    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
-    $origMain = SaveWindowRect $hwnd
-    $origSettings = SaveWindowRect $settingsHwnd
-    $scroll = (SettingsPageScrollContainer $settings).Scroll
-    if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
+    # Clear the initial top banner before emitting scrollback so 'Fixture t75' remains visible at the bottom.
+    $scrollback = "`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback row $_`r`n" }) -join '') + "Fixture $address`r`n"
+    CursorProbe $address $scrollback '' 'to populate live scrollback history'
+    [void](WaitForScrollbarGutter $livePane $true 'live (initial Visible)' -requireScrollback)
 
-    # Place MainWindow and Settings side by side unobscured so stationary-pointer pixel checks observe both controls live.
-    $area = ScreenWorkingArea $hwnd
-    $mainW = [Math]::Min($origMain.Width, [int]($area.Width / 2))
-    $mainH = [Math]::Min($origMain.Height, $area.Height)
-    $settingsW = [Math]::Min($origSettings.Width, [int]($area.Width - $mainW))
-    $settingsH = [Math]::Min($origSettings.Height, $area.Height)
-    $visibleExpanded = !(WindowsAutoHideScrollBars)
-    PositionWindowAvoidCursor $hwnd $mainW $mainH Left
-    PositionWindowAvoidCursor $settingsHwnd $settingsW $settingsH Right
-    try {
-        # Clear the initial top banner before emitting scrollback so 'Fixture t75' remains visible at the bottom.
-        $scrollback = "`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback row $_`r`n" }) -join '') + "Fixture $address`r`n"
-        CursorProbe $address $scrollback '' 'to populate live scrollback history'
-        [void](WaitForScrollbarGutter $livePane $true 'live (Visible)' -requireScrollback)
-        [void](WaitForScrollbarGutter $previewPane $true 'preview (Visible)' -requireScrollback)
-
-        # Wait for fixed-window column count to settle after positioning.
-        $visibleCols = WaitFor 'settled Visible column count' {
-            $c = $state.columns; if ($c -gt 0) { $c }
-        }
-        [void](WaitForScrollbarExpandedState $livePane $visibleExpanded 'live (initial Visible)')
-        [void](WaitForScrollbarExpandedState $previewPane $visibleExpanded 'preview (initial Visible)')
-
-        # Cycle Visible -> Always -> Visible -> Hidden -> Always -> Visible -> Always on the original pane.
-        SelectScrollbarVisibility $settings Always
-        [void](WaitForScrollbarExpandedState $livePane $true 'live (Always)')
-        [void](WaitForScrollbarExpandedState $previewPane $true 'preview (Always)')
-        if ($state.columns -ne $visibleCols) { throw "Expected Visible/Always column count $visibleCols, got $($state.columns)" }
-
-        SelectScrollbarVisibility $settings Visible
-        [void](WaitForScrollbarExpandedState $livePane $visibleExpanded 'live (Visible again)')
-        [void](WaitForScrollbarExpandedState $previewPane $visibleExpanded 'preview (Visible again)')
-
-        SelectScrollbarVisibility $settings Hidden
-        [void](WaitForScrollbarGutter $livePane $false 'live (Hidden)')
-        [void](WaitForScrollbarGutter $previewPane $false 'preview (Hidden)')
-        [void](WaitFor "reclaimed 16-DIP gutter widens live grid beyond $visibleCols columns" { $state.columns -gt $visibleCols })
-
-        SelectScrollbarVisibility $settings Always
-        [void](WaitForScrollbarGutter $livePane $true 'live (Hidden -> Always)' -requireScrollback)
-        [void](WaitForScrollbarGutter $previewPane $true 'preview (Hidden -> Always)' -requireScrollback)
-        [void](WaitForScrollbarExpandedState $livePane $true 'live (Hidden -> Always)')
-        [void](WaitForScrollbarExpandedState $previewPane $true 'preview (Hidden -> Always)')
-        [void](WaitFor "Hidden -> Always restores $visibleCols columns" { $state.columns -eq $visibleCols })
-
-        SelectScrollbarVisibility $settings Visible
-        [void](WaitForScrollbarExpandedState $livePane $visibleExpanded 'live (Always -> Visible)')
-        [void](WaitForScrollbarExpandedState $previewPane $visibleExpanded 'preview (Always -> Visible)')
-        if ($state.columns -ne $visibleCols) { throw "Expected Visible column count $visibleCols, got $($state.columns)" }
-
-        SelectScrollbarVisibility $settings Always
-        [void](WaitForScrollbarExpandedState $livePane $true 'live (final Always)')
-        [void](WaitForScrollbarExpandedState $previewPane $true 'preview (final Always)')
-    } finally {
-        RestoreWindowNotTopMost $settingsHwnd $origSettings
-        RestoreWindowNotTopMost $hwnd $origMain
-        if ($toggle.Current.ToggleState -ne 'On') {
-            $toggle.Toggle()
-            [void](WaitFor 'sidebar reopened after scrollbar pixel check' { SettingsButton })
-        }
+    $visibleCols = WaitFor 'settled Visible column count' {
+        $c = $state.columns; if ($c -gt 0) { $c }
     }
+
+    # Cycle Visible -> Always -> Visible -> Hidden -> Visible -> Hidden -> Always on the original pane,
+    # verifying native gutter toggling, scrollback retention, and 16-DIP column widening/restoration.
+    SelectScrollbarVisibility $settings Always
+    [void](WaitForScrollbarGutter $livePane $true 'live (Always)' -requireScrollback)
+    if ($state.columns -ne $visibleCols) { throw "Expected Visible/Always column count $visibleCols, got $($state.columns)" }
+
+    SelectScrollbarVisibility $settings Visible
+    [void](WaitForScrollbarGutter $livePane $true 'live (Visible again)' -requireScrollback)
+
+    SelectScrollbarVisibility $settings Hidden
+    [void](WaitForScrollbarGutter $livePane $false 'live (Hidden)')
+    [void](WaitFor "reclaimed 16-DIP gutter widens live grid beyond $visibleCols columns" { $state.columns -gt $visibleCols })
+
+    SelectScrollbarVisibility $settings Visible
+    [void](WaitForScrollbarGutter $livePane $true 'live (Hidden -> Visible preserves scrollback)' -requireScrollback)
+    [void](WaitFor "Hidden -> Visible restores $visibleCols columns" { $state.columns -eq $visibleCols })
+
+    SelectScrollbarVisibility $settings Hidden
+    [void](WaitForScrollbarGutter $livePane $false 'live (Hidden before Always)')
+    [void](WaitFor "Hidden again widens live grid beyond $visibleCols columns" { $state.columns -gt $visibleCols })
+
+    SelectScrollbarVisibility $settings Always
+    [void](WaitForScrollbarGutter $livePane $true 'live (Hidden -> Always)' -requireScrollback)
+    [void](WaitFor "Hidden -> Always restores $visibleCols columns" { $state.columns -eq $visibleCols })
 }
 
 Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Code, Consolas', '--ss01=1') -Test {
@@ -276,7 +241,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     CursorProbe t75 "`e[5 q`e]4;1;rgb:12/34/56`a`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to choose a blinking bar and custom OSC 4/10/11/12/17 colors'
     CheckLiveCursor t75 Blinking Bar
     CheckProgramColors t75
-    CheckLiveScrollbarCycle $settings $text $live t75
+    CheckLiveScrollbarCycle $settings $live t75
     CheckLiveCursor t75 Blinking Bar
     CheckProgramColors t75
     $ligatures = (FindId CodingLigaturesSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
@@ -338,8 +303,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     $sidebarWasOpenNext = $toggle.Current.ToggleState -eq 'On'
     PositionWindowAvoidCursor $hwnd ([int]$origMainForNext.Width) ([int]$origMainForNext.Height) Left
     try {
-        [void](WaitForScrollbarGutter $nextPane $true 'fresh pane t77 (Always)' -requireScrollback)
-        [void](WaitForScrollbarExpandedState $nextPane $true 'fresh pane t77 (Always)')
+        [void](WaitForScrollbarVisual $nextPane $hwnd $true 'fresh pane t77 (Always)' -requireThumb)
     } finally {
         RestoreWindowNotTopMost $hwnd $origMainForNext
         if ($sidebarWasOpenNext -and $toggle.Current.ToggleState -ne 'On') {

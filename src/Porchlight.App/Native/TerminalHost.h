@@ -1,6 +1,5 @@
 #pragma once
 #include <exception>
-#include <vector>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
@@ -14,103 +13,37 @@ inline winrt::Microsoft::UI::Xaml::Controls::Border hostBorder(void* ptr)
     return host.as<winrt::Microsoft::UI::Xaml::Controls::Border>();
 }
 
-struct PendingScrollbarSync
+// Missing and wrongly typed ScrollBar template parts both normalize to E_FAIL (COMException)
+// so managed callers handle them through the native appearance failure path rather than InvalidCastException.
+inline winrt::Microsoft::UI::Xaml::Controls::Primitives::ScrollBar requireHostedScrollBar(
+    winrt::Microsoft::Terminal::Control::TermControl const& control)
 {
-    winrt::weak_ref<winrt::Microsoft::Terminal::Control::TermControl> control;
-    winrt::event_token token{};
-};
-
-inline std::vector<PendingScrollbarSync>& pendingScrollbarSyncs()
-{
-    thread_local std::vector<PendingScrollbarSync> entries;
-    return entries;
+    using winrt::Microsoft::UI::Xaml::Controls::Primitives::ScrollBar;
+    auto part = control.FindName(L"ScrollBar");
+    auto scrollBar = part ? part.try_as<ScrollBar>() : nullptr;
+    if (!scrollBar) winrt::throw_hresult(E_FAIL);
+    return scrollBar;
 }
 
-inline void cancelPendingScrollbarSync(winrt::Microsoft::Terminal::Control::TermControl const& control)
-{
-    auto& entries = pendingScrollbarSyncs();
-    std::erase_if(entries, [&](PendingScrollbarSync const& entry) {
-        auto target = entry.control.get();
-        if (!target) return true;
-        if (target == control)
-        {
-            try { target.Loaded(entry.token); }
-            catch (...) {}
-            return true;
-        }
-        return false;
-    });
-}
-
-inline void applyHostedScrollbarState(
-    winrt::Microsoft::Terminal::Control::TermControl const& control,
-    winrt::Microsoft::UI::Xaml::Controls::Primitives::ScrollBar const& scrollBar)
+// Mirror TermControl::_ApplyUISettings's native scrollbar visibility policy in place
+// without calling UpdateControlSettings (which would reset program colors and cursor shape).
+inline void applyHostedScrollbar(winrt::Microsoft::Terminal::Control::TermControl const& control)
 {
     using winrt::Microsoft::Terminal::Control::ScrollbarState;
     using winrt::Microsoft::UI::Xaml::Visibility;
     using winrt::Microsoft::UI::Xaml::Controls::Primitives::ScrollingIndicatorMode;
 
+    auto scrollBar = requireHostedScrollBar(control);
     if (control.Settings().ScrollState() == ScrollbarState::Hidden)
     {
         scrollBar.IndicatorMode(ScrollingIndicatorMode::None);
         scrollBar.Visibility(Visibility::Collapsed);
-        return;
     }
-
-    scrollBar.Visibility(Visibility::Visible);
-    // Pulsing IndicatorMode through TouchIndicator (rather than None, whose NoIndicator
-    // storyboard zeroes track/arrow opacities even when already in ExpandedWithoutAnimation)
-    // runs ScrollBar::RefreshTrackLayout -> ChangeVisualState -> ScrollBarVisualStateManager::GoToStateCore
-    // against the live ScrollState without clobbering an already-expanded Always scrollbar.
-    if (scrollBar.IndicatorMode() == ScrollingIndicatorMode::MouseIndicator)
-        scrollBar.IndicatorMode(ScrollingIndicatorMode::TouchIndicator);
-    scrollBar.IndicatorMode(ScrollingIndicatorMode::MouseIndicator);
-}
-
-inline void syncHostedScrollbar(winrt::Microsoft::Terminal::Control::TermControl const& control)
-{
-    using winrt::Microsoft::UI::Xaml::Controls::Primitives::ScrollBar;
-
-    auto part = control.FindName(L"ScrollBar");
-    if (part)
+    else
     {
-        auto scrollBar = part.as<ScrollBar>();
-        applyHostedScrollbarState(control, scrollBar);
-        if (control.IsLoaded())
-        {
-            cancelPendingScrollbarSync(control);
-            return;
-        }
+        scrollBar.IndicatorMode(ScrollingIndicatorMode::MouseIndicator);
+        scrollBar.Visibility(Visibility::Visible);
     }
-    else if (control.IsLoaded())
-    {
-        winrt::throw_hresult(E_FAIL);
-    }
-
-    // Edits arriving before template/visual-tree realization apply once on Loaded against live ScrollState.
-    auto& entries = pendingScrollbarSyncs();
-    std::erase_if(entries, [](PendingScrollbarSync const& entry) { return !entry.control.get(); });
-    for (auto const& entry : entries)
-        if (entry.control.get() == control) return;
-
-    auto weak = winrt::make_weak(control);
-    auto token = control.Loaded([weak](auto&&, auto&&) {
-        auto target = weak.get();
-        if (!target)
-        {
-            std::erase_if(pendingScrollbarSyncs(), [](PendingScrollbarSync const& entry) { return !entry.control.get(); });
-            return;
-        }
-        cancelPendingScrollbarSync(target);
-        try
-        {
-            if (auto found = target.FindName(L"ScrollBar"))
-                if (auto scrollBar = found.try_as<ScrollBar>())
-                    applyHostedScrollbarState(target, scrollBar);
-        }
-        catch (...) {}
-    });
-    entries.push_back({ std::move(weak), token });
 }
 
 enum class AfterUnparent { Release, DetachRenderer };
@@ -122,7 +55,6 @@ inline void closeHostedTerminal(void* host, AfterUnparent policy)
     auto border = hostBorder(host);
     auto terminal = border.Child().try_as<winrt::Microsoft::Terminal::Control::TermControl>();
     if (!terminal) return;
-    cancelPendingScrollbarSync(terminal);
     std::exception_ptr closeError;
     try { terminal.Close(); }
     catch (...) { closeError = std::current_exception(); }

@@ -366,24 +366,7 @@ public class SettingsCoordinatorTests
             Assert.AreEqual(ScrollbarVisibility.Always, finalCoord.ScrollbarVisibility);
         }
 
-        // 2. Unchanged SetScrollbarVisibility does not invoke SettingsStore.Edit even when [terminal] is blocked on disk.
-        using (var temp = new TempSettingsDirectory())
-        {
-            Directory.CreateDirectory(temp.Path);
-            await File.WriteAllTextAsync(temp.Root.SettingsPath, "[terminal]\nscrollbar_visibility = \"invalid\"\n", new UTF8Encoding(false));
-
-            var warnings = new WarningCollector();
-            var store = await SettingsStore.OpenAsync(temp.Root, warnings);
-            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
-
-            Assert.AreEqual(ScrollbarVisibility.Visible, coord.ScrollbarVisibility);
-            Assert.HasCount(1, warnings.Snapshot());
-            StringAssert.Contains(warnings.Snapshot()[0], "terminal.scrollbar_visibility");
-            Assert.IsFalse(coord.SetScrollbarVisibility(ScrollbarVisibility.Visible));
-            await store.FlushAsync(); // Would throw IOException if Edit had been invoked on the blocked section.
-        }
-
-        // 3. Memory-only mode updates live coordinator state without filesystem I/O.
+        // 2. Memory-only mode updates live coordinator state without filesystem I/O.
         var memoryStore = await SettingsStore.OpenAsync(null);
         var memoryCoord = new SettingsCoordinator(memoryStore, LaunchAppearanceOverrides.None);
         Assert.AreEqual(ScrollbarVisibility.Visible, memoryCoord.ScrollbarVisibility);

@@ -18,31 +18,45 @@ public sealed partial class TerminalAppearancePreview : UserControl
 
     internal void Close()
     {
-        if (output == null) return;
-        output.Close();
+        var current = output;
         output = null;
-        PreviewHost.Close(TerminalPreviewSample);
+        current?.Close();
+        if (current != null || TerminalPreviewSample.Child is not (null or TextBlock))
+            PreviewHost.Close(TerminalPreviewSample);
     }
 
     internal void ApplyAppearance(TerminalAppearance appearance)
     {
         AutomationProperties.SetHelpText(TerminalPreviewSample, appearance.BlinkEnabled
             ? $"Blinking {appearance.Cursor} cursor" : $"{appearance.Cursor} cursor");
+        PreviewConnection? pendingConnection = null;
         try
         {
             var settings = appearance.CreateSettings();
             ToolTipService.SetToolTip(TerminalPreviewSample, settings.FontFace);
-            var connection = output ?? new PreviewConnection(DispatcherQueue, FitSample);
+            var connection = output ?? (pendingConnection = new PreviewConnection(DispatcherQueue, FitSample));
             connection.CursorBlink = appearance.BlinkEnabled;
             PreviewHost.Show(TerminalPreviewSample, OwningHwnd, settings, connection);
             output = connection;
+            pendingConnection = null;
             connection.Refresh();
         }
         catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex))
         {
-            Close();
-            TerminalPreviewSample.Child = new TextBlock { Text = "Terminal preview unavailable.", Margin = new(12) };
+            pendingConnection?.Close();
+            FailPreview();
         }
+    }
+
+    void FailPreview()
+    {
+        try { Close(); }
+        catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex))
+        {
+            output = null;
+            TerminalPreviewSample.Child = null;
+        }
+        TerminalPreviewSample.Child = new TextBlock { Text = "Terminal preview unavailable.", Margin = new(12) };
     }
 
     void FitSample(PreviewConnection source, uint prefixLines)

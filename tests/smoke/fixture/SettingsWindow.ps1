@@ -179,10 +179,14 @@ function EnsureScrollbarPixelHelpers {
     Add-Type -AssemblyName System.Drawing.Common,System.Windows.Forms
     Add-Type -Namespace PorchlightSmoke -Name ScrollbarPixels -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+[StructLayout(LayoutKind.Sequential)] public struct ClientPoint { public int X, Y; }
 [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 [DllImport("user32")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
 [DllImport("user32")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
 [DllImport("user32")] public static extern bool GetCursorPos(out System.Drawing.Point point);
+[DllImport("user32")] public static extern IntPtr WindowFromPhysicalPoint(System.Drawing.Point point);
+[DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+[DllImport("user32")] public static extern bool ScreenToClient(IntPtr hwnd, ref ClientPoint point);
 '@
 }
 
@@ -191,10 +195,6 @@ function WithPerMonitorDpi([scriptblock]$Action) {
     $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
     try { & $Action }
     finally { [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi) }
-}
-
-function ScreenWorkingArea([IntPtr]$targetHwnd) {
-    WithPerMonitorDpi { [Windows.Forms.Screen]::FromHandle($targetHwnd).WorkingArea }
 }
 
 function SaveWindowRect([IntPtr]$targetHwnd) {
@@ -207,43 +207,113 @@ function SaveWindowRect([IntPtr]$targetHwnd) {
     }
 }
 
-function MeasureScrollbarArrowContrast($scrollBar) {
+function Test-RectOwnedByHwnd([IntPtr]$ownerHwnd, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $midX = $x + [int]($w / 2)
+    $arrowY = [Math]::Min($h - 2, [Math]::Max(1, [int]($w / 2)))
+    $points = @(
+        [Drawing.Point]::new($x + 1, $y + 1),
+        [Drawing.Point]::new($x + $w - 2, $y + 1),
+        [Drawing.Point]::new($x + 1, $y + $h - 2),
+        [Drawing.Point]::new($x + $w - 2, $y + $h - 2),
+        [Drawing.Point]::new($midX, $y + $arrowY),
+        [Drawing.Point]::new($midX, $y + [int]($h / 4)),
+        [Drawing.Point]::new($midX, $y + [int]($h / 2)),
+        [Drawing.Point]::new($midX, $y + [int](3 * $h / 4)),
+        [Drawing.Point]::new($midX, $y + $h - $arrowY)
+    )
+    foreach ($p in $points) {
+        $under = [PorchlightSmoke.ScrollbarPixels]::WindowFromPhysicalPoint($p)
+        $rootHwnd = [PorchlightSmoke.ScrollbarPixels]::GetAncestor($under, 2)
+        if ($rootHwnd -ne $ownerHwnd) {
+            return [pscustomobject]@{ Owned = $false; OccludedBy = $rootHwnd; Point = "$($p.X),$($p.Y)" }
+        }
+    }
+    [pscustomobject]@{ Owned = $true; OccludedBy = [IntPtr]::Zero; Point = '' }
+}
+
+function MeasureScrollbarRect([IntPtr]$ownerHwnd, [int]$x, [int]$y, [int]$w, [int]$h) {
     WithPerMonitorDpi {
-        $r = $scrollBar.Current.BoundingRectangle
-        if ($r.IsEmpty -or $r.Width -lt 8 -or $r.Height -lt 32) { return -1 }
-        $x = [int][Math]::Floor($r.X); $y = [int][Math]::Floor($r.Y)
-        $w = [int][Math]::Ceiling($r.Width); $boxH = [Math]::Min($w, [int][Math]::Ceiling($r.Height))
+        if ($w -lt 8 -or $h -lt 32 -or $h -le 2 * $w + 6) {
+            return [pscustomobject]@{ Owned = $false; Reason = "scrollbar rect too small for arrow+thumb separation (${w}x${h})" }
+        }
         $pt = [Drawing.Point]::Empty
         if ([PorchlightSmoke.ScrollbarPixels]::GetCursorPos([ref]$pt) -and
             $pt.X -ge $x - 4 -and $pt.X -le $x + $w + 4 -and
-            $pt.Y -ge $y - 4 -and $pt.Y -le $y + [int][Math]::Ceiling($r.Height) + 4) {
-            throw "Pointer at ($($pt.X),$($pt.Y)) overlaps sampled scrollbar ($x,$y,${w}x$([int]$r.Height))."
+            $pt.Y -ge $y - 4 -and $pt.Y -le $y + $h + 4) {
+            throw "Pointer at ($($pt.X),$($pt.Y)) overlaps sampled scrollbar ($x,$y,${w}x${h})."
         }
-        $bmp = [Drawing.Bitmap]::new($w, $boxH, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $beforeOwn = Test-RectOwnedByHwnd $ownerHwnd $x $y $w $h
+        if (!$beforeOwn.Owned) {
+            return [pscustomobject]@{ Owned = $false; Reason = "occluded before capture at ($($beforeOwn.Point)) by HWND $($beforeOwn.OccludedBy) (expected $ownerHwnd)" }
+        }
+        $bmp = [Drawing.Bitmap]::new($w, $h, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
         $g = [Drawing.Graphics]::FromImage($bmp)
         try {
-            $g.CopyFromScreen($x, $y, 0, 0, [Drawing.Size]::new($w, $boxH))
-            $bg = $bmp.GetPixel(1, 1)
-            $maxDiff = 0
-            $x0 = [Math]::Max(2, [int]($w / 5)); $x1 = [Math]::Min($w - 2, [int](4 * $w / 5))
-            $y0 = [Math]::Max(2, [int]($boxH / 5)); $y1 = [Math]::Min($boxH - 2, [int](4 * $boxH / 5))
-            for ($py = $y0; $py -lt $y1; $py++) {
-                for ($px = $x0; $px -lt $x1; $px++) {
+            $g.CopyFromScreen($x, $y, 0, 0, [Drawing.Size]::new($w, $h))
+            $afterOwn = Test-RectOwnedByHwnd $ownerHwnd $x $y $w $h
+            if (!$afterOwn.Owned) {
+                return [pscustomobject]@{ Owned = $false; Reason = "occluded during capture at ($($afterOwn.Point)) by HWND $($afterOwn.OccludedBy) (expected $ownerHwnd)" }
+            }
+            # 1. Top arrow region (0..w-1, 0..w-1): measures expanded arrow/track vs collapsed background.
+            $arrowBg = $bmp.GetPixel(1, 1)
+            $arrowDiff = 0
+            $ax0 = [Math]::Max(2, [int]($w / 5)); $ax1 = [Math]::Min($w - 2, [int](4 * $w / 5))
+            $ay0 = [Math]::Max(2, [int]($w / 5)); $ay1 = [Math]::Min($w - 2, [int](4 * $w / 5))
+            for ($py = $ay0; $py -lt $ay1; $py++) {
+                for ($px = $ax0; $px -lt $ax1; $px++) {
                     $c = $bmp.GetPixel($px, $py)
-                    $diff = [Math]::Abs([int]$c.R - [int]$bg.R) + [Math]::Abs([int]$c.G - [int]$bg.G) + [Math]::Abs([int]$c.B - [int]$bg.B)
-                    if ($diff -gt $maxDiff) { $maxDiff = $diff }
+                    $diff = [Math]::Abs([int]$c.R - [int]$arrowBg.R) + [Math]::Abs([int]$c.G - [int]$arrowBg.G) + [Math]::Abs([int]$c.B - [int]$arrowBg.B)
+                    if ($diff -gt $arrowDiff) { $arrowDiff = $diff }
                 }
             }
-            $maxDiff
+            # 2. Body-only interior (strictly between top and bottom arrows, inset from 1-px track borders):
+            #    independently verifies a visible thumb in both thin Visible and expanded Always modes.
+            $bodyTop = $w + 2; $bodyBottom = $h - $w - 2
+            $bodyBg = $bmp.GetPixel(2, $bodyTop)
+            $thumbDiff = 0; $thumbPixels = 0
+            for ($py = $bodyTop; $py -lt $bodyBottom; $py++) {
+                for ($px = 2; $px -lt ($w - 2); $px++) {
+                    $c = $bmp.GetPixel($px, $py)
+                    $diff = [Math]::Abs([int]$c.R - [int]$bodyBg.R) + [Math]::Abs([int]$c.G - [int]$bodyBg.G) + [Math]::Abs([int]$c.B - [int]$bodyBg.B)
+                    if ($diff -gt $thumbDiff) { $thumbDiff = $diff }
+                    if ($diff -ge 30) { $thumbPixels++ }
+                }
+            }
+            [pscustomobject]@{
+                Owned = $true
+                Reason = ''
+                ArrowContrast = $arrowDiff
+                ThumbContrast = $thumbDiff
+                ThumbPixels = $thumbPixels
+                Rect = [pscustomobject]@{ X = $x; Y = $y; Width = $w; Height = $h }
+            }
         } finally { $g.Dispose(); $bmp.Dispose() }
     }
 }
 
-function WaitForScrollbarExpandedState($pane, [bool]$expanded, $label) {
-    $sb = WaitForScrollbarGutter $pane $true $label
-    WaitFor "$label scrollbar $(if ($expanded) { 'expanded' } else { 'collapsed (thin indicator)' })" {
-        $contrast = MeasureScrollbarArrowContrast $sb
-        if ($expanded) { $contrast -ge 120 } else { $contrast -ge 0 -and $contrast -lt 60 }
+function MeasureScrollbarVisual($scrollBar, [IntPtr]$ownerHwnd) {
+    $r = $scrollBar.Current.BoundingRectangle
+    if ($r.IsEmpty) {
+        return [pscustomobject]@{ Owned = $false; Reason = 'empty scrollbar rect' }
+    }
+    MeasureScrollbarRect $ownerHwnd ([int][Math]::Floor($r.X)) ([int][Math]::Floor($r.Y)) ([int][Math]::Ceiling($r.Width)) ([int][Math]::Ceiling($r.Height))
+}
+
+function WaitForScrollbarVisual($pane, [IntPtr]$ownerHwnd, [bool]$expanded, $label, [switch]$requireThumb) {
+    $sb = WaitForScrollbarGutter $pane $true $label -requireScrollback:$requireThumb
+    $script:lastScrollbarSample = $null
+    try {
+        return WaitFor "$label scrollbar $(if ($expanded) { 'expanded' } else { 'collapsed (thin indicator)' })$(if ($requireThumb) { ' with visible thumb' })" {
+            $sample = MeasureScrollbarVisual $sb $ownerHwnd
+            $script:lastScrollbarSample = $sample
+            if (!$sample.Owned) { return }
+            $arrowOk = if ($expanded) { $sample.ArrowContrast -ge 120 } else { $sample.ArrowContrast -lt 60 }
+            $thumbOk = !$requireThumb -or ($sample.ThumbContrast -ge 30 -and $sample.ThumbPixels -ge 40)
+            if ($arrowOk -and $thumbOk) { $sample }
+        }
+    } catch {
+        $detail = if ($script:lastScrollbarSample) { $script:lastScrollbarSample | ConvertTo-Json -Compress } else { '<none>' }
+        throw "$($_.Exception.Message) [last sample: $detail]"
     }
 }
 

@@ -21,16 +21,17 @@ function CheckPreviewPointer($settings, $text) {
     $pane = $text.DocumentRange.GetEnclosingElement()
     if ($pane.Current.ClassName -cne 'TermControl' -or !$pane.Current.IsEnabled) { throw 'Expected an enabled native preview for faithful scrollbar rendering' }
     if ($pane.Current.IsKeyboardFocusable -or $pane.Current.HasKeyboardFocus) { throw 'Expected a non-focusable read-only preview' }
+    # UIA SetFocus must reject the non-focusable preview (note: upstream TermControl's UiaTextRangeBase hardcodes IsReadOnlyAttribute=false).
+    $focusRejected = $false
+    try { $pane.SetFocus() } catch { $focusRejected = $true }
+    if (!$focusRejected -or $pane.Current.HasKeyboardFocus) { throw 'Preview accepted focus via UIA SetFocus' }
     $sb = WaitForScrollbarGutter $pane $true 'preview pointer check' -requireScrollback
-    if (!$CheckFocus) { return } # Like Tab, screen hit-testing requires the foreground fixture.
-    Add-Type -Namespace PorchlightSmoke -Name PreviewPointer -MemberDefinition @'
-[DllImport("user32")] public static extern IntPtr WindowFromPhysicalPoint(System.Drawing.Point point);
-[DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
-'@
-    $window = $settings.Current.NativeWindowHandle
+    if (!$CheckFocus) { return } # Like Tab, screen hit-testing and input-site messages require the foreground fixture.
+    EnsureScrollbarPixelHelpers
+    $window = [IntPtr]$settings.Current.NativeWindowHandle
     $ancestor = [TreeWalker]::new([OrCondition]::new(
         [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'),
-        [PropertyCondition]::new([AutomationElement]::NativeWindowHandleProperty, $window)))
+        [PropertyCondition]::new([AutomationElement]::NativeWindowHandleProperty, $settings.Current.NativeWindowHandle)))
     foreach ($target in @(
         @{ Name = 'preview body'; Element = $pane },
         @{ Name = 'preview scrollbar'; Element = $sb }
@@ -39,17 +40,35 @@ function CheckPreviewPointer($settings, $text) {
             $r = $target.Element.Current.BoundingRectangle
             if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) { return }
             $p = [Drawing.Point]::new($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
-            $under = [PorchlightSmoke.PreviewPointer]::WindowFromPhysicalPoint($p)
-            if ([PorchlightSmoke.PreviewPointer]::GetAncestor($under, 2) -ne [IntPtr]$window) { return }
+            $under = [PorchlightSmoke.ScrollbarPixels]::WindowFromPhysicalPoint($p)
+            if ([PorchlightSmoke.ScrollbarPixels]::GetAncestor($under, 2) -ne $window) { return }
             $hit = [AutomationElement]::FromPoint([Windows.Point]::new($p.X, $p.Y))
             $hit -and $hit.Current.ProcessId -eq $viewer.Id -and $settings.Equals($ancestor.Normalize($hit))
         })
     }
-    # Confirm read-only / non-interactive invariant: the preview cannot take keyboard focus and its specimen remains unmodified.
-    if ($pane.Current.HasKeyboardFocus) { throw 'Preview unexpectedly acquired keyboard focus' }
+    # Attempt a non-destructive click+type edit strictly against this fixture's InputSiteWindowClass HWND.
+    $site = $settings.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'InputSiteWindowClass'))
+    $siteHwnd = [IntPtr]$site.Current.NativeWindowHandle
+    if ($siteHwnd -eq [IntPtr]::Zero -or $site.Current.ProcessId -ne $viewer.Id -or [PorchlightChrome]::GetForegroundWindow() -ne $window) {
+        throw 'No active fixture Settings input site for preview edit probe'
+    }
+    $r = $pane.Current.BoundingRectangle
+    $clientPt = New-Object PorchlightSmoke.ScrollbarPixels+ClientPoint
+    $clientPt.X = [int]($r.X + $r.Width / 2); $clientPt.Y = [int]($r.Y + $r.Height / 2)
+    if (![PorchlightSmoke.ScrollbarPixels]::ScreenToClient($siteHwnd, [ref]$clientPt)) { throw 'ScreenToClient failed for preview click probe' }
+    $lparam = [IntPtr](($clientPt.X -band 0xffff) -bor ($clientPt.Y -shl 16))
+    if (![PorchlightChrome]::PostMessage($siteHwnd, 0x0201, [IntPtr]1, $lparam) -or
+        ![PorchlightChrome]::PostMessage($siteHwnd, 0x0202, [IntPtr]0, $lparam) -or
+        ![PorchlightChrome]::PostMessage($siteHwnd, 0x0102, [IntPtr]0x58, [IntPtr]1)) {
+        throw 'Could not post click+type edit attempt to fixture Settings input site'
+    }
+    Start-Sleep -Milliseconds 150
+    if ($pane.Current.HasKeyboardFocus) { throw 'Preview acquired keyboard focus after click+type attempt' }
     $specimen = ($previewLines -join '') -creplace '\s', ''
     $visible = (($text.GetVisibleRanges() | ForEach-Object { $_.GetText(-1) }) -join '') -creplace '\s', ''
-    if ($visible -cne $specimen) { throw "Preview specimen unexpectedly changed: '$visible'" }
+    if ($visible -cne $specimen) { throw "Preview specimen changed after click+type attempt: '$visible'" }
+    # Restore focus on TerminalCategory for the subsequent Tab-skip check.
+    (FindId TerminalCategory $settings).SetFocus()
 }
 function CheckPreviewViewport($settings, $text, $launchHeight) {
     $window = [IntPtr]$settings.Current.NativeWindowHandle
@@ -124,27 +143,36 @@ function CheckPreviewScrollbarParity($settings, $text) {
     $visibleExpanded = !(WindowsAutoHideScrollBars)
     PositionWindowAvoidCursor $settingsHwnd ([int]$original.Width) ([int]$original.Height) Right
     try {
-        [void](WaitForScrollbarGutter $pane $true 'preview (Visible)' -requireScrollback)
-        [void](WaitForScrollbarExpandedState $pane $visibleExpanded 'preview (initial Visible)')
-
-        SelectScrollbarVisibility $settings Always
-        [void](WaitForScrollbarGutter $pane $true 'preview (Always)' -requireScrollback)
-        [void](WaitForScrollbarExpandedState $pane $true 'preview (Always)')
-
-        SelectScrollbarVisibility $settings Visible
-        [void](WaitForScrollbarGutter $pane $true 'preview (Visible again)' -requireScrollback)
-        [void](WaitForScrollbarExpandedState $pane $visibleExpanded 'preview (Visible again)')
+        # Verify native Windows Visible behavior AND an independent visible thumb in the body strip.
+        $visibleSample = WaitForScrollbarVisual $pane $settingsHwnd $visibleExpanded 'preview (initial Visible)' -requireThumb
+        $sbRect = $visibleSample.Rect
 
         SelectScrollbarVisibility $settings Hidden
         [void](WaitForScrollbarGutter $pane $false 'preview (Hidden)')
+        # Confirm the exact same detector observes no thumb pixels at the same right-edge strip when hidden.
+        [void](WaitFor 'hidden preview strip shows no thumb pixels' {
+            $hiddenSample = MeasureScrollbarRect $settingsHwnd $sbRect.X $sbRect.Y $sbRect.Width $sbRect.Height
+            $hiddenSample.Owned -and $hiddenSample.ThumbPixels -lt 10
+        })
 
+        # Hidden -> Always uses native TermControl::_ApplyUISettings (None -> MouseIndicator); verify expanded track + wider thumb.
         SelectScrollbarVisibility $settings Always
-        [void](WaitForScrollbarGutter $pane $true 'preview (Hidden -> Always)' -requireScrollback)
-        [void](WaitForScrollbarExpandedState $pane $true 'preview (Hidden -> Always)')
+        $alwaysSample = WaitForScrollbarVisual $pane $settingsHwnd $true 'preview (Hidden -> Always)' -requireThumb
+        if (!$visibleExpanded -and $alwaysSample.ThumbPixels -le $visibleSample.ThumbPixels) {
+            throw "Expected wider expanded thumb in Always ($($alwaysSample.ThumbPixels) px) than thin Visible ($($visibleSample.ThumbPixels) px)"
+        }
+
+        # Remounting the preview in Always and back in Visible verifies native initial realization for both modes.
+        SelectSettingsPage $settings Appearance
+        SelectSettingsPage $settings Terminal
+        $remountAlways = (WaitForTerminalText TerminalPreviewSample $settings $previewLines).DocumentRange.GetEnclosingElement()
+        [void](WaitForScrollbarVisual $remountAlways $settingsHwnd $true 'preview (remounted Always)' -requireThumb)
 
         SelectScrollbarVisibility $settings Visible
-        [void](WaitForScrollbarGutter $pane $true 'preview (restored Visible)' -requireScrollback)
-        [void](WaitForScrollbarExpandedState $pane $visibleExpanded 'preview (restored Visible)')
+        SelectSettingsPage $settings Appearance
+        SelectSettingsPage $settings Terminal
+        $remountVisible = (WaitForTerminalText TerminalPreviewSample $settings $previewLines).DocumentRange.GetEnclosingElement()
+        [void](WaitForScrollbarVisual $remountVisible $settingsHwnd $visibleExpanded 'preview (remounted Visible)' -requireThumb)
     } finally {
         RestoreWindowNotTopMost $settingsHwnd $original
     }

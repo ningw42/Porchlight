@@ -55,22 +55,34 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewerWithClipboardText(
     {
         term::ControlInteractivity content(fromAbi<term::IControlSettings>(settings), nullptr, fromAbi<ITerminalConnection>(connection));
         term::TermControl control(content);
-        control.OwningHwnd(hwnd);
-        control.KeyBindings(winrt::make<ViewerKeys>(control));
-        using ClipboardText = TypedEventHandler<IInspectable, winrt::hstring>;
-        auto onCopy = fromAbi<ClipboardText>(copy);
-        auto onPaste = fromAbi<TypedEventHandler<IInspectable, ClipboardText>>(paste);
-        control.WriteToClipboard([onCopy](auto&&, auto&& args) { onCopy(nullptr, args.Plain()); });
-        control.PasteFromClipboard([onPaste, core = winrt::make_weak(content.Core())](auto&&, auto&&) {
-            // The original paste args capture a *strong* core. Pass only a weak destination
-            // across the asynchronous clipboard read, then use the same native PasteText path.
-            onPaste(nullptr, [core](auto&&, winrt::hstring const& text) {
-                if (auto target = core.get()) target.PasteText(text);
+        bool attached = false;
+        auto border = hostBorder(host);
+        try
+        {
+            control.OwningHwnd(hwnd);
+            control.KeyBindings(winrt::make<ViewerKeys>(control));
+            using ClipboardText = TypedEventHandler<IInspectable, winrt::hstring>;
+            auto onCopy = fromAbi<ClipboardText>(copy);
+            auto onPaste = fromAbi<TypedEventHandler<IInspectable, ClipboardText>>(paste);
+            control.WriteToClipboard([onCopy](auto&&, auto&& args) { onCopy(nullptr, args.Plain()); });
+            control.PasteFromClipboard([onPaste, core = winrt::make_weak(content.Core())](auto&&, auto&&) {
+                // The original paste args capture a *strong* core. Pass only a weak destination
+                // across the asynchronous clipboard read, then use the same native PasteText path.
+                onPaste(nullptr, [core](auto&&, winrt::hstring const& text) {
+                    if (auto target = core.get()) target.PasteText(text);
+                });
             });
-        });
-        hostBorder(host).Child(control);
-        syncHostedScrollbar(control);
-        return S_OK;
+            border.Child(control);
+            attached = true;
+            return S_OK;
+        }
+        catch (...)
+        {
+            try { control.Close(); } catch (...) {}
+            if (attached) { try { border.Child(nullptr); } catch (...) {} }
+            try { control.Detach(); } catch (...) {}
+            throw;
+        }
     }
     catch (...) { return winrt::to_hresult(); }
 }
@@ -103,7 +115,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall RefreshViewerScrollbar(void* 
     try
     {
         auto control = hostBorder(host).Child().as<term::TermControl>();
-        syncHostedScrollbar(control);
+        applyHostedScrollbar(control);
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }

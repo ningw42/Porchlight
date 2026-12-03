@@ -28,13 +28,14 @@ internal sealed class ViewerHost(Border host)
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int CloseViewer(nint host);
 
-    MountedViewer? activeMount;
-
-    internal sealed class MountedViewer(ViewerHost owner, PaneConnection connection, TerminalAppearance initial, ControlSettings settings)
+    internal sealed class MountedViewer(
+        ViewerHost owner,
+        PaneConnection connection,
+        TerminalAppearance initial,
+        ControlSettings settings)
     {
         TerminalAppearance applied = initial;
         ControlSettings installed = settings;
-        bool scrollbarSyncPending;
         bool revoked;
 
         internal void Revoke() => revoked = true;
@@ -51,7 +52,7 @@ internal sealed class ViewerHost(Border host)
             bool blinkChanged = nextBlink != prevBlink;
             bool scrollbarChanged = nextScrollbar != prevScrollbar;
 
-            if (!fontChanged && !schemeChanged && !cursorChanged && !blinkChanged && !scrollbarChanged && !scrollbarSyncPending)
+            if (!fontChanged && !schemeChanged && !cursorChanged && !blinkChanged && !scrollbarChanged)
                 return false;
 
             bool fullApplyRequired =
@@ -66,12 +67,10 @@ internal sealed class ViewerHost(Border host)
             if (fullApplyRequired)
             {
                 // A scheme change must also seed the renderer defaults used by OSC color resets.
+                // UpdateControlSettings applies ScrollState natively via TermControl::_ApplyUISettings.
                 var nextSettings = next.CreateSettings();
                 owner.ApplySettings(nextSettings); // No distinct unfocused appearance.
                 installed = nextSettings;
-                if (nextBlink is bool blink && (schemeChanged || blinkChanged))
-                    connection.SetCursorBlink(blink); // Explicit blink is renderer-local, not part of IControlSettings.
-                applied = new(nextFont, nextScheme, nextCursor, nextBlink, prevScrollbar);
             }
             else
             {
@@ -79,31 +78,26 @@ internal sealed class ViewerHost(Border host)
                 {
                     // A font-only refresh leaves program colors/cursor alone, and keeps zoom unless size changed.
                     installed.SetFont(next);
-                    try
-                    {
-                        owner.RefreshFont(resetZoom: nextFont.Size != prevFont.Size);
-                    }
+                    try { owner.RefreshFont(resetZoom: nextFont.Size != prevFont.Size); }
+                    catch { installed.SetFont(applied); throw; }
+                }
+                if (scrollbarChanged)
+                {
+                    // Mirror TermControl::_ApplyUISettings in place without resetting program colors, cursor, blink, or zoom.
+                    installed.SetScrollbar(next);
+                    try { owner.RefreshScrollbar(); }
                     catch
                     {
-                        installed.SetFont(applied);
+                        installed.SetScrollbar(applied);
+                        if (fontChanged) applied = next with { Scrollbar = prevScrollbar, Blink = prevBlink };
                         throw;
                     }
                 }
-                if (nextBlink is bool blink && blinkChanged)
-                    connection.SetCursorBlink(blink);
-                if (fontChanged || blinkChanged)
-                    applied = new(nextFont, nextScheme, nextCursor, nextBlink, prevScrollbar);
             }
 
-            if (scrollbarChanged || scrollbarSyncPending)
-            {
-                scrollbarSyncPending = true;
-                installed.SetScrollbar(next);
-                owner.RefreshScrollbar();
-                scrollbarSyncPending = false;
-                applied = next;
-            }
-
+            if (nextBlink is bool blink && (schemeChanged || blinkChanged))
+                connection.SetCursorBlink(blink); // Explicit blink is renderer-local, not part of IControlSettings.
+            applied = next;
             return true;
         }
     }
@@ -111,16 +105,15 @@ internal sealed class ViewerHost(Border host)
     internal MountedViewer Mount(ulong hwnd, TerminalAppearance initial, PaneConnection connection,
         TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste)
     {
-        activeMount?.Revoke();
-        activeMount = null;
         var settings = initial.CreateSettings();
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
         using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(copy);
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
-        Marshal.ThrowExceptionForHR(MountViewerWithClipboardText(parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
-        return activeMount = new(this, connection, initial, settings);
+        Marshal.ThrowExceptionForHR(MountViewerWithClipboardText(
+            parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
+        return new(this, connection, initial, settings);
     }
 
     void ApplySettings(IControlSettings settings)
@@ -172,8 +165,6 @@ internal sealed class ViewerHost(Border host)
 
     internal void Close()
     {
-        activeMount?.Revoke();
-        activeMount = null;
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr));
     }

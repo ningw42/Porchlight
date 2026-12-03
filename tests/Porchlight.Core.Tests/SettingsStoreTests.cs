@@ -909,7 +909,10 @@ public class SettingsStoreTests
             Assert.HasCount(1, warnings.Snapshot());
             StringAssert.Contains(warnings.Snapshot()[0], "terminal.scrollbar_visibility");
 
-            // Clean flush with no edits preserves exact bytes on disk.
+            // Unchanged coordinator selection returns false and flush preserves exact raw bytes on disk.
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(ScrollbarVisibility.Visible, coord.ScrollbarVisibility);
+            Assert.IsFalse(coord.SetScrollbarVisibility(ScrollbarVisibility.Visible));
             await store.FlushAsync();
             CollectionAssert.AreEqual(originalBytes, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
 
