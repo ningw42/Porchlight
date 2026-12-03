@@ -60,8 +60,7 @@ try {
     Invoke-OfflineSettingsSession -SettingsPath $roundTripFile -EditAndClose {
         $settings = OpenSettings
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
-        $modes = @(SegmentedItems (FindId ColorModePicker $settings))
-        $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select() # Dark
+        SelectColorMode $settings Dark
         (WaitFor 'tint switch' { FindId TintAppSwitch $settings }).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
 
         SelectSettingsPage $settings Terminal

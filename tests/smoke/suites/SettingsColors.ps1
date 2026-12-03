@@ -34,8 +34,7 @@ Invoke-SmokeFixture -BeforeConnect {
     WaitForAppTheme $settings $systemTheme 'startup System mode'
     ChooseScheme $settings Light 'Catppuccin Latte' 'Catppuccin Latte' 'Catppuccin Latte'
     ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Frappe'
-    $modes = @(SegmentedItems (FindId ColorModePicker $settings))
-    $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select() # Dark in the verified order.
+    SelectColorMode $settings Dark
     WaitForAppTheme $settings Dark 'live switch to Dark before connect'
     (FindId TintAppSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
     SelectSettingsPage $settings Terminal
@@ -55,11 +54,10 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckAppearance $settings Dark On
     WaitForAppTheme $settings Dark 'reopened SettingsWindow in Dark'
     CheckColor t75 '4;1' '#E78284' 'to start with Frappe red'
-    $modes = @(SegmentedItems (FindId ColorModePicker $settings))
     CursorProbe t75 "`e[3 q" '' 'to choose a blinking underline independent of the configured cursor'
     CheckLiveCursor t75 Blinking Underscore
     CursorProbe t75 "`e[2;" '' 'to leave a cursor-position command unfinished during the switch'
-    $modes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    SelectColorMode $settings Light
     CursorProbe t75 "3H`e[6n" "`e[2;3R" 'to finish the split CUP despite the pending local blink request'
     CheckLiveCursor t75 Steady Bar
     CheckColor t75 '4;1' '#D20F39' 'to change to Latte red in place'
@@ -68,28 +66,34 @@ Invoke-SmokeFixture -BeforeConnect {
     $settings = OpenSettings
     CheckAppearance $settings Light On
     WaitForAppTheme $settings Light 'reopened SettingsWindow in Light'
-    $modes = @(SegmentedItems (FindId ColorModePicker $settings))
     CursorProbe t75 "`e[3 q`e]4;1;rgb:12/34/56`a" '' 'to override the active cursor and red again'
     ChooseScheme $settings Dark $darkSchemes 'Catppuccin Frappe' 'Catppuccin Macchiato'
     CheckProgramColor t75 # An inactive picker must not reload the pane.
     CheckLiveCursor t75 Blinking Underscore
     WaitForAppTheme $settings Light 'inactive Dark scheme edit preserves Light UI'
-    $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    SelectColorMode $settings Dark
     CheckColor t75 '4;1' '#ED8796' 'to switch to the chosen Macchiato palette'
     CheckLiveCursor t75 Steady Bar
     WaitForAppTheme $settings Dark 'live switch back to Dark'
+    # Verify SidebarToggle remains legible in both unchecked and checked states after a runtime Light -> Dark switch.
+    $toggle.Toggle()
+    [void](WaitFor 'sidebar collapsed in Dark' { $toggle.Current.ToggleState -eq 'Off' })
+    WaitForSidebarToggleTheme Dark 'unchecked SidebarToggle after runtime Light -> Dark'
+    $toggle.Toggle()
+    [void](WaitFor 'sidebar expanded in Dark' { $toggle.Current.ToggleState -eq 'On' })
+    WaitForSidebarToggleTheme Dark 're-checked SidebarToggle after runtime Light -> Dark'
     # Returning to System from both forced modes must read Windows' live default app mode (never stale ActualTheme).
     $expectedSystemRed = if ($systemTheme -ceq 'Light') { '#D20F39' } else { '#ED8796' }
-    $modes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    SelectColorMode $settings System
     CheckColor t75 '4;1' $expectedSystemRed 'to restore the System terminal palette after Dark'
     WaitForAppTheme $settings $systemTheme 'return from Dark to System'
-    $modes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    SelectColorMode $settings Light
     CheckColor t75 '4;1' '#D20F39' 'to force Light before returning to System'
     WaitForAppTheme $settings Light 'forced Light before returning to System'
-    $modes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    SelectColorMode $settings System
     CheckColor t75 '4;1' $expectedSystemRed 'to restore the System terminal palette after Light'
     WaitForAppTheme $settings $systemTheme 'return from Light to System'
-    $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    SelectColorMode $settings Dark
     CheckColor t75 '4;1' '#ED8796' 'to restore Macchiato before reset checks'
     WaitForAppTheme $settings Dark 'restored Dark before reset checks'
     # Confirm runtime PreferredTheme changes did not disturb MainWindow's collapsed custom title bar.
@@ -97,6 +101,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckMacchiatoResets t75 # Verify the original pane's reset defaults, not just its current colors.
     SelectSettingsPage $settings Terminal
     WaitForSettingsWindowTheme $settings Dark 'Terminal settings page in Dark'
+    WaitForCursorVisualTheme $settings FilledBox Dark 'Dark mode cursor visual'
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
     [void](WaitFor 'Macchiato yellow in the native preview' {
         $git = $text.DocumentRange.FindText('git', $false, $false)
@@ -124,11 +129,10 @@ try {
         WaitForAppTheme $settings $systemTheme 'imported scheme starts UI in System mode'
         $imported = 'Catppuccin Mocha (imported)'
         ChooseScheme $settings Light @('Catppuccin Latte', $imported) $imported $imported
-        $modes = @(SegmentedItems (FindId ColorModePicker $settings))
-        $modes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+        SelectColorMode $settings Light
         WaitForAppTheme $settings Light 'imported scheme switches UI to Light'
         CheckColor t75 '4;1' '#123456' 'to keep imported red in Light mode'
-        $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+        SelectColorMode $settings Dark
         WaitForAppTheme $settings Dark 'imported scheme switches UI to Dark'
         CheckColor t75 '4;1' '#123456' 'to keep imported red in Dark mode'
         CursorProbe t75 "`e[?12l" '' 'to request a steady cursor without setting a blink preference'

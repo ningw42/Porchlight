@@ -15,7 +15,7 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 .\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite Spaces,TabClose  # just the affected suites
 ```
 
-Run the standard set for changes to startup or the shared fixture. For Settings, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
+Run the standard set for changes to startup or the shared fixture. For Settings, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. `SettingsColors` and `SettingsPersistence` pixel luminance assertions require standard (non-High-Contrast) Windows theming; when Windows High Contrast is active, absolute Light/Dark luminance checks are skipped while non-pixel assertions still run. Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
 
 | For changes to… | Pass to the same script |
 | --- | --- |

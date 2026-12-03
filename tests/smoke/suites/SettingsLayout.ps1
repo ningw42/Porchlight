@@ -27,7 +27,7 @@ function CheckPreviewPointer($settings, $text) {
     if (!$focusRejected -or $pane.Current.HasKeyboardFocus) { throw 'Preview accepted focus via UIA SetFocus' }
     $sb = WaitForScrollbarGutter $pane $true 'preview pointer check' -requireScrollback
     if (!$CheckFocus) { return } # Like Tab, screen hit-testing and input-site messages require the foreground fixture.
-    EnsureScrollbarPixelHelpers
+    EnsureScreenPixelHelpers
     $window = [IntPtr]$settings.Current.NativeWindowHandle
     $ancestor = [TreeWalker]::new([OrCondition]::new(
         [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'),
@@ -40,8 +40,8 @@ function CheckPreviewPointer($settings, $text) {
             $r = $target.Element.Current.BoundingRectangle
             if ($r.IsEmpty -or $r.Width -le 0 -or $r.Height -le 0) { return }
             $p = [Drawing.Point]::new($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
-            $under = [PorchlightSmoke.ScrollbarPixels]::WindowFromPhysicalPoint($p)
-            if ([PorchlightSmoke.ScrollbarPixels]::GetAncestor($under, 2) -ne $window) { return }
+            $under = [PorchlightSmoke.ScreenPixels]::WindowFromPhysicalPoint($p)
+            if ([PorchlightSmoke.ScreenPixels]::GetAncestor($under, 2) -ne $window) { return }
             $hit = [AutomationElement]::FromPoint([Windows.Point]::new($p.X, $p.Y))
             $hit -and $hit.Current.ProcessId -eq $viewer.Id -and $settings.Equals($ancestor.Normalize($hit))
         })
@@ -53,9 +53,9 @@ function CheckPreviewPointer($settings, $text) {
         throw 'No active fixture Settings input site for preview edit probe'
     }
     $r = $pane.Current.BoundingRectangle
-    $clientPt = New-Object PorchlightSmoke.ScrollbarPixels+ClientPoint
+    $clientPt = New-Object PorchlightSmoke.ScreenPixels+NativePoint
     $clientPt.X = [int]($r.X + $r.Width / 2); $clientPt.Y = [int]($r.Y + $r.Height / 2)
-    if (![PorchlightSmoke.ScrollbarPixels]::ScreenToClient($siteHwnd, [ref]$clientPt)) { throw 'ScreenToClient failed for preview click probe' }
+    if (![PorchlightSmoke.ScreenPixels]::ScreenToClient($siteHwnd, [ref]$clientPt)) { throw 'ScreenToClient failed for preview click probe' }
     $lparam = [IntPtr](($clientPt.X -band 0xffff) -bor ($clientPt.Y -shl 16))
     if (![PorchlightChrome]::PostMessage($siteHwnd, 0x0201, [IntPtr]1, $lparam) -or
         ![PorchlightChrome]::PostMessage($siteHwnd, 0x0202, [IntPtr]0, $lparam) -or

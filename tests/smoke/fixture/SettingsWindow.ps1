@@ -1,5 +1,7 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/ScreenPixels.ps1"
+
 function SettingsButton {
     $button = FindId SettingsButton
     if ($button -and $button.Current.Name -ceq 'Settings' -and $button.Current.IsEnabled -and !$button.Current.IsOffscreen) { $button }
@@ -125,6 +127,17 @@ function RemoveChip($picker, $tag) {
     (FindId PART_RemoveButton $chip).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }
 
+function SelectColorMode($settings, [ValidateSet('System','Light','Dark')]$mode) {
+    $choices = WaitFor 'color mode choices (System, Light, Dark)' {
+        $items = @(SegmentedItems (FindId ColorModePicker $settings))
+        if ($items.Count -eq 3 -and ($items.Current.Name -join ',') -ceq 'System,Light,Dark') { $items }
+    }
+    $option = $choices | Where-Object { $_.Current.Name -ceq $mode }
+    $pattern = $option.GetCurrentPattern([SelectionItemPattern]::Pattern)
+    $pattern.Select()
+    [void](WaitFor "$mode color mode selected" { $pattern.Current.IsSelected })
+}
+
 function SelectScrollbarVisibility($settings, [ValidateSet('Visible','Hidden','Always')]$mode) {
     $option = WaitFor "$mode scrollbar visibility option" {
         SegmentedItems (FindId ScrollbarVisibilityPicker $settings) | Where-Object { $_.Current.Name -ceq $mode }
@@ -174,65 +187,16 @@ function SettingsPageScrollContainer($settings) {
     [pscustomobject]@{ Page = $page; Scroll = $page.GetCurrentPattern([ScrollPattern]::Pattern) }
 }
 
-function EnsureScrollbarPixelHelpers {
-    if ('PorchlightSmoke.ScrollbarPixels' -as [type]) { return }
-    Add-Type -AssemblyName System.Drawing.Common,System.Windows.Forms
-    Add-Type -Namespace PorchlightSmoke -Name ScrollbarPixels -MemberDefinition @'
-[StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-[StructLayout(LayoutKind.Sequential)] public struct ClientPoint { public int X, Y; }
-[DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
-[DllImport("user32")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
-[DllImport("user32")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
-[DllImport("user32")] public static extern bool GetCursorPos(out System.Drawing.Point point);
-[DllImport("user32")] public static extern IntPtr WindowFromPhysicalPoint(System.Drawing.Point point);
-[DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
-[DllImport("user32")] public static extern bool ScreenToClient(IntPtr hwnd, ref ClientPoint point);
-
-public static bool VerifyPixelsOwned(IntPtr ownerHwnd, int x, int y, int[] ys, int xStart, int xEnd, int refX, out IntPtr occluder, out int badX, out int badY) {
-    foreach (int py in ys) {
-        if (refX >= 0) {
-            var rp = new System.Drawing.Point(x + refX, y + py);
-            var rr = GetAncestor(WindowFromPhysicalPoint(rp), 2);
-            if (rr != ownerHwnd) { occluder = rr; badX = rp.X; badY = rp.Y; return false; }
-        }
-        for (int px = xStart; px < xEnd; px++) {
-            var p = new System.Drawing.Point(x + px, y + py);
-            var r = GetAncestor(WindowFromPhysicalPoint(p), 2);
-            if (r != ownerHwnd) { occluder = r; badX = p.X; badY = p.Y; return false; }
-        }
-    }
-    occluder = IntPtr.Zero; badX = 0; badY = 0;
-    return true;
-}
-'@
-}
-
-function WithPerMonitorDpi([scriptblock]$Action) {
-    EnsureScrollbarPixelHelpers
-    $oldDpi = [PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext([intptr](-4))
-    try { & $Action }
-    finally { [void][PorchlightSmoke.ScrollbarPixels]::SetThreadDpiAwarenessContext($oldDpi) }
-}
-
-function SaveWindowRect([IntPtr]$targetHwnd) {
-    WithPerMonitorDpi {
-        $rect = New-Object PorchlightSmoke.ScrollbarPixels+Rect
-        if (![PorchlightSmoke.ScrollbarPixels]::GetWindowRect($targetHwnd, [ref]$rect)) {
-            throw 'Could not read window bounds'
-        }
-        [pscustomobject]@{ X = $rect.Left; Y = $rect.Top; Width = $rect.Right - $rect.Left; Height = $rect.Bottom - $rect.Top }
-    }
-}
-
 function MeasureScrollbarRect([IntPtr]$ownerHwnd, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $rect = NewScreenRect $x $y $w $h
     WithPerMonitorDpi {
         $bodyTop = $w + 2; $bodyBottom = $h - $w - 2
         $step = [Math]::Max(4, [int]($w / 4))
         if ($w -lt 8 -or $h -lt 32 -or ($bodyBottom - 3 * $step) -lt $bodyTop) {
-            return [pscustomobject]@{ Owned = $false; Reason = "scrollbar rect too small for arrow+thumb scanlines (${w}x${h})" }
+            return [pscustomobject]@{ Owned = $false; Reason = "scrollbar rect too small for arrow+thumb scanlines (${w}x${h})"; Rect = $rect }
         }
         $pt = [Drawing.Point]::Empty
-        if ([PorchlightSmoke.ScrollbarPixels]::GetCursorPos([ref]$pt) -and
+        if ([PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and
             $pt.X -ge $x - 4 -and $pt.X -le $x + $w + 4 -and
             $pt.Y -ge $y - 4 -and $pt.Y -le $y + $h + 4) {
             throw "Pointer at ($($pt.X),$($pt.Y)) overlaps sampled scrollbar ($x,$y,${w}x${h})."
@@ -242,23 +206,15 @@ function MeasureScrollbarRect([IntPtr]$ownerHwnd, [int]$x, [int]$y, [int]$w, [in
         [int[]]$arrowYs = @([Math]::Max(1, [int]($w / 2) - 1), [Math]::Min($w - 2, [int]($w / 2)))
         [int[]]$thumbYs = @(($bodyBottom - $step), ($bodyBottom - 2 * $step), ($bodyBottom - 3 * $step))
 
-        # Prove HWND ownership of every exact pixel coordinate read across all arrow and thumb scanlines before capture.
-        $occ = [IntPtr]::Zero; $bx = 0; $by = 0
-        if (![PorchlightSmoke.ScrollbarPixels]::VerifyPixelsOwned($ownerHwnd, $x, $y, $arrowYs, $ax0, $ax1, 1, [ref]$occ, [ref]$bx, [ref]$by) -or
-            ![PorchlightSmoke.ScrollbarPixels]::VerifyPixelsOwned($ownerHwnd, $x, $y, $thumbYs, 2, $w - 2, -1, [ref]$occ, [ref]$bx, [ref]$by)) {
-            return [pscustomobject]@{ Owned = $false; Reason = "occluded before capture at ($bx,$by) by HWND $occ (expected $ownerHwnd)" }
-        }
-
-        $bmp = [Drawing.Bitmap]::new($w, $h, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-        $g = [Drawing.Graphics]::FromImage($bmp)
-        try {
-            $g.CopyFromScreen($x, $y, 0, 0, [Drawing.Size]::new($w, $h))
-            # Re-verify ownership of every exact read pixel after capture so transient overlays stay inconclusive.
-            if (![PorchlightSmoke.ScrollbarPixels]::VerifyPixelsOwned($ownerHwnd, $x, $y, $arrowYs, $ax0, $ax1, 1, [ref]$occ, [ref]$bx, [ref]$by) -or
-                ![PorchlightSmoke.ScrollbarPixels]::VerifyPixelsOwned($ownerHwnd, $x, $y, $thumbYs, 2, $w - 2, -1, [ref]$occ, [ref]$bx, [ref]$by)) {
-                return [pscustomobject]@{ Owned = $false; Reason = "occluded during capture at ($bx,$by) by HWND $occ (expected $ownerHwnd)" }
+        Invoke-OwnedScreenCapture $rect {
+            # Prove HWND ownership of every exact pixel coordinate read across all arrow and thumb scanlines.
+            $occ = [IntPtr]::Zero; $bx = 0; $by = 0
+            if (![PorchlightSmoke.ScreenPixels]::VerifyScanlinesOwned($ownerHwnd, $x, $y, $arrowYs, $ax0, $ax1, 1, [ref]$occ, [ref]$bx, [ref]$by) -or
+                ![PorchlightSmoke.ScreenPixels]::VerifyScanlinesOwned($ownerHwnd, $x, $y, $thumbYs, 2, $w - 2, -1, [ref]$occ, [ref]$bx, [ref]$by)) {
+                "at ($bx,$by) by HWND $occ (expected $ownerHwnd)"
             }
-
+        } {
+            param($bmp)
             $arrowDiff = 0
             foreach ($py in $arrowYs) {
                 $bg = $bmp.GetPixel(1, $py)
@@ -286,9 +242,9 @@ function MeasureScrollbarRect([IntPtr]$ownerHwnd, [int]$x, [int]$y, [int]$w, [in
                 ArrowContrast = $arrowDiff
                 ThumbContrast = $thumbDiff
                 ThumbPixels = $thumbPixels
-                Rect = [pscustomobject]@{ X = $x; Y = $y; Width = $w; Height = $h }
+                Rect = $rect
             }
-        } finally { $g.Dispose(); $bmp.Dispose() }
+        }
     }
 }
 
@@ -325,24 +281,14 @@ function PositionWindowAvoidCursor([IntPtr]$targetHwnd, [int]$width, [int]$heigh
         $x = if ($prefer -eq 'Left') { $area.X } else { $area.X + $area.Width - $w }
         $y = $area.Y
         $pt = [Drawing.Point]::Empty
-        if ([PorchlightSmoke.ScrollbarPixels]::GetCursorPos([ref]$pt) -and
+        if ([PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and
             $pt.X -ge $x -and $pt.X -lt $x + $w -and $pt.Y -ge $y -and $pt.Y -lt $y + $h) {
             # Shift vertically if possible so the stationary cursor stays outside the scrollbar edge.
             $altY = if ($pt.Y - $area.Y -gt $area.Height / 2) { $area.Y } else { $area.Y + $area.Height - $h }
             if ($pt.Y -lt $altY -or $pt.Y -ge $altY + $h) { $y = $altY }
         }
-        if (![PorchlightSmoke.ScrollbarPixels]::SetWindowPos($targetHwnd, [intptr](-1), $x, $y, $w, $h, 0x0040)) {
+        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [intptr](-1), $x, $y, $w, $h, 0x0040)) {
             throw 'Could not position fixture window topmost for scrollbar pixel check'
         }
-    }
-}
-
-function RestoreWindowNotTopMost([IntPtr]$targetHwnd, [Parameter(Mandatory)]$originalRect) {
-    WithPerMonitorDpi {
-        [void][PorchlightSmoke.ScrollbarPixels]::SetWindowPos(
-            $targetHwnd, [intptr](-2),
-            [int][Math]::Round($originalRect.X), [int][Math]::Round($originalRect.Y),
-            [int][Math]::Round($originalRect.Width), [int][Math]::Round($originalRect.Height),
-            0x0010)
     }
 }
