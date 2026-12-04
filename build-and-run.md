@@ -5,6 +5,14 @@ Use PowerShell 7 on an interactive x64 Windows desktop.
 - **Build:** .NET 10 x64 SDK; Visual Studio or Build Tools with MSVC x64 desktop tools, Windows SDK 10.0.26100.0 (including C++/WinRT headers), and the Visual C++ UWP desktop runtime SDK references. The first restore needs NuGet access.
 - **Run:** x64 .NET 10 runtime and Windows App Runtime 1.8 x64.
 
+## Install for daily use
+
+From the repository root, run `.\Install-Porchlight.ps1` in PowerShell 7, then open **Start → Porchlight**. No administrator access is needed. The script copies the x64 Release build to `%LOCALAPPDATA%\Programs\Porchlight`; building or cleaning the checkout won’t change the installed copy.
+
+To update, close the installed window and rerun the script. To uninstall, delete the `Porchlight` Start menu shortcut and the `%LOCALAPPDATA%\Programs\Porchlight` folder. This leaves your settings intact.
+
+## Run a development build
+
 From the repository root:
 
 ```powershell
@@ -13,7 +21,7 @@ $app = (Resolve-Path '.\src\Porchlight.App\bin\x64\Debug\net10.0-windows10.0.261
 & $app
 ```
 
-The build compiles the native helper. Run the unpackaged EXE in its output directory with its DLLs, manifest, and resources beside it.
+The build compiles the native helper. Run the unpackaged EXE in its output directory with its DLLs, manifest, and resources beside it. Debug and the installed copy share settings by default; use `& $app --browse --no-settings` to test without attaching to your active terminal or changing your preferences.
 
 ## Choose a gateway and terminal
 

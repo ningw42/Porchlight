@@ -6,7 +6,7 @@ Switching tabs or closing the window leaves programs running. **Closing a tab is
 
 ## Getting started
 
-You need an x64 Windows desktop and a running HerdR core owned by your Windows user. Follow [Build and launch](build-and-run.md) to run Porchlight from source, choose a starting terminal, or import your Windows Terminal appearance.
+You need an x64 Windows desktop and a running HerdR core owned by your Windows user. Follow [Build and launch](build-and-run.md) to install a Release copy in your Start menu, run a separate Debug build, or import your Windows Terminal appearance.
 
 ## Architecture
 
