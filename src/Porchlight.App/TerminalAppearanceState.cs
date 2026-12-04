@@ -1,5 +1,4 @@
 using Porchlight.Core.Configuration;
-using System.Runtime.InteropServices;
 
 namespace Porchlight.App;
 
@@ -9,9 +8,6 @@ internal sealed class TerminalAppearanceState
 {
     internal TerminalAppearance Current { get; private set; } = TerminalAppearance.Default;
     internal event Action<TerminalAppearance>? Changed;
-
-    internal static bool IsNativeFailure(Exception ex) =>
-        ex is COMException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException;
 
     internal void Apply(TerminalAppearance next)
     {

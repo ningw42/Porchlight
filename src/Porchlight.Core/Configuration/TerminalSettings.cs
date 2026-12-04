@@ -93,6 +93,31 @@ public sealed record TerminalSettings
         return hash.ToHashCode();
     }
 
+    const string IntenseTextStyleError = "terminal.intense_text_style must be \"none\", \"bold\", \"bright\", or \"all\".";
+    static readonly (IntenseTextStyle Style, string Wire)[] IntenseTextStyleMap = [
+        (IntenseTextStyle.None, "none"),
+        (IntenseTextStyle.Bold, "bold"),
+        (IntenseTextStyle.Bright, "bright"),
+        (IntenseTextStyle.All, "all")
+    ];
+
+    static IntenseTextStyle DecodeIntenseTextStyle(object raw)
+    {
+        if (raw is string text)
+            foreach (var (style, wire) in IntenseTextStyleMap)
+                if (string.Equals(text, wire, StringComparison.Ordinal))
+                    return style;
+        throw new FormatException(IntenseTextStyleError);
+    }
+
+    static string EncodeIntenseTextStyle(IntenseTextStyle style)
+    {
+        foreach (var (candidate, wire) in IntenseTextStyleMap)
+            if (candidate == style)
+                return wire;
+        throw new FormatException(IntenseTextStyleError);
+    }
+
     static ImmutableArray<string>? ValidateFontFamilies(IEnumerable<string> families)
     {
         var builder = ImmutableArray.CreateBuilder<string>();
@@ -180,17 +205,9 @@ public sealed record TerminalSettings
                 throw new FormatException("terminal.scrollbar_visibility must be \"Visible\", \"Hidden\", or \"Always\".");
         }
 
-        var intenseTextStyle = IntenseTextStyle.Bright;
-        if (table.TryGetValue("intense_text_style", out var rawIntense))
-        {
-            intenseTextStyle = rawIntense switch {
-                "none" => IntenseTextStyle.None,
-                "bold" => IntenseTextStyle.Bold,
-                "bright" => IntenseTextStyle.Bright,
-                "all" => IntenseTextStyle.All,
-                _ => throw new FormatException("terminal.intense_text_style must be \"none\", \"bold\", \"bright\", or \"all\".")
-            };
-        }
+        var intenseTextStyle = table.TryGetValue("intense_text_style", out var rawIntense)
+            ? DecodeIntenseTextStyle(rawIntense)
+            : IntenseTextStyle.Bright;
 
         var features = EmptyFeatures;
         if (table.TryGetValue("font_features", out var rawFeatures))
@@ -229,13 +246,7 @@ public sealed record TerminalSettings
             throw new FormatException("terminal.cursor_shape must be Vintage, Bar, Underscore, FilledBox, or EmptyBox.");
         if (!Enum.IsDefined(value.ScrollbarVisibility))
             throw new FormatException("terminal.scrollbar_visibility must be \"Visible\", \"Hidden\", or \"Always\".");
-        var encodedIntense = value.IntenseTextStyle switch {
-            IntenseTextStyle.None => "none",
-            IntenseTextStyle.Bold => "bold",
-            IntenseTextStyle.Bright => "bright",
-            IntenseTextStyle.All => "all",
-            _ => throw new FormatException("terminal.intense_text_style must be \"none\", \"bold\", \"bright\", or \"all\".")
-        };
+        var encodedIntense = EncodeIntenseTextStyle(value.IntenseTextStyle);
 
         var table = new TomlTable();
 

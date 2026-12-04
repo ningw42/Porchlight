@@ -198,18 +198,19 @@ function CheckIntenseTextStyle($settings, $text, $live, $address, $originalPane)
     CheckLiveCursor $address Blinking Underscore -programBlinks
     foreach ($case in $cases) {
         SelectIntenseTextStyle $settings $case.Style
+        $currentLive = WaitForTerminalText PaneHost $root 'INTENSE_W'
+        if (!$originalPane.Equals($currentLive.DocumentRange.GetEnclosingElement())) {
+            throw "Switching Intense text style to $($case.Style) replaced the active TermControl"
+        }
         [void](WaitFor "preview and live IntenseIsBright colors for $($case.Style) under Macchiato" {
             (SelectedIntenseTextStyle $settings) -ceq $case.Style -and
                 (TextSpanColor $text 'diff') -eq $case.White -and
                 (TextSpanColor $text '└─') -eq $case.Black -and
                 (TextSpanColor $text 'git') -eq $macchiatoYellow -and
-                (TextSpanColor $live 'INTENSE_W') -eq $case.White -and
-                (TextSpanColor $live 'INTENSE_K') -eq $case.Black -and
-                (TextSpanColor $live 'PLAIN_Y') -eq $macchiatoYellow
+                (TextSpanColor $currentLive 'INTENSE_W') -eq $case.White -and
+                (TextSpanColor $currentLive 'INTENSE_K') -eq $case.Black -and
+                (TextSpanColor $currentLive 'PLAIN_Y') -eq $macchiatoYellow
         })
-        if (!$originalPane.Equals($live.DocumentRange.GetEnclosingElement())) {
-            throw "Switching Intense text style to $($case.Style) replaced the active TermControl"
-        }
         CheckLiveCursor $address Blinking Underscore
     }
 

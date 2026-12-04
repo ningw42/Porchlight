@@ -700,4 +700,81 @@ public class TerminalOutputStreamTests
         CollectionAssert.AreEqual(new[] { "hi", "\x1b[18tok", "\x1b[?25h\x1b[?3h!" }, calls);
         await stream.CloseAsync(); await peer.Detach(lease, 4);
     }
+
+    [TestMethod]
+    public async Task FailedIdleBlinkPreservesPendingForNextSafeOpportunityWithoutResurrectingSupersededOrClosedRequests()
+    {
+        // 1. Failing once on an idle write leaves the requested blink deliverable on the next safe Render.
+        int attempts = 0;
+        var delivered = new List<string>();
+        var stream = new TerminalOutputStream(c => {
+            if (++attempts == 1) throw new InvalidOperationException("transient native failure");
+            delivered.Add(new(c));
+        }, null);
+        await stream.StartAsync();
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => stream.SetCursorBlinkAsync(false).WaitAsync(Limit));
+        Assert.IsEmpty(delivered);
+        stream.Render("ok".ToCharArray());
+        CollectionAssert.AreEqual(new[] { Off + "ok" }, delivered);
+
+        // 2. A newer SetCursorBlinkAsync arriving during a failing idle write wins and is never overwritten.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var supersededDelivered = new List<string>();
+        int supersededAttempts = 0;
+        var supersededStream = new TerminalOutputStream(c => {
+            if (++supersededAttempts == 1)
+            {
+                entered.SetResult();
+                if (!release.Wait(Limit)) throw new TimeoutException();
+                throw new InvalidOperationException("stale idle failure");
+            }
+            supersededDelivered.Add(new(c));
+        }, null);
+        await supersededStream.StartAsync();
+
+        Task staleFail = supersededStream.SetCursorBlinkAsync(false);
+        await entered.Task.WaitAsync(Limit);
+        Task newerWin = supersededStream.SetCursorBlinkAsync(true);
+        release.Set();
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => staleFail.WaitAsync(Limit));
+        await newerWin.WaitAsync(Limit);
+        CollectionAssert.AreEqual(new[] { On }, supersededDelivered);
+
+        // 3. Closing while an idle write is failing never resurrects pending.
+        var closeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var closeRelease = new ManualResetEventSlim();
+        var closedDelivered = new List<string>();
+        int closeAttempts = 0;
+        var closingStream = new TerminalOutputStream(c => {
+            if (++closeAttempts == 1)
+            {
+                closeEntered.SetResult();
+                if (!closeRelease.Wait(Limit)) throw new TimeoutException();
+                throw new InvalidOperationException("closing idle failure");
+            }
+            closedDelivered.Add(new(c));
+        }, null);
+        await closingStream.StartAsync();
+
+        Task closingFail = closingStream.SetCursorBlinkAsync(false);
+        await closeEntered.Task.WaitAsync(Limit);
+        Task closeTask = closingStream.CloseAsync();
+        closeRelease.Set();
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => closingFail.WaitAsync(Limit));
+        await closeTask.WaitAsync(Limit);
+        closingStream.Render("after-close".ToCharArray());
+        Assert.IsEmpty(closedDelivered);
+
+        // 4. Remote Render failure propagates directly without retrying remote data.
+        int remoteAttempts = 0;
+        var remoteStream = new TerminalOutputStream(_ => {
+            remoteAttempts++;
+            throw new InvalidOperationException("remote render failure");
+        }, null);
+        await remoteStream.StartAsync();
+        Assert.ThrowsExactly<InvalidOperationException>(() => remoteStream.Render("data".ToCharArray()));
+        Assert.AreEqual(1, remoteAttempts);
+    }
 }

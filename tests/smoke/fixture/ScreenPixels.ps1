@@ -111,3 +111,33 @@ function Invoke-OwnedScreenCapture([Parameter(Mandatory)]$rect, [Parameter(Manda
         } finally { $g.Dispose(); $bmp.Dispose() }
     }
 }
+
+function CaptureRectGlyphMask([IntPtr]$ownerHwnd, [Parameter(Mandatory)]$rect, [ValidateSet('R','G')][string]$channel = 'R') {
+    Invoke-OwnedScreenCapture $rect {
+        $occ = [IntPtr]::Zero; $bx = 0; $by = 0
+        if (![PorchlightSmoke.ScreenPixels]::VerifyRectAllPixelsOwned(
+            $ownerHwnd, $rect.X, $rect.Y, $rect.Width, $rect.Height, [ref]$occ, [ref]$bx, [ref]$by)) {
+            "at ($bx,$by) by HWND $occ (expected $ownerHwnd)"
+        }
+    } {
+        param($bmp)
+        $w = $rect.Width; $h = $rect.Height
+        $mask = [byte[]]::new($w * $h); $ink = 0
+        for ($j = 0; $j -lt $h; $j++) {
+            for ($i = 0; $i -lt $w; $i++) {
+                $px = $bmp.GetPixel($i, $j)
+                $val = if ($channel -eq 'G') { $px.G } else { $px.R }
+                if ($val -gt 127) { $mask[$j * $w + $i] = 1; $ink++ }
+            }
+        }
+        [pscustomobject]@{
+            Owned = $true
+            Reason = ''
+            Ink = $ink
+            MaskLength = $mask.Length
+            Hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($mask))
+            Size = "$w x $h"
+            Rect = $rect
+        }
+    }
+}

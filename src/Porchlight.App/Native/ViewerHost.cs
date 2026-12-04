@@ -11,15 +11,14 @@ namespace Porchlight.App;
 // Use the border as the owner. None of these operations creates a managed TermControl wrapper.
 internal sealed class ViewerHost(Border host)
 {
-    const string Library = "Porchlight.NativeFeatures.dll";
+    readonly Border host = host;
+    const string Library = TerminalHost.Library;
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int MountViewerWithClipboardText(nint host, ulong hwnd, nint settings, nint connection, nint copy, nint paste);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int ApplyViewerSettings(nint host, nint settings);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int RefreshViewerFont(nint host, [MarshalAs(UnmanagedType.U1)] bool resetZoom);
-    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
-    static extern int RefreshHostedScrollbar(nint host);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int FocusViewer(nint host);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -51,10 +50,7 @@ internal sealed class ViewerHost(Border host)
                     catch { installed.SetFont(step.Previous!); throw; }
                     break;
                 case AppearanceStepKind.RefreshScrollbar:
-                    // Mirror TermControl::_ApplyUISettings in place without resetting program colors, cursor, blink, or zoom.
-                    installed.SetScrollbar(step.Next);
-                    try { owner.RefreshScrollbar(); }
-                    catch { installed.SetScrollbar(step.Previous!); throw; }
+                    TerminalHost.ApplyScrollbarStep(owner.host, installed, step);
                     break;
                 case AppearanceStepKind.SetCursorBlink:
                     // Explicit blink is renderer-local, not part of IControlSettings.
@@ -91,12 +87,6 @@ internal sealed class ViewerHost(Border host)
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(RefreshViewerFont(parent.ThisPtr, resetZoom));
-    }
-
-    void RefreshScrollbar()
-    {
-        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        Marshal.ThrowExceptionForHR(RefreshHostedScrollbar(parent.ThisPtr));
     }
 
     internal void Focus()

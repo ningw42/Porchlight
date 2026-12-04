@@ -24,9 +24,7 @@ public sealed partial class TerminalAppearancePreview : UserControl
                 case AppearanceStepKind.RefreshScrollbar:
                 {
                     var current = installed ?? throw new InvalidOperationException("Preview settings are not initialized.");
-                    current.SetScrollbar(step.Next);
-                    try { PreviewHost.RefreshScrollbar(owner.TerminalPreviewSample); }
-                    catch { current.SetScrollbar(step.Previous!); throw; }
+                    TerminalHost.ApplyScrollbarStep(owner.TerminalPreviewSample, current, step);
                     break;
                 }
                 case AppearanceStepKind.ReloadSettings:
@@ -101,10 +99,10 @@ public sealed partial class TerminalAppearancePreview : UserControl
         {
             session.Apply(appearance);
         }
-        catch (Exception ex) when (TerminalAppearanceState.IsNativeFailure(ex))
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
         {
             try { Close(); }
-            catch (Exception closeEx) when (TerminalAppearanceState.IsNativeFailure(closeEx)) { }
+            catch (Exception closeEx) when (TerminalHost.IsNativeFailure(closeEx)) { }
             TerminalPreviewSample.Child = new TextBlock { Text = "Terminal preview unavailable.", Margin = new(12) };
         }
     }

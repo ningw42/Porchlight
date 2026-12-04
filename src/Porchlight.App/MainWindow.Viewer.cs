@@ -28,7 +28,7 @@ public sealed partial class MainWindow
             if (!viewer.Apply(next)) return;
             if (Status.Text == failure) ShowStatus();
         }
-        catch (Exception ex) when (TerminalAppearanceState.IsNativeFailure(ex))
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
         {
             // Leave the attachment alive. The next edit retries from the last successful state.
             ShowStatus(failure);
@@ -120,7 +120,7 @@ public sealed partial class MainWindow
                     if (active && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem))
                         viewerHost.Focus();
                 }
-                catch (Exception ex) when (TerminalAppearanceState.IsNativeFailure(ex)) { ShowStatus("Could not focus the terminal."); }
+                catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { ShowStatus("Could not focus the terminal."); }
             }
             var end = await bridge.Completion;
             if (!Current()) return;

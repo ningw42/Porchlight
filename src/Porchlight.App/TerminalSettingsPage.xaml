@@ -67,10 +67,10 @@
       <controls:SettingsCard Header="Intense text style">
         <local:AccessibleSegmented x:Name="IntenseTextStylePicker" AutomationProperties.Name="Intense text style"
                                    SelectionMode="Single" SelectionChanged="IntenseTextStyleChanged">
-          <x:String>None</x:String>
-          <x:String>Bold</x:String>
-          <x:String>Bright</x:String>
-          <x:String>Both</x:String>
+          <controls:SegmentedItem x:Name="IntenseStyleNone" Content="None" />
+          <controls:SegmentedItem x:Name="IntenseStyleBold" Content="Bold" />
+          <controls:SegmentedItem x:Name="IntenseStyleBright" Content="Bright" />
+          <controls:SegmentedItem x:Name="IntenseStyleAll" Content="Both" />
         </local:AccessibleSegmented>
       </controls:SettingsCard>
 
