@@ -22,20 +22,12 @@ internal sealed class AppTheme
     {
         internal Window Window { get; } = window;
         internal FrameworkElement Root { get; } = root;
-        internal WindowBackdrop? AppliedRequestedBackdrop { get; private set; }
         internal WindowBackdrop? EffectiveBackdrop { get; private set; }
         internal SolidBackdrop? SolidBackdrop { get; private set; }
 
         internal void SyncBackdrop(WindowBackdrop requested)
         {
-            if (AppliedRequestedBackdrop == requested)
-            {
-                SolidBackdrop?.UpdateColor();
-                return;
-            }
-
-            AppliedRequestedBackdrop = requested;
-            var target = ResolveEffectiveBackdrop(requested);
+            var (target, create) = ResolveBackdrop(requested);
             if (EffectiveBackdrop == target)
             {
                 SolidBackdrop?.UpdateColor();
@@ -43,11 +35,11 @@ internal sealed class AppTheme
             }
 
             ClearSolidBackdrop();
-            if (target != WindowBackdrop.None)
+            if (create != null)
             {
                 try
                 {
-                    Window.SystemBackdrop = CreateSystemBackdrop(target);
+                    Window.SystemBackdrop = create();
                     EffectiveBackdrop = target;
                     return;
                 }
@@ -85,7 +77,7 @@ internal sealed class AppTheme
             return;
 
         var entry = new WindowEntry(window, root);
-        Apply(entry);
+        Apply(entry, syncBackdrop: true);
         attached.Add(entry);
 
         TypedEventHandler<FrameworkElement, object> themeChanged = (_, _) =>
@@ -108,17 +100,19 @@ internal sealed class AppTheme
 
     internal TerminalScheme Sync(SettingsCoordinator coordinator)
     {
-        if (coordinator.Mode != mode || coordinator.Backdrop != backdrop)
+        bool modeChanged = coordinator.Mode != mode;
+        bool backdropChanged = coordinator.Backdrop != backdrop;
+        if (modeChanged || backdropChanged)
         {
             mode = coordinator.Mode;
             backdrop = coordinator.Backdrop;
             foreach (var entry in attached)
-                Apply(entry);
+                Apply(entry, syncBackdrop: backdropChanged);
         }
         return coordinator.ResolveScheme(attached[0].Root.ActualTheme == ElementTheme.Light);
     }
 
-    void Apply(WindowEntry entry)
+    void Apply(WindowEntry entry, bool syncBackdrop)
     {
         var (elementTheme, titleBarTheme) = MapTheme(mode);
         bool wasApplying = applying;
@@ -129,7 +123,10 @@ internal sealed class AppTheme
                 entry.Root.RequestedTheme = elementTheme;
             if (AppWindowTitleBar.IsCustomizationSupported() && entry.Window.AppWindow.TitleBar.PreferredTheme != titleBarTheme)
                 entry.Window.AppWindow.TitleBar.PreferredTheme = titleBarTheme;
-            entry.SyncBackdrop(backdrop);
+            if (syncBackdrop)
+                entry.SyncBackdrop(backdrop);
+            else
+                entry.SolidBackdrop?.UpdateColor();
         }
         finally
         {
@@ -137,20 +134,12 @@ internal sealed class AppTheme
         }
     }
 
-    static WindowBackdrop ResolveEffectiveBackdrop(WindowBackdrop requested) => requested switch
+    static (WindowBackdrop Effective, Func<SystemBackdrop>? Create) ResolveBackdrop(WindowBackdrop requested) => requested switch
     {
-        WindowBackdrop.Mica => MicaController.IsSupported() ? WindowBackdrop.Mica : WindowBackdrop.None,
-        WindowBackdrop.MicaAlt => MicaController.IsSupported() ? WindowBackdrop.MicaAlt : WindowBackdrop.None,
-        WindowBackdrop.Acrylic => DesktopAcrylicController.IsSupported() ? WindowBackdrop.Acrylic : WindowBackdrop.None,
-        _ => WindowBackdrop.None
-    };
-
-    static SystemBackdrop CreateSystemBackdrop(WindowBackdrop kind) => kind switch
-    {
-        WindowBackdrop.Mica => new MicaBackdrop { Kind = MicaKind.Base },
-        WindowBackdrop.MicaAlt => new MicaBackdrop { Kind = MicaKind.BaseAlt },
-        WindowBackdrop.Acrylic => new DesktopAcrylicBackdrop(),
-        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported system backdrop kind.")
+        WindowBackdrop.Mica when MicaController.IsSupported() => (WindowBackdrop.Mica, static () => new MicaBackdrop { Kind = MicaKind.Base }),
+        WindowBackdrop.MicaAlt when MicaController.IsSupported() => (WindowBackdrop.MicaAlt, static () => new MicaBackdrop { Kind = MicaKind.BaseAlt }),
+        WindowBackdrop.Acrylic when DesktopAcrylicController.IsSupported() => (WindowBackdrop.Acrylic, static () => new DesktopAcrylicBackdrop()),
+        _ => (WindowBackdrop.None, null)
     };
 
     static (ElementTheme Element, TitleBarTheme TitleBar) MapTheme(ColorMode mode) => mode switch
@@ -169,8 +158,6 @@ internal sealed class AppTheme
         // WinUI 3 SolidBackgroundFillColorBase values (#F3F3F3 Light, #202020 Dark).
         static readonly Color LightBackgroundColor = Color.FromArgb(0xFF, 0xF3, 0xF3, 0xF3);
         static readonly Color DarkBackgroundColor = Color.FromArgb(0xFF, 0x20, 0x20, 0x20);
-        [ThreadStatic]
-        static object? systemDispatcherQueueController;
 
         readonly FrameworkElement root;
         readonly DispatcherQueue dispatcherQueue;
@@ -185,7 +172,7 @@ internal sealed class AppTheme
         {
             this.root = root;
             dispatcherQueue = window.DispatcherQueue;
-            EnsureSystemDispatcherQueue();
+            dispatcherQueue.EnsureSystemDispatcherQueue();
             target = window.As<ICompositionSupportsSystemBackdrop>();
             compositor = new SystemComposition.Compositor();
             brush = compositor.CreateColorBrush(ResolveColor());
@@ -212,7 +199,8 @@ internal sealed class AppTheme
         {
             if (accessibilitySettings.HighContrast)
                 return uiSettings.UIElementColor(UIElementType.Window);
-            bool isLight = root.ActualTheme switch
+            var theme = root.ActualTheme != ElementTheme.Default ? root.ActualTheme : root.RequestedTheme;
+            bool isLight = theme switch
             {
                 ElementTheme.Light => true,
                 ElementTheme.Dark => false,
@@ -221,7 +209,7 @@ internal sealed class AppTheme
             return isLight ? LightBackgroundColor : DarkBackgroundColor;
         }
 
-        // Query live OS app theme when root.ActualTheme is still ElementTheme.Default before Activate()
+        // Query live OS app theme when both ActualTheme and RequestedTheme are Default before Activate()
         // (Application.Current.RequestedTheme stays frozen at startup after a live OS theme switch).
         static bool IsLiveSystemThemeLight(UISettings settings)
         {
@@ -245,32 +233,5 @@ internal sealed class AppTheme
             compositor?.Dispose();
             compositor = null;
         }
-
-        static void EnsureSystemDispatcherQueue()
-        {
-            if (Windows.System.DispatcherQueue.GetForCurrentThread() != null || systemDispatcherQueueController != null)
-                return;
-
-            var options = new DispatcherQueueOptions
-            {
-                dwSize = Marshal.SizeOf<DispatcherQueueOptions>(),
-                threadType = 2,    // DQTYPE_THREAD_CURRENT
-                apartmentType = 2  // DQTAT_COM_STA
-            };
-            Marshal.ThrowExceptionForHR(CreateDispatcherQueueController(options, out systemDispatcherQueueController));
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct DispatcherQueueOptions
-        {
-            internal int dwSize;
-            internal int threadType;
-            internal int apartmentType;
-        }
-
-        [DllImport("CoreMessaging.dll", ExactSpelling = true)]
-        static extern int CreateDispatcherQueueController(
-            DispatcherQueueOptions options,
-            [MarshalAs(UnmanagedType.IUnknown)] out object? dispatcherQueueController);
     }
 }

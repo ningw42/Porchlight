@@ -175,14 +175,6 @@ function CheckRetainedSettings($settings, $text, $pt, $height, $face, $scrollbar
     })
 }
 
-function CheckProgramColors($address) {
-    CheckColor $address '4;1' '#123456' 'to retain program-defined ANSI red (OSC 4;1)'
-    CheckColor $address '10' '#abcdef' 'to retain program-defined foreground (OSC 10)'
-    CheckColor $address '11' '#112233' 'to retain program-defined background (OSC 11)'
-    CheckColor $address '12' '#445566' 'to retain program-defined cursor color (OSC 12)'
-    CheckColor $address '17' '#778899' 'to retain program-defined selection color (OSC 17)'
-}
-
 function CheckLiveScrollbarCycle($settings, $liveText, $address) {
     $livePane = $liveText.DocumentRange.GetEnclosingElement()
     # Clear the initial top banner before emitting scrollback so 'Fixture t75' remains visible at the bottom.

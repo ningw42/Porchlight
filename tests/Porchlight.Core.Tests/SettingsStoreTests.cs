@@ -929,7 +929,8 @@ public class SettingsStoreTests
     [TestMethod]
     public async Task BackdropPatchesFlatLeafPreservesOmissionAndIsolatesInvalidSection()
     {
-        // 1. Omitted default stays absent on unrelated edits; editing patches flat leaf while preserving comments and unknown keys.
+        // 1. Omitted default stays absent on unrelated edits; SetBackdrop inserts and replaces the flat leaf
+        // while preserving comments and unknown keys across reloads.
         using (var temp = new TempSettingsDirectory())
         {
             Directory.CreateDirectory(temp.Path);
@@ -942,9 +943,11 @@ public class SettingsStoreTests
             await File.WriteAllTextAsync(temp.Root.SettingsPath, initial, new UTF8Encoding(false));
 
             var store = await SettingsStore.OpenAsync(temp.Root);
-            Assert.AreEqual(WindowBackdrop.MicaAlt, store.Read(AppearanceSettings.Section).Backdrop);
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(WindowBackdrop.MicaAlt, coord.Backdrop);
+            Assert.IsFalse(coord.SetBackdrop(WindowBackdrop.MicaAlt));
 
-            store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+            coord.SetTintApp(true);
             await store.FlushAsync();
 
             var afterUnrelated = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
@@ -952,7 +955,9 @@ public class SettingsStoreTests
             StringAssert.Contains(afterUnrelated, "# keep appearance comment");
             StringAssert.Contains(afterUnrelated, "unknown_key = \"preserve\"");
 
-            store.Edit(AppearanceSettings.Section, s => s with { Backdrop = WindowBackdrop.Acrylic });
+            Assert.IsTrue(coord.SetBackdrop(WindowBackdrop.Acrylic));
+            Assert.AreEqual(WindowBackdrop.Acrylic, coord.Backdrop);
+            Assert.IsFalse(coord.SetBackdrop(WindowBackdrop.Acrylic));
             await store.FlushAsync();
 
             var afterAcrylic = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
@@ -960,14 +965,23 @@ public class SettingsStoreTests
             StringAssert.Contains(afterAcrylic, "# keep appearance comment");
             StringAssert.Contains(afterAcrylic, "unknown_key = \"preserve\"");
 
-            var reopened = await SettingsStore.OpenAsync(temp.Root);
-            Assert.AreEqual(WindowBackdrop.Acrylic, reopened.Read(AppearanceSettings.Section).Backdrop);
+            var reopenedStore = await SettingsStore.OpenAsync(temp.Root);
+            var reopenedCoord = new SettingsCoordinator(reopenedStore, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(WindowBackdrop.Acrylic, reopenedCoord.Backdrop);
+            Assert.IsFalse(reopenedCoord.SetBackdrop(WindowBackdrop.Acrylic));
 
-            reopened.Edit(AppearanceSettings.Section, s => s with { Backdrop = WindowBackdrop.None });
-            await reopened.FlushAsync();
+            Assert.IsTrue(reopenedCoord.SetBackdrop(WindowBackdrop.None));
+            Assert.AreEqual(WindowBackdrop.None, reopenedCoord.Backdrop);
+            await reopenedStore.FlushAsync();
 
-            var reopenedAgain = await SettingsStore.OpenAsync(temp.Root);
-            Assert.AreEqual(WindowBackdrop.None, reopenedAgain.Read(AppearanceSettings.Section).Backdrop);
+            var afterNone = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(afterNone, "backdrop = \"None\"");
+            StringAssert.Contains(afterNone, "# keep appearance comment");
+            StringAssert.Contains(afterNone, "unknown_key = \"preserve\"");
+
+            var finalStore = await SettingsStore.OpenAsync(temp.Root);
+            var finalCoord = new SettingsCoordinator(finalStore, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(WindowBackdrop.None, finalCoord.Backdrop);
         }
 
         // 2. Invalid appearance.backdrop isolates [appearance], warns clearly, preserves raw bytes, and leaves [terminal] working.

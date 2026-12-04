@@ -86,13 +86,34 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckLiveCursor t75 Blinking Underscore
     WaitForAppTheme $settings Light 'inactive Dark scheme edit preserves Light UI'
 
-    # Cycling all four window backdrops must never detach the live pane or disturb program colors/cursor.
+    # Cycling all four window backdrops must keep custom title-bar height, tab alignment, and
+    # windowed/maximized hit testing intact while never detaching the live pane or disturbing
+    # OSC 4/10/11/12/17 colors, cursor state, or font cell height.
+    CursorProbe t75 "`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to override OSC 10/11/12/17 before cycling backdrops'
+    $liveRowHeight = WaitFor 'live terminal row height before backdrop cycle' { TerminalRowHeight $live 'Fixture' }
+    $mainWindow = $root.GetCurrentPattern([WindowPattern]::Pattern)
     foreach ($bd in 'Acrylic','None','Mica Alt','Mica') {
         SelectBackdrop $settings $bd
         CheckAppearance $settings Light $bd On
-        [void](WaitFor "custom title bar height and caption hit-testing intact under $bd" { CaptionFits 40 })
-        CheckProgramColor t75
+        [void](WaitFor "windowed custom title bar, tab alignment, and hit testing intact under $bd" {
+            (CaptionFits 40) -and (TabsInCaption $personal.t75)
+        })
+        foreach ($visualState in 'Maximized','Normal') {
+            (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
+            $height = if ($visualState -eq 'Maximized') { 32 } else { 40 }
+            $action = if ($visualState -eq 'Maximized') { 'Restore' } else { 'Maximize' }
+            [void](WaitFor "$visualState title bar ($height DIP) and tab alignment under $bd" {
+                $mainWindow.Current.WindowVisualState -eq $visualState -and (FindId Maximize).Current.Name -ceq $action -and
+                (CaptionFits $height) -and (TabsInCaption $personal.t75)
+            })
+        }
+        if ($toggle.Current.ToggleState -ne 'On') {
+            $toggle.Toggle()
+            [void](WaitFor "sidebar reopened after restore under $bd" { SettingsButton })
+        }
+        CheckProgramColors t75
         CheckLiveCursor t75 Blinking Underscore
+        if ((TerminalRowHeight $live 'Fixture') -ne $liveRowHeight) { throw "Switching backdrop to $bd altered live terminal row height" }
     }
 
     # Backdrop = None must honor forced Light, forced Dark (including opposite-to-OS polarity),
@@ -131,11 +152,33 @@ Invoke-SmokeFixture -BeforeConnect {
     $settings = OpenSettings
     CheckAppearance $settings Light Acrylic On
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
-    WaitForBackdropOpacity $settingsHwnd { param($s) SettingsWindowNavPaneRect $settings $s } Translucent 'reopened SettingsWindow retaining Acrylic'
+    $settingsNavRect = { param($s) SettingsWindowNavPaneRect $settings $s }
+    WaitForBackdropOpacity $settingsHwnd $settingsNavRect Translucent 'reopened SettingsWindow retaining Acrylic'
 
-    WaitForMicaContrast $settings $settingsHwnd { param($s) SettingsWindowNavPaneRect $settings $s } 'SettingsWindow nav pane'
-    WaitForMicaContrast $settings $hwnd $mainDragRect 'MainWindow title bar drag area'
+    # Transition Mica Alt -> Mica -> Mica Alt ONCE globally; gate only pixel contrast probes so
+    # eligible and skipped runs execute the same UI selections and leave Mica Alt selected.
+    $canCheckMicaPixels = Test-BackdropPixelEligibility -RequireMica
+    if (!$canCheckMicaPixels) {
+        Write-Host 'Skipping Mica Alt vs Mica pixel contrast check: requires Windows 11 with Transparency Effects enabled and High Contrast off.'
+    }
+    SelectBackdrop $settings 'Mica Alt'
     CheckAppearance $settings Light 'Mica Alt' On
+    if ($canCheckMicaPixels) {
+        $settingsMicaAlt = SampleActiveBackdropLuma $settingsHwnd $settingsNavRect 'SettingsWindow nav pane Mica Alt'
+        $mainMicaAlt = SampleActiveBackdropLuma $hwnd $mainDragRect 'MainWindow title bar drag area Mica Alt'
+    }
+    SelectBackdrop $settings Mica
+    CheckAppearance $settings Light Mica On
+    if ($canCheckMicaPixels) {
+        $settingsMica = WaitForBackdropLumaContrast $settingsHwnd $settingsNavRect $settingsMicaAlt.Median Lighter 'SettingsWindow nav pane Mica'
+        $mainMica = WaitForBackdropLumaContrast $hwnd $mainDragRect $mainMicaAlt.Median Lighter 'MainWindow title bar drag area Mica'
+    }
+    SelectBackdrop $settings 'Mica Alt'
+    CheckAppearance $settings Light 'Mica Alt' On
+    if ($canCheckMicaPixels) {
+        [void](WaitForBackdropLumaContrast $settingsHwnd $settingsNavRect $settingsMica.Median Darker 'SettingsWindow nav pane restored Mica Alt')
+        [void](WaitForBackdropLumaContrast $hwnd $mainDragRect $mainMica.Median Darker 'MainWindow title bar drag area restored Mica Alt')
+    }
 
     SelectColorMode $settings Dark
     CheckColor t75 '4;1' '#ED8796' 'to switch to the chosen Macchiato palette'

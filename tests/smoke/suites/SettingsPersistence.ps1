@@ -203,6 +203,30 @@ try {
         CloseSettings $settings
     }
 
+    # 1b. Final offline backdrop edit flushed by immediate MainWindow close restores Acrylic (distinct from default Mica Alt) on both windows.
+    $backdropCloseFile = Join-Path $scratch 'backdrop-close\settings.toml'
+    Invoke-OfflineSettingsSession -SettingsPath $backdropCloseFile -EditAndClose {
+        $settings = OpenSettings
+        SelectColorMode $settings Light
+        $closeButton = Pattern Close ([InvokePattern]::Pattern)
+        # Make backdrop the final edit immediately before MainWindow closure (no debounce wait, Settings still open).
+        SelectBackdrop $settings Acrylic
+        $closeButton.Invoke()
+    }
+    if (!(Test-Path -LiteralPath $backdropCloseFile)) { throw 'Expected settings.toml to be written on immediate close after backdrop edit' }
+    $backdropSaved = Get-Content -LiteralPath $backdropCloseFile -Raw
+    if (!$backdropSaved.Contains('backdrop = "Acrylic"')) { throw "Missing 'backdrop = `"Acrylic`"' in persisted settings.toml:`n$backdropSaved" }
+
+    Invoke-SmokeFixture -SettingsPath $backdropCloseFile -Test {
+        WaitForMainWindowTheme Light 'persisted Light + Acrylic startup'
+        WaitForBackdropOpacity $hwnd { param($s) MainWindowTitleBarDragRect $s } Translucent 'persisted Acrylic startup MainWindow (distinct from Mica Alt)'
+        $settings = OpenSettings
+        [void](WaitFor 'persisted Acrylic selected on Appearance' { (SelectedBackdrop $settings) -ceq 'Acrylic' })
+        WaitForSettingsWindowTheme $settings Light 'persisted Light + Acrylic startup'
+        WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { param($s) SettingsWindowNavPaneRect $settings $s } Translucent 'persisted Acrylic startup SettingsWindow (distinct from Mica Alt)'
+        CloseSettings $settings
+    }
+
     # 2. Ephemeral CLI overrides never leak into settings.toml when editing an unrelated setting.
     $cliFile = Join-Path $scratch 'cli-isolation\settings.toml'
     $wt = Join-Path $scratch 'wt.json'

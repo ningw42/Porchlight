@@ -21,6 +21,14 @@ function WindowsSupportsMica {
     [Environment]::OSVersion.Version.Build -ge 22000
 }
 
+function Test-BackdropPixelEligibility(
+    [bool]$HighContrast = (WindowsHighContrastEnabled),
+    [bool]$Transparency = (WindowsTransparencyEnabled),
+    [bool]$SupportsMica = (WindowsSupportsMica),
+    [switch]$RequireMica) {
+    (!$HighContrast) -and $Transparency -and (!$RequireMica -or $SupportsMica)
+}
+
 function MainWindowTitleBarDragRect([double]$scale) {
     $toggleEl = FindId SidebarToggle
     $tabsEl = FindId TerminalTabs
@@ -377,7 +385,7 @@ function SampleActiveBackdropLuma([IntPtr]$targetHwnd, [scriptblock]$getRect, [s
 }
 
 function WaitForBackdropOpacity([IntPtr]$targetHwnd, [scriptblock]$getRect, [ValidateSet('Translucent','Opaque')]$expected, [string]$label) {
-    if (WindowsHighContrastEnabled -or !(WindowsTransparencyEnabled)) {
+    if (!(Test-BackdropPixelEligibility)) {
         Write-Host "Skipping $label backdrop opacity check: High Contrast is active or Windows Transparency Effects are disabled."
         return
     }
@@ -435,39 +443,22 @@ function WaitForBackdropOpacity([IntPtr]$targetHwnd, [scriptblock]$getRect, [Val
     }
 }
 
-function WaitForMicaContrast($settings, [IntPtr]$targetHwnd, [scriptblock]$getRect, [string]$label) {
-    if (WindowsHighContrastEnabled -or !(WindowsTransparencyEnabled) -or !(WindowsSupportsMica)) {
-        Write-Host "Skipping $label Mica Alt vs Mica contrast check: requires Windows 11 with Transparency Effects enabled and High Contrast off."
-        return
-    }
-    SelectBackdrop $settings 'Mica Alt'
-    $micaAlt = SampleActiveBackdropLuma $targetHwnd $getRect "$label Mica Alt"
-    SelectBackdrop $settings 'Mica'
-    $script:lastMicaContrastSample = $null
+function WaitForBackdropLumaContrast([IntPtr]$targetHwnd, [scriptblock]$getRect, [double]$baseline, [ValidateSet('Lighter','Darker')]$direction, [string]$label) {
+    $script:lastBackdropContrastSample = $null
     try {
-        $mica = WithActiveWindowOnScreen $targetHwnd "$label Mica contrast" {
+        WithActiveWindowOnScreen $targetHwnd $label {
             param($scale)
-            WaitFor "$label Mica lighter than Mica Alt ($($micaAlt.Median))" {
+            WaitFor "$label $direction than baseline ($baseline)" {
                 $rect = & $getRect $scale
                 if (!$rect) { return }
                 $sample = MeasureThemeRegion $targetHwnd $rect
-                $script:lastMicaContrastSample = [pscustomobject]@{ MicaAlt = $micaAlt.Median; Mica = $sample.Median; Owned = $sample.Owned }
-                if ($sample.Owned -and ($sample.Median - $micaAlt.Median) -ge 8.0) { $sample }
+                $diff = if ($direction -eq 'Lighter') { $sample.Median - $baseline } else { $baseline - $sample.Median }
+                $script:lastBackdropContrastSample = [pscustomobject]@{ Baseline = $baseline; Observed = $sample.Median; Direction = $direction; Owned = $sample.Owned }
+                if ($sample.Owned -and $diff -ge 8.0) { $sample }
             }
         }
-        SelectBackdrop $settings 'Mica Alt'
-        [void](WithActiveWindowOnScreen $targetHwnd "$label restored Mica Alt contrast" {
-            param($scale)
-            WaitFor "$label restored Mica Alt darker than Mica ($($mica.Median))" {
-                $rect = & $getRect $scale
-                if (!$rect) { return }
-                $sample = MeasureThemeRegion $targetHwnd $rect
-                $script:lastMicaContrastSample = [pscustomobject]@{ Mica = $mica.Median; RestoredMicaAlt = $sample.Median; Owned = $sample.Owned }
-                if ($sample.Owned -and ($mica.Median - $sample.Median) -ge 8.0) { $sample }
-            }
-        })
     } catch {
-        $detail = if ($script:lastMicaContrastSample) { $script:lastMicaContrastSample | ConvertTo-Json -Compress -Depth 4 } else { '<none>' }
+        $detail = if ($script:lastBackdropContrastSample) { $script:lastBackdropContrastSample | ConvertTo-Json -Compress -Depth 4 } else { '<none>' }
         throw "$($_.Exception.Message) [last sample: $detail]"
     }
 }

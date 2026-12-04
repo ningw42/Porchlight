@@ -127,49 +127,42 @@ function RemoveChip($picker, $tag) {
     (FindId PART_RemoveButton $chip).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }
 
-function SelectColorMode($settings, [ValidateSet('System','Light','Dark')]$mode) {
-    $choices = WaitFor 'color mode choices (System, Light, Dark)' {
-        $items = @(SegmentedItems (FindId ColorModePicker $settings))
-        if ($items.Count -eq 3 -and ($items.Current.Name -join ',') -ceq 'System,Light,Dark') { $items }
+function SelectSegmentedOption($settings, [string]$pickerId, [string]$choice, [string]$label, [string[]]$expectedOrder = @()) {
+    $option = WaitFor "$label option $choice" {
+        $items = @(SegmentedItems (FindId $pickerId $settings))
+        if ($expectedOrder.Count -and ($items.Count -ne $expectedOrder.Count -or ($items.Current.Name -join ',') -cne ($expectedOrder -join ','))) { return }
+        $items | Where-Object { $_.Current.Name -ceq $choice }
     }
-    $option = $choices | Where-Object { $_.Current.Name -ceq $mode }
     $pattern = $option.GetCurrentPattern([SelectionItemPattern]::Pattern)
     $pattern.Select()
-    [void](WaitFor "$mode color mode selected" { $pattern.Current.IsSelected })
+    [void](WaitFor "$label $choice selected" { $pattern.Current.IsSelected })
+}
+
+function SelectedSegmentedOption($settings, [string]$pickerId) {
+    $picker = FindId $pickerId $settings
+    if (!$picker) { return }
+    $selected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+    if ($selected.Count -eq 1) { $selected[0].Current.Name }
+}
+
+function SelectColorMode($settings, [ValidateSet('System','Light','Dark')]$mode) {
+    SelectSegmentedOption $settings ColorModePicker $mode 'color mode' @('System','Light','Dark')
 }
 
 function SelectBackdrop($settings, [ValidateSet('Mica','Mica Alt','Acrylic','None')]$backdrop) {
-    $choices = WaitFor 'backdrop choices (Mica, Mica Alt, Acrylic, None)' {
-        $items = @(SegmentedItems (FindId BackdropPicker $settings))
-        if ($items.Count -eq 4 -and ($items.Current.Name -join ',') -ceq 'Mica,Mica Alt,Acrylic,None') { $items }
-    }
-    $option = $choices | Where-Object { $_.Current.Name -ceq $backdrop }
-    $pattern = $option.GetCurrentPattern([SelectionItemPattern]::Pattern)
-    $pattern.Select()
-    [void](WaitFor "$backdrop backdrop selected" { $pattern.Current.IsSelected })
+    SelectSegmentedOption $settings BackdropPicker $backdrop 'backdrop' @('Mica','Mica Alt','Acrylic','None')
 }
 
 function SelectedBackdrop($settings) {
-    $picker = FindId BackdropPicker $settings
-    if (!$picker) { return }
-    $selected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
-    if ($selected.Count -eq 1) { $selected[0].Current.Name }
+    SelectedSegmentedOption $settings BackdropPicker
 }
 
 function SelectScrollbarVisibility($settings, [ValidateSet('Visible','Hidden','Always')]$mode) {
-    $option = WaitFor "$mode scrollbar visibility option" {
-        SegmentedItems (FindId ScrollbarVisibilityPicker $settings) | Where-Object { $_.Current.Name -ceq $mode }
-    }
-    $pattern = $option.GetCurrentPattern([SelectionItemPattern]::Pattern)
-    $pattern.Select()
-    [void](WaitFor "scrollbar visibility $mode selected" { $pattern.Current.IsSelected })
+    SelectSegmentedOption $settings ScrollbarVisibilityPicker $mode 'scrollbar visibility'
 }
 
 function SelectedScrollbarVisibility($settings) {
-    $picker = FindId ScrollbarVisibilityPicker $settings
-    if (!$picker) { return }
-    $selected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
-    if ($selected.Count -eq 1) { $selected[0].Current.Name }
+    SelectedSegmentedOption $settings ScrollbarVisibilityPicker
 }
 
 function TerminalScrollBar($pane) {

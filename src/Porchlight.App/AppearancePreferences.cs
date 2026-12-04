@@ -46,10 +46,12 @@ internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Act
 
     public string Backdrop
     {
-        get => FormatBackdrop(coordinator.Backdrop);
+        get => coordinator.Backdrop == WindowBackdrop.MicaAlt ? "Mica Alt" : coordinator.Backdrop.ToString();
         set
         {
-            if (!TryParseBackdropLabel(value, out var parsed) || !coordinator.SetBackdrop(parsed)) return;
+            if (value == nameof(WindowBackdrop.MicaAlt)) return;
+            var key = value == "Mica Alt" ? nameof(WindowBackdrop.MicaAlt) : value;
+            if (!AppearanceSettings.TryParseBackdrop(key, out var parsed) || !coordinator.SetBackdrop(parsed)) return;
             appearanceChanged();
         }
     }
@@ -63,34 +65,5 @@ internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Act
             // Preference only; never triggers a terminal renderer palette reload.
             coordinator.SetTintApp(value);
         }
-    }
-
-    static readonly (WindowBackdrop Value, string Label)[] BackdropLabels =
-    [
-        (WindowBackdrop.Mica, "Mica"),
-        (WindowBackdrop.MicaAlt, "Mica Alt"),
-        (WindowBackdrop.Acrylic, "Acrylic"),
-        (WindowBackdrop.None, "None")
-    ];
-
-    static string FormatBackdrop(WindowBackdrop backdrop)
-    {
-        foreach (var (value, label) in BackdropLabels)
-            if (value == backdrop) return label;
-        return "Mica Alt";
-    }
-
-    static bool TryParseBackdropLabel(string? text, out WindowBackdrop backdrop)
-    {
-        foreach (var (value, label) in BackdropLabels)
-        {
-            if (string.Equals(label, text, StringComparison.Ordinal))
-            {
-                backdrop = value;
-                return true;
-            }
-        }
-        backdrop = default;
-        return false;
     }
 }

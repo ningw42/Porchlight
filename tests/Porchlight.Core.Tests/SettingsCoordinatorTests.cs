@@ -377,7 +377,7 @@ public class SettingsCoordinatorTests
     }
 
     [TestMethod]
-    public async Task BackdropShortCircuitsUnchangedValidatesEnumAndRoundTripsWithoutLeakingDefaults()
+    public async Task BackdropShortCircuitsUnchangedValidatesEnumAndWorksInMemoryOnlyMode()
     {
         // 1. Default MicaAlt, unchanged Set returns false without creating files or directories, and invalid enum throws.
         using (var temp = new TempSettingsDirectory())
@@ -390,34 +390,6 @@ public class SettingsCoordinatorTests
             Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => coord.SetBackdrop((WindowBackdrop)99));
             await store.FlushAsync();
             Assert.IsFalse(Directory.Exists(temp.Path));
-
-            // Unrelated edit keeps backdrop omitted on disk.
-            coord.SetFontSize(16m);
-            await store.FlushAsync();
-            var afterFont = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            Assert.IsFalse(afterFont.Contains("backdrop", StringComparison.Ordinal));
-
-            // Real change returns true, persists flat PascalCase key, and repeating the same value returns false.
-            Assert.IsTrue(coord.SetBackdrop(WindowBackdrop.Acrylic));
-            Assert.AreEqual(WindowBackdrop.Acrylic, coord.Backdrop);
-            Assert.IsFalse(coord.SetBackdrop(WindowBackdrop.Acrylic));
-            await store.FlushAsync();
-
-            var afterAcrylic = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            StringAssert.Contains(afterAcrylic, "backdrop = \"Acrylic\"");
-
-            // Reopen restores Acrylic, and switching through Mica and None persists and reloads cleanly.
-            var reopenedStore = await SettingsStore.OpenAsync(temp.Root);
-            var reopened = new SettingsCoordinator(reopenedStore, LaunchAppearanceOverrides.None);
-            Assert.AreEqual(WindowBackdrop.Acrylic, reopened.Backdrop);
-            Assert.IsFalse(reopened.SetBackdrop(WindowBackdrop.Acrylic));
-            Assert.IsTrue(reopened.SetBackdrop(WindowBackdrop.None));
-            Assert.AreEqual(WindowBackdrop.None, reopened.Backdrop);
-            await reopenedStore.FlushAsync();
-
-            var finalStore = await SettingsStore.OpenAsync(temp.Root);
-            var finalCoord = new SettingsCoordinator(finalStore, LaunchAppearanceOverrides.None);
-            Assert.AreEqual(WindowBackdrop.None, finalCoord.Backdrop);
         }
 
         // 2. Memory-only mode updates live coordinator state without filesystem I/O.
