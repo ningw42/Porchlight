@@ -40,6 +40,10 @@ public sealed partial class TerminalSettingsPage : Page
             ToolTipService.SetToolTip(item, shape.ToString());
             CursorShapePicker.Items.Add(item);
         }
+        IntenseStyleNone.Tag = IntenseTextStyle.None;
+        IntenseStyleBold.Tag = IntenseTextStyle.Bold;
+        IntenseStyleBright.Tag = IntenseTextStyle.Bright;
+        IntenseStyleAll.Tag = IntenseTextStyle.All;
         TerminalFontPicker.ItemsSource = families;
         FeaturePicker.ItemsSource = selectedTags;
         families.CollectionChanged += (_, _) => FamiliesChanged();
@@ -67,6 +71,8 @@ public sealed partial class TerminalSettingsPage : Page
             TerminalFontSize.Value = (double)Coordinator.FontSize;
             RestoreFeatureTokens();
             ResetFeaturesButton.IsEnabled = Coordinator.CanResetFeatures;
+            IntenseTextStylePicker.SelectedItem = IntenseTextStylePicker.Items.Cast<SegmentedItem>()
+                .First(item => (IntenseTextStyle)item.Tag == Coordinator.IntenseTextStyle);
             CursorShapePicker.SelectedItem = CursorShapePicker.Items.Cast<SegmentedItem>()
                 .First(item => ((CursorVisual)item.Content).Shape == Coordinator.CursorShape);
             CursorBlinkSwitch.IsOn = Coordinator.CursorBlinkEnabled;
@@ -121,6 +127,15 @@ public sealed partial class TerminalSettingsPage : Page
             !TerminalSettings.TryParseScrollbarVisibility(selected, out var visibility))
             return;
         if (Coordinator.SetScrollbarVisibility(visibility))
+            context.SyncAppearance();
+    }
+
+    void IntenseTextStyleChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (restoring || context == null ||
+            IntenseTextStylePicker.SelectedItem is not SegmentedItem { Tag: IntenseTextStyle style })
+            return;
+        if (Coordinator.SetIntenseTextStyle(style))
             context.SyncAppearance();
     }
 

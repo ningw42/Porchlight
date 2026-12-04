@@ -11,7 +11,7 @@ namespace Porchlight.App;
 internal sealed partial class PreviewConnection(DispatcherQueue dispatcher, Action<PreviewConnection, uint> fit) : ITerminalConnection
 {
     // Give the end cursor a blank cell even when the last wide glyph fills the right margin.
-    const string Sample = "C:\\work> \x1b[33mgit\x1b[m diff\r\n└─ != => ffi 0123456789 日本語 ";
+    const string Sample = "C:\\work> \x1b[33mgit\x1b[m \x1b[1;37mdiff\x1b[m\r\n\x1b[1;30m└─\x1b[m != => ffi \x1b[1;36m0123456789\x1b[m 日本語 ";
     int started, pending, viewportRows;
     internal bool CursorBlink { get; set; }
     public Guid SessionId { get; } = Guid.NewGuid();

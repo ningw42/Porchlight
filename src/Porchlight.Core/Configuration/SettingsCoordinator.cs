@@ -165,6 +165,7 @@ public sealed class SettingsCoordinator
     public bool? CursorBlink => store.Read(TerminalSettings.Section).CursorBlink;
     public bool CursorBlinkEnabled => CursorBlink ?? true;
     public ScrollbarVisibility ScrollbarVisibility => store.Read(TerminalSettings.Section).ScrollbarVisibility;
+    public IntenseTextStyle IntenseTextStyle => store.Read(TerminalSettings.Section).IntenseTextStyle;
 
     public void SetColorMode(ColorMode mode) =>
         store.Edit(AppearanceSettings.Section, s => s with { Mode = mode });
@@ -271,6 +272,15 @@ public sealed class SettingsCoordinator
             throw new ArgumentOutOfRangeException(nameof(value), value, "Unsupported scrollbar visibility.");
         if (value == ScrollbarVisibility) return false;
         store.Edit(TerminalSettings.Section, s => s with { ScrollbarVisibility = value });
+        return true;
+    }
+
+    public bool SetIntenseTextStyle(IntenseTextStyle value)
+    {
+        if (!Enum.IsDefined(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "Unsupported intense text style.");
+        if (value == IntenseTextStyle) return false;
+        store.Edit(TerminalSettings.Section, s => s with { IntenseTextStyle = value });
         return true;
     }
 

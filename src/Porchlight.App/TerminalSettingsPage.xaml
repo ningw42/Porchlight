@@ -64,6 +64,15 @@
           <TextBlock x:Name="FeatureStatus" Visibility="Collapsed" TextWrapping="Wrap" />
         </StackPanel>
       </controls:SettingsCard>
+      <controls:SettingsCard Header="Intense text style">
+        <local:AccessibleSegmented x:Name="IntenseTextStylePicker" AutomationProperties.Name="Intense text style"
+                                   SelectionMode="Single" SelectionChanged="IntenseTextStyleChanged">
+          <controls:SegmentedItem x:Name="IntenseStyleNone" Content="None" />
+          <controls:SegmentedItem x:Name="IntenseStyleBold" Content="Bold" />
+          <controls:SegmentedItem x:Name="IntenseStyleBright" Content="Bright" />
+          <controls:SegmentedItem x:Name="IntenseStyleAll" Content="Both" />
+        </local:AccessibleSegmented>
+      </controls:SettingsCard>
 
       <TextBlock Text="Cursor" Margin="0,24,0,8" Style="{ThemeResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
       <controls:SettingsCard Header="Shape">

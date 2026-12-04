@@ -45,17 +45,20 @@ try {
         SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        [void](WaitFor 'initial Bright intense text style on Terminal' { (SelectedIntenseTextStyle $settings) -ceq 'Bright' })
+        SelectIntenseTextStyle $settings Bright
         SelectScrollbarVisibility $settings Visible
         SelectSettingsPage $settings Appearance
         SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        SelectIntenseTextStyle $settings Bright
         SelectScrollbarVisibility $settings Visible
         CloseSettings $settings
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     if (Test-Path -LiteralPath (Split-Path $noopFile)) {
-        throw "Browsing Settings and clicking unchanged backdrop/scrollbar choices must not create $(Split-Path $noopFile)"
+        throw "Browsing Settings and clicking unchanged backdrop/intense/scrollbar choices must not create $(Split-Path $noopFile)"
     }
 
     # 1. Pre-connect Settings edits persist across immediate MainWindow close (no gateway, no debounce wait) and restart.
@@ -113,6 +116,7 @@ try {
         # Make the final deliberate edit and immediately request MainWindow closure
         # without closing Settings first, connecting to a gateway, or waiting for debounce.
         $closeButton = Pattern Close ([InvokePattern]::Pattern)
+        SelectIntenseTextStyle $settings Bold
         $underscore = WaitFor 'Underscore cursor option' {
             SegmentedItems (FindId CursorShapePicker $settings) | Where-Object { $_.Current.Name -ceq 'Underscore' }
         }
@@ -135,6 +139,7 @@ try {
         'cursor_shape = "Underscore"',
         'cursor_blink = false',
         'scrollbar_visibility = "Hidden"',
+        'intense_text_style = "bold"',
         'zero = 1',
         'ss01 = 0',
         'calt = 0',
@@ -155,6 +160,8 @@ try {
         CheckLiveCursor t75 Steady Underscore
         [void](WaitFor 'persisted ordered font face on live pane' { (NativeFace $live) -ceq 'Cascadia Code, Consolas' })
         [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $false 'relaunched live pane (persisted Hidden)')
+        CursorProbe t75 "`e[1;37mPERSIST_BOLD`e[m`r`n" '' 'to verify persisted Bold intense text style on live pane'
+        [void](WaitFor 'persisted Bold (non-bright) Macchiato white on live pane' { (TextSpanColor $live 'PERSIST_BOLD') -eq 0xE0C0B8 })
         WaitForMainWindowTheme Dark 'persisted Dark + None startup'
         WaitForBackdropOpacity $hwnd { param($s) MainWindowTitleBarDragRect $s } Opaque 'persisted None startup MainWindow'
 
@@ -197,10 +204,77 @@ try {
                 $resetFeatures.Current.IsEnabled -and
                 $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
                 $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
+                (SelectedIntenseTextStyle $settings) -ceq 'Bold' -and
+                (TextSpanColor $previewText 'diff') -eq 0xE0C0B8 -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and
                 $sample.Current.HelpText -ceq 'Underscore cursor'
         })
         CloseSettings $settings
+    }
+
+    # 1c. Final offline intense text style edit (Both -> "all") flushed by immediate MainWindow close restores Both in picker, preview, and first live pane.
+    $intenseCloseFile = Join-Path $scratch 'intense-close\settings.toml'
+    Invoke-OfflineSettingsSession -SettingsPath $intenseCloseFile -EditAndClose {
+        $settings = OpenSettings
+        SelectColorMode $settings Dark
+        SelectSettingsPage $settings Terminal
+        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        $closeButton = Pattern Close ([InvokePattern]::Pattern)
+        SelectIntenseTextStyle $settings Both
+        $closeButton.Invoke()
+    }
+    if (!(Test-Path -LiteralPath $intenseCloseFile)) { throw 'Expected settings.toml to be written on immediate close after intense text style edit' }
+    $intenseSaved = Get-Content -LiteralPath $intenseCloseFile -Raw
+    $intenseLines = @($intenseSaved -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (($intenseLines -join '|') -cne '[appearance]|mode = "Dark"|[terminal]|intense_text_style = "all"') {
+        throw "Expected [appearance] mode = `"Dark`" and [terminal] intense_text_style = `"all`" in settings.toml, got:`n$intenseSaved"
+    }
+
+    Invoke-SmokeFixture -SettingsPath $intenseCloseFile -Test {
+        # Observe the ACTUAL first live pane mounted at launch (t74 under Default, t76 under Select,
+        # or the first committed tab t74 under Browse) before switching spaces.
+        if (!$state.activeAddress) { CommitTerminal $localWork t74 }
+        $firstAddress = $state.activeAddress
+        $firstLive = WaitForTerminalText PaneHost $root "Fixture $firstAddress"
+        $firstPane = $firstLive.DocumentRange.GetEnclosingElement()
+        CursorProbe $firstAddress "`e[?25l`e[2J`e[H`e[1;37mPERSIST_ALL`e[m `e[1;36;48;2;0;0;0m0123456789WWW`e[m`r`n" '' 'to verify persisted Both intense text style on first live pane'
+        $firstLive = WaitForTerminalText PaneHost $root 'PERSIST_ALL'
+        [void](WaitFor 'persisted Both (bright) Mocha brightWhite on first live pane' { (TextSpanColor $firstLive 'PERSIST_ALL') -eq 0xC8ADA6 })
+        $checkInk = !(WindowsHighContrastEnabled)
+        if ($checkInk) {
+            $restoredLiveInk = MeasureTextSpanInk $hwnd ($firstLive.DocumentRange.FindText('0123456789WWW', $false, $false)) 'restored first live pane (Both)' 'G' ''
+        }
+
+        $settings = OpenSettings
+        $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+        SelectSettingsPage $settings Terminal
+        $previewText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+        [void](WaitFor 'persisted Both selected and Mocha brightWhite in preview' {
+            (SelectedIntenseTextStyle $settings) -ceq 'Both' -and (TextSpanColor $previewText 'diff') -eq 0xC8ADA6
+        })
+        if ($checkInk) {
+            $restoredPreviewInk = MeasureTextSpanInk $settingsHwnd ($previewText.DocumentRange.FindText('0123456789', $false, $false)) 'restored preview (Both)' 'G' ''
+            # Distinguish restored Both (IntenseIsBold=true) from default Bright (IntenseIsBold=false) on both preview and first live pane.
+            SelectIntenseTextStyle $settings Bright
+            $previewAfterBright = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+            [void](WaitFor 'preview diff stays Mocha brightWhite after switching Both -> Bright' { (TextSpanColor $previewAfterBright 'diff') -eq 0xC8ADA6 })
+            $brightPreviewInk = MeasureTextSpanInk $settingsHwnd ($previewAfterBright.DocumentRange.FindText('0123456789', $false, $false)) 'preview switched to Bright' 'G' ''
+            if ($restoredPreviewInk.ink -le 1.10 * $brightPreviewInk.ink) {
+                throw "Restored Both preview ink ($($restoredPreviewInk.ink)) did not exceed Bright ($($brightPreviewInk.ink))"
+            }
+        }
+        CloseSettings $settings
+
+        if ($checkInk) {
+            $liveAfterBright = WaitForTerminalText PaneHost $root 'PERSIST_ALL'
+            if (!$firstPane.Equals($liveAfterBright.DocumentRange.GetEnclosingElement())) {
+                throw 'Switching restored first live pane from Both to Bright replaced TermControl'
+            }
+            $brightLiveInk = MeasureTextSpanInk $hwnd ($liveAfterBright.DocumentRange.FindText('0123456789WWW', $false, $false)) 'first live pane switched to Bright' 'G' ''
+            if ($restoredLiveInk.ink -le 1.10 * $brightLiveInk.ink) {
+                throw "Restored Both first live pane ink ($($restoredLiveInk.ink)) did not exceed Bright ($($brightLiveInk.ink))"
+            }
+        }
     }
 
     # 1b. Final offline backdrop edit flushed by immediate MainWindow close restores Acrylic (distinct from default Mica Alt) on both windows.
@@ -233,6 +307,10 @@ try {
     New-Item -ItemType Directory -Path $scratch -Force | Out-Null
     $custom = Get-Content -Raw "$PSScriptRoot/../../../src/Porchlight.Core/Configuration/Catppuccin/mocha.json" | ConvertFrom-Json
     $custom.red = '#123456'
+    $custom.cyan = '#117788'
+    $custom.brightCyan = '#22CCEE'
+    $custom.yellow = '#AA8811'
+    $custom.brightYellow = '#FFEE55'
     @{ profiles=@{defaults=@{font=@{}}}; schemes=@($custom) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $wt
 
     Invoke-SmokeFixture -SettingsPath $cliFile -FontArguments @("--wt-font=$wt", '--wt-scheme=Catppuccin Mocha', '--face=Consolas, Cascadia Code', '--ss01=1') -BeforeConnect {
@@ -240,6 +318,24 @@ try {
         $tint = WaitFor 'tint switch on Appearance page' { FindId TintAppSwitch $settings }
         $tint.GetCurrentPattern([TogglePattern]::Pattern).Toggle()
         [void](WaitFor 'tint enabled' { $tint.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'On' })
+        SelectSettingsPage $settings Terminal
+        $preview = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+        # Verify chromatic brightening on imported ANSI 1;36 digits ('0123456789') while non-intense 'git' stays normal yellow.
+        [void](WaitFor 'imported brightCyan on preview digits and normal yellow on git under Bright' {
+            (TextSpanColor $preview '0123456789') -eq 0xEECC22 -and (TextSpanColor $preview 'git') -eq 0x1188AA
+        })
+        SelectIntenseTextStyle $settings None
+        [void](WaitFor 'imported normal cyan on preview digits and normal yellow on git under None' {
+            (TextSpanColor $preview '0123456789') -eq 0x887711 -and (TextSpanColor $preview 'git') -eq 0x1188AA
+        })
+        SelectIntenseTextStyle $settings Bright
+        [void](WaitFor 'imported brightCyan restored on preview digits under Bright' {
+            (TextSpanColor $preview '0123456789') -eq 0xEECC22 -and (TextSpanColor $preview 'git') -eq 0x1188AA
+        })
+        SelectIntenseTextStyle $settings None
+        [void](WaitFor 'imported normal cyan selected before closing offline preview' {
+            (TextSpanColor $preview '0123456789') -eq 0x887711
+        })
         CloseSettings $settings
     } -Test {
         SelectSpace core-local Personal $personal t75
@@ -250,8 +346,8 @@ try {
 
     $cliSaved = Get-Content -LiteralPath $cliFile -Raw
     $cliLines = @($cliSaved -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    if (($cliLines -join '|') -cne '[appearance]|tint_app = true') {
-        throw "Expected only [appearance] tint_app = true in settings.toml (no leaked light/dark or CLI overrides), got:`n$cliSaved"
+    if (($cliLines -join '|') -cne '[appearance]|tint_app = true|[terminal]|intense_text_style = "none"') {
+        throw "Expected only [appearance] tint_app = true and [terminal] intense_text_style = `"none`" in settings.toml (no leaked CLI overrides), got:`n$cliSaved"
     }
 
     Invoke-SmokeFixture -SettingsPath $cliFile -Test {
@@ -287,45 +383,79 @@ try {
                 $ligatureSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'On' -and
                 (TokensAre $featurePicker @()) -and
                 !$resetFeatures.Current.IsEnabled -and
+                (SelectedIntenseTextStyle $settings) -ceq 'None' -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Visible' -and
                 $sample.Current.HelpText -ceq 'Blinking Vintage cursor'
         })
         CloseSettings $settings
     }
 
-    # 3. Invalid terminal.scrollbar_visibility isolates [terminal], surfaces a targeted warning, preserves raw bytes, and keeps [appearance] working.
-    $badScrollbarDir = Join-Path $scratch 'bad-scrollbar'
-    New-Item -ItemType Directory -Path $badScrollbarDir -Force | Out-Null
-    $badScrollbarFile = Join-Path $badScrollbarDir 'settings.toml'
-    $badScrollbarBytes = [Text.UTF8Encoding]::new($false).GetBytes("[appearance]`nmode = `"Dark`"`n`n[terminal]`nscrollbar_visibility = `"visible`" # wrong casing`n")
-    [IO.File]::WriteAllBytes($badScrollbarFile, $badScrollbarBytes)
+    # 3. Invalid [terminal] keys isolate only [terminal], warn clearly, fall back to defaults, preserve raw bytes, and keep [appearance] working.
+    foreach ($badCase in @(
+        @{
+            Dir = 'bad-intense'
+            Key = 'terminal.intense_text_style'
+            Line = 'intense_text_style = "Bright" # wrong casing'
+            CheckLive = {
+                param($live)
+                CursorProbe t75 "`e[1;37mFALLBACK_BRIGHT`e[m`r`n" '' 'to verify Bright fallback on live pane'
+                $live = WaitForTerminalText PaneHost $root 'FALLBACK_BRIGHT'
+                [void](WaitFor 'live pane fallback to Bright (Mocha brightWhite)' { (TextSpanColor $live 'FALLBACK_BRIGHT') -eq 0xC8ADA6 })
+            }
+            CheckPreview = {
+                param($settings, $preview)
+                [void](WaitFor 'broken [terminal] falls back to Bright in picker and preview' {
+                    (SelectedIntenseTextStyle $settings) -ceq 'Bright' -and (TextSpanColor $preview 'diff') -eq 0xC8ADA6
+                })
+            }
+        },
+        @{
+            Dir = 'bad-scrollbar'
+            Key = 'terminal.scrollbar_visibility'
+            Line = 'scrollbar_visibility = "visible" # wrong casing'
+            CheckLive = {
+                param($live)
+                [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $true 'live pane fallback (Visible)')
+            }
+            CheckPreview = {
+                param($settings, $preview)
+                [void](WaitForScrollbarGutter ($preview.DocumentRange.GetEnclosingElement()) $true 'preview fallback (Visible)' -requireScrollback)
+                if ((SelectedScrollbarVisibility $settings) -cne 'Visible') { throw 'Expected [terminal] fallback to Visible scrollbar' }
+            }
+        }
+    )) {
+        $badTerminalDir = Join-Path $scratch $badCase.Dir
+        New-Item -ItemType Directory -Path $badTerminalDir -Force | Out-Null
+        $badTerminalFile = Join-Path $badTerminalDir 'settings.toml'
+        $badTerminalBytes = [Text.UTF8Encoding]::new($false).GetBytes("[appearance]`nmode = `"Dark`"`n`n[terminal]`n$($badCase.Line)`n")
+        [IO.File]::WriteAllBytes($badTerminalFile, $badTerminalBytes)
 
-    Invoke-SmokeFixture -SettingsPath $badScrollbarFile -BeforeConnect {
-        [void](WaitFor 'SettingsStatus warning naming terminal.scrollbar_visibility' {
-            $notice = FindId SettingsStatus
-            $notice -and !$notice.Current.IsOffscreen -and $notice.Current.Name.Contains('terminal.scrollbar_visibility')
-        })
-    } -Test {
-        SelectSpace core-local Personal $personal t75
-        $live = WaitForTerminalText PaneHost $root 'Fixture t75'
-        [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $true 'live pane fallback (Visible)')
-        $settings = OpenSettings
-        [void](WaitFor 'valid [appearance] still loaded alongside broken [terminal]' {
-            $picker = FindId ColorModePicker $settings
-            if (!$picker) { return }
-            $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
-            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'Dark'
-        })
-        SelectSettingsPage $settings Terminal
-        $preview = WaitForTerminalText TerminalPreviewSample $settings $previewLines
-        [void](WaitForScrollbarGutter ($preview.DocumentRange.GetEnclosingElement()) $true 'preview fallback (Visible)' -requireScrollback)
-        if ((SelectedScrollbarVisibility $settings) -cne 'Visible') { throw 'Expected [terminal] fallback to Visible scrollbar' }
-        CloseSettings $settings
-    }
+        Invoke-SmokeFixture -SettingsPath $badTerminalFile -BeforeConnect {
+            [void](WaitFor "SettingsStatus warning naming $($badCase.Key)" {
+                $notice = FindId SettingsStatus
+                $notice -and !$notice.Current.IsOffscreen -and $notice.Current.Name.Contains($badCase.Key)
+            })
+        } -Test {
+            SelectSpace core-local Personal $personal t75
+            $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+            & $badCase.CheckLive $live
+            $settings = OpenSettings
+            [void](WaitFor "valid [appearance] Dark still loaded alongside broken $($badCase.Key)" {
+                $picker = FindId ColorModePicker $settings
+                if (!$picker) { return }
+                $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+                $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'Dark'
+            })
+            SelectSettingsPage $settings Terminal
+            $preview = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+            & $badCase.CheckPreview $settings $preview
+            CloseSettings $settings
+        }
 
-    $afterBadScrollbarBytes = [IO.File]::ReadAllBytes($badScrollbarFile)
-    if ($afterBadScrollbarBytes.Length -ne $badScrollbarBytes.Length -or [Linq.Enumerable]::SequenceEqual($badScrollbarBytes, $afterBadScrollbarBytes) -ne $true) {
-        throw 'settings.toml with invalid terminal.scrollbar_visibility was altered on close'
+        $afterBadTerminalBytes = [IO.File]::ReadAllBytes($badTerminalFile)
+        if ($afterBadTerminalBytes.Length -ne $badTerminalBytes.Length -or [Linq.Enumerable]::SequenceEqual($badTerminalBytes, $afterBadTerminalBytes) -ne $true) {
+            throw "settings.toml with invalid $($badCase.Key) was altered on close"
+        }
     }
 
     # 3b. Invalid appearance.backdrop isolates [appearance], warns clearly, falls back to Mica Alt, preserves raw bytes, and keeps [terminal] working.

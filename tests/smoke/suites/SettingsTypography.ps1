@@ -159,8 +159,8 @@ function CheckOpenTypePicker($settings) {
     [void](WaitFor 'edited features ready to retain' { (ChipsAre zero) -and $switch.Current.ToggleState -eq 'Off' -and $reset.Current.IsEnabled })
 }
 
-function CheckRetainedSettings($settings, $text, $pt, $height, $face, $scrollbar = 'Visible') {
-    [void](WaitFor "reopened Settings: ordered families, $pt pt, features, ligatures, steady Underscore, and $scrollbar scrollbar" {
+function CheckRetainedSettings($settings, $text, $pt, $height, $face, $scrollbar = 'Visible', $intense = 'Bright') {
+    [void](WaitFor "reopened Settings: ordered families, $pt pt, features, ligatures, $intense intense, steady Underscore, and $scrollbar scrollbar" {
         $options = @(SegmentedItems (FindId CursorShapePicker $settings))
         $options.Count -eq 5 -and $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
             (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
@@ -170,9 +170,75 @@ function CheckRetainedSettings($settings, $text, $pt, $height, $face, $scrollbar
             (TokensAre (FindId FeaturePicker $settings) zero) -and
             (FindId CodingLigaturesSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
             (FindId ResetFontsButton $settings).Current.IsEnabled -and (FindId ResetFeaturesButton $settings).Current.IsEnabled -and
+            (SelectedIntenseTextStyle $settings) -ceq $intense -and
             (SelectedScrollbarVisibility $settings) -ceq $scrollbar -and
             (NativeFace $text) -ceq $face -and (TerminalRowHeight $text 'git') -eq $height
     })
+}
+
+function CheckIntenseTextStyle($settings, $text, $live, $address, $originalPane) {
+    # Emit SGR 1;37, SGR 1;30, and non-intense SGR 33 spans into the live pane alongside the preview specimen.
+    CursorProbe $address "`e[1;37mINTENSE_W`e[m `e[1;30mINTENSE_K`e[m `e[33mPLAIN_Y`e[m`r`n" '' 'to paint intense ANSI spans in the live pane'
+    [void](WaitForTerminalText PaneHost $root 'INTENSE_W')
+
+    # Verify all four modes update IntenseIsBright live on both preview (diff / └─) and live pane without altering git or replacing TermControl.
+    # Catppuccin Macchiato COLORREFs (0xBBGGRR): white=#B8C0E0, brightWhite=#A5ADCB, black=#494D64, brightBlack=#5B6078, yellow=#EED49F.
+    $macchiatoYellow = 0x9FD4EE
+    $cases = @(
+        @{ Style = 'Bright'; White = 0xCBADA5; Black = 0x78605B },
+        @{ Style = 'None';   White = 0xE0C0B8; Black = 0x644D49 },
+        @{ Style = 'Bold';   White = 0xE0C0B8; Black = 0x644D49 },
+        @{ Style = 'Both';   White = 0xCBADA5; Black = 0x78605B },
+        @{ Style = 'Bold';   White = 0xE0C0B8; Black = 0x644D49 }
+    )
+    if ((SelectedIntenseTextStyle $settings) -cne 'Bright') { throw 'Expected initial Intense text style to be Bright' }
+
+    # While Settings configures a steady cursor, let the program request a blinking cursor before switching Intense text style:
+    # intense-only edits must not emit a spurious cursor-blink reset.
+    CheckLiveCursor $address Blinking Underscore -programBlinks
+    foreach ($case in $cases) {
+        SelectIntenseTextStyle $settings $case.Style
+        $currentLive = WaitForTerminalText PaneHost $root 'INTENSE_W'
+        if (!$originalPane.Equals($currentLive.DocumentRange.GetEnclosingElement())) {
+            throw "Switching Intense text style to $($case.Style) replaced the active TermControl"
+        }
+        [void](WaitFor "preview and live IntenseIsBright colors for $($case.Style) under Macchiato" {
+            (SelectedIntenseTextStyle $settings) -ceq $case.Style -and
+                (TextSpanColor $text 'diff') -eq $case.White -and
+                (TextSpanColor $text '└─') -eq $case.Black -and
+                (TextSpanColor $text 'git') -eq $macchiatoYellow -and
+                (TextSpanColor $currentLive 'INTENSE_W') -eq $case.White -and
+                (TextSpanColor $currentLive 'INTENSE_K') -eq $case.Black -and
+                (TextSpanColor $currentLive 'PLAIN_Y') -eq $macchiatoYellow
+        })
+        CheckLiveCursor $address Blinking Underscore
+    }
+
+    # Verify Catppuccin Latte (Light) preview └─ (1;30) shifts between black (#5C5F77 -> 0x775F5C) and brightBlack (#ACB0BE -> 0xBEB0AC).
+    SelectSettingsPage $settings Appearance
+    SelectColorMode $settings Light
+    SelectSettingsPage $settings Terminal
+    $lightText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+    [void](WaitFor 'Latte normal black on preview └─ under Bold' {
+        (TextSpanColor $lightText '└─') -eq 0x775F5C -and (TextSpanColor $lightText 'git') -eq 0x1D8EDF
+    })
+    SelectIntenseTextStyle $settings Both
+    [void](WaitFor 'Latte brightBlack on preview └─ under Both' {
+        (TextSpanColor $lightText '└─') -eq 0xBEB0AC -and (TextSpanColor $lightText 'git') -eq 0x1D8EDF
+    })
+    SelectIntenseTextStyle $settings Bold
+    [void](WaitFor 'Latte normal black restored on preview └─ under Bold' {
+        (TextSpanColor $lightText '└─') -eq 0x775F5C
+    })
+    # Return to Dark (Catppuccin Macchiato) and leave Intense text style at Bold (distinct from default Bright).
+    SelectSettingsPage $settings Appearance
+    SelectColorMode $settings Dark
+    SelectSettingsPage $settings Terminal
+    $returnedText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+    [void](WaitFor 'Macchiato normal white on preview diff under Bold after returning to Dark' {
+        (TextSpanColor $returnedText 'diff') -eq 0xE0C0B8 -and (TextSpanColor $returnedText 'git') -eq $macchiatoYellow
+    })
+    return $returnedText
 }
 
 function CheckLiveScrollbarCycle($settings, $liveText, $address) {
@@ -229,6 +295,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     CheckOpenTypePicker $settings
     SetSteadyCursor $settings Underscore
     CheckLiveCursor t75 Steady Underscore
+    $text = CheckIntenseTextStyle $settings $text $live t75 $originalPane
     # The program overrides the configured steady underline AND OSC 4/10/11/12/17 colors.
     CursorProbe t75 "`e[5 q`e]4;1;rgb:12/34/56`a`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to choose a blinking bar and custom OSC 4/10/11/12/17 colors'
     CheckLiveCursor t75 Blinking Bar
@@ -263,7 +330,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
         $settings = OpenSettings
         SelectSettingsPage $settings Terminal
         $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
-        CheckRetainedSettings $settings $text $pt $height $face Always
+        CheckRetainedSettings $settings $text $pt $height $face Always Bold
         if ($cycle -eq 1) { CheckLiveCursor t75 Blinking Bar; CheckProgramColors t75 } # Opening Settings is not an edit.
         $pt = if ($pt -eq 13.5) { 24 } else { 13.5 }
         (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern).SetValue($pt)
@@ -289,6 +356,11 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     [void](WaitFor 'later mount uses the edited font face and cell height' { (NativeFace $next) -ceq $face -and (TerminalRowHeight $next 'Fixture') -eq $height })
     CheckColor t77 '4;1' '#ED8796' 'to mount the retained Macchiato palette'
     CheckLiveCursor t77 Steady Underscore # A fresh pane gets the saved steady underline, not t75's override.
+    # Verify newly mounted pane inherits active IntenseTextStyle (Bold -> IntenseIsBright=false -> normal Macchiato white #B8C0E0).
+    CursorProbe t77 "`e[1;37mFRESH_W`e[m`r`n" '' 'to paint intense white on newly mounted t77'
+    [void](WaitFor 'newly mounted t77 honors active Bold (non-bright) intense text style' {
+        (TextSpanColor $next 'FRESH_W') -eq 0xE0C0B8
+    })
     # Verify newly mounted pane inherits active Always scrollbar visibility immediately on mount.
     CursorProbe t77 ("`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback t77 $_`r`n" }) -join '') + "Fixture t77`r`n") '' 'to populate t77 scrollback'
     $origMainForNext = SaveWindowRect $hwnd
@@ -306,7 +378,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     $settings = OpenSettings
     SelectSettingsPage $settings Terminal
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
-    CheckRetainedSettings $settings $text $pt $height $face Always
+    CheckRetainedSettings $settings $text $pt $height $face Always Bold
     CheckLiveCursor t77 Blinking Underscore -programBlinks
     (FindId ResetFontsButton $settings).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'reset to original launch family list, without resetting feature edits' {

@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.Terminal.TerminalConnection;
 using Porchlight.Core;
+using Porchlight.Core.Configuration;
 using Windows.Foundation;
 using Windows.Foundation.Collections;
 

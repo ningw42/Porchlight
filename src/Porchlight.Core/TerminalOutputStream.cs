@@ -52,9 +52,22 @@ public sealed class TerminalOutputStream(Action<char[]> render, bool? initialCur
                 lock (requests)
                 {
                     queuedIdle = null;
-                    mode = parser.Safe ? TakePending() : null;
+                    mode = !closed && parser.Safe ? TakePending() : null;
                 }
-                if (mode.HasValue) render(CursorBlinkMode(mode.Value).ToCharArray());
+                if (mode.HasValue)
+                {
+                    try { render(CursorBlinkMode(mode.Value).ToCharArray()); }
+                    catch
+                    {
+                        lock (requests)
+                        {
+                            // Preserve a failed idle blink for the next safe opportunity unless
+                            // the stream closed or a newer SetCursorBlinkAsync superseded it.
+                            if (!closed && !pending.HasValue) pending = mode;
+                        }
+                        throw;
+                    }
+                }
             }
             finally { writer.Release(); }
         });

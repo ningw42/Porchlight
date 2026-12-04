@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Porchlight.Core.Configuration;
 using Windows.Foundation;
 
 namespace Porchlight.App;
@@ -7,10 +8,68 @@ namespace Porchlight.App;
 public sealed partial class TerminalAppearancePreview : UserControl
 {
     internal ulong OwningHwnd { private get; set; }
-    PreviewConnection? output;
-    ControlSettings? installed;
-    TerminalAppearance? applied;
+    PreviewTarget? target;
+    TerminalAppearanceSession? session;
     internal event Action<Size>? CellMeasured;
+
+    sealed class PreviewTarget(TerminalAppearancePreview owner) : ITerminalAppearanceTarget
+    {
+        PreviewConnection? output;
+        ControlSettings? installed;
+
+        public void Apply(AppearanceStep step)
+        {
+            switch (step.Kind)
+            {
+                case AppearanceStepKind.RefreshScrollbar:
+                {
+                    var current = installed ?? throw new InvalidOperationException("Preview settings are not initialized.");
+                    TerminalHost.ApplyScrollbarStep(owner.TerminalPreviewSample, current, step);
+                    break;
+                }
+                case AppearanceStepKind.ReloadSettings:
+                {
+                    PreviewConnection? pendingConnection = null;
+                    try
+                    {
+                        var settings = new ControlSettings(step.Next);
+                        ToolTipService.SetToolTip(owner.TerminalPreviewSample, settings.FontFace);
+                        var connection = output ?? (pendingConnection = new PreviewConnection(owner.DispatcherQueue, FitSample));
+                        connection.CursorBlink = step.Next.BlinkEnabled;
+                        PreviewHost.Show(owner.TerminalPreviewSample, owner.OwningHwnd, settings, connection);
+                        output = connection;
+                        pendingConnection = null;
+                        installed = settings;
+                        connection.Refresh();
+                    }
+                    catch
+                    {
+                        pendingConnection?.Close();
+                        throw;
+                    }
+                    break;
+                }
+                default:
+                    throw new InvalidOperationException($"Unsupported preview appearance step: {step.Kind}.");
+            }
+        }
+
+        internal void Close()
+        {
+            if (output == null) return;
+            output.Close();
+            output = null;
+            installed = null;
+            PreviewHost.Close(owner.TerminalPreviewSample);
+        }
+
+        void FitSample(PreviewConnection source, uint prefixLines)
+        {
+            if (source != output) return;
+            var cell = PreviewHost.Fit(owner.TerminalPreviewSample, prefixLines);
+            owner.CellMeasured?.Invoke(cell);
+        }
+    }
 
     public TerminalAppearancePreview()
     {
@@ -20,59 +79,31 @@ public sealed partial class TerminalAppearancePreview : UserControl
 
     internal void Close()
     {
-        if (output == null) return;
-        output.Close();
-        output = null;
-        installed = null;
-        applied = null;
-        PreviewHost.Close(TerminalPreviewSample);
+        session?.Revoke();
+        session = null;
+        var current = target;
+        target = null;
+        current?.Close();
     }
 
     internal void ApplyAppearance(TerminalAppearance appearance)
     {
         AutomationProperties.SetHelpText(TerminalPreviewSample, appearance.BlinkEnabled
             ? $"Blinking {appearance.Cursor} cursor" : $"{appearance.Cursor} cursor");
-        PreviewConnection? pendingConnection = null;
+        if (session == null)
+        {
+            target = new PreviewTarget(this);
+            session = new TerminalAppearanceSession(target, initial: null, AppearanceDispatchMode.ScrollbarOnly);
+        }
         try
         {
-            if (output is not null && installed is { } currentSettings && applied is { } previous)
-            {
-                var (prevFont, prevScheme, prevCursor, prevBlink, prevScrollbar) = previous;
-                var (nextFont, nextScheme, nextCursor, nextBlink, nextScrollbar) = appearance;
-                if (nextFont == prevFont && nextScheme == prevScheme && nextCursor == prevCursor && nextBlink == prevBlink)
-                {
-                    if (nextScrollbar == prevScrollbar) return;
-                    currentSettings.SetScrollbar(appearance);
-                    PreviewHost.RefreshScrollbar(TerminalPreviewSample);
-                    applied = appearance;
-                    return;
-                }
-            }
-
-            var settings = appearance.CreateSettings();
-            ToolTipService.SetToolTip(TerminalPreviewSample, settings.FontFace);
-            var connection = output ?? (pendingConnection = new PreviewConnection(DispatcherQueue, FitSample));
-            connection.CursorBlink = appearance.BlinkEnabled;
-            PreviewHost.Show(TerminalPreviewSample, OwningHwnd, settings, connection);
-            output = connection;
-            pendingConnection = null;
-            installed = settings;
-            applied = appearance;
-            connection.Refresh();
+            session.Apply(appearance);
         }
-        catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex))
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
         {
-            pendingConnection?.Close();
             try { Close(); }
-            catch (Exception closeEx) when (TerminalAppearance.IsNativeFailure(closeEx)) { }
+            catch (Exception closeEx) when (TerminalHost.IsNativeFailure(closeEx)) { }
             TerminalPreviewSample.Child = new TextBlock { Text = "Terminal preview unavailable.", Margin = new(12) };
         }
-    }
-
-    void FitSample(PreviewConnection source, uint prefixLines)
-    {
-        if (source != output) return;
-        var cell = PreviewHost.Fit(TerminalPreviewSample, prefixLines);
-        CellMeasured?.Invoke(cell);
     }
 }

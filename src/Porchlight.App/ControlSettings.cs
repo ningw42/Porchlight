@@ -19,10 +19,19 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
         internal readonly IDictionary<string, float> Axes = NativeFeatures.Create(appearance.Font.Axes);
     }
     NativeFont font = new(initial);
+    readonly (bool Bold, bool Bright) intenseTextStyle = NativeIntenseTextStyle(initial.IntenseTextStyle);
     internal void SetFont(TerminalAppearance appearance) => font = new(appearance);
     internal void SetScrollbar(TerminalAppearance appearance) => ScrollState = NativeScrollbarState(appearance.Scrollbar);
 
     static Color Native(Rgb c) => new(c.R, c.G, c.B, 255);
+
+    static (bool Bold, bool Bright) NativeIntenseTextStyle(IntenseTextStyle style) => style switch {
+        IntenseTextStyle.None => (false, false),
+        IntenseTextStyle.Bold => (true, false),
+        IntenseTextStyle.Bright => (false, true),
+        IntenseTextStyle.All => (true, true),
+        _ => throw new ArgumentOutOfRangeException(nameof(style), style, "Unsupported intense text style.")
+    };
 
     static CursorStyle NativeCursorShape(Porchlight.Core.Configuration.CursorShape shape) => shape switch {
         Porchlight.Core.Configuration.CursorShape.Vintage => CursorStyle.Vintage,
@@ -57,9 +66,9 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     public CursorStyle CursorShape { get; } = NativeCursorShape(initial.Cursor);
 
-    public bool IntenseIsBold { get; set; } = false;
+    public bool IntenseIsBold => intenseTextStyle.Bold;
 
-    public bool IntenseIsBright { get; set; } = true;
+    public bool IntenseIsBright => intenseTextStyle.Bright;
 
     // ==================== IControlAppearance ====================
 

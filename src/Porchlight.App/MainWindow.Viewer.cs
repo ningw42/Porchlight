@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Porchlight.Core;
+using Porchlight.Core.Configuration;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 
@@ -10,7 +11,7 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     readonly TerminalAppearanceState appearance = new();
-    ViewerHost.MountedViewer? mountedViewer;
+    TerminalAppearanceSession? mountedViewer;
     Target? requested;
     PaneConnection? connection;
     readonly ViewerHost viewerHost;
@@ -27,7 +28,7 @@ public sealed partial class MainWindow
             if (!viewer.Apply(next)) return;
             if (Status.Text == failure) ShowStatus();
         }
-        catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex))
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
         {
             // Leave the attachment alive. The next edit retries from the last successful state.
             ShowStatus(failure);
@@ -119,7 +120,7 @@ public sealed partial class MainWindow
                     if (active && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem))
                         viewerHost.Focus();
                 }
-                catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex)) { ShowStatus("Could not focus the terminal."); }
+                catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { ShowStatus("Could not focus the terminal."); }
             }
             var end = await bridge.Completion;
             if (!Current()) return;

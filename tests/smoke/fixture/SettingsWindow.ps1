@@ -165,6 +165,61 @@ function SelectedScrollbarVisibility($settings) {
     SelectedSegmentedOption $settings ScrollbarVisibilityPicker
 }
 
+function SelectIntenseTextStyle($settings, [ValidateSet('None','Bold','Bright','Both')]$style) {
+    SelectSegmentedOption $settings IntenseTextStylePicker $style 'intense text style' @('None','Bold','Bright','Both')
+}
+
+function SelectedIntenseTextStyle($settings) {
+    SelectedSegmentedOption $settings IntenseTextStylePicker
+}
+
+function TextSpanColor($text, [string]$word) {
+    $match = $text.DocumentRange.FindText($word, $false, $false)
+    if ($match) { $match.GetAttributeValue([TextPattern]::ForegroundColorAttribute) }
+}
+
+function MeasureTextSpanInk([IntPtr]$targetHwnd, $range, [string]$label, [ValidateSet('R','G')][string]$channel = 'R', [string]$requireFont = 'Cascadia Code') {
+    if (!$range) { throw "Missing text range for $label" }
+    if ($requireFont -and $range.GetAttributeValue([TextPattern]::FontNameAttribute) -notlike "*$requireFont*") {
+        throw "$requireFont was not selected for $label"
+    }
+    $rects = $range.GetBoundingRectangles()
+    if ($rects.Count -ne 1) {
+        throw "Specimen rectangles for $label`: count=$($rects.Count), values=$($rects -join ';')"
+    }
+    $r = $rects[0]
+    $rect = NewScreenRect ([int][Math]::Round($r.X)) ([int][Math]::Round($r.Y)) ([int][Math]::Round($r.Width)) ([int][Math]::Round($r.Height))
+    $original = SaveWindowRect $targetHwnd
+    $entry = @{ stable = 0; reason = '' }
+    WithPerMonitorDpi {
+        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [intptr](-1), 0, 0, 0, 0, 0x13)) {
+            throw "Cannot expose fixture for $label"
+        }
+        try {
+            try {
+                [void](WaitFor "three stable, nonblank unobscured glyph masks for $label" {
+                    $cap = CaptureRectGlyphMask $targetHwnd $rect $channel
+                    if (!$cap.Owned) {
+                        $entry.stable = 0
+                        $entry.reason = $cap.Reason
+                        return
+                    }
+                    $entry.reason = ''
+                    if ($entry.hash -ceq $cap.Hash) { $entry.stable++ } else { $entry.stable = 1 }
+                    $entry.hash = $cap.Hash; $entry.ink = $cap.Ink; $entry.size = $cap.Size
+                    $cap.Ink -gt 50 -and $cap.Ink -lt $cap.MaskLength / 2 -and $entry.stable -ge 3
+                })
+            } catch {
+                $detail = if ($entry.reason) { " [last capture: $($entry.reason)]" } elseif ($entry.size) { " [last capture: size=$($entry.size) ink=$($entry.ink) stable=$($entry.stable)]" } else { '' }
+                throw "$($_.Exception.Message)$detail"
+            }
+        } finally {
+            RestoreWindowNotTopMost $targetHwnd $original
+        }
+    }
+    return $entry
+}
+
 function TerminalScrollBar($pane) {
     $pane.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ScrollBar))
 }

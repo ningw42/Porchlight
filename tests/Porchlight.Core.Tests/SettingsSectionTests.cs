@@ -111,6 +111,7 @@ public class SettingsSectionTests
         Assert.AreEqual(CursorShape.Vintage, defaults.CursorShape);
         Assert.IsNull(defaults.CursorBlink);
         Assert.AreEqual(ScrollbarVisibility.Visible, defaults.ScrollbarVisibility);
+        Assert.AreEqual(IntenseTextStyle.Bright, defaults.IntenseTextStyle);
 
         Assert.IsTrue(TerminalSettings.TryParseScrollbarVisibility("Visible", out var parsedVisible));
         Assert.AreEqual(ScrollbarVisibility.Visible, parsedVisible);
@@ -127,12 +128,25 @@ public class SettingsSectionTests
             Assert.AreEqual(mode, TerminalSettings.Section.Decode(encodedMode).ScrollbarVisibility);
         }
 
+        foreach (var (style, expectedToml) in new[] {
+            (IntenseTextStyle.None, "none"),
+            (IntenseTextStyle.Bold, "bold"),
+            (IntenseTextStyle.Bright, "bright"),
+            (IntenseTextStyle.All, "all")
+        })
+        {
+            var encodedStyle = TerminalSettings.Section.Encode(defaults with { IntenseTextStyle = style });
+            Assert.AreEqual(expectedToml, encodedStyle["intense_text_style"]);
+            Assert.AreEqual(style, TerminalSettings.Section.Decode(encodedStyle).IntenseTextStyle);
+        }
+
         var decoded = TerminalSettings.Section.Decode(ParseTable("""
             font_families = ['Family, One', 'Has "quotes"', 'With  spaces', 'Segoe UI Emoji']
             font_size = 12.3
             cursor_shape = "Underscore"
             cursor_blink = false
             scrollbar_visibility = "Hidden"
+            intense_text_style = "all"
 
             [font_features]
             ss01 = 0
@@ -146,6 +160,7 @@ public class SettingsSectionTests
         Assert.AreEqual(CursorShape.Underscore, decoded.CursorShape);
         Assert.IsFalse(decoded.CursorBlink);
         Assert.AreEqual(ScrollbarVisibility.Hidden, decoded.ScrollbarVisibility);
+        Assert.AreEqual(IntenseTextStyle.All, decoded.IntenseTextStyle);
         Assert.AreEqual(0u, decoded.FontFeatures["ss01"]);
         Assert.AreEqual(3u, decoded.FontFeatures["cv11"]);
         Assert.AreEqual(65535u, decoded.FontFeatures["zero"]);
@@ -167,6 +182,7 @@ public class SettingsSectionTests
         // Tri-state cursor_blink distinguishes omitted (null), false, and true.
         Assert.IsNull(TerminalSettings.Section.Decode(ParseTable("")).CursorBlink);
         Assert.AreEqual(ScrollbarVisibility.Visible, TerminalSettings.Section.Decode(ParseTable("")).ScrollbarVisibility);
+        Assert.AreEqual(IntenseTextStyle.Bright, TerminalSettings.Section.Decode(ParseTable("")).IntenseTextStyle);
         Assert.IsFalse(TerminalSettings.Section.Decode(ParseTable("cursor_blink = false")).CursorBlink);
         Assert.IsTrue(TerminalSettings.Section.Decode(ParseTable("cursor_blink = true")).CursorBlink);
     }
@@ -215,6 +231,23 @@ public class SettingsSectionTests
             StringAssert.Contains(ex.Message, "terminal.scrollbar_visibility");
         }
 
+        foreach (var badIntense in new[] {
+            """intense_text_style = "Bright" """,
+            """intense_text_style = "ALL" """,
+            """intense_text_style = "Both" """,
+            """intense_text_style = "Bold font" """,
+            """intense_text_style = "" """,
+            """intense_text_style = "bright_bold" """,
+            "intense_text_style = 0",
+            "intense_text_style = true"
+        })
+        {
+            var ex = Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Decode(ParseTable(badIntense)), badIntense);
+            StringAssert.Contains(ex.Message, "terminal.intense_text_style");
+            foreach (var literal in new[] { "\"none\"", "\"bold\"", "\"bright\"", "\"all\"" })
+                StringAssert.Contains(ex.Message, literal);
+        }
+
         var defaults = TerminalSettings.Section.Defaults;
         Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Encode(defaults with { FontSize = 0m }));
         Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Encode(defaults with { FontSize = 128.5m }));
@@ -226,6 +259,12 @@ public class SettingsSectionTests
             ScrollbarVisibility = (ScrollbarVisibility)99
         }));
         StringAssert.Contains(encodeEx.Message, "terminal.scrollbar_visibility");
+        var encodeIntenseEx = Assert.ThrowsExactly<FormatException>(() => TerminalSettings.Section.Encode(defaults with {
+            IntenseTextStyle = (IntenseTextStyle)99
+        }));
+        StringAssert.Contains(encodeIntenseEx.Message, "terminal.intense_text_style");
+        foreach (var literal in new[] { "\"none\"", "\"bold\"", "\"bright\"", "\"all\"" })
+            StringAssert.Contains(encodeIntenseEx.Message, literal);
     }
 
     [TestMethod]
@@ -237,7 +276,8 @@ public class SettingsSectionTests
             FontFeatures = TerminalSettings.EmptyFeatures.Add("ss01", 0u).Add("cv11", 3u),
             CursorShape = CursorShape.Bar,
             CursorBlink = true,
-            ScrollbarVisibility = ScrollbarVisibility.Always
+            ScrollbarVisibility = ScrollbarVisibility.Always,
+            IntenseTextStyle = IntenseTextStyle.All
         };
         var b = new TerminalSettings {
             FontFamilies = ["Cascadia Code", "Segoe UI Emoji"],
@@ -245,7 +285,8 @@ public class SettingsSectionTests
             FontFeatures = TerminalSettings.EmptyFeatures.Add("cv11", 3u).Add("ss01", 0u),
             CursorShape = CursorShape.Bar,
             CursorBlink = true,
-            ScrollbarVisibility = ScrollbarVisibility.Always
+            ScrollbarVisibility = ScrollbarVisibility.Always,
+            IntenseTextStyle = IntenseTextStyle.All
         };
         Assert.AreEqual(a, b);
         Assert.AreEqual(a.GetHashCode(), b.GetHashCode());
@@ -254,6 +295,11 @@ public class SettingsSectionTests
         var differentScrollbar = a with { ScrollbarVisibility = ScrollbarVisibility.Hidden };
         Assert.AreNotEqual(a, differentScrollbar);
         Assert.AreNotEqual(a.GetHashCode(), differentScrollbar.GetHashCode());
+
+        // IntenseTextStyle participates in equality and hashing.
+        var differentIntense = a with { IntenseTextStyle = IntenseTextStyle.Bold };
+        Assert.AreNotEqual(a, differentIntense);
+        Assert.AreNotEqual(a.GetHashCode(), differentIntense.GetHashCode());
 
         // Order matters for FontFamilies.
         var reordered = a with { FontFamilies = ["Segoe UI Emoji", "Cascadia Code"] };
