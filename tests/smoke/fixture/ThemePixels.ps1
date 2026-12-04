@@ -12,6 +12,55 @@ function WindowsHighContrastEnabled {
     [Windows.Forms.SystemInformation]::HighContrast
 }
 
+function WindowsTransparencyEnabled {
+    $val = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name EnableTransparency -ErrorAction SilentlyContinue).EnableTransparency
+    ($null -eq $val) -or ([int]$val -ne 0)
+}
+
+function WindowsSupportsMica {
+    [Environment]::OSVersion.Version.Build -ge 22000
+}
+
+function MainWindowTitleBarDragRect([double]$scale) {
+    $toggleEl = FindId SidebarToggle
+    $tabsEl = FindId TerminalTabs
+    if (!$toggleEl -or !$tabsEl) { return }
+    $toggleRect = $toggleEl.Current.BoundingRectangle
+    $tabsRect = $tabsEl.Current.BoundingRectangle
+    if ($toggleRect.IsEmpty -or $tabsRect.IsEmpty) { return }
+    $dragSpan = $tabsRect.Left - $toggleRect.Right
+    if ($dragSpan -ge 40 * $scale) {
+        $dx = [int][Math]::Floor($toggleRect.Right + 16 * $scale)
+        $dw = [int][Math]::Floor([Math]::Min(64 * $scale, $tabsRect.Left - $dx - 16 * $scale))
+        $dy = [int][Math]::Floor($toggleRect.Top + 4 * $scale)
+        $dh = [Math]::Max(8, [int][Math]::Floor($toggleRect.Height - 8 * $scale))
+        return NewScreenRect $dx $dy $dw $dh
+    }
+    $minEl = FindId Minimize
+    if (!$minEl) { return }
+    $minRect = $minEl.Current.BoundingRectangle
+    if ($minRect.IsEmpty) { return }
+    $dw = [Math]::Max(16, [int][Math]::Floor(24 * $scale))
+    $dx = [int][Math]::Floor($minRect.Left - $dw - 8 * $scale)
+    $dy = [int][Math]::Floor($toggleRect.Top + 4 * $scale)
+    $dh = [Math]::Max(8, [int][Math]::Floor($toggleRect.Height - 8 * $scale))
+    NewScreenRect $dx $dy $dw $dh
+}
+
+function SettingsWindowNavPaneRect($settings, [double]$scale) {
+    $termEl = FindId TerminalCategory $settings
+    $categoriesEl = FindId Categories $settings
+    if (!$termEl -or !$categoriesEl) { return }
+    $termItem = $termEl.Current.BoundingRectangle
+    $categories = $categoriesEl.Current.BoundingRectangle
+    if ($termItem.IsEmpty -or $categories.IsEmpty) { return }
+    $nx = [int][Math]::Floor($termItem.Left + 16 * $scale)
+    $nw = [Math]::Max(24, [int][Math]::Floor([Math]::Min(48 * $scale, $termItem.Width - 32 * $scale)))
+    $ny = [int][Math]::Ceiling($termItem.Bottom + 24 * $scale)
+    $nh = [Math]::Max(16, [int][Math]::Floor([Math]::Min(24 * $scale, $categories.Bottom - $ny - 16 * $scale)))
+    NewScreenRect $nx $ny $nw $nh
+}
+
 function ExpectedSystemTheme {
     if (WindowsAppsUseLightTheme) { 'Light' } else { 'Dark' }
 }
@@ -141,6 +190,10 @@ function WaitForMainWindowTheme([ValidateSet('Light','Dark')]$expected, [string]
                 $closeRect = $closeEl.Current.BoundingRectangle
                 if ($btn.IsEmpty -or $browser.IsEmpty -or $frame.IsEmpty -or $toggleRect.IsEmpty -or $closeRect.IsEmpty) { return }
 
+                $dragRect = MainWindowTitleBarDragRect $scale
+                if (!$dragRect) { return }
+                $titleBarDrag = MeasureThemeRegion $hwnd $dragRect
+
                 $sx = [int][Math]::Ceiling($btn.Right + 16 * $scale)
                 $sw = [int][Math]::Floor([Math]::Min(48 * $scale, $browser.Right - $sx - 12 * $scale))
                 $sh = [Math]::Max(8, [int][Math]::Floor([Math]::Min(16 * $scale, $btn.Height * 0.5)))
@@ -168,12 +221,14 @@ function WaitForMainWindowTheme([ValidateSet('Light','Dark')]$expected, [string]
 
                 $script:lastMainThemeSample = [pscustomobject]@{
                     Expected = $expected
+                    TitleBarDrag = $titleBarDrag
                     Sidebar = $sidebar
                     WorkspaceFrame = $workspace
                     SidebarToggle = $sidebarToggle
                     CloseButton = $closeButton
                 }
-                (Test-SurfacePolarity $sidebar $expected) -and
+                (Test-SurfacePolarity $titleBarDrag $expected) -and
+                    (Test-SurfacePolarity $sidebar $expected) -and
                     (Test-SurfacePolarity $workspace $expected) -and
                     (Test-SurfacePolarity $sidebarToggle $expected -requireGlyphContrast) -and
                     (Test-SurfacePolarity $closeButton $expected -requireGlyphContrast)
@@ -222,11 +277,9 @@ function WaitForSettingsWindowTheme($settings, [ValidateSet('Light','Dark')]$exp
                     MeasureThemeRegion $settingsHwnd (NewScreenRect $tx $ty $tw $th)
                 }
 
-                $nx = [int][Math]::Floor($termItem.Left + 16 * $scale)
-                $nw = [Math]::Max(24, [int][Math]::Floor([Math]::Min(48 * $scale, $termItem.Width - 32 * $scale)))
-                $ny = [int][Math]::Ceiling($termItem.Bottom + 24 * $scale)
-                $nh = [Math]::Max(16, [int][Math]::Floor([Math]::Min(24 * $scale, $categories.Bottom - $ny - 16 * $scale)))
-                $navPane = MeasureThemeRegion $settingsHwnd (NewScreenRect $nx $ny $nw $nh)
+                $navRect = SettingsWindowNavPaneRect $settings $scale
+                if (!$navRect) { return }
+                $navPane = MeasureThemeRegion $settingsHwnd $navRect
 
                 $px = [int][Math]::Floor($heading.Left + $heading.Width * 0.55)
                 $pw = [Math]::Max(24, [int][Math]::Floor([Math]::Min(48 * $scale, $heading.Width * 0.30)))
@@ -290,4 +343,130 @@ function WaitForCursorVisualTheme($settings, [string]$shapeName, [ValidateSet('L
 function WaitForAppTheme($settings, [ValidateSet('Light','Dark')]$expected, [string]$label) {
     WaitForMainWindowTheme $expected $label
     if ($settings) { WaitForSettingsWindowTheme $settings $expected $label }
+}
+
+function SampleActiveBackdropLuma([IntPtr]$targetHwnd, [scriptblock]$getRect, [string]$label) {
+    WithTopMostOnScreen $targetHwnd {
+        [void](WaitFor "$label foreground for active backdrop" {
+            [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
+        })
+        $scale = [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0
+        $state = @{ Previous = $null; Last = $null }
+        try {
+            WaitFor "$label settled backdrop luma" {
+                $rect = & $getRect $scale
+                if (!$rect) { return }
+                $sample = MeasureThemeRegion $targetHwnd $rect
+                $state.Last = $sample
+                if (!$sample.Owned) { return }
+                if ($null -ne $state.Previous -and [Math]::Abs($sample.Median - $state.Previous) -le 0.5) { return $sample }
+                $state.Previous = $sample.Median
+            }
+        } catch {
+            $detail = if ($state.Last) { $state.Last | ConvertTo-Json -Compress -Depth 4 } else { '<none>' }
+            throw "$($_.Exception.Message) [last sample: $detail]"
+        }
+    }
+}
+
+function WaitForBackdropOpacity([IntPtr]$targetHwnd, [scriptblock]$getRect, [ValidateSet('Translucent','Opaque')]$expected, [string]$label) {
+    if (WindowsHighContrastEnabled -or !(WindowsTransparencyEnabled)) {
+        Write-Host "Skipping $label backdrop opacity check: High Contrast is active or Windows Transparency Effects are disabled."
+        return
+    }
+    EnsureScreenPixelHelpers
+    $backing = [Windows.Forms.Form]::new()
+    $backing.FormBorderStyle = 'None'
+    $backing.ShowInTaskbar = $false
+    $backing.StartPosition = 'Manual'
+    $backing.BackColor = [Drawing.Color]::White
+    $script:lastOpacitySample = $null
+    try {
+        WithTopMostOnScreen $targetHwnd {
+            $rect = SaveWindowRect $targetHwnd
+            $backing.Bounds = [Drawing.Rectangle]::new($rect.X, $rect.Y, $rect.Width, $rect.Height)
+            $backing.Show()
+            # Keep the contrasting surface directly behind the active fixture window in Z-order.
+            [void][PorchlightSmoke.ScreenPixels]::SetWindowPos($backing.Handle, $targetHwnd, $rect.X, $rect.Y, $rect.Width, $rect.Height, 0x0010)
+            [void](WaitFor "$label foreground above backing surface" {
+                [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
+            })
+            $scale = [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0
+            try {
+                [void](WaitFor "$label $expected backdrop over contrasting backing surface" {
+                    $sampleRect = & $getRect $scale
+                    if (!$sampleRect) { return }
+
+                    $backing.BackColor = [Drawing.Color]::White
+                    $backing.Refresh(); [Windows.Forms.Application]::DoEvents()
+                    Start-Sleep -Milliseconds 120
+                    $overWhite = MeasureThemeRegion $targetHwnd $sampleRect
+
+                    $backing.BackColor = [Drawing.Color]::Black
+                    $backing.Refresh(); [Windows.Forms.Application]::DoEvents()
+                    Start-Sleep -Milliseconds 120
+                    $overBlack = MeasureThemeRegion $targetHwnd $sampleRect
+
+                    $delta = if ($overWhite.Owned -and $overBlack.Owned) { [Math]::Round($overWhite.Median - $overBlack.Median, 1) } else { [double]::NaN }
+                    $script:lastOpacitySample = [pscustomobject]@{
+                        Expected = $expected
+                        OverWhite = $overWhite
+                        OverBlack = $overBlack
+                        Delta = $delta
+                    }
+                    if (!$overWhite.Owned -or !$overBlack.Owned) { return }
+                    if ($expected -eq 'Translucent') { $delta -ge 10.0 } else { [Math]::Abs($delta) -le 1.0 }
+                })
+            } catch {
+                $detail = if ($script:lastOpacitySample) { $script:lastOpacitySample | ConvertTo-Json -Compress -Depth 4 } else { '<none>' }
+                throw "$($_.Exception.Message) [last sample: $detail]"
+            }
+        }
+    } finally {
+        $backing.Close()
+        $backing.Dispose()
+    }
+}
+
+function WaitForMicaContrast($settings, [IntPtr]$targetHwnd, [scriptblock]$getRect, [string]$label) {
+    if (WindowsHighContrastEnabled -or !(WindowsTransparencyEnabled) -or !(WindowsSupportsMica)) {
+        Write-Host "Skipping $label Mica Alt vs Mica contrast check: requires Windows 11 with Transparency Effects enabled and High Contrast off."
+        return
+    }
+    SelectBackdrop $settings 'Mica Alt'
+    $micaAlt = SampleActiveBackdropLuma $targetHwnd $getRect "$label Mica Alt"
+    SelectBackdrop $settings 'Mica'
+    $script:lastMicaContrastSample = $null
+    try {
+        $mica = WithTopMostOnScreen $targetHwnd {
+            [void](WaitFor "$label foreground for Mica contrast" {
+                [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
+            })
+            $scale = [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0
+            WaitFor "$label Mica lighter than Mica Alt ($($micaAlt.Median))" {
+                $rect = & $getRect $scale
+                if (!$rect) { return }
+                $sample = MeasureThemeRegion $targetHwnd $rect
+                $script:lastMicaContrastSample = [pscustomobject]@{ MicaAlt = $micaAlt.Median; Mica = $sample.Median; Owned = $sample.Owned }
+                if ($sample.Owned -and ($sample.Median - $micaAlt.Median) -ge 8.0) { $sample }
+            }
+        }
+        SelectBackdrop $settings 'Mica Alt'
+        [void](WithTopMostOnScreen $targetHwnd {
+            [void](WaitFor "$label foreground for restored Mica Alt contrast" {
+                [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
+            })
+            $scale = [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0
+            WaitFor "$label restored Mica Alt darker than Mica ($($mica.Median))" {
+                $rect = & $getRect $scale
+                if (!$rect) { return }
+                $sample = MeasureThemeRegion $targetHwnd $rect
+                $script:lastMicaContrastSample = [pscustomobject]@{ Mica = $mica.Median; RestoredMicaAlt = $sample.Median; Owned = $sample.Owned }
+                if ($sample.Owned -and ($mica.Median - $sample.Median) -ge 8.0) { $sample }
+            }
+        })
+    } catch {
+        $detail = if ($script:lastMicaContrastSample) { $script:lastMicaContrastSample | ConvertTo-Json -Compress -Depth 4 } else { '<none>' }
+        throw "$($_.Exception.Message) [last sample: $detail]"
+    }
 }

@@ -138,6 +138,24 @@ function SelectColorMode($settings, [ValidateSet('System','Light','Dark')]$mode)
     [void](WaitFor "$mode color mode selected" { $pattern.Current.IsSelected })
 }
 
+function SelectBackdrop($settings, [ValidateSet('Mica','Mica Alt','Acrylic','None')]$backdrop) {
+    $choices = WaitFor 'backdrop choices (Mica, Mica Alt, Acrylic, None)' {
+        $items = @(SegmentedItems (FindId BackdropPicker $settings))
+        if ($items.Count -eq 4 -and ($items.Current.Name -join ',') -ceq 'Mica,Mica Alt,Acrylic,None') { $items }
+    }
+    $option = $choices | Where-Object { $_.Current.Name -ceq $backdrop }
+    $pattern = $option.GetCurrentPattern([SelectionItemPattern]::Pattern)
+    $pattern.Select()
+    [void](WaitFor "$backdrop backdrop selected" { $pattern.Current.IsSelected })
+}
+
+function SelectedBackdrop($settings) {
+    $picker = FindId BackdropPicker $settings
+    if (!$picker) { return }
+    $selected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+    if ($selected.Count -eq 1) { $selected[0].Current.Name }
+}
+
 function SelectScrollbarVisibility($settings, [ValidateSet('Visible','Hidden','Always')]$mode) {
     $option = WaitFor "$mode scrollbar visibility option" {
         SegmentedItems (FindId ScrollbarVisibilityPicker $settings) | Where-Object { $_.Current.Name -ceq $mode }
