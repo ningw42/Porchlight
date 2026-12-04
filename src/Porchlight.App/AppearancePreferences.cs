@@ -44,6 +44,16 @@ internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Act
         }
     }
 
+    public string Backdrop
+    {
+        get => FormatBackdrop(coordinator.Backdrop);
+        set
+        {
+            if (!TryParseBackdropLabel(value, out var parsed) || !coordinator.SetBackdrop(parsed)) return;
+            appearanceChanged();
+        }
+    }
+
     public bool TintApp
     {
         get => coordinator.TintApp;
@@ -52,6 +62,27 @@ internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Act
             if (value == coordinator.TintApp) return;
             // Preference only; never triggers a terminal renderer palette reload.
             coordinator.SetTintApp(value);
+        }
+    }
+
+    static string FormatBackdrop(WindowBackdrop backdrop) => backdrop switch
+    {
+        WindowBackdrop.Mica => "Mica",
+        WindowBackdrop.MicaAlt => "Mica Alt",
+        WindowBackdrop.Acrylic => "Acrylic",
+        WindowBackdrop.None => "None",
+        _ => "Mica Alt"
+    };
+
+    static bool TryParseBackdropLabel(string? text, out WindowBackdrop backdrop)
+    {
+        switch (text)
+        {
+            case "Mica": backdrop = WindowBackdrop.Mica; return true;
+            case "Mica Alt": backdrop = WindowBackdrop.MicaAlt; return true;
+            case "Acrylic": backdrop = WindowBackdrop.Acrylic; return true;
+            case "None": backdrop = WindowBackdrop.None; return true;
+            default: backdrop = default; return false;
         }
     }
 }
