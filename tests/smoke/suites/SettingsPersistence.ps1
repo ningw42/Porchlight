@@ -45,17 +45,20 @@ try {
         SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        [void](WaitFor 'initial Bright intense text style on Terminal' { (SelectedIntenseTextStyle $settings) -ceq 'Bright' })
+        SelectIntenseTextStyle $settings Bright
         SelectScrollbarVisibility $settings Visible
         SelectSettingsPage $settings Appearance
         SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        SelectIntenseTextStyle $settings Bright
         SelectScrollbarVisibility $settings Visible
         CloseSettings $settings
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     if (Test-Path -LiteralPath (Split-Path $noopFile)) {
-        throw "Browsing Settings and clicking unchanged backdrop/scrollbar choices must not create $(Split-Path $noopFile)"
+        throw "Browsing Settings and clicking unchanged backdrop/intense/scrollbar choices must not create $(Split-Path $noopFile)"
     }
 
     # 1. Pre-connect Settings edits persist across immediate MainWindow close (no gateway, no debounce wait) and restart.
@@ -113,6 +116,7 @@ try {
         # Make the final deliberate edit and immediately request MainWindow closure
         # without closing Settings first, connecting to a gateway, or waiting for debounce.
         $closeButton = Pattern Close ([InvokePattern]::Pattern)
+        SelectIntenseTextStyle $settings Bold
         $underscore = WaitFor 'Underscore cursor option' {
             SegmentedItems (FindId CursorShapePicker $settings) | Where-Object { $_.Current.Name -ceq 'Underscore' }
         }
@@ -135,6 +139,7 @@ try {
         'cursor_shape = "Underscore"',
         'cursor_blink = false',
         'scrollbar_visibility = "Hidden"',
+        'intense_text_style = "bold"',
         'zero = 1',
         'ss01 = 0',
         'calt = 0',
@@ -155,6 +160,8 @@ try {
         CheckLiveCursor t75 Steady Underscore
         [void](WaitFor 'persisted ordered font face on live pane' { (NativeFace $live) -ceq 'Cascadia Code, Consolas' })
         [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $false 'relaunched live pane (persisted Hidden)')
+        CursorProbe t75 "`e[1;37mPERSIST_BOLD`e[m`r`n" '' 'to verify persisted Bold intense text style on live pane'
+        [void](WaitFor 'persisted Bold (non-bright) Macchiato white on live pane' { (TextSpanColor $live 'PERSIST_BOLD') -eq 0xE0C0B8 })
         WaitForMainWindowTheme Dark 'persisted Dark + None startup'
         WaitForBackdropOpacity $hwnd { param($s) MainWindowTitleBarDragRect $s } Opaque 'persisted None startup MainWindow'
 
@@ -197,8 +204,39 @@ try {
                 $resetFeatures.Current.IsEnabled -and
                 $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
                 $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
+                (SelectedIntenseTextStyle $settings) -ceq 'Bold' -and
+                (TextSpanColor $previewText 'diff') -eq 0xE0C0B8 -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and
                 $sample.Current.HelpText -ceq 'Underscore cursor'
+        })
+        CloseSettings $settings
+    }
+
+    # 1c. Final offline intense text style edit (Both -> "all") flushed by immediate MainWindow close restores Both in picker, preview, and first live pane.
+    $intenseCloseFile = Join-Path $scratch 'intense-close\settings.toml'
+    Invoke-OfflineSettingsSession -SettingsPath $intenseCloseFile -EditAndClose {
+        $settings = OpenSettings
+        SelectColorMode $settings Dark
+        SelectSettingsPage $settings Terminal
+        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        $closeButton = Pattern Close ([InvokePattern]::Pattern)
+        SelectIntenseTextStyle $settings Both
+        $closeButton.Invoke()
+    }
+    if (!(Test-Path -LiteralPath $intenseCloseFile)) { throw 'Expected settings.toml to be written on immediate close after intense text style edit' }
+    $intenseSaved = Get-Content -LiteralPath $intenseCloseFile -Raw
+    if (!$intenseSaved.Contains('intense_text_style = "all"')) { throw "Missing 'intense_text_style = `"all`"' in persisted settings.toml:`n$intenseSaved" }
+
+    Invoke-SmokeFixture -SettingsPath $intenseCloseFile -Test {
+        SelectSpace core-local Personal $personal t75
+        $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+        CursorProbe t75 "`e[1;37mPERSIST_ALL`e[m`r`n" '' 'to verify persisted Both intense text style on first live pane'
+        [void](WaitFor 'persisted Both (bright) Mocha brightWhite on first live pane' { (TextSpanColor $live 'PERSIST_ALL') -eq 0xC8ADA6 })
+        $settings = OpenSettings
+        SelectSettingsPage $settings Terminal
+        $previewText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+        [void](WaitFor 'persisted Both selected and Mocha brightWhite in preview' {
+            (SelectedIntenseTextStyle $settings) -ceq 'Both' -and (TextSpanColor $previewText 'diff') -eq 0xC8ADA6
         })
         CloseSettings $settings
     }
@@ -240,6 +278,9 @@ try {
         $tint = WaitFor 'tint switch on Appearance page' { FindId TintAppSwitch $settings }
         $tint.GetCurrentPattern([TogglePattern]::Pattern).Toggle()
         [void](WaitFor 'tint enabled' { $tint.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'On' })
+        SelectSettingsPage $settings Terminal
+        [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+        SelectIntenseTextStyle $settings None
         CloseSettings $settings
     } -Test {
         SelectSpace core-local Personal $personal t75
@@ -250,8 +291,8 @@ try {
 
     $cliSaved = Get-Content -LiteralPath $cliFile -Raw
     $cliLines = @($cliSaved -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    if (($cliLines -join '|') -cne '[appearance]|tint_app = true') {
-        throw "Expected only [appearance] tint_app = true in settings.toml (no leaked light/dark or CLI overrides), got:`n$cliSaved"
+    if (($cliLines -join '|') -cne '[appearance]|tint_app = true|[terminal]|intense_text_style = "none"') {
+        throw "Expected only [appearance] tint_app = true and [terminal] intense_text_style = `"none`" in settings.toml (no leaked CLI overrides), got:`n$cliSaved"
     }
 
     Invoke-SmokeFixture -SettingsPath $cliFile -Test {
@@ -287,10 +328,48 @@ try {
                 $ligatureSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'On' -and
                 (TokensAre $featurePicker @()) -and
                 !$resetFeatures.Current.IsEnabled -and
+                (SelectedIntenseTextStyle $settings) -ceq 'None' -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Visible' -and
                 $sample.Current.HelpText -ceq 'Blinking Vintage cursor'
         })
         CloseSettings $settings
+    }
+
+    # 3c. Invalid terminal.intense_text_style isolates [terminal], warns clearly, falls back to Bright, preserves raw bytes, and keeps [appearance] working.
+    $badIntenseDir = Join-Path $scratch 'bad-intense'
+    New-Item -ItemType Directory -Path $badIntenseDir -Force | Out-Null
+    $badIntenseFile = Join-Path $badIntenseDir 'settings.toml'
+    $badIntenseBytes = [Text.UTF8Encoding]::new($false).GetBytes("[appearance]`nmode = `"Dark`"`n`n[terminal]`nintense_text_style = `"Bright`" # wrong casing`n")
+    [IO.File]::WriteAllBytes($badIntenseFile, $badIntenseBytes)
+
+    Invoke-SmokeFixture -SettingsPath $badIntenseFile -BeforeConnect {
+        [void](WaitFor 'SettingsStatus warning naming terminal.intense_text_style' {
+            $notice = FindId SettingsStatus
+            $notice -and !$notice.Current.IsOffscreen -and $notice.Current.Name.Contains('terminal.intense_text_style')
+        })
+    } -Test {
+        SelectSpace core-local Personal $personal t75
+        $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+        CursorProbe t75 "`e[1;37mFALLBACK_BRIGHT`e[m`r`n" '' 'to verify Bright fallback on live pane'
+        [void](WaitFor 'live pane fallback to Bright (Mocha brightWhite)' { (TextSpanColor $live 'FALLBACK_BRIGHT') -eq 0xC8ADA6 })
+        $settings = OpenSettings
+        [void](WaitFor 'valid [appearance] Dark still loaded alongside broken [terminal]' {
+            $picker = FindId ColorModePicker $settings
+            if (!$picker) { return }
+            $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'Dark'
+        })
+        SelectSettingsPage $settings Terminal
+        $preview = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+        [void](WaitFor 'broken [terminal] falls back to Bright in picker and preview' {
+            (SelectedIntenseTextStyle $settings) -ceq 'Bright' -and (TextSpanColor $preview 'diff') -eq 0xC8ADA6
+        })
+        CloseSettings $settings
+    }
+
+    $afterBadIntenseBytes = [IO.File]::ReadAllBytes($badIntenseFile)
+    if ($afterBadIntenseBytes.Length -ne $badIntenseBytes.Length -or [Linq.Enumerable]::SequenceEqual($badIntenseBytes, $afterBadIntenseBytes) -ne $true) {
+        throw 'settings.toml with invalid terminal.intense_text_style was altered on close'
     }
 
     # 3. Invalid terminal.scrollbar_visibility isolates [terminal], surfaces a targeted warning, preserves raw bytes, and keeps [appearance] working.

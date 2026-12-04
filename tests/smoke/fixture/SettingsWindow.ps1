@@ -165,6 +165,19 @@ function SelectedScrollbarVisibility($settings) {
     SelectedSegmentedOption $settings ScrollbarVisibilityPicker
 }
 
+function SelectIntenseTextStyle($settings, [ValidateSet('None','Bold','Bright','Both')]$style) {
+    SelectSegmentedOption $settings IntenseTextStylePicker $style 'intense text style' @('None','Bold','Bright','Both')
+}
+
+function SelectedIntenseTextStyle($settings) {
+    SelectedSegmentedOption $settings IntenseTextStylePicker
+}
+
+function TextSpanColor($text, [string]$word) {
+    $match = $text.DocumentRange.FindText($word, $false, $false)
+    if ($match) { $match.GetAttributeValue([TextPattern]::ForegroundColorAttribute) }
+}
+
 function TerminalScrollBar($pane) {
     $pane.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ScrollBar))
 }

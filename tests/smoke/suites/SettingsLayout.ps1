@@ -222,8 +222,30 @@ function CheckSettingsLayout($settings) {
     if ([Math]::Abs($paneWidths[0] - $paneWidths[1]) -gt 2 * $scale) { throw 'Settings navigation width changed on resize' }
     [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
 
-    # Verify the Scrolling section below Cursor with accessible Level 2 heading and Visible/Hidden/Always choices.
+    # Verify Intense text style sits under Typography directly after OpenType features and before Cursor.
     $scroll = (SettingsPageScrollContainer $settings).Scroll
+    [void](WaitFor 'Intense text style card between OpenType features and Cursor with None/Bold/Bright/Both' {
+        $featuresCard = FindId FeaturesCard $settings
+        $intensePicker = FindId IntenseTextStylePicker $settings
+        $cursorHeading = $settings.FindFirst('Descendants', [AndCondition]::new(
+            [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text),
+            [PropertyCondition]::new([AutomationElement]::NameProperty, 'Cursor')))
+        if (!$featuresCard -or !$intensePicker -or !$cursorHeading) { return }
+        if ($intensePicker.Current.IsOffscreen -or $cursorHeading.Current.IsOffscreen) {
+            if ($scroll.Current.VerticallyScrollable -and $scroll.Current.VerticalScrollPercent -lt 60) {
+                $scroll.SetScrollPercent(-1, 60)
+            }
+            return
+        }
+        if ($intensePicker.Current.Name -cne 'Intense text style') { return }
+        $items = @(SegmentedItems $intensePicker)
+        if (($items.Current.Name -join ',') -cne 'None,Bold,Bright,Both') { return }
+        if ((SelectedIntenseTextStyle $settings) -cne 'Bright') { return }
+        $featuresCard.Current.BoundingRectangle.Bottom -lt $intensePicker.Current.BoundingRectangle.Top -and
+            $intensePicker.Current.BoundingRectangle.Bottom -lt $cursorHeading.Current.BoundingRectangle.Top
+    })
+
+    # Verify the Scrolling section below Cursor with accessible Level 2 heading and Visible/Hidden/Always choices.
     [void](WaitFor 'Scrolling section below Cursor with Scrollbar visibility segmented control' {
         if ($scroll.Current.VerticallyScrollable -and $scroll.Current.VerticalScrollPercent -lt 100) {
             $scroll.SetScrollPercent(-1, 100); return
