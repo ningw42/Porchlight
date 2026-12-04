@@ -1,5 +1,6 @@
 using Microsoft.UI.Composition;
 using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -7,6 +8,8 @@ using Porchlight.Core.Configuration;
 using System.Runtime.InteropServices;
 using Windows.Foundation;
 using Windows.UI;
+using Windows.UI.ViewManagement;
+using WinRT;
 using WinUIComposition = Windows.UI.Composition;
 
 namespace Porchlight.App;
@@ -28,6 +31,13 @@ internal sealed class AppTheme
         internal Window Window { get; } = window;
         internal FrameworkElement Root { get; } = root;
         internal EffectiveBackdrop? EffectiveBackdrop { get; set; }
+        internal SolidBackdrop? SolidBackdrop { get; set; }
+
+        internal void ClearSolidBackdrop()
+        {
+            SolidBackdrop?.Dispose();
+            SolidBackdrop = null;
+        }
     }
 
     readonly List<WindowEntry> attached = [];
@@ -49,22 +59,19 @@ internal sealed class AppTheme
         Apply(entry);
         attached.Add(entry);
 
-        TypedEventHandler<FrameworkElement, object>? themeChanged = null;
-        if (onThemeChanged != null)
+        TypedEventHandler<FrameworkElement, object> themeChanged = (_, _) =>
         {
-            themeChanged = (_, _) =>
-            {
-                if (!applying) onThemeChanged();
-            };
-            root.ActualThemeChanged += themeChanged;
-        }
+            entry.SolidBackdrop?.UpdateColor();
+            if (!applying) onThemeChanged?.Invoke();
+        };
+        root.ActualThemeChanged += themeChanged;
 
         void OnClosed(object sender, WindowEventArgs args)
         {
             window.Closed -= OnClosed;
-            if (themeChanged != null)
-                root.ActualThemeChanged -= themeChanged;
+            root.ActualThemeChanged -= themeChanged;
             attached.Remove(entry);
+            entry.ClearSolidBackdrop();
             window.SystemBackdrop = null;
         }
         window.Closed += OnClosed;
@@ -96,6 +103,8 @@ internal sealed class AppTheme
                 entry.Window.AppWindow.TitleBar.PreferredTheme = titleBarTheme;
             if (entry.EffectiveBackdrop != targetBackdrop)
                 ApplyBackdrop(entry, targetBackdrop);
+            else
+                entry.SolidBackdrop?.UpdateColor();
         }
         finally
         {
@@ -105,6 +114,7 @@ internal sealed class AppTheme
 
     static void ApplyBackdrop(WindowEntry entry, EffectiveBackdrop target)
     {
+        entry.ClearSolidBackdrop();
         if (target != EffectiveBackdrop.Solid)
         {
             try
@@ -119,7 +129,8 @@ internal sealed class AppTheme
             }
         }
 
-        entry.Window.SystemBackdrop = new SolidColorBackdrop();
+        entry.Window.SystemBackdrop = null;
+        entry.SolidBackdrop = new SolidBackdrop(entry.Window, entry.Root);
         entry.EffectiveBackdrop = EffectiveBackdrop.Solid;
     }
 
@@ -136,7 +147,7 @@ internal sealed class AppTheme
         EffectiveBackdrop.Mica => new MicaBackdrop { Kind = MicaKind.Base },
         EffectiveBackdrop.MicaAlt => new MicaBackdrop { Kind = MicaKind.BaseAlt },
         EffectiveBackdrop.Acrylic => new DesktopAcrylicBackdrop(),
-        _ => new SolidColorBackdrop()
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported system backdrop kind.")
     };
 
     static (ElementTheme Element, TitleBarTheme TitleBar) MapTheme(ColorMode mode) => mode switch
@@ -146,9 +157,11 @@ internal sealed class AppTheme
         _ => (ElementTheme.Default, TitleBarTheme.UseDefaultAppMode)
     };
 
-    // Theme- and High-Contrast-aware solid backdrop occupying Window.SystemBackdrop at the same
-    // composition layer as MicaBackdrop and DesktopAcrylicBackdrop.
-    sealed class SolidColorBackdrop : SystemBackdrop
+    // Theme- and High-Contrast-aware solid backdrop bound directly to the window's
+    // ICompositionSupportsSystemBackdrop layer (same composition slot as MicaBackdrop
+    // and DesktopAcrylicBackdrop, avoiding managed SystemBackdrop subclass instability
+    // across runtime backdrop swaps in Windows App SDK 1.8).
+    sealed class SolidBackdrop : IDisposable
     {
         // WinUI 3 SolidBackgroundFillColorBase values (#F3F3F3 Light, #202020 Dark).
         static readonly Color LightBackgroundColor = Color.FromArgb(0xFF, 0xF3, 0xF3, 0xF3);
@@ -156,71 +169,66 @@ internal sealed class AppTheme
         [ThreadStatic]
         static object? systemDispatcherQueueController;
 
-        // Retain target/root between OnTargetConnected and OnTargetDisconnected (just as
-        // MicaController/DesktopAcrylicController do) because SystemBackdrop holds a weak ref.
-        ICompositionSupportsSystemBackdrop? connectedTarget;
-        XamlRoot? connectedXamlRoot;
+        readonly FrameworkElement root;
+        readonly DispatcherQueue dispatcherQueue;
+        readonly AccessibilitySettings accessibilitySettings = new();
+        readonly UISettings uiSettings = new();
+        ICompositionSupportsSystemBackdrop? target;
         WinUIComposition.Compositor? compositor;
         WinUIComposition.CompositionColorBrush? brush;
+        volatile bool disposed;
 
-        protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
+        internal SolidBackdrop(Window window, FrameworkElement root)
         {
-            base.OnTargetConnected(connectedTarget, xamlRoot);
-            this.connectedTarget = connectedTarget;
-            connectedXamlRoot = xamlRoot;
+            this.root = root;
+            dispatcherQueue = window.DispatcherQueue;
             EnsureSystemDispatcherQueue();
-            DisposeResources();
+            target = window.As<ICompositionSupportsSystemBackdrop>();
             compositor = new WinUIComposition.Compositor();
-            brush = compositor.CreateColorBrush();
-            UpdateBrushColor(connectedTarget, xamlRoot);
-            connectedTarget.SystemBackdrop = brush;
+            brush = compositor.CreateColorBrush(ResolveColor());
+            target.SystemBackdrop = brush;
+            uiSettings.ColorValuesChanged += OnColorValuesChanged;
         }
 
-        protected override void OnDefaultSystemBackdropConfigurationChanged(ICompositionSupportsSystemBackdrop target, XamlRoot xamlRoot)
+        internal void UpdateColor()
         {
-            var effectiveTarget = target ?? connectedTarget;
-            var effectiveRoot = xamlRoot ?? connectedXamlRoot;
-            if (effectiveTarget == null || effectiveRoot == null) return;
-            base.OnDefaultSystemBackdropConfigurationChanged(effectiveTarget, effectiveRoot);
-            UpdateBrushColor(effectiveTarget, effectiveRoot);
+            if (disposed || brush == null) return;
+            brush.Color = ResolveColor();
         }
 
-        protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
+        void OnColorValuesChanged(UISettings sender, object args)
         {
-            disconnectedTarget.SystemBackdrop = null;
-            connectedTarget = null;
-            connectedXamlRoot = null;
-            DisposeResources();
-            base.OnTargetDisconnected(disconnectedTarget);
+            if (disposed) return;
+            dispatcherQueue.TryEnqueue(UpdateColor);
         }
 
-        void DisposeResources()
+        Color ResolveColor()
         {
+            if (accessibilitySettings.HighContrast)
+                return uiSettings.GetColorValue(UIColorType.Background);
+            bool isLight = root.ActualTheme switch
+            {
+                ElementTheme.Light => true,
+                ElementTheme.Dark => false,
+                _ => Application.Current.RequestedTheme == ApplicationTheme.Light
+            };
+            return isLight ? LightBackgroundColor : DarkBackgroundColor;
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            uiSettings.ColorValuesChanged -= OnColorValuesChanged;
+            if (target != null)
+            {
+                target.SystemBackdrop = null;
+                target = null;
+            }
             brush?.Dispose();
             brush = null;
             compositor?.Dispose();
             compositor = null;
-        }
-
-        void UpdateBrushColor(ICompositionSupportsSystemBackdrop target, XamlRoot xamlRoot)
-        {
-            if (brush == null) return;
-            var config = GetDefaultSystemBackdropConfiguration(target, xamlRoot);
-            brush.Color = ResolveColor(config, xamlRoot);
-        }
-
-        static Color ResolveColor(SystemBackdropConfiguration config, XamlRoot xamlRoot)
-        {
-            if (config.IsHighContrast && config.HighContrastBackgroundColor is { } highContrast)
-                return highContrast;
-
-            bool isLight = config.Theme switch
-            {
-                SystemBackdropTheme.Light => true,
-                SystemBackdropTheme.Dark => false,
-                _ => (xamlRoot.Content as FrameworkElement)?.ActualTheme == ElementTheme.Light
-            };
-            return isLight ? LightBackgroundColor : DarkBackgroundColor;
         }
 
         static void EnsureSystemDispatcherQueue()
