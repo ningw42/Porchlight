@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Porchlight.Core.Configuration;
 using Windows.Foundation;
 
 namespace Porchlight.App;
@@ -9,8 +10,50 @@ public sealed partial class TerminalAppearancePreview : UserControl
     internal ulong OwningHwnd { private get; set; }
     PreviewConnection? output;
     ControlSettings? installed;
-    TerminalAppearance? applied;
+    TerminalAppearanceSession? session;
     internal event Action<Size>? CellMeasured;
+
+    sealed class PreviewTarget(TerminalAppearancePreview owner) : ITerminalAppearanceTarget
+    {
+        public void Apply(AppearanceStep step)
+        {
+            switch (step.Kind)
+            {
+                case AppearanceStepKind.RefreshScrollbar:
+                {
+                    var current = owner.installed ?? throw new InvalidOperationException("Preview settings are not initialized.");
+                    current.SetScrollbar(step.Next);
+                    try { PreviewHost.RefreshScrollbar(owner.TerminalPreviewSample); }
+                    catch { current.SetScrollbar(step.Previous!); throw; }
+                    break;
+                }
+                case AppearanceStepKind.ReloadSettings:
+                {
+                    PreviewConnection? pendingConnection = null;
+                    try
+                    {
+                        var settings = new ControlSettings(step.Next);
+                        ToolTipService.SetToolTip(owner.TerminalPreviewSample, settings.FontFace);
+                        var connection = owner.output ?? (pendingConnection = new PreviewConnection(owner.DispatcherQueue, owner.FitSample));
+                        connection.CursorBlink = step.Next.BlinkEnabled;
+                        PreviewHost.Show(owner.TerminalPreviewSample, owner.OwningHwnd, settings, connection);
+                        owner.output = connection;
+                        pendingConnection = null;
+                        owner.installed = settings;
+                        connection.Refresh();
+                    }
+                    catch
+                    {
+                        pendingConnection?.Close();
+                        throw;
+                    }
+                    break;
+                }
+                default:
+                    throw new InvalidOperationException($"Unsupported preview appearance step: {step.Kind}.");
+            }
+        }
+    }
 
     public TerminalAppearancePreview()
     {
@@ -20,11 +63,12 @@ public sealed partial class TerminalAppearancePreview : UserControl
 
     internal void Close()
     {
+        session?.Revoke();
+        session = null;
         if (output == null) return;
         output.Close();
         output = null;
         installed = null;
-        applied = null;
         PreviewHost.Close(TerminalPreviewSample);
     }
 
@@ -32,39 +76,15 @@ public sealed partial class TerminalAppearancePreview : UserControl
     {
         AutomationProperties.SetHelpText(TerminalPreviewSample, appearance.BlinkEnabled
             ? $"Blinking {appearance.Cursor} cursor" : $"{appearance.Cursor} cursor");
-        PreviewConnection? pendingConnection = null;
+        session ??= new TerminalAppearanceSession(new PreviewTarget(this), initial: null, AppearanceDispatchMode.ScrollbarOnly);
         try
         {
-            if (output is not null && installed is { } currentSettings && applied is { } previous)
-            {
-                var (prevFont, prevScheme, prevCursor, prevBlink, prevScrollbar) = previous;
-                var (nextFont, nextScheme, nextCursor, nextBlink, nextScrollbar) = appearance;
-                if (nextFont == prevFont && nextScheme == prevScheme && nextCursor == prevCursor && nextBlink == prevBlink)
-                {
-                    if (nextScrollbar == prevScrollbar) return;
-                    currentSettings.SetScrollbar(appearance);
-                    PreviewHost.RefreshScrollbar(TerminalPreviewSample);
-                    applied = appearance;
-                    return;
-                }
-            }
-
-            var settings = appearance.CreateSettings();
-            ToolTipService.SetToolTip(TerminalPreviewSample, settings.FontFace);
-            var connection = output ?? (pendingConnection = new PreviewConnection(DispatcherQueue, FitSample));
-            connection.CursorBlink = appearance.BlinkEnabled;
-            PreviewHost.Show(TerminalPreviewSample, OwningHwnd, settings, connection);
-            output = connection;
-            pendingConnection = null;
-            installed = settings;
-            applied = appearance;
-            connection.Refresh();
+            session.Apply(appearance);
         }
-        catch (Exception ex) when (TerminalAppearance.IsNativeFailure(ex))
+        catch (Exception ex) when (TerminalAppearanceState.IsNativeFailure(ex))
         {
-            pendingConnection?.Close();
             try { Close(); }
-            catch (Exception closeEx) when (TerminalAppearance.IsNativeFailure(closeEx)) { }
+            catch (Exception closeEx) when (TerminalAppearanceState.IsNativeFailure(closeEx)) { }
             TerminalPreviewSample.Child = new TextBlock { Text = "Terminal preview unavailable.", Margin = new(12) };
         }
     }

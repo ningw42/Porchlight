@@ -67,6 +67,7 @@ public sealed partial class TerminalSettingsPage : Page
             TerminalFontSize.Value = (double)Coordinator.FontSize;
             RestoreFeatureTokens();
             ResetFeaturesButton.IsEnabled = Coordinator.CanResetFeatures;
+            IntenseTextStylePicker.SelectedItem = IntenseTextStyleLabel(Coordinator.IntenseTextStyle);
             CursorShapePicker.SelectedItem = CursorShapePicker.Items.Cast<SegmentedItem>()
                 .First(item => ((CursorVisual)item.Content).Shape == Coordinator.CursorShape);
             CursorBlinkSwitch.IsOn = Coordinator.CursorBlinkEnabled;
@@ -121,6 +122,36 @@ public sealed partial class TerminalSettingsPage : Page
             !TerminalSettings.TryParseScrollbarVisibility(selected, out var visibility))
             return;
         if (Coordinator.SetScrollbarVisibility(visibility))
+            context.SyncAppearance();
+    }
+
+    static string IntenseTextStyleLabel(IntenseTextStyle style) => style switch {
+        IntenseTextStyle.None => "None",
+        IntenseTextStyle.Bold => "Bold",
+        IntenseTextStyle.Bright => "Bright",
+        IntenseTextStyle.All => "Both",
+        _ => throw new ArgumentOutOfRangeException(nameof(style), style, "Unsupported intense text style.")
+    };
+
+    static bool TryParseIntenseTextStyleLabel(string label, out IntenseTextStyle style)
+    {
+        switch (label)
+        {
+            case "None": style = IntenseTextStyle.None; return true;
+            case "Bold": style = IntenseTextStyle.Bold; return true;
+            case "Bright": style = IntenseTextStyle.Bright; return true;
+            case "Both": style = IntenseTextStyle.All; return true;
+            default: style = default; return false;
+        }
+    }
+
+    void IntenseTextStyleChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (restoring || context == null ||
+            IntenseTextStylePicker.SelectedItem is not string selected ||
+            !TryParseIntenseTextStyleLabel(selected, out var style))
+            return;
+        if (Coordinator.SetIntenseTextStyle(style))
             context.SyncAppearance();
     }
 

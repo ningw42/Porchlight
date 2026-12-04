@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Terminal.Control;
 using Microsoft.Terminal.TerminalConnection;
 using Microsoft.UI.Xaml.Controls;
+using Porchlight.Core.Configuration;
 using Windows.Foundation;
 using WinRT;
 
@@ -28,84 +29,47 @@ internal sealed class ViewerHost(Border host)
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int CloseViewer(nint host);
 
-    internal sealed class MountedViewer(
-        ViewerHost owner,
-        PaneConnection connection,
-        TerminalAppearance initial,
-        ControlSettings settings)
+    sealed class LiveTarget(ViewerHost owner, PaneConnection connection, ControlSettings installed) : ITerminalAppearanceTarget
     {
-        TerminalAppearance applied = initial;
-        ControlSettings installed = settings;
-        bool revoked;
-
-        internal void Revoke() => revoked = true;
-
-        internal bool Apply(TerminalAppearance next)
+        public void Apply(AppearanceStep step)
         {
-            if (revoked) return false;
-            var (prevFont, prevScheme, prevCursor, prevBlink, prevScrollbar) = applied;
-            var (nextFont, nextScheme, nextCursor, nextBlink, nextScrollbar) = next;
-
-            bool fontChanged = nextFont != prevFont;
-            bool schemeChanged = nextScheme != prevScheme;
-            bool cursorChanged = nextCursor != prevCursor;
-            bool blinkChanged = nextBlink != prevBlink;
-            bool scrollbarChanged = nextScrollbar != prevScrollbar;
-
-            if (!fontChanged && !schemeChanged && !cursorChanged && !blinkChanged && !scrollbarChanged)
-                return false;
-
-            bool fullApplyRequired =
-                schemeChanged ||
-                cursorChanged ||
-                (fontChanged && (
-                    nextFont.CellHeight != prevFont.CellHeight ||
-                    nextFont.CellWidth != prevFont.CellWidth ||
-                    nextFont.BuiltinGlyphs != prevFont.BuiltinGlyphs ||
-                    nextFont.ColorGlyphs != prevFont.ColorGlyphs));
-
-            if (fullApplyRequired)
+            switch (step.Kind)
             {
-                // A scheme change must also seed the renderer defaults used by OSC color resets.
-                // UpdateControlSettings applies ScrollState natively via TermControl::_ApplyUISettings.
-                var nextSettings = next.CreateSettings();
-                owner.ApplySettings(nextSettings); // No distinct unfocused appearance.
-                installed = nextSettings;
-            }
-            else
-            {
-                if (fontChanged)
+                case AppearanceStepKind.ReloadSettings:
                 {
+                    // A scheme, cursor, or intense-text-style change updates renderer defaults via UpdateControlSettings,
+                    // which also applies ScrollState natively via TermControl::_ApplyUISettings.
+                    var nextSettings = new ControlSettings(step.Next);
+                    owner.ApplySettings(nextSettings); // No distinct unfocused appearance.
+                    installed = nextSettings;
+                    break;
+                }
+                case AppearanceStepKind.RefreshFont:
                     // A font-only refresh leaves program colors/cursor alone, and keeps zoom unless size changed.
-                    installed.SetFont(next);
-                    try { owner.RefreshFont(resetZoom: nextFont.Size != prevFont.Size); }
-                    catch { installed.SetFont(applied); throw; }
-                }
-                if (scrollbarChanged)
-                {
+                    installed.SetFont(step.Next);
+                    try { owner.RefreshFont(resetZoom: step.ResetZoom); }
+                    catch { installed.SetFont(step.Previous!); throw; }
+                    break;
+                case AppearanceStepKind.RefreshScrollbar:
                     // Mirror TermControl::_ApplyUISettings in place without resetting program colors, cursor, blink, or zoom.
-                    installed.SetScrollbar(next);
+                    installed.SetScrollbar(step.Next);
                     try { owner.RefreshScrollbar(); }
-                    catch
-                    {
-                        installed.SetScrollbar(applied);
-                        if (fontChanged) applied = next with { Scrollbar = prevScrollbar, Blink = prevBlink };
-                        throw;
-                    }
-                }
+                    catch { installed.SetScrollbar(step.Previous!); throw; }
+                    break;
+                case AppearanceStepKind.SetCursorBlink:
+                    // Explicit blink is renderer-local, not part of IControlSettings.
+                    connection.SetCursorBlink(step.Next.Blink!.Value);
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unsupported live appearance step: {step.Kind}.");
             }
-
-            if (nextBlink is bool blink && (schemeChanged || blinkChanged))
-                connection.SetCursorBlink(blink); // Explicit blink is renderer-local, not part of IControlSettings.
-            applied = next;
-            return true;
         }
     }
 
-    internal MountedViewer Mount(ulong hwnd, TerminalAppearance initial, PaneConnection connection,
+    internal TerminalAppearanceSession Mount(ulong hwnd, TerminalAppearance initial, PaneConnection connection,
         TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste)
     {
-        var settings = initial.CreateSettings();
+        var settings = new ControlSettings(initial);
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
@@ -113,7 +77,7 @@ internal sealed class ViewerHost(Border host)
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
         Marshal.ThrowExceptionForHR(MountViewerWithClipboardText(
             parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
-        return new(this, connection, initial, settings);
+        return new TerminalAppearanceSession(new LiveTarget(this, connection, settings), initial, AppearanceDispatchMode.Incremental);
     }
 
     void ApplySettings(IControlSettings settings)
