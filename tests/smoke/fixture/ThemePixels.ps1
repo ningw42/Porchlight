@@ -345,12 +345,19 @@ function WaitForAppTheme($settings, [ValidateSet('Light','Dark')]$expected, [str
     if ($settings) { WaitForSettingsWindowTheme $settings $expected $label }
 }
 
-function SampleActiveBackdropLuma([IntPtr]$targetHwnd, [scriptblock]$getRect, [string]$label) {
+function WithActiveWindowOnScreen([IntPtr]$targetHwnd, [string]$label, [scriptblock]$Body) {
     WithTopMostOnScreen $targetHwnd {
         [void](WaitFor "$label foreground for active backdrop" {
             [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
         })
         $scale = [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0
+        & $Body $scale
+    }
+}
+
+function SampleActiveBackdropLuma([IntPtr]$targetHwnd, [scriptblock]$getRect, [string]$label) {
+    WithActiveWindowOnScreen $targetHwnd $label {
+        param($scale)
         $state = @{ Previous = $null; Last = $null }
         try {
             WaitFor "$label settled backdrop luma" {
@@ -382,7 +389,8 @@ function WaitForBackdropOpacity([IntPtr]$targetHwnd, [scriptblock]$getRect, [Val
     $backing.BackColor = [Drawing.Color]::White
     $script:lastOpacitySample = $null
     try {
-        WithTopMostOnScreen $targetHwnd {
+        WithActiveWindowOnScreen $targetHwnd "$label above backing surface" {
+            param($scale)
             $rect = SaveWindowRect $targetHwnd
             $backing.Bounds = [Drawing.Rectangle]::new($rect.X, $rect.Y, $rect.Width, $rect.Height)
             $backing.Show()
@@ -391,7 +399,6 @@ function WaitForBackdropOpacity([IntPtr]$targetHwnd, [scriptblock]$getRect, [Val
             [void](WaitFor "$label foreground above backing surface" {
                 [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
             })
-            $scale = [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0
             try {
                 [void](WaitFor "$label $expected backdrop over contrasting backing surface" {
                     $sampleRect = & $getRect $scale
@@ -438,11 +445,8 @@ function WaitForMicaContrast($settings, [IntPtr]$targetHwnd, [scriptblock]$getRe
     SelectBackdrop $settings 'Mica'
     $script:lastMicaContrastSample = $null
     try {
-        $mica = WithTopMostOnScreen $targetHwnd {
-            [void](WaitFor "$label foreground for Mica contrast" {
-                [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
-            })
-            $scale = [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0
+        $mica = WithActiveWindowOnScreen $targetHwnd "$label Mica contrast" {
+            param($scale)
             WaitFor "$label Mica lighter than Mica Alt ($($micaAlt.Median))" {
                 $rect = & $getRect $scale
                 if (!$rect) { return }
@@ -452,11 +456,8 @@ function WaitForMicaContrast($settings, [IntPtr]$targetHwnd, [scriptblock]$getRe
             }
         }
         SelectBackdrop $settings 'Mica Alt'
-        [void](WithTopMostOnScreen $targetHwnd {
-            [void](WaitFor "$label foreground for restored Mica Alt contrast" {
-                [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
-            })
-            $scale = [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0
+        [void](WithActiveWindowOnScreen $targetHwnd "$label restored Mica Alt contrast" {
+            param($scale)
             WaitFor "$label restored Mica Alt darker than Mica ($($mica.Median))" {
                 $rect = & $getRect $scale
                 if (!$rect) { return }

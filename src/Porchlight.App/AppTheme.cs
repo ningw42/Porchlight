@@ -10,7 +10,7 @@ using Windows.Foundation;
 using Windows.UI;
 using Windows.UI.ViewManagement;
 using WinRT;
-using WinUIComposition = Windows.UI.Composition;
+using SystemComposition = Windows.UI.Composition;
 
 namespace Porchlight.App;
 
@@ -18,20 +18,49 @@ namespace Porchlight.App;
 // and Window.SystemBackdrop) for attached windows behind one ColorMode/WindowBackdrop source.
 internal sealed class AppTheme
 {
-    enum EffectiveBackdrop
-    {
-        Mica,
-        MicaAlt,
-        Acrylic,
-        Solid
-    }
-
     sealed class WindowEntry(Window window, FrameworkElement root)
     {
         internal Window Window { get; } = window;
         internal FrameworkElement Root { get; } = root;
-        internal EffectiveBackdrop? EffectiveBackdrop { get; set; }
-        internal SolidBackdrop? SolidBackdrop { get; set; }
+        internal WindowBackdrop? AppliedRequestedBackdrop { get; private set; }
+        internal WindowBackdrop? EffectiveBackdrop { get; private set; }
+        internal SolidBackdrop? SolidBackdrop { get; private set; }
+
+        internal void SyncBackdrop(WindowBackdrop requested)
+        {
+            if (AppliedRequestedBackdrop == requested)
+            {
+                SolidBackdrop?.UpdateColor();
+                return;
+            }
+
+            AppliedRequestedBackdrop = requested;
+            var target = ResolveEffectiveBackdrop(requested);
+            if (EffectiveBackdrop == target)
+            {
+                SolidBackdrop?.UpdateColor();
+                return;
+            }
+
+            ClearSolidBackdrop();
+            if (target != WindowBackdrop.None)
+            {
+                try
+                {
+                    Window.SystemBackdrop = CreateSystemBackdrop(target);
+                    EffectiveBackdrop = target;
+                    return;
+                }
+                catch (COMException)
+                {
+                    // Fall back to the solid theme-aware surface if the OS rejects the material.
+                }
+            }
+
+            Window.SystemBackdrop = null;
+            SolidBackdrop = new SolidBackdrop(Window, Root);
+            EffectiveBackdrop = WindowBackdrop.None;
+        }
 
         internal void ClearSolidBackdrop()
         {
@@ -92,7 +121,6 @@ internal sealed class AppTheme
     void Apply(WindowEntry entry)
     {
         var (elementTheme, titleBarTheme) = MapTheme(mode);
-        var targetBackdrop = ResolveEffectiveBackdrop(backdrop);
         bool wasApplying = applying;
         applying = true;
         try
@@ -101,10 +129,7 @@ internal sealed class AppTheme
                 entry.Root.RequestedTheme = elementTheme;
             if (AppWindowTitleBar.IsCustomizationSupported() && entry.Window.AppWindow.TitleBar.PreferredTheme != titleBarTheme)
                 entry.Window.AppWindow.TitleBar.PreferredTheme = titleBarTheme;
-            if (entry.EffectiveBackdrop != targetBackdrop)
-                ApplyBackdrop(entry, targetBackdrop);
-            else
-                entry.SolidBackdrop?.UpdateColor();
+            entry.SyncBackdrop(backdrop);
         }
         finally
         {
@@ -112,41 +137,19 @@ internal sealed class AppTheme
         }
     }
 
-    static void ApplyBackdrop(WindowEntry entry, EffectiveBackdrop target)
+    static WindowBackdrop ResolveEffectiveBackdrop(WindowBackdrop requested) => requested switch
     {
-        entry.ClearSolidBackdrop();
-        if (target != EffectiveBackdrop.Solid)
-        {
-            try
-            {
-                entry.Window.SystemBackdrop = CreateSystemBackdrop(target);
-                entry.EffectiveBackdrop = target;
-                return;
-            }
-            catch (COMException)
-            {
-                // Fall back to the solid theme-aware surface if the OS rejects the material.
-            }
-        }
-
-        entry.Window.SystemBackdrop = null;
-        entry.SolidBackdrop = new SolidBackdrop(entry.Window, entry.Root);
-        entry.EffectiveBackdrop = EffectiveBackdrop.Solid;
-    }
-
-    static EffectiveBackdrop ResolveEffectiveBackdrop(WindowBackdrop requested) => requested switch
-    {
-        WindowBackdrop.Mica => MicaController.IsSupported() ? EffectiveBackdrop.Mica : EffectiveBackdrop.Solid,
-        WindowBackdrop.MicaAlt => MicaController.IsSupported() ? EffectiveBackdrop.MicaAlt : EffectiveBackdrop.Solid,
-        WindowBackdrop.Acrylic => DesktopAcrylicController.IsSupported() ? EffectiveBackdrop.Acrylic : EffectiveBackdrop.Solid,
-        _ => EffectiveBackdrop.Solid
+        WindowBackdrop.Mica => MicaController.IsSupported() ? WindowBackdrop.Mica : WindowBackdrop.None,
+        WindowBackdrop.MicaAlt => MicaController.IsSupported() ? WindowBackdrop.MicaAlt : WindowBackdrop.None,
+        WindowBackdrop.Acrylic => DesktopAcrylicController.IsSupported() ? WindowBackdrop.Acrylic : WindowBackdrop.None,
+        _ => WindowBackdrop.None
     };
 
-    static SystemBackdrop CreateSystemBackdrop(EffectiveBackdrop kind) => kind switch
+    static SystemBackdrop CreateSystemBackdrop(WindowBackdrop kind) => kind switch
     {
-        EffectiveBackdrop.Mica => new MicaBackdrop { Kind = MicaKind.Base },
-        EffectiveBackdrop.MicaAlt => new MicaBackdrop { Kind = MicaKind.BaseAlt },
-        EffectiveBackdrop.Acrylic => new DesktopAcrylicBackdrop(),
+        WindowBackdrop.Mica => new MicaBackdrop { Kind = MicaKind.Base },
+        WindowBackdrop.MicaAlt => new MicaBackdrop { Kind = MicaKind.BaseAlt },
+        WindowBackdrop.Acrylic => new DesktopAcrylicBackdrop(),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported system backdrop kind.")
     };
 
@@ -174,8 +177,8 @@ internal sealed class AppTheme
         readonly AccessibilitySettings accessibilitySettings = new();
         readonly UISettings uiSettings = new();
         ICompositionSupportsSystemBackdrop? target;
-        WinUIComposition.Compositor? compositor;
-        WinUIComposition.CompositionColorBrush? brush;
+        SystemComposition.Compositor? compositor;
+        SystemComposition.CompositionColorBrush? brush;
         volatile bool disposed;
 
         internal SolidBackdrop(Window window, FrameworkElement root)
@@ -184,9 +187,10 @@ internal sealed class AppTheme
             dispatcherQueue = window.DispatcherQueue;
             EnsureSystemDispatcherQueue();
             target = window.As<ICompositionSupportsSystemBackdrop>();
-            compositor = new WinUIComposition.Compositor();
+            compositor = new SystemComposition.Compositor();
             brush = compositor.CreateColorBrush(ResolveColor());
             target.SystemBackdrop = brush;
+            root.Loaded += OnRootLoaded;
             uiSettings.ColorValuesChanged += OnColorValuesChanged;
         }
 
@@ -195,6 +199,8 @@ internal sealed class AppTheme
             if (disposed || brush == null) return;
             brush.Color = ResolveColor();
         }
+
+        void OnRootLoaded(object sender, RoutedEventArgs e) => UpdateColor();
 
         void OnColorValuesChanged(UISettings sender, object args)
         {
@@ -205,20 +211,29 @@ internal sealed class AppTheme
         Color ResolveColor()
         {
             if (accessibilitySettings.HighContrast)
-                return uiSettings.GetColorValue(UIColorType.Background);
+                return uiSettings.UIElementColor(UIElementType.Window);
             bool isLight = root.ActualTheme switch
             {
                 ElementTheme.Light => true,
                 ElementTheme.Dark => false,
-                _ => Application.Current.RequestedTheme == ApplicationTheme.Light
+                _ => IsLiveSystemThemeLight(uiSettings)
             };
             return isLight ? LightBackgroundColor : DarkBackgroundColor;
+        }
+
+        // Query live OS app theme when root.ActualTheme is still ElementTheme.Default before Activate()
+        // (Application.Current.RequestedTheme stays frozen at startup after a live OS theme switch).
+        static bool IsLiveSystemThemeLight(UISettings settings)
+        {
+            var background = settings.GetColorValue(UIColorType.Background);
+            return (5 * background.G + 2 * background.R + background.B) > 8 * 128;
         }
 
         public void Dispose()
         {
             if (disposed) return;
             disposed = true;
+            root.Loaded -= OnRootLoaded;
             uiSettings.ColorValuesChanged -= OnColorValuesChanged;
             if (target != null)
             {

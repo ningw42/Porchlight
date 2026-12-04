@@ -65,24 +65,32 @@ internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Act
         }
     }
 
-    static string FormatBackdrop(WindowBackdrop backdrop) => backdrop switch
+    static readonly (WindowBackdrop Value, string Label)[] BackdropLabels =
+    [
+        (WindowBackdrop.Mica, "Mica"),
+        (WindowBackdrop.MicaAlt, "Mica Alt"),
+        (WindowBackdrop.Acrylic, "Acrylic"),
+        (WindowBackdrop.None, "None")
+    ];
+
+    static string FormatBackdrop(WindowBackdrop backdrop)
     {
-        WindowBackdrop.Mica => "Mica",
-        WindowBackdrop.MicaAlt => "Mica Alt",
-        WindowBackdrop.Acrylic => "Acrylic",
-        WindowBackdrop.None => "None",
-        _ => "Mica Alt"
-    };
+        foreach (var (value, label) in BackdropLabels)
+            if (value == backdrop) return label;
+        return "Mica Alt";
+    }
 
     static bool TryParseBackdropLabel(string? text, out WindowBackdrop backdrop)
     {
-        switch (text)
+        foreach (var (value, label) in BackdropLabels)
         {
-            case "Mica": backdrop = WindowBackdrop.Mica; return true;
-            case "Mica Alt": backdrop = WindowBackdrop.MicaAlt; return true;
-            case "Acrylic": backdrop = WindowBackdrop.Acrylic; return true;
-            case "None": backdrop = WindowBackdrop.None; return true;
-            default: backdrop = default; return false;
+            if (string.Equals(label, text, StringComparison.Ordinal))
+            {
+                backdrop = value;
+                return true;
+            }
         }
+        backdrop = default;
+        return false;
     }
 }
