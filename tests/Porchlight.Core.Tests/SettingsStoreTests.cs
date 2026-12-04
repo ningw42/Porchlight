@@ -925,4 +925,86 @@ public class SettingsStoreTests
             StringAssert.Contains(afterAppearanceEdit, "font_size = 18");
         }
     }
+
+    [TestMethod]
+    public async Task BackdropPatchesFlatLeafPreservesOmissionAndIsolatesInvalidSection()
+    {
+        // 1. Omitted default stays absent on unrelated edits; editing patches flat leaf while preserving comments and unknown keys.
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            const string initial = """
+                [appearance]
+                # keep appearance comment
+                mode = "Dark"
+                unknown_key = "preserve"
+                """;
+            await File.WriteAllTextAsync(temp.Root.SettingsPath, initial, new UTF8Encoding(false));
+
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            Assert.AreEqual(WindowBackdrop.MicaAlt, store.Read(AppearanceSettings.Section).Backdrop);
+
+            store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+            await store.FlushAsync();
+
+            var afterUnrelated = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(afterUnrelated.Contains("backdrop", StringComparison.Ordinal));
+            StringAssert.Contains(afterUnrelated, "# keep appearance comment");
+            StringAssert.Contains(afterUnrelated, "unknown_key = \"preserve\"");
+
+            store.Edit(AppearanceSettings.Section, s => s with { Backdrop = WindowBackdrop.Acrylic });
+            await store.FlushAsync();
+
+            var afterAcrylic = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(afterAcrylic, "backdrop = \"Acrylic\"");
+            StringAssert.Contains(afterAcrylic, "# keep appearance comment");
+            StringAssert.Contains(afterAcrylic, "unknown_key = \"preserve\"");
+
+            var reopened = await SettingsStore.OpenAsync(temp.Root);
+            Assert.AreEqual(WindowBackdrop.Acrylic, reopened.Read(AppearanceSettings.Section).Backdrop);
+
+            reopened.Edit(AppearanceSettings.Section, s => s with { Backdrop = WindowBackdrop.None });
+            await reopened.FlushAsync();
+
+            var reopenedAgain = await SettingsStore.OpenAsync(temp.Root);
+            Assert.AreEqual(WindowBackdrop.None, reopenedAgain.Read(AppearanceSettings.Section).Backdrop);
+        }
+
+        // 2. Invalid appearance.backdrop isolates [appearance], warns clearly, preserves raw bytes, and leaves [terminal] working.
+        using (var temp = new TempSettingsDirectory())
+        {
+            Directory.CreateDirectory(temp.Path);
+            byte[] originalBytes = new UTF8Encoding(false).GetBytes("""
+                [appearance]
+                mode = "Dark"
+                backdrop = "Mica Alt" # space-separated UI label
+
+                [terminal]
+                font_size = 18
+                """);
+            await File.WriteAllBytesAsync(temp.Root.SettingsPath, originalBytes);
+
+            var warnings = new WarningCollector();
+            var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+            Assert.AreEqual(18m, store.Read(TerminalSettings.Section).FontSize);
+            Assert.AreEqual(AppearanceSettings.Section.Defaults, store.Read(AppearanceSettings.Section));
+            Assert.HasCount(1, warnings.Snapshot());
+            StringAssert.Contains(warnings.Snapshot()[0], "appearance.backdrop");
+
+            // Unchanged coordinator selection returns false and flush preserves exact raw bytes on disk.
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(WindowBackdrop.MicaAlt, coord.Backdrop);
+            Assert.IsFalse(coord.SetBackdrop(WindowBackdrop.MicaAlt));
+            await store.FlushAsync();
+            CollectionAssert.AreEqual(originalBytes, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
+
+            // Editing [terminal] succeeds and keeps the broken [appearance] raw TOML intact.
+            store.Edit(TerminalSettings.Section, s => s with { FontSize = 19m });
+            await store.FlushAsync();
+            var afterTerminalEdit = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            StringAssert.Contains(afterTerminalEdit, "font_size = 19");
+            StringAssert.Contains(afterTerminalEdit, "backdrop = \"Mica Alt\" # space-separated UI label");
+            StringAssert.Contains(afterTerminalEdit, "mode = \"Dark\"");
+        }
+    }
 }

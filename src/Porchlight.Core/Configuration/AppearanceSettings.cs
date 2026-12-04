@@ -9,9 +9,18 @@ public enum ColorMode
     Dark
 }
 
+public enum WindowBackdrop
+{
+    Mica,
+    MicaAlt,
+    Acrylic,
+    None
+}
+
 public sealed record AppearanceSettings
 {
     public ColorMode Mode { get; init; } = ColorMode.System;
+    public WindowBackdrop Backdrop { get; init; } = WindowBackdrop.MicaAlt;
     public string Light { get; init; } = BuiltInTerminalSchemes.Latte.Name;
     public string Dark { get; init; } = BuiltInTerminalSchemes.Mocha.Name;
     public bool TintApp { get; init; }
@@ -29,6 +38,18 @@ public sealed record AppearanceSettings
         }
     }
 
+    public static bool TryParseBackdrop(string? text, out WindowBackdrop backdrop)
+    {
+        switch (text)
+        {
+            case "Mica": backdrop = WindowBackdrop.Mica; return true;
+            case "MicaAlt": backdrop = WindowBackdrop.MicaAlt; return true;
+            case "Acrylic": backdrop = WindowBackdrop.Acrylic; return true;
+            case "None": backdrop = WindowBackdrop.None; return true;
+            default: backdrop = default; return false;
+        }
+    }
+
     static AppearanceSettings Decode(TomlTable table)
     {
         var mode = ColorMode.System;
@@ -36,6 +57,13 @@ public sealed record AppearanceSettings
         {
             if (rawMode is not string modeText || !TryParseMode(modeText, out mode))
                 throw new FormatException("appearance.mode must be \"System\", \"Light\", or \"Dark\".");
+        }
+
+        var backdrop = WindowBackdrop.MicaAlt;
+        if (table.TryGetValue("backdrop", out var rawBackdrop))
+        {
+            if (rawBackdrop is not string backdropText || !TryParseBackdrop(backdropText, out backdrop))
+                throw new FormatException("appearance.backdrop must be \"Mica\", \"MicaAlt\", \"Acrylic\", or \"None\".");
         }
 
         var light = BuiltInTerminalSchemes.Latte.Name;
@@ -62,13 +90,15 @@ public sealed record AppearanceSettings
             tintApp = b;
         }
 
-        return new() { Mode = mode, Light = light, Dark = dark, TintApp = tintApp };
+        return new() { Mode = mode, Backdrop = backdrop, Light = light, Dark = dark, TintApp = tintApp };
     }
 
     static TomlTable Encode(AppearanceSettings value)
     {
         if (!Enum.IsDefined(value.Mode))
             throw new FormatException("appearance.mode must be \"System\", \"Light\", or \"Dark\".");
+        if (!Enum.IsDefined(value.Backdrop))
+            throw new FormatException("appearance.backdrop must be \"Mica\", \"MicaAlt\", \"Acrylic\", or \"None\".");
         if (string.IsNullOrEmpty(value.Light) || !HasScheme(BuiltInTerminalSchemes.Light, value.Light))
             throw new FormatException("appearance.light must name a built-in light color scheme.");
         if (string.IsNullOrEmpty(value.Dark) || !HasScheme(BuiltInTerminalSchemes.Dark, value.Dark))
@@ -76,6 +106,7 @@ public sealed record AppearanceSettings
 
         return new TomlTable {
             ["mode"] = value.Mode.ToString(),
+            ["backdrop"] = value.Backdrop.ToString(),
             ["light"] = value.Light,
             ["dark"] = value.Dark,
             ["tint_app"] = value.TintApp

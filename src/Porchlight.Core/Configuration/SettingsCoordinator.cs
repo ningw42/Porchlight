@@ -91,6 +91,7 @@ public sealed class SettingsCoordinator
     public string[] DarkSchemeNames { get; }
 
     public ColorMode Mode => store.Read(AppearanceSettings.Section).Mode;
+    public WindowBackdrop Backdrop => store.Read(AppearanceSettings.Section).Backdrop;
     public bool TintApp => store.Read(AppearanceSettings.Section).TintApp;
 
     public int SelectedLightIndex => SelectedIndexFor(lightSchemes, useImportedLight, store.Read(AppearanceSettings.Section).Light);
@@ -167,6 +168,15 @@ public sealed class SettingsCoordinator
 
     public void SetColorMode(ColorMode mode) =>
         store.Edit(AppearanceSettings.Section, s => s with { Mode = mode });
+
+    public bool SetBackdrop(WindowBackdrop value)
+    {
+        if (!Enum.IsDefined(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "Unsupported window backdrop.");
+        if (value == Backdrop) return false;
+        store.Edit(AppearanceSettings.Section, s => s with { Backdrop = value });
+        return true;
+    }
 
     public void SelectLightScheme(int index) =>
         SelectScheme(lightSchemes, ref useImportedLight, SelectedLightIndex, index,

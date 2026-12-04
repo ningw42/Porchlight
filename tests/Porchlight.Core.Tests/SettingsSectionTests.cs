@@ -17,18 +17,46 @@ public class SettingsSectionTests
         var defaults = AppearanceSettings.Section.Defaults;
         Assert.AreEqual("appearance", AppearanceSettings.Section.Name);
         Assert.AreEqual(ColorMode.System, defaults.Mode);
+        Assert.AreEqual(WindowBackdrop.MicaAlt, defaults.Backdrop);
         Assert.AreEqual("Catppuccin Latte", defaults.Light);
         Assert.AreEqual("Catppuccin Mocha", defaults.Dark);
         Assert.IsFalse(defaults.TintApp);
 
+        Assert.IsTrue(AppearanceSettings.TryParseBackdrop("Mica", out var parsedMica));
+        Assert.AreEqual(WindowBackdrop.Mica, parsedMica);
+        Assert.IsTrue(AppearanceSettings.TryParseBackdrop("MicaAlt", out var parsedMicaAlt));
+        Assert.AreEqual(WindowBackdrop.MicaAlt, parsedMicaAlt);
+        Assert.IsTrue(AppearanceSettings.TryParseBackdrop("Acrylic", out var parsedAcrylic));
+        Assert.AreEqual(WindowBackdrop.Acrylic, parsedAcrylic);
+        Assert.IsTrue(AppearanceSettings.TryParseBackdrop("None", out var parsedNone));
+        Assert.AreEqual(WindowBackdrop.None, parsedNone);
+        foreach (var badText in new[] { null, "", "mica", "MICAALT", "Mica Alt", "acrylic", "none", "Base", "0", "1" })
+            Assert.IsFalse(AppearanceSettings.TryParseBackdrop(badText, out _), badText ?? "<null>");
+
+        Assert.AreEqual(WindowBackdrop.MicaAlt, AppearanceSettings.Section.Decode(ParseTable("")).Backdrop);
+
+        foreach (var (backdrop, expectedToml) in new[] {
+            (WindowBackdrop.Mica, "Mica"),
+            (WindowBackdrop.MicaAlt, "MicaAlt"),
+            (WindowBackdrop.Acrylic, "Acrylic"),
+            (WindowBackdrop.None, "None")
+        })
+        {
+            var encodedBackdrop = AppearanceSettings.Section.Encode(defaults with { Backdrop = backdrop });
+            Assert.AreEqual(expectedToml, encodedBackdrop["backdrop"]);
+            Assert.AreEqual(backdrop, AppearanceSettings.Section.Decode(encodedBackdrop).Backdrop);
+        }
+
         var parsed = AppearanceSettings.Section.Decode(ParseTable("""
             mode = "Dark"
+            backdrop = "Acrylic"
             light = "Catppuccin Latte"
             dark = "Catppuccin Macchiato"
             tint_app = true
             extra_unknown = 42
             """));
         Assert.AreEqual(ColorMode.Dark, parsed.Mode);
+        Assert.AreEqual(WindowBackdrop.Acrylic, parsed.Backdrop);
         Assert.AreEqual("Catppuccin Latte", parsed.Light);
         Assert.AreEqual("Catppuccin Macchiato", parsed.Dark);
         Assert.IsTrue(parsed.TintApp);
@@ -49,10 +77,27 @@ public class SettingsSectionTests
             Assert.ThrowsExactly<FormatException>(() => AppearanceSettings.Section.Decode(ParseTable(bad)), bad);
         }
 
+        foreach (var badBackdrop in new[] {
+            """backdrop = "mica" """,
+            """backdrop = "MICAALT" """,
+            """backdrop = "Mica Alt" """,
+            """backdrop = "Blur" """,
+            """backdrop = "" """,
+            "backdrop = 0",
+            "backdrop = true"
+        })
+        {
+            var ex = Assert.ThrowsExactly<FormatException>(() => AppearanceSettings.Section.Decode(ParseTable(badBackdrop)), badBackdrop);
+            StringAssert.Contains(ex.Message, "appearance.backdrop");
+        }
+
         Assert.ThrowsExactly<FormatException>(() =>
             AppearanceSettings.Section.Encode(defaults with { Dark = "Unknown" }));
         Assert.ThrowsExactly<FormatException>(() =>
             AppearanceSettings.Section.Encode(defaults with { Mode = (ColorMode)99 }));
+        var encodeBackdropEx = Assert.ThrowsExactly<FormatException>(() =>
+            AppearanceSettings.Section.Encode(defaults with { Backdrop = (WindowBackdrop)99 }));
+        StringAssert.Contains(encodeBackdropEx.Message, "appearance.backdrop");
     }
 
     [TestMethod]
