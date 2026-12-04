@@ -15,40 +15,68 @@ public static class FontProofWindow {
 
 # Compare one row of **fixture text**, not a picker chip, UIA font name or cached settings.
 # Test each option independently and bracket all runs with the same rendered reference.
+function CaptureGlyphMask([IntPtr]$targetHwnd, $range, [string]$label, [ValidateSet('R','G')][string]$channel = 'R') {
+    if ($range.GetAttributeValue([TextPattern]::FontNameAttribute) -notlike '*Cascadia Code*') {
+        throw "Cascadia Code was not selected for $label"
+    }
+    $rects = $range.GetBoundingRectangles()
+    if ($rects.Count -ne 1) {
+        throw "Specimen rectangles for $label`: count=$($rects.Count), values=$($rects -join ';'), host=$((FindId PaneHost).Current.BoundingRectangle)"
+    }
+    $r = $rects[0]
+    $x = [int][Math]::Round($r.X); $y = [int][Math]::Round($r.Y)
+    $width = [int][Math]::Round($r.Width); $height = [int][Math]::Round($r.Height)
+    $entry = @{ stable = 0 }
+    $dpi = [FontProofWindow]::SetThreadDpiAwarenessContext([intptr](-4))
+    try {
+        if (![FontProofWindow]::SetWindowPos($targetHwnd, [intptr](-1), 0, 0, 0, 0, 0x13)) {
+            throw "Cannot expose fixture for $label"
+        }
+        $bitmap = [Drawing.Bitmap]::new($width, $height)
+        $g = [Drawing.Graphics]::FromImage($bitmap)
+        try {
+            [void](WaitFor "three stable, nonblank glyph masks for $label" {
+                if (![FontProofWindow]::Owns($targetHwnd, $x, $y) -or ![FontProofWindow]::Owns($targetHwnd, $x + $width - 1, $y + $height - 1)) {
+                    throw "Specimen covered by another window during $label"
+                }
+                $g.CopyFromScreen($x, $y, 0, 0, $bitmap.Size)
+                $mask = [byte[]]::new($width * $height); $ink = 0
+                for ($j = 0; $j -lt $height; $j++) {
+                    for ($i = 0; $i -lt $width; $i++) {
+                        $px = $bitmap.GetPixel($i, $j)
+                        $val = if ($channel -eq 'G') { $px.G } else { $px.R }
+                        if ($val -gt 127) { $mask[$j * $width + $i] = 1; $ink++ }
+                    }
+                }
+                $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($mask))
+                if ($entry.hash -ceq $hash) { $entry.stable++ } else { $entry.stable = 1 }
+                $entry.hash = $hash; $entry.ink = $ink; $entry.size = "$width x $height"
+                $ink -gt 50 -and $ink -lt $mask.Length / 2 -and $entry.stable -ge 3
+            })
+        } finally { if ($g) { $g.Dispose() }; if ($bitmap) { $bitmap.Dispose() } }
+    } finally {
+        [void][FontProofWindow]::SetWindowPos($targetHwnd, [intptr](-2), 0, 0, 0, 0, 0x13)
+        [void][FontProofWindow]::SetThreadDpiAwarenessContext($dpi)
+    }
+    return $entry
+}
+
 $marker = 'i=>j!=k->lWWW'
 function FontPixels([int]$calt, [int]$wght) {
     $settingsFile = New-TemporaryFile
     try {
         @{profiles=@{defaults=@{font=@{face='Cascadia Code'; weight=400; size=22; features=@{calt=$calt}; axes=@{wght=$wght}}}}} |
             ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $settingsFile -Encoding utf8
-        $sample = @{}
+        $box = @{}
         Invoke-SmokeFixture -FontArguments @("--wt-font=$($settingsFile.FullName)") -Test {
             if (!$state.activeAddress) { CommitTerminal $localWork t74 } # Browse startup has no active pane.
             $done = [Threading.Tasks.TaskCompletionSource[bool]]::new()
             $state.cursorProbe = @{address=$state.activeAddress;query="`e[?25l`e[2J`e[H`e[38;2;255;255;255;48;2;0;0;0m$marker";expected='';done=$done}
             $state.catalogEdit.SetResult('cursor-probe'); [void](WaitFor 'credit after specimen paint' { $done.Task.IsCompletedSuccessfully })
             $range = (WaitForTerminalText PaneHost $root $marker).DocumentRange.FindText($marker,$false,$false)
-            if ($range.GetAttributeValue([TextPattern]::FontNameAttribute) -notlike '*Cascadia Code*') { throw 'Cascadia Code was not selected' }
-            $rects = $range.GetBoundingRectangles(); if($rects.Count -ne 1){throw "Specimen rectangles: count=$($rects.Count), values=$($rects -join ';'), host=$((FindId PaneHost).Current.BoundingRectangle)"}; $r=$rects[0]
-            $x=[int][Math]::Round($r.X); $y=[int][Math]::Round($r.Y); $width=[int][Math]::Round($r.Width); $height=[int][Math]::Round($r.Height)
-            $dpi=[FontProofWindow]::SetThreadDpiAwarenessContext([intptr](-4))
-            try {
-                if(![FontProofWindow]::SetWindowPos($hwnd,[intptr](-1),0,0,0,0,0x13)){throw 'Cannot expose fixture'}
-                $bitmap=[Drawing.Bitmap]::new($width,$height); $g=[Drawing.Graphics]::FromImage($bitmap)
-                try {
-                    [void](WaitFor 'three stable, nonblank glyph masks' {
-                        if(![FontProofWindow]::Owns($hwnd,$x,$y) -or ![FontProofWindow]::Owns($hwnd,$x+$width-1,$y+$height-1)){throw 'Specimen covered by another window'}
-                        $g.CopyFromScreen($x,$y,0,0,$bitmap.Size)
-                        $mask=[byte[]]::new($width*$height); $ink=0
-                        for($j=0;$j -lt $height;$j++){for($i=0;$i -lt $width;$i++){ if($bitmap.GetPixel($i,$j).R -gt 127){$mask[$j*$width+$i]=1;$ink++} }}
-                        $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($mask))
-                        if($sample.hash -ceq $hash){$sample.stable++}else{$sample.stable=1}
-                        $sample.hash=$hash; $sample.ink=$ink; $sample.size="$width x $height"
-                        $ink -gt 50 -and $ink -lt $mask.Length/2 -and $sample.stable -ge 3
-                    })
-                } finally { if($g){$g.Dispose()}; if($bitmap){$bitmap.Dispose()} }
-            } finally { [void][FontProofWindow]::SetWindowPos($hwnd,[intptr](-2),0,0,0,0,0x13); [void][FontProofWindow]::SetThreadDpiAwarenessContext($dpi) }
+            $box.sample = CaptureGlyphMask $hwnd $range "calt=$calt wght=$wght" 'R'
         } | Out-Host
+        $sample = $box.sample
         Write-Host "calt=$calt wght=$wght geometry=$($sample.size) ink=$($sample.ink) hash=$($sample.hash)"
         return $sample
     } finally { Remove-Item -LiteralPath $settingsFile -Force }
@@ -59,7 +87,7 @@ if($feature.size -ne $a.size -or $feature.hash -ceq $a.hash){throw 'calt did not
 if($axis.size -ne $a.size -or $axis.ink -le 1.10*$a.ink){throw 'Explicit wght axis did not independently increase glyph ink'}
 
 # Verify IntenseIsBold via unobscured rendered glyph-ink comparison on SGR 1;36 text in Cascadia Code.
-# Mocha's cyan and brightCyan are both #94E2D5 (R=148 > 127), so None <-> Bright isolates IntenseIsBright
+# Mocha's cyan and brightCyan are both #94E2D5 (G=226 > 127), so None <-> Bright isolates IntenseIsBright
 # with zero ink change while None -> Bold and Bright -> Both isolate IntenseIsBold via measurable ink gain.
 $intenseMarker = '0123456789WWW'
 $intenseFontFile = New-TemporaryFile
@@ -75,7 +103,7 @@ try {
         $live = WaitForTerminalText PaneHost $root $intenseMarker
         $originalPane = $live.DocumentRange.GetEnclosingElement()
 
-        function MeasureIntenseInk([string]$mode) {
+        foreach ($mode in 'None','Bold','Bright','Both') {
             $settings = OpenSettings
             SelectSettingsPage $settings Terminal
             [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
@@ -85,42 +113,9 @@ try {
                 throw "Switching Intense text style to $mode replaced the active TermControl"
             }
             $range = $live.DocumentRange.FindText($intenseMarker, $false, $false)
-            if ($range.GetAttributeValue([TextPattern]::FontNameAttribute) -notlike '*Cascadia Code*') { throw 'Cascadia Code was not selected for intense bold check' }
-            $rects = $range.GetBoundingRectangles(); if ($rects.Count -ne 1) { throw "Intense specimen rectangles: count=$($rects.Count)" }; $r = $rects[0]
-            $x = [int][Math]::Round($r.X); $y = [int][Math]::Round($r.Y); $width = [int][Math]::Round($r.Width); $height = [int][Math]::Round($r.Height)
-            $entry = @{ stable = 0 }
-            $dpi = [FontProofWindow]::SetThreadDpiAwarenessContext([intptr](-4))
-            try {
-                if (![FontProofWindow]::SetWindowPos($hwnd, [intptr](-1), 0, 0, 0, 0, 0x13)) { throw 'Cannot expose fixture for intense bold check' }
-                $bitmap = [Drawing.Bitmap]::new($width, $height); $g = [Drawing.Graphics]::FromImage($bitmap)
-                try {
-                    [void](WaitFor "three stable intense glyph masks for $mode" {
-                        if (![FontProofWindow]::Owns($hwnd, $x, $y) -or ![FontProofWindow]::Owns($hwnd, $x + $width - 1, $y + $height - 1)) {
-                            throw "Intense specimen covered by another window during $mode"
-                        }
-                        $g.CopyFromScreen($x, $y, 0, 0, $bitmap.Size)
-                        $mask = [byte[]]::new($width * $height); $ink = 0
-                        for ($j = 0; $j -lt $height; $j++) {
-                            for ($i = 0; $i -lt $width; $i++) {
-                                if ($bitmap.GetPixel($i, $j).G -gt 127) { $mask[$j * $width + $i] = 1; $ink++ }
-                            }
-                        }
-                        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($mask))
-                        if ($entry.hash -ceq $hash) { $entry.stable++ } else { $entry.stable = 1 }
-                        $entry.hash = $hash; $entry.ink = $ink; $entry.size = "$width x $height"
-                        $ink -gt 50 -and $ink -lt $mask.Length / 2 -and $entry.stable -ge 3
-                    })
-                } finally { if ($g) { $g.Dispose() }; if ($bitmap) { $bitmap.Dispose() } }
-            } finally {
-                [void][FontProofWindow]::SetWindowPos($hwnd, [intptr](-2), 0, 0, 0, 0, 0x13)
-                [void][FontProofWindow]::SetThreadDpiAwarenessContext($dpi)
-            }
+            $entry = CaptureGlyphMask $hwnd $range "intense=$mode" 'G'
             Write-Host "intense=$mode geometry=$($entry.size) ink=$($entry.ink) hash=$($entry.hash)"
-            return $entry
-        }
-
-        foreach ($mode in 'None','Bold','Bright','Both') {
-            $samples[$mode] = MeasureIntenseInk $mode
+            $samples[$mode] = $entry
         }
     } | Out-Host
     if ($samples.None.size -ne $samples.Bold.size -or $samples.None.size -ne $samples.Bright.size -or $samples.None.size -ne $samples.Both.size) {

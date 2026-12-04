@@ -125,24 +125,26 @@ public sealed partial class TerminalSettingsPage : Page
             context.SyncAppearance();
     }
 
-    static string IntenseTextStyleLabel(IntenseTextStyle style) => style switch {
-        IntenseTextStyle.None => "None",
-        IntenseTextStyle.Bold => "Bold",
-        IntenseTextStyle.Bright => "Bright",
-        IntenseTextStyle.All => "Both",
-        _ => throw new ArgumentOutOfRangeException(nameof(style), style, "Unsupported intense text style.")
-    };
+    static readonly (IntenseTextStyle Style, string Label)[] IntenseTextStyleLabels = [
+        (IntenseTextStyle.None, "None"),
+        (IntenseTextStyle.Bold, "Bold"),
+        (IntenseTextStyle.Bright, "Bright"),
+        (IntenseTextStyle.All, "Both")
+    ];
+
+    static string IntenseTextStyleLabel(IntenseTextStyle style)
+    {
+        foreach (var entry in IntenseTextStyleLabels)
+            if (entry.Style == style) return entry.Label;
+        throw new ArgumentOutOfRangeException(nameof(style), style, "Unsupported intense text style.");
+    }
 
     static bool TryParseIntenseTextStyleLabel(string label, out IntenseTextStyle style)
     {
-        switch (label)
-        {
-            case "None": style = IntenseTextStyle.None; return true;
-            case "Bold": style = IntenseTextStyle.Bold; return true;
-            case "Bright": style = IntenseTextStyle.Bright; return true;
-            case "Both": style = IntenseTextStyle.All; return true;
-            default: style = default; return false;
-        }
+        foreach (var entry in IntenseTextStyleLabels)
+            if (entry.Label == label) { style = entry.Style; return true; }
+        style = default;
+        return false;
     }
 
     void IntenseTextStyleChanged(object sender, SelectionChangedEventArgs e)

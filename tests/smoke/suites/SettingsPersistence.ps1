@@ -225,7 +225,10 @@ try {
     }
     if (!(Test-Path -LiteralPath $intenseCloseFile)) { throw 'Expected settings.toml to be written on immediate close after intense text style edit' }
     $intenseSaved = Get-Content -LiteralPath $intenseCloseFile -Raw
-    if (!$intenseSaved.Contains('intense_text_style = "all"')) { throw "Missing 'intense_text_style = `"all`"' in persisted settings.toml:`n$intenseSaved" }
+    $intenseLines = @($intenseSaved -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (($intenseLines -join '|') -cne '[appearance]|mode = "Dark"|[terminal]|intense_text_style = "all"') {
+        throw "Expected [appearance] mode = `"Dark`" and [terminal] intense_text_style = `"all`" in settings.toml, got:`n$intenseSaved"
+    }
 
     Invoke-SmokeFixture -SettingsPath $intenseCloseFile -Test {
         SelectSpace core-local Personal $personal t75

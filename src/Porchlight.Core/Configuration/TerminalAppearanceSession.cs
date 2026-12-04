@@ -54,11 +54,6 @@ public sealed class TerminalAppearanceSession
         if (applied is not { } previous)
         {
             target.Apply(new AppearanceStep(AppearanceStepKind.ReloadSettings, null, next));
-            if (mode == AppearanceDispatchMode.Incremental && next.Blink is bool)
-            {
-                applied = next with { Blink = null };
-                target.Apply(new AppearanceStep(AppearanceStepKind.SetCursorBlink, applied, next));
-            }
             applied = next;
             return true;
         }
