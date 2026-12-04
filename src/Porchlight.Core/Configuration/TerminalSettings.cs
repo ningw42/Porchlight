@@ -19,6 +19,14 @@ public enum ScrollbarVisibility
     Always
 }
 
+public enum IntenseTextStyle
+{
+    None,
+    Bold,
+    Bright,
+    All
+}
+
 public sealed record TerminalSettings
 {
     public const decimal MaxFontSize = 128m;
@@ -47,6 +55,7 @@ public sealed record TerminalSettings
     public CursorShape CursorShape { get; init; } = CursorShape.Vintage;
     public bool? CursorBlink { get; init; }
     public ScrollbarVisibility ScrollbarVisibility { get; init; } = ScrollbarVisibility.Visible;
+    public IntenseTextStyle IntenseTextStyle { get; init; } = IntenseTextStyle.Bright;
 
     public static SettingsSection<TerminalSettings> Section { get; } = new("terminal", Decode, Encode);
 
@@ -68,7 +77,8 @@ public sealed record TerminalSettings
         TerminalFont.MapsEqual(fontFeatures, other.fontFeatures) &&
         CursorShape == other.CursorShape &&
         CursorBlink == other.CursorBlink &&
-        ScrollbarVisibility == other.ScrollbarVisibility;
+        ScrollbarVisibility == other.ScrollbarVisibility &&
+        IntenseTextStyle == other.IntenseTextStyle;
 
     public override int GetHashCode()
     {
@@ -79,6 +89,7 @@ public sealed record TerminalSettings
         hash.Add(CursorShape);
         hash.Add(CursorBlink);
         hash.Add(ScrollbarVisibility);
+        hash.Add(IntenseTextStyle);
         return hash.ToHashCode();
     }
 
@@ -169,6 +180,18 @@ public sealed record TerminalSettings
                 throw new FormatException("terminal.scrollbar_visibility must be \"Visible\", \"Hidden\", or \"Always\".");
         }
 
+        var intenseTextStyle = IntenseTextStyle.Bright;
+        if (table.TryGetValue("intense_text_style", out var rawIntense))
+        {
+            intenseTextStyle = rawIntense switch {
+                "none" => IntenseTextStyle.None,
+                "bold" => IntenseTextStyle.Bold,
+                "bright" => IntenseTextStyle.Bright,
+                "all" => IntenseTextStyle.All,
+                _ => throw new FormatException("terminal.intense_text_style must be \"none\", \"bold\", \"bright\", or \"all\".")
+            };
+        }
+
         var features = EmptyFeatures;
         if (table.TryGetValue("font_features", out var rawFeatures))
         {
@@ -195,7 +218,8 @@ public sealed record TerminalSettings
             FontFeatures = features,
             CursorShape = cursorShape,
             CursorBlink = cursorBlink,
-            ScrollbarVisibility = scrollbarVisibility
+            ScrollbarVisibility = scrollbarVisibility,
+            IntenseTextStyle = intenseTextStyle
         };
     }
 
@@ -205,6 +229,13 @@ public sealed record TerminalSettings
             throw new FormatException("terminal.cursor_shape must be Vintage, Bar, Underscore, FilledBox, or EmptyBox.");
         if (!Enum.IsDefined(value.ScrollbarVisibility))
             throw new FormatException("terminal.scrollbar_visibility must be \"Visible\", \"Hidden\", or \"Always\".");
+        var encodedIntense = value.IntenseTextStyle switch {
+            IntenseTextStyle.None => "none",
+            IntenseTextStyle.Bold => "bold",
+            IntenseTextStyle.Bright => "bright",
+            IntenseTextStyle.All => "all",
+            _ => throw new FormatException("terminal.intense_text_style must be \"none\", \"bold\", \"bright\", or \"all\".")
+        };
 
         var table = new TomlTable();
 
@@ -229,6 +260,7 @@ public sealed record TerminalSettings
             table["cursor_blink"] = blink;
 
         table["scrollbar_visibility"] = value.ScrollbarVisibility.ToString();
+        table["intense_text_style"] = encodedIntense;
 
         if (value.FontFeatures.Count > 0)
         {

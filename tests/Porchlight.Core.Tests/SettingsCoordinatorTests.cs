@@ -271,6 +271,7 @@ public class SettingsCoordinatorTests
         _ = coord.EnabledIndividualFeatureTags.ToArray();
         _ = coord.CursorShape;
         Assert.AreEqual(ScrollbarVisibility.Visible, coord.ScrollbarVisibility);
+        Assert.AreEqual(IntenseTextStyle.Bright, coord.IntenseTextStyle);
         Assert.IsNull(coord.CursorBlink);
         Assert.IsTrue(coord.CursorBlinkEnabled);
 
@@ -399,6 +400,64 @@ public class SettingsCoordinatorTests
         Assert.IsFalse(memoryCoord.SetBackdrop(WindowBackdrop.MicaAlt));
         Assert.IsTrue(memoryCoord.SetBackdrop(WindowBackdrop.Mica));
         Assert.AreEqual(WindowBackdrop.Mica, memoryCoord.Backdrop);
+        await memoryStore.FlushAsync();
+    }
+
+    [TestMethod]
+    public async Task IntenseTextStyleShortCircuitsUnchangedValidatesEnumAndRoundTripsWithoutLeakingCliOverrides()
+    {
+        // 1. Default Bright, unchanged Set returns false without creating files or directories, and invalid enum throws.
+        using (var temp = new TempSettingsDirectory())
+        {
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            var coord = new SettingsCoordinator(store, new LaunchAppearanceOverrides {
+                Families = ["Consolas"],
+                ImportedScheme = CustomMocha(),
+                Ss01 = 1
+            });
+
+            Assert.AreEqual(IntenseTextStyle.Bright, coord.IntenseTextStyle);
+            Assert.IsFalse(coord.SetIntenseTextStyle(IntenseTextStyle.Bright));
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => coord.SetIntenseTextStyle((IntenseTextStyle)99));
+            await store.FlushAsync();
+            Assert.IsFalse(Directory.Exists(temp.Path));
+
+            // Unrelated edit keeps intense_text_style omitted on disk.
+            coord.SetFontSize(16m);
+            await store.FlushAsync();
+            var afterFont = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+            Assert.IsFalse(afterFont.Contains("intense_text_style", StringComparison.Ordinal));
+
+            // Real change returns true, persists lowercase wire value without leaking CLI overrides, and repeats return false.
+            foreach (var (style, expectedWire) in new[] {
+                (IntenseTextStyle.None, "\"none\""),
+                (IntenseTextStyle.Bold, "\"bold\""),
+                (IntenseTextStyle.All, "\"all\""),
+                (IntenseTextStyle.Bright, "\"bright\"")
+            })
+            {
+                Assert.IsTrue(coord.SetIntenseTextStyle(style));
+                Assert.AreEqual(style, coord.IntenseTextStyle);
+                Assert.IsFalse(coord.SetIntenseTextStyle(style));
+                await store.FlushAsync();
+
+                var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+                StringAssert.Contains(saved, $"intense_text_style = {expectedWire}");
+                Assert.IsFalse(saved.Contains("Consolas", StringComparison.Ordinal));
+                Assert.IsFalse(saved.Contains("ss01", StringComparison.Ordinal));
+
+                var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+                Assert.AreEqual(style, reopened.IntenseTextStyle);
+            }
+        }
+
+        // 2. Memory-only mode updates live coordinator state without filesystem I/O.
+        var memoryStore = await SettingsStore.OpenAsync(null);
+        var memoryCoord = new SettingsCoordinator(memoryStore, LaunchAppearanceOverrides.None);
+        Assert.AreEqual(IntenseTextStyle.Bright, memoryCoord.IntenseTextStyle);
+        Assert.IsFalse(memoryCoord.SetIntenseTextStyle(IntenseTextStyle.Bright));
+        Assert.IsTrue(memoryCoord.SetIntenseTextStyle(IntenseTextStyle.All));
+        Assert.AreEqual(IntenseTextStyle.All, memoryCoord.IntenseTextStyle);
         await memoryStore.FlushAsync();
     }
 }
