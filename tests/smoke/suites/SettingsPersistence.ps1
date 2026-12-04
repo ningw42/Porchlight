@@ -37,14 +37,17 @@ function Invoke-OfflineSettingsSession([Parameter(Mandatory)][string]$SettingsPa
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-settings-' + [guid]::NewGuid().ToString('N'))
 try {
-    # 0. Opening Settings, switching pages, and re-selecting the active scrollbar choice never writes settings.toml.
+    # 0. Opening Settings, switching pages, and re-selecting active Appearance/Terminal choices never writes settings.toml.
     $noopFile = Join-Path $scratch 'noop\settings.toml'
     Invoke-OfflineSettingsSession -SettingsPath $noopFile -EditAndClose {
         $settings = OpenSettings
+        [void](WaitFor 'initial Mica Alt backdrop on Appearance' { (SelectedBackdrop $settings) -ceq 'Mica Alt' })
+        SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
         SelectScrollbarVisibility $settings Visible
         SelectSettingsPage $settings Appearance
+        SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
         SelectScrollbarVisibility $settings Visible
@@ -52,7 +55,7 @@ try {
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     if (Test-Path -LiteralPath (Split-Path $noopFile)) {
-        throw "Browsing Settings and clicking unchanged scrollbar visibility must not create $(Split-Path $noopFile)"
+        throw "Browsing Settings and clicking unchanged backdrop/scrollbar choices must not create $(Split-Path $noopFile)"
     }
 
     # 1. Pre-connect Settings edits persist across immediate MainWindow close (no gateway, no debounce wait) and restart.
@@ -61,6 +64,7 @@ try {
         $settings = OpenSettings
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
         SelectColorMode $settings Dark
+        SelectBackdrop $settings None
         (WaitFor 'tint switch' { FindId TintAppSwitch $settings }).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
 
         SelectSettingsPage $settings Terminal
@@ -123,6 +127,7 @@ try {
     $saved = Get-Content -LiteralPath $roundTripFile -Raw
     foreach ($expected in @(
         'mode = "Dark"',
+        'backdrop = "None"',
         'dark = "Catppuccin Macchiato"',
         'tint_app = true',
         'font_families = ["Cascadia Code", "Consolas"]',
@@ -150,7 +155,8 @@ try {
         CheckLiveCursor t75 Steady Underscore
         [void](WaitFor 'persisted ordered font face on live pane' { (NativeFace $live) -ceq 'Cascadia Code, Consolas' })
         [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $false 'relaunched live pane (persisted Hidden)')
-        WaitForMainWindowTheme Dark 'persisted Dark startup'
+        WaitForMainWindowTheme Dark 'persisted Dark + None startup'
+        WaitForBackdropOpacity $hwnd { param($s) MainWindowTitleBarDragRect $s } Opaque 'persisted None startup MainWindow'
 
         $settings = OpenSettings
         [void](WaitFor 'persisted Appearance controls' {
@@ -159,9 +165,12 @@ try {
             if (!$picker -or !$tintControl) { return }
             $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
             $tint = $tintControl.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState
-            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'Dark' -and $tint -eq 'On'
+            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'Dark' -and
+                (SelectedBackdrop $settings) -ceq 'None' -and
+                $tint -eq 'On'
         })
-        WaitForSettingsWindowTheme $settings Dark 'persisted Dark startup'
+        WaitForSettingsWindowTheme $settings Dark 'persisted Dark + None startup'
+        WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { param($s) SettingsWindowNavPaneRect $settings $s } Opaque 'persisted None startup SettingsWindow'
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Macchiato' 'Catppuccin Macchiato'
 
         SelectSettingsPage $settings Terminal
@@ -191,6 +200,30 @@ try {
                 (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and
                 $sample.Current.HelpText -ceq 'Underscore cursor'
         })
+        CloseSettings $settings
+    }
+
+    # 1b. Final offline backdrop edit flushed by immediate MainWindow close restores Acrylic (distinct from default Mica Alt) on both windows.
+    $backdropCloseFile = Join-Path $scratch 'backdrop-close\settings.toml'
+    Invoke-OfflineSettingsSession -SettingsPath $backdropCloseFile -EditAndClose {
+        $settings = OpenSettings
+        SelectColorMode $settings Light
+        $closeButton = Pattern Close ([InvokePattern]::Pattern)
+        # Make backdrop the final edit immediately before MainWindow closure (no debounce wait, Settings still open).
+        SelectBackdrop $settings Acrylic
+        $closeButton.Invoke()
+    }
+    if (!(Test-Path -LiteralPath $backdropCloseFile)) { throw 'Expected settings.toml to be written on immediate close after backdrop edit' }
+    $backdropSaved = Get-Content -LiteralPath $backdropCloseFile -Raw
+    if (!$backdropSaved.Contains('backdrop = "Acrylic"')) { throw "Missing 'backdrop = `"Acrylic`"' in persisted settings.toml:`n$backdropSaved" }
+
+    Invoke-SmokeFixture -SettingsPath $backdropCloseFile -Test {
+        WaitForMainWindowTheme Light 'persisted Light + Acrylic startup'
+        WaitForBackdropOpacity $hwnd { param($s) MainWindowTitleBarDragRect $s } Translucent 'persisted Acrylic startup MainWindow (distinct from Mica Alt)'
+        $settings = OpenSettings
+        [void](WaitFor 'persisted Acrylic selected on Appearance' { (SelectedBackdrop $settings) -ceq 'Acrylic' })
+        WaitForSettingsWindowTheme $settings Light 'persisted Light + Acrylic startup'
+        WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { param($s) SettingsWindowNavPaneRect $settings $s } Translucent 'persisted Acrylic startup SettingsWindow (distinct from Mica Alt)'
         CloseSettings $settings
     }
 
@@ -232,7 +265,9 @@ try {
             if (!$picker -or !$tintControl) { return }
             $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
             $tint = $tintControl.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState
-            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'System' -and $tint -eq 'On'
+            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'System' -and
+                (SelectedBackdrop $settings) -ceq 'Mica Alt' -and
+                $tint -eq 'On'
         })
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Mocha'
         SelectSettingsPage $settings Terminal
@@ -291,6 +326,45 @@ try {
     $afterBadScrollbarBytes = [IO.File]::ReadAllBytes($badScrollbarFile)
     if ($afterBadScrollbarBytes.Length -ne $badScrollbarBytes.Length -or [Linq.Enumerable]::SequenceEqual($badScrollbarBytes, $afterBadScrollbarBytes) -ne $true) {
         throw 'settings.toml with invalid terminal.scrollbar_visibility was altered on close'
+    }
+
+    # 3b. Invalid appearance.backdrop isolates [appearance], warns clearly, falls back to Mica Alt, preserves raw bytes, and keeps [terminal] working.
+    $badBackdropDir = Join-Path $scratch 'bad-backdrop'
+    New-Item -ItemType Directory -Path $badBackdropDir -Force | Out-Null
+    $badBackdropFile = Join-Path $badBackdropDir 'settings.toml'
+    $badBackdropBytes = [Text.UTF8Encoding]::new($false).GetBytes("[appearance]`nmode = `"Dark`"`nbackdrop = `"Mica Alt`" # space-separated label`n`n[terminal]`nscrollbar_visibility = `"Hidden`"`n")
+    [IO.File]::WriteAllBytes($badBackdropFile, $badBackdropBytes)
+    $systemTheme = ExpectedSystemTheme
+
+    Invoke-SmokeFixture -SettingsPath $badBackdropFile -BeforeConnect {
+        [void](WaitFor 'SettingsStatus warning naming appearance.backdrop' {
+            $notice = FindId SettingsStatus
+            $notice -and !$notice.Current.IsOffscreen -and $notice.Current.Name.Contains('appearance.backdrop')
+        })
+    } -Test {
+        SelectSpace core-local Personal $personal t75
+        $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+        [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $false 'live pane keeps valid [terminal] Hidden scrollbar')
+        WaitForMainWindowTheme $systemTheme 'broken [appearance] falls back to System + Mica Alt'
+        $settings = OpenSettings
+        [void](WaitFor 'broken [appearance] falls back to System and Mica Alt' {
+            $picker = FindId ColorModePicker $settings
+            if (!$picker) { return }
+            $modeSelected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+            $modeSelected.Count -eq 1 -and $modeSelected[0].Current.Name -ceq 'System' -and
+                (SelectedBackdrop $settings) -ceq 'Mica Alt'
+        })
+        WaitForSettingsWindowTheme $settings $systemTheme 'SettingsWindow falls back to System + Mica Alt'
+        SelectSettingsPage $settings Terminal
+        $preview = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+        [void](WaitForScrollbarGutter ($preview.DocumentRange.GetEnclosingElement()) $false 'preview keeps valid [terminal] Hidden scrollbar')
+        if ((SelectedScrollbarVisibility $settings) -cne 'Hidden') { throw 'Expected valid [terminal] Hidden scrollbar alongside broken [appearance]' }
+        CloseSettings $settings
+    }
+
+    $afterBadBackdropBytes = [IO.File]::ReadAllBytes($badBackdropFile)
+    if ($afterBadBackdropBytes.Length -ne $badBackdropBytes.Length -or [Linq.Enumerable]::SequenceEqual($badBackdropBytes, $afterBadBackdropBytes) -ne $true) {
+        throw 'settings.toml with invalid appearance.backdrop was altered on close'
     }
 
     # 4. Malformed settings.toml surfaces a dedicated warning and preserves exact file bytes on close.

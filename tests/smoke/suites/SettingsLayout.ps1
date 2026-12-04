@@ -243,6 +243,35 @@ function CheckSettingsLayout($settings) {
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
 }
 
+function CheckAppearanceLayout($settings) {
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    $original = $settings.Current.BoundingRectangle
+    $scale = [PorchlightChrome]::GetDpiForWindow($settingsHwnd) / 96.0
+    foreach ($width in 550,1150) {
+        [PorchlightChrome]::Resize($settingsHwnd, $width * $scale, $original.Height)
+        [void](WaitFor "Appearance Color mode and Backdrop visible at $width DIPs" {
+            $window = $settings.Current.BoundingRectangle
+            if ([Math]::Abs($window.Width / $scale - $width) -gt 16) { return }
+            $nav = FindId Categories $settings
+            $category = FindId AppearanceCategory $nav
+            $modePicker = FindId ColorModePicker $settings
+            $backdropPicker = FindId BackdropPicker $settings
+            if (!$category -or !$modePicker -or !$backdropPicker) { return }
+            $row = $category.Current.BoundingRectangle
+            $mr = $modePicker.Current.BoundingRectangle
+            $br = $backdropPicker.Current.BoundingRectangle
+            if ($row.IsEmpty -or $mr.IsEmpty -or $br.IsEmpty -or $modePicker.Current.IsOffscreen -or $backdropPicker.Current.IsOffscreen) { return }
+            if ($mr.Left -lt $row.Right -or $mr.Right -gt $window.Right -or $br.Left -lt $row.Right -or $br.Right -gt $window.Right) { return }
+            if ($backdropPicker.Current.Name -cne 'Backdrop') { return }
+            $items = @(SegmentedItems $backdropPicker)
+            ($items.Current.Name -join ',') -ceq 'Mica,Mica Alt,Acrylic,None' -and
+                (SelectedBackdrop $settings) -ceq 'Mica Alt' -and
+                $mr.Bottom -lt $br.Top
+        })
+    }
+    [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
+}
+
 Invoke-SmokeFixture -BeforeConnect {
     CheckNoGatewayControls $root
     $settings = OpenSettings # The fake peer has not even read the gateway hello.
@@ -257,6 +286,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $live = WaitForTerminalText PaneHost $root 'Fixture t75'
     $liveHeight = WaitFor 'initial live terminal cell height' { TerminalRowHeight $live 'Fixture' }
     $settings = OpenSettings
+    CheckAppearanceLayout $settings
     SelectSettingsPage $settings Terminal
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
     CheckPreviewPointer $settings $text

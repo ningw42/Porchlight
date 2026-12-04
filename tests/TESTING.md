@@ -15,7 +15,14 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 .\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite Spaces,TabClose  # just the affected suites
 ```
 
-Run the standard set for changes to startup or the shared fixture. For Settings, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. `SettingsColors` and `SettingsPersistence` pixel luminance assertions require standard (non-High-Contrast) Windows theming; when Windows High Contrast is active, absolute Light/Dark luminance checks are skipped while non-pixel assertions still run. Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
+Run the standard set for changes to startup or the shared fixture. For Settings, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. `SettingsColors` and `SettingsPersistence` pixel luminance assertions require standard (non-High-Contrast) Windows theming, and backdrop translucency/Mica contrast checks also require Windows Transparency Effects (plus Windows 11 for Mica vs Mica Alt); when those OS gates are off, pixel assertions skip cleanly while all UIA assertions still run. Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
+
+### Manual OS theme & High Contrast backdrop checks
+
+Automated smoke suites never mutate live Windows desktop settings. To verify live OS transitions manually:
+
+1. Launch Porchlight, open **Settings → Appearance**, select **Color mode = System** and **Backdrop = None**, and toggle Windows **Settings → Personalization → Colors → Choose your default app mode** between Light and Dark: both `MainWindow` and `SettingsWindow` should repaint in place (`#F3F3F3` Light / `#202020` Dark), and closing and reopening `SettingsWindow` should paint the new polarity on frame 0 without flashing the launch theme.
+2. Enable a Windows High Contrast theme (**Settings → Accessibility → Contrast themes**): both windows under `None` (as well as `Mica`, `Mica Alt`, and `Acrylic`) should paint the active High Contrast `COLOR_WINDOW` background and recover cleanly when High Contrast is turned off; running `-Suite SettingsColors` while High Contrast is active should skip pixel probes and still pass all non-pixel checks.
 
 | For changes to… | Pass to the same script |
 | --- | --- |

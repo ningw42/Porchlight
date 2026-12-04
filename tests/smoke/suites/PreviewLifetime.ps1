@@ -11,14 +11,16 @@ $request = [Threading.EventWaitHandle]::new($false,'AutoReset',$name)
 $done = [Threading.EventWaitHandle]::new($false,'AutoReset',"$name-done")
 $Startup = 'Browse'
 $cycleModes = 'System','Light','Dark'
+$cycleBackdrops = 'Mica Alt','Mica','Acrylic','None'
 try {
     Invoke-SmokeFixture -ChildEnvironment @{ DOTNET_STARTUP_HOOKS=(Resolve-Path $hook).Path; PORCHLIGHT_TEST_GC_EVENT=$name } -Test {
         foreach ($cycle in 1..16) {
             # First isolate the preview; then sweep while a live pane and one retired pane exist.
             if ($cycle -eq 9) { CommitTerminal $localWork t74; CommitTerminal $localWork t76 }
             $settings = OpenSettings
-            # Exercise live AppTheme switching across open/close/GC cycles (Light, Dark, System).
+            # Exercise live AppTheme color mode and backdrop switching across open/close/GC cycles.
             SelectColorMode $settings $cycleModes[$cycle % 3]
+            SelectBackdrop $settings $cycleBackdrops[$cycle % 4]
             SelectSettingsPage $settings Terminal
             [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
             # Unload the preview alternately through page navigation and window destruction.

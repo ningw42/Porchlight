@@ -13,6 +13,15 @@
           <x:String>Dark</x:String>
         </local:AccessibleSegmented>
       </controls:SettingsCard>
+      <controls:SettingsCard Header="Backdrop">
+        <local:AccessibleSegmented x:Name="BackdropPicker" AutomationProperties.Name="Backdrop" SelectionMode="Single"
+                                   SelectedItem="{x:Bind Preferences.Backdrop, Mode=TwoWay}">
+          <x:String>Mica</x:String>
+          <x:String>Mica Alt</x:String>
+          <x:String>Acrylic</x:String>
+          <x:String>None</x:String>
+        </local:AccessibleSegmented>
+      </controls:SettingsCard>
       <controls:SettingsCard Header="Light color scheme">
         <ComboBox x:Name="LightSchemePicker" AutomationProperties.Name="Light color scheme" MinWidth="168"
                   ItemsSource="{x:Bind Preferences.Light.Names}" SelectedIndex="{x:Bind Preferences.Light.SelectedIndex, Mode=TwoWay}" />

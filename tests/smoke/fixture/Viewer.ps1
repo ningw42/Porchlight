@@ -79,6 +79,32 @@ function CaptionFits($expectedHeight) {
     }
     return $true
 }
+function TabsInCaption($firstTabLabel) {
+    $strip = FindId TerminalTabs
+    $tabs = $strip.Current.BoundingRectangle
+    $minimize = (FindId Minimize).Current.BoundingRectangle
+    $button = (FindId SidebarToggle).Current.BoundingRectangle
+    if (!$tabs -or $tabs.IsEmpty -or !$minimize -or $minimize.IsEmpty -or !$button -or $button.IsEmpty) { return $false }
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    if ([PorchlightChrome]::Hit($hwnd, $button.Left + $button.Width / 2, $button.Top + $button.Height / 2) -ne 1) { return $false }
+    $y = [int]($minimize.Top + $minimize.Height / 2)
+    if ($tabs.Top -ge $y -or $tabs.Bottom -le $y -or $tabs.Right -gt $minimize.Left + 1) { return $false }
+    if ([PorchlightChrome]::Hit($hwnd, $minimize.Left + $minimize.Width / 2, $y) -ne 8) { return $false } # HTMINBUTTON
+    $open = $toggle.Current.ToggleState -eq 'On'
+    if ($open -and [PorchlightChrome]::Hit($hwnd, ($button.Right + $tabs.Left) / 2, $y) -ne 2) { return $false } # HTCAPTION above the sidebar
+    if ([PorchlightChrome]::Hit($hwnd, $tabs.Right - 8, $y) -ne 2) { return $false } # HTCAPTION in the footer
+    if (!$firstTabLabel) { return $true }
+    $tab = (Find-TerminalItem $strip $viewer.Id $firstTabLabel).Current.BoundingRectangle
+    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    if (!$frame -or $frame.IsEmpty -or !$tab -or $tab.IsEmpty) { return $false }
+    # With the pane closed, the frame starts at the left client edge: mirror the toggle's outer gap.
+    $expectedLeft = if ($open) { $frame.Left } else { $button.Right + ($button.Left - $frame.Left) }
+    if ($open -and ([PorchlightChrome]::Hit($hwnd, $expectedLeft - 1, $y) -ne 2 -or
+                    [PorchlightChrome]::Hit($hwnd, $expectedLeft + 1, $y) -ne 1)) { return $false }
+    [Math]::Abs($tab.Left - $expectedLeft) -le 1 -and $tab.Top -lt $y -and $tab.Bottom -gt $y -and
+        [Math]::Abs($button.Top - $tab.Top) -le $scale -and $tabs.Height -le $tab.Height + 9 * $scale -and
+        [PorchlightChrome]::Hit($hwnd, $tab.Left + $tab.Width / 2, $y) -eq 1 # HTCLIENT on the tab itself
+}
 function TabsMatch([string[]]$expected, [string]$selected) {
     $tabs = FindId TerminalTabs
     if (!$tabs -or !$tabs.Current.IsEnabled) { return $false }

@@ -44,6 +44,18 @@ internal sealed class AppearancePreferences(SettingsCoordinator coordinator, Act
         }
     }
 
+    public string Backdrop
+    {
+        get => coordinator.Backdrop == WindowBackdrop.MicaAlt ? "Mica Alt" : coordinator.Backdrop.ToString();
+        set
+        {
+            if (value == nameof(WindowBackdrop.MicaAlt)) return;
+            var key = value == "Mica Alt" ? nameof(WindowBackdrop.MicaAlt) : value;
+            if (!AppearanceSettings.TryParseBackdrop(key, out var parsed) || !coordinator.SetBackdrop(parsed)) return;
+            appearanceChanged();
+        }
+    }
+
     public bool TintApp
     {
         get => coordinator.TintApp;

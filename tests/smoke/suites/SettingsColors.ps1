@@ -4,14 +4,26 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/ThemePixels.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
-function CheckAppearance($settings, $mode, $tint) {
-    [void](WaitFor "$mode color mode and tint $tint on Appearance" {
+function CheckAppearance($settings, $mode, $backdrop, $tint) {
+    [void](WaitFor "$mode color mode, $backdrop backdrop, and tint $tint on Appearance" {
         $picker = FindId ColorModePicker $settings
-        if (!$picker) { return }
+        $backdropPicker = FindId BackdropPicker $settings
+        $lightPicker = FindId LightSchemePicker $settings
+        if (!$picker -or !$backdropPicker -or !$lightPicker) { return }
         $choices = @(SegmentedItems $picker)
         $selected = $picker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+        $backdropChoices = @(SegmentedItems $backdropPicker)
+        $backdropSelected = $backdropPicker.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
         $toggle = FindId TintAppSwitch $settings
+        $modeRect = $picker.Current.BoundingRectangle
+        $backdropRect = $backdropPicker.Current.BoundingRectangle
+        $lightRect = $lightPicker.Current.BoundingRectangle
         ($choices.Current.Name -join ',') -ceq 'System,Light,Dark' -and $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $mode -and
+            $backdropPicker.Current.Name -ceq 'Backdrop' -and
+            ($backdropChoices.Current.Name -join ',') -ceq 'Mica,Mica Alt,Acrylic,None' -and
+            $backdropSelected.Count -eq 1 -and $backdropSelected[0].Current.Name -ceq $backdrop -and
+            !$modeRect.IsEmpty -and !$backdropRect.IsEmpty -and !$lightRect.IsEmpty -and
+            $modeRect.Bottom -lt $backdropRect.Top -and $backdropRect.Bottom -lt $lightRect.Top -and
             $toggle -and $toggle.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq $tint
     })
 }
@@ -30,19 +42,21 @@ $systemTheme = ExpectedSystemTheme
 
 Invoke-SmokeFixture -BeforeConnect {
     $settings = OpenSettings # The fake peer has not even read the gateway hello.
-    CheckAppearance $settings System Off
+    CheckAppearance $settings System 'Mica Alt' Off
     WaitForAppTheme $settings $systemTheme 'startup System mode'
     ChooseScheme $settings Light 'Catppuccin Latte' 'Catppuccin Latte' 'Catppuccin Latte'
     ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Frappe'
     SelectColorMode $settings Dark
     WaitForAppTheme $settings Dark 'live switch to Dark before connect'
+    SelectBackdrop $settings Mica
+    WaitForAppTheme $settings Dark 'live switch to Mica backdrop before connect'
     (FindId TintAppSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
     SelectSettingsPage $settings Terminal
     [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
     # An active scheme change should reapply the chosen cursor, but an inactive edit must not.
     SetSteadyCursor $settings Bar
     SelectSettingsPage $settings Appearance
-    CheckAppearance $settings Dark On
+    CheckAppearance $settings Dark Mica On
     CloseSettings $settings
 } -Test {
     SelectSpace core-local Personal $personal t75
@@ -51,8 +65,8 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckLiveCursor t75 Steady Bar # Edited before any connection existed.
     WaitForMainWindowTheme Dark 'connected MainWindow retaining Dark'
     $settings = OpenSettings
-    CheckAppearance $settings Dark On
-    WaitForAppTheme $settings Dark 'reopened SettingsWindow in Dark'
+    CheckAppearance $settings Dark Mica On
+    WaitForAppTheme $settings Dark 'reopened SettingsWindow in Dark + Mica'
     CheckColor t75 '4;1' '#E78284' 'to start with Frappe red'
     CursorProbe t75 "`e[3 q" '' 'to choose a blinking underline independent of the configured cursor'
     CheckLiveCursor t75 Blinking Underscore
@@ -64,13 +78,108 @@ Invoke-SmokeFixture -BeforeConnect {
     WaitForAppTheme $settings Light 'live switch to Light'
     CloseSettings $settings
     $settings = OpenSettings
-    CheckAppearance $settings Light On
+    CheckAppearance $settings Light Mica On
     WaitForAppTheme $settings Light 'reopened SettingsWindow in Light'
     CursorProbe t75 "`e[3 q`e]4;1;rgb:12/34/56`a" '' 'to override the active cursor and red again'
     ChooseScheme $settings Dark $darkSchemes 'Catppuccin Frappe' 'Catppuccin Macchiato'
     CheckProgramColor t75 # An inactive picker must not reload the pane.
     CheckLiveCursor t75 Blinking Underscore
     WaitForAppTheme $settings Light 'inactive Dark scheme edit preserves Light UI'
+
+    # Cycling all four window backdrops must keep custom title-bar height, tab alignment, and
+    # windowed/maximized hit testing intact while never detaching the live pane or disturbing
+    # OSC 4/10/11/12/17 colors, cursor state, or font cell height.
+    CursorProbe t75 "`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to override OSC 10/11/12/17 before cycling backdrops'
+    $liveRowHeight = WaitFor 'live terminal row height before backdrop cycle' { TerminalRowHeight $live 'Fixture' }
+    $mainWindow = $root.GetCurrentPattern([WindowPattern]::Pattern)
+    foreach ($bd in 'Acrylic','None','Mica Alt','Mica') {
+        SelectBackdrop $settings $bd
+        CheckAppearance $settings Light $bd On
+        [void](WaitFor "windowed custom title bar, tab alignment, and hit testing intact under $bd" {
+            (CaptionFits 40) -and (TabsInCaption $personal.t75)
+        })
+        foreach ($visualState in 'Maximized','Normal') {
+            (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
+            $height = if ($visualState -eq 'Maximized') { 32 } else { 40 }
+            $action = if ($visualState -eq 'Maximized') { 'Restore' } else { 'Maximize' }
+            [void](WaitFor "$visualState title bar ($height DIP) and tab alignment under $bd" {
+                $mainWindow.Current.WindowVisualState -eq $visualState -and (FindId Maximize).Current.Name -ceq $action -and
+                (CaptionFits $height) -and (TabsInCaption $personal.t75)
+            })
+        }
+        if ($toggle.Current.ToggleState -ne 'On') {
+            $toggle.Toggle()
+            [void](WaitFor "sidebar reopened after restore under $bd" { SettingsButton })
+        }
+        CheckProgramColors t75
+        CheckLiveCursor t75 Blinking Underscore
+        if ((TerminalRowHeight $live 'Fixture') -ne $liveRowHeight) { throw "Switching backdrop to $bd altered live terminal row height" }
+    }
+
+    # Backdrop = None must honor forced Light, forced Dark (including opposite-to-OS polarity),
+    # and System mode across both MainWindow (drag area, sidebar, title-bar buttons) and SettingsWindow.
+    SelectBackdrop $settings None
+    $oppositeTheme = if ($systemTheme -ceq 'Light') { 'Dark' } else { 'Light' }
+    SelectColorMode $settings $oppositeTheme
+    CheckAppearance $settings $oppositeTheme None On
+    WaitForAppTheme $settings $oppositeTheme "None backdrop with opposite-to-OS $oppositeTheme mode"
+    CloseSettings $settings
+    $settings = OpenSettings
+    CheckAppearance $settings $oppositeTheme None On
+    WaitForAppTheme $settings $oppositeTheme "reopened SettingsWindow in None + $oppositeTheme"
+    SelectColorMode $settings $systemTheme
+    CheckAppearance $settings $systemTheme None On
+    WaitForAppTheme $settings $systemTheme "None backdrop switched in place to $systemTheme"
+    SelectColorMode $settings System
+    CheckAppearance $settings System None On
+    WaitForAppTheme $settings $systemTheme 'None backdrop returned to System mode'
+
+    # Material behavior checks when Windows Transparency Effects are on and High Contrast is off:
+    # Acrylic reflects contrasting backing surfaces while None stays opaque; Mica vs Mica Alt contrasts on Win11.
+    SelectColorMode $settings Light
+    WaitForAppTheme $settings Light 'Light mode before material checks'
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    $mainDragRect = { param($s) MainWindowTitleBarDragRect $s }
+    $settingsNavRect = { param($s) SettingsWindowNavPaneRect $settings $s }
+    WaitForBackdropOpacity $settingsHwnd $settingsNavRect Opaque 'None SettingsWindow nav pane'
+    WaitForBackdropOpacity $hwnd $mainDragRect Opaque 'None MainWindow title bar drag area'
+
+    SelectBackdrop $settings Acrylic
+    CheckAppearance $settings Light Acrylic On
+    WaitForBackdropOpacity $settingsHwnd $settingsNavRect Translucent 'Acrylic SettingsWindow nav pane'
+    WaitForBackdropOpacity $hwnd $mainDragRect Translucent 'Acrylic MainWindow title bar drag area'
+    CloseSettings $settings
+    $settings = OpenSettings
+    CheckAppearance $settings Light Acrylic On
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    $settingsNavRect = { param($s) SettingsWindowNavPaneRect $settings $s }
+    WaitForBackdropOpacity $settingsHwnd $settingsNavRect Translucent 'reopened SettingsWindow retaining Acrylic'
+
+    # Transition Mica Alt -> Mica -> Mica Alt ONCE globally; gate only pixel contrast probes so
+    # eligible and skipped runs execute the same UI selections and leave Mica Alt selected.
+    $canCheckMicaPixels = Test-BackdropPixelEligibility -RequireMica
+    if (!$canCheckMicaPixels) {
+        Write-Host 'Skipping Mica Alt vs Mica pixel contrast check: requires Windows 11 with Transparency Effects enabled and High Contrast off.'
+    }
+    SelectBackdrop $settings 'Mica Alt'
+    CheckAppearance $settings Light 'Mica Alt' On
+    if ($canCheckMicaPixels) {
+        $settingsMicaAlt = SampleActiveBackdropLuma $settingsHwnd $settingsNavRect 'SettingsWindow nav pane Mica Alt'
+        $mainMicaAlt = SampleActiveBackdropLuma $hwnd $mainDragRect 'MainWindow title bar drag area Mica Alt'
+    }
+    SelectBackdrop $settings Mica
+    CheckAppearance $settings Light Mica On
+    if ($canCheckMicaPixels) {
+        $settingsMica = WaitForBackdropLumaContrast $settingsHwnd $settingsNavRect $settingsMicaAlt.Median Lighter 'SettingsWindow nav pane Mica'
+        $mainMica = WaitForBackdropLumaContrast $hwnd $mainDragRect $mainMicaAlt.Median Lighter 'MainWindow title bar drag area Mica'
+    }
+    SelectBackdrop $settings 'Mica Alt'
+    CheckAppearance $settings Light 'Mica Alt' On
+    if ($canCheckMicaPixels) {
+        [void](WaitForBackdropLumaContrast $settingsHwnd $settingsNavRect $settingsMica.Median Darker 'SettingsWindow nav pane restored Mica Alt')
+        [void](WaitForBackdropLumaContrast $hwnd $mainDragRect $mainMica.Median Darker 'MainWindow title bar drag area restored Mica Alt')
+    }
+
     SelectColorMode $settings Dark
     CheckColor t75 '4;1' '#ED8796' 'to switch to the chosen Macchiato palette'
     CheckLiveCursor t75 Steady Bar

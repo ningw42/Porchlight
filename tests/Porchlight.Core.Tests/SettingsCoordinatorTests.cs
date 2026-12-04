@@ -256,6 +256,7 @@ public class SettingsCoordinatorTests
 
         // Simulate opening Settings, reading every property, and flipping OS theme back and forth.
         _ = coord.Mode;
+        Assert.AreEqual(WindowBackdrop.MicaAlt, coord.Backdrop);
         _ = coord.LightSchemeNames;
         _ = coord.DarkSchemeNames;
         _ = coord.SelectedLightIndex;
@@ -372,6 +373,32 @@ public class SettingsCoordinatorTests
         Assert.AreEqual(ScrollbarVisibility.Visible, memoryCoord.ScrollbarVisibility);
         Assert.IsTrue(memoryCoord.SetScrollbarVisibility(ScrollbarVisibility.Always));
         Assert.AreEqual(ScrollbarVisibility.Always, memoryCoord.ScrollbarVisibility);
+        await memoryStore.FlushAsync();
+    }
+
+    [TestMethod]
+    public async Task BackdropShortCircuitsUnchangedValidatesEnumAndWorksInMemoryOnlyMode()
+    {
+        // 1. Default MicaAlt, unchanged Set returns false without creating files or directories, and invalid enum throws.
+        using (var temp = new TempSettingsDirectory())
+        {
+            var store = await SettingsStore.OpenAsync(temp.Root);
+            var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+
+            Assert.AreEqual(WindowBackdrop.MicaAlt, coord.Backdrop);
+            Assert.IsFalse(coord.SetBackdrop(WindowBackdrop.MicaAlt));
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => coord.SetBackdrop((WindowBackdrop)99));
+            await store.FlushAsync();
+            Assert.IsFalse(Directory.Exists(temp.Path));
+        }
+
+        // 2. Memory-only mode updates live coordinator state without filesystem I/O.
+        var memoryStore = await SettingsStore.OpenAsync(null);
+        var memoryCoord = new SettingsCoordinator(memoryStore, LaunchAppearanceOverrides.None);
+        Assert.AreEqual(WindowBackdrop.MicaAlt, memoryCoord.Backdrop);
+        Assert.IsFalse(memoryCoord.SetBackdrop(WindowBackdrop.MicaAlt));
+        Assert.IsTrue(memoryCoord.SetBackdrop(WindowBackdrop.Mica));
+        Assert.AreEqual(WindowBackdrop.Mica, memoryCoord.Backdrop);
         await memoryStore.FlushAsync();
     }
 }
