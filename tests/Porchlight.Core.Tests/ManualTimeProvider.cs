@@ -4,31 +4,24 @@ internal sealed class ManualTimeProvider : TimeProvider
 {
     readonly object gate = new();
     readonly List<ManualTimer> timers = [];
-    readonly List<(int Required, TaskCompletionSource Waiter)> timerWaiters = [];
+    readonly List<TaskCompletionSource> waiters = [];
     DateTimeOffset now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-
-    public Task WaitForActiveTimerAsync(int expectedCount = 1)
-    {
-        lock (gate)
-        {
-            if (timers.Count(t => t.DueAt != null) >= expectedCount)
-                return Task.CompletedTask;
-            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            timerWaiters.Add((expectedCount, waiter));
-            return waiter.Task;
-        }
-    }
 
     public override DateTimeOffset GetUtcNow()
     {
         lock (gate) return now;
     }
 
-    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-
-    public override long GetTimestamp()
+    public Task WaitForActiveTimerAsync()
     {
-        lock (gate) return now.UtcTicks;
+        lock (gate)
+        {
+            if (timers.Any(t => t.DueAt != null))
+                return Task.CompletedTask;
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            waiters.Add(waiter);
+            return waiter.Task;
+        }
     }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -48,8 +41,6 @@ internal sealed class ManualTimeProvider : TimeProvider
         while (true)
         {
             ManualTimer? next = null;
-            TimerCallback? callback = null;
-            object? state = null;
             lock (gate)
             {
                 foreach (var timer in timers)
@@ -62,15 +53,10 @@ internal sealed class ManualTimeProvider : TimeProvider
                     now = target;
                     return;
                 }
-
                 now = next.DueAt!.Value;
-                callback = next.Callback;
-                state = next.State;
-                next.DueAt = next.Period is { } period && period != Timeout.InfiniteTimeSpan && period > TimeSpan.Zero
-                    ? now + period
-                    : null;
+                next.DueAt = null;
             }
-            callback(state);
+            next.Callback(next.State);
         }
     }
 
@@ -79,23 +65,16 @@ internal sealed class ManualTimeProvider : TimeProvider
         List<TaskCompletionSource>? release = null;
         lock (gate)
         {
-            if (!timers.Contains(timer))
-                timers.Add(timer);
-            int active = timers.Count(t => t.DueAt != null);
-            for (int i = timerWaiters.Count - 1; i >= 0; i--)
+            if (!timers.Contains(timer)) timers.Add(timer);
+            if (waiters.Count > 0)
             {
-                if (active >= timerWaiters[i].Required)
-                {
-                    release ??= [];
-                    release.Add(timerWaiters[i].Waiter);
-                    timerWaiters.RemoveAt(i);
-                }
+                release = [.. waiters];
+                waiters.Clear();
             }
         }
         if (release != null)
         {
-            foreach (var waiter in release)
-                waiter.TrySetResult();
+            foreach (var waiter in release) waiter.TrySetResult();
         }
     }
 
@@ -114,36 +93,16 @@ internal sealed class ManualTimeProvider : TimeProvider
         internal TimerCallback Callback { get; } = callback;
         internal object? State { get; } = state;
         internal DateTimeOffset? DueAt;
-        internal TimeSpan? Period;
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
-            bool fireNow = false;
             lock (owner.gate)
             {
                 if (disposed) return false;
-                if (dueTime == Timeout.InfiniteTimeSpan)
-                {
-                    DueAt = null;
-                    Period = null;
-                    return true;
-                }
-                if (dueTime < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(dueTime));
-                Period = period;
-                if (dueTime == TimeSpan.Zero)
-                {
-                    DueAt = period != Timeout.InfiniteTimeSpan && period > TimeSpan.Zero
-                        ? owner.now + period
-                        : null;
-                    fireNow = true;
-                }
-                else
-                {
-                    DueAt = owner.now + dueTime;
-                    owner.Register(this);
-                }
+                if (dueTime == Timeout.InfiniteTimeSpan) { DueAt = null; return true; }
+                DueAt = owner.now + dueTime;
             }
-            if (fireNow) Callback(State);
+            owner.Register(this);
             return true;
         }
 

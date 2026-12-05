@@ -31,16 +31,14 @@ internal static class WindowsLaunch
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool CancelIoEx(SafeHandle hFile, IntPtr lpOverlapped);
 
-    internal static async Task<Stream?> OpenPipeAsync(string pipePath, int timeoutMs, CancellationToken cancellationToken)
+    internal static async Task<Stream?> OpenPipeAsync(CoreEndpoint endpoint, int timeoutMs, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(endpoint);
         cancellationToken.ThrowIfCancellationRequested();
-        string pipeName = pipePath.StartsWith(CoreEndpoint.Prefix, StringComparison.OrdinalIgnoreCase)
-            ? pipePath[CoreEndpoint.Prefix.Length..]
-            : throw new ArgumentException("Invalid local Windows pipe path.", nameof(pipePath));
 
         var pipe = new NamedPipeClientStream(
             ".",
-            pipeName,
+            endpoint.PipeName,
             PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
             TokenImpersonationLevel.Identification);
@@ -53,7 +51,7 @@ internal static class WindowsLaunch
         {
             pipe.Dispose();
             cancellationToken.ThrowIfCancellationRequested();
-            if (WaitNamedPipeW(pipePath, 1))
+            if (WaitNamedPipeW(endpoint.Path, 1))
                 throw; // Pipe exists and is available (not absent).
             int error = Marshal.GetLastPInvokeError();
             return error switch

@@ -6,8 +6,20 @@ param([ValidateSet('Debug','Release')][string]$Configuration = 'Debug')
 $ErrorActionPreference = 'Stop'
 
 $exe = (Resolve-Path "$PSScriptRoot/../../src/Porchlight.App/bin/x64/$Configuration/net10.0-windows10.0.26100.0/win-x64/Porchlight.exe").Path
-$hcCmd = Get-Command herdr-core.exe, hc.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (!$hcCmd) { throw 'Install herdr-core (or add hc.exe to PATH) before running RealColdStart.ps1.' }
+$hcPath = (Get-Command herdr-core.exe, hc.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)?.Source
+if (!$hcPath) {
+    $fallbackDirs = @(
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\herdr-core' }),
+        $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.cargo\bin' })
+    ) | Where-Object { $_ }
+    $hcPath = $(foreach ($dir in $fallbackDirs) {
+        foreach ($name in 'herdr-core.exe','hc.exe') {
+            $candidate = Join-Path $dir $name
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
+        }
+    }) | Select-Object -First 1
+}
+if (!$hcPath) { throw 'Install herdr-core (PATH, %LOCALAPPDATA%\Programs\herdr-core, or %USERPROFILE%\.cargo\bin) before running RealColdStart.ps1.' }
 
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -58,19 +70,23 @@ function Invoke-Hello([string]$name) {
     }
 }
 
+function Set-ScratchEnvironment($envMap) {
+    foreach ($drop in 'HC_SOCKET','HC_TERMINAL_SOCKET','HC_TERMINAL_ID','HC_SCOPE') {
+        [void]$envMap.Remove($drop)
+    }
+    $envMap['HC_SESSION'] = $session
+    $envMap['XDG_CONFIG_HOME'] = $xdgConfig
+    $envMap['XDG_STATE_HOME'] = $xdgState
+}
+
 function Stop-ScratchCore {
     if (!(Test-PipeExists $pipePath)) { return }
-    $psi = [Diagnostics.ProcessStartInfo]::new($hcCmd.Source)
+    $psi = [Diagnostics.ProcessStartInfo]::new($hcPath)
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
-    foreach ($drop in 'HC_SOCKET','HC_TERMINAL_SOCKET','HC_TERMINAL_ID','HC_SCOPE') {
-        [void]$psi.Environment.Remove($drop)
-    }
-    $psi.Environment['HC_SESSION'] = $session
-    $psi.Environment['XDG_CONFIG_HOME'] = $xdgConfig
-    $psi.Environment['XDG_STATE_HOME'] = $xdgState
+    Set-ScratchEnvironment $psi.Environment
     $psi.ArgumentList.Add('server')
     $psi.ArgumentList.Add('stop')
     $proc = [Diagnostics.Process]::Start($psi)
@@ -104,12 +120,7 @@ $viewer = $null
 try {
     $psi = [Diagnostics.ProcessStartInfo]::new($exe)
     $psi.UseShellExecute = $false
-    foreach ($drop in 'HC_SOCKET','HC_TERMINAL_SOCKET','HC_TERMINAL_ID','HC_SCOPE') {
-        [void]$psi.Environment.Remove($drop)
-    }
-    $psi.Environment['HC_SESSION'] = $session
-    $psi.Environment['XDG_CONFIG_HOME'] = $xdgConfig
-    $psi.Environment['XDG_STATE_HOME'] = $xdgState
+    Set-ScratchEnvironment $psi.Environment
     $psi.Environment['HERDR_APP_HOME'] = $appHome
     $psi.ArgumentList.Add('--browse')
     $psi.ArgumentList.Add('--no-settings')

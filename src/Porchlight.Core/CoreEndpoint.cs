@@ -19,7 +19,6 @@ internal sealed record CoreEndpoint
     }
 
     public static CoreEndpoint Select(string path) => new(path, isExplicit: true);
-    public static CoreEndpoint Discover() => Discover(Environment.GetEnvironmentVariable, File.ReadAllText);
 
     internal static CoreEndpoint Discover(Func<string, string?> env, Func<string, string?> readConfig)
     {

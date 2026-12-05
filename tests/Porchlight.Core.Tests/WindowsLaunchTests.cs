@@ -104,13 +104,13 @@ public class WindowsLaunchTests
     public async Task OpenPipeReturnsNullOnlyForConfirmedAbsentPipeAndThrowsTimeoutForBusyPipe()
     {
         // 1. Nonexistent random local pipe is confirmed absent via WaitNamedPipeW(ERROR_FILE_NOT_FOUND).
-        string absentPath = CoreEndpoint.Prefix + "porchlight-winlaunch-absent-" + Guid.NewGuid().ToString("N");
-        var absent = await WindowsLaunch.OpenPipeAsync(absentPath, 80, CancellationToken.None).WaitAsync(Limit);
+        var absentEndpoint = CoreEndpoint.Select(CoreEndpoint.Prefix + "porchlight-winlaunch-absent-" + Guid.NewGuid().ToString("N"));
+        var absent = await WindowsLaunch.OpenPipeAsync(absentEndpoint, 80, CancellationToken.None).WaitAsync(Limit);
         Assert.IsNull(absent);
 
         // 2. Active single-instance pipe that already has a connected client is busy, not absent.
         string busyName = "porchlight-winlaunch-busy-" + Guid.NewGuid().ToString("N");
-        string busyPath = CoreEndpoint.Prefix + busyName;
+        var busyEndpoint = CoreEndpoint.Select(CoreEndpoint.Prefix + busyName);
         using var server = new NamedPipeServerStream(
             busyName,
             PipeDirection.InOut,
@@ -128,14 +128,14 @@ public class WindowsLaunchTests
         await accept.WaitAsync(Limit);
 
         await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
-            WindowsLaunch.OpenPipeAsync(busyPath, 100, CancellationToken.None).WaitAsync(Limit));
+            WindowsLaunch.OpenPipeAsync(busyEndpoint, 100, CancellationToken.None).WaitAsync(Limit));
     }
 
     [TestMethod]
     public async Task OpenPipeConnectsToListeningSameUserPipe()
     {
         using var peer = new Peer();
-        var openTask = WindowsLaunch.OpenPipeAsync(peer.PipePath, 2000, CancellationToken.None);
+        var openTask = WindowsLaunch.OpenPipeAsync(CoreEndpoint.Select(peer.PipePath), 2000, CancellationToken.None);
         var acceptTask = peer.ReadHelloRequestAsync();
         using var stream = await openTask.WaitAsync(Limit);
         Assert.IsNotNull(stream);

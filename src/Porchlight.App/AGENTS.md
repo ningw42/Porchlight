@@ -20,7 +20,7 @@
 # Settings and gateway lifecycle
 
 - Keep launch-argument and settings-storage validation synchronous before starting `LoadSettingsAsync` and `CoreConnector.ConnectAsync` independently.
-- Marshal `CoreConnector`'s `onStarting` callback (`"Starting HerdR…"`) onto the UI thread via `DispatcherQueue.TryEnqueue` guarded by an attempt-local `pending && !closing` flag (never marshal `SynchronizationContext` inside `Porchlight.Core`). Clear `Status` before calling `RefreshList` so real initial selection notices are preserved.
+- Marshal `CoreConnector`'s `onStarting` callback (`"Starting HerdR…"`) onto the UI thread via `DispatcherQueue.TryEnqueue`, ignoring late callbacks once the connect attempt settles or the window begins closing (never marshal `SynchronizationContext` inside `Porchlight.Core`). Clear `Status` before calling `RefreshList` so real initial selection notices are preserved.
 - Display settings warnings in `SettingsStatus`, layout warnings in `LayoutStatus`, and gateway/selection notices in `Status`—keep all three strictly separate. Keep `WatchGateway` manual on mid-session disconnects without respawning a core.
 - Await `SettingsStore.OpenAsync` independently of gateway connection before enabling Settings or mounting the first pane.
 - On `AppWindow.Closing`, close `SettingsWindow`, cancel the window lifetime token, await any in-progress `connecting` task and startup settings load, and await `SettingsStore.FlushAsync()` alongside teardown without passing the cancelled window lifetime token; notify the user if flush fails.

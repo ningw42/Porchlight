@@ -21,5 +21,5 @@ internal abstract record HcRunResult
 internal sealed record LaunchIo(
     Func<string, string?> ReadEnvironment,
     Func<string, string?> ReadConfig,
-    Func<string, int, CancellationToken, Task<Stream?>> OpenPipe,
+    Func<CoreEndpoint, int, CancellationToken, Task<Stream?>> OpenPipe,
     Func<string, HcCommand, CancellationToken, Task<HcRunResult>> RunHc);

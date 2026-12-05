@@ -21,10 +21,10 @@ public class CoreConnectorTests
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
             ReadConfig: _ => null,
-            OpenPipe: (path, timeoutMs, ct) =>
+            OpenPipe: (endpoint, timeoutMs, ct) =>
             {
-                openCalls.Add((path, timeoutMs));
-                Assert.AreEqual(peer.PipePath, path);
+                openCalls.Add((endpoint.Path, timeoutMs));
+                Assert.AreEqual(peer.PipePath, endpoint.Path);
                 return peer.OpenStreamAsync(ct)!;
             },
             RunHc: (_, _, _) =>
@@ -71,9 +71,9 @@ public class CoreConnectorTests
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
             ReadConfig: _ => null,
-            OpenPipe: (path, timeoutMs, _) =>
+            OpenPipe: (endpoint, timeoutMs, _) =>
             {
-                openCalls.Add((path, timeoutMs));
+                openCalls.Add((endpoint.Path, timeoutMs));
                 return Task.FromResult<Stream?>(null);
             },
             RunHc: (_, _, _) =>
@@ -121,12 +121,12 @@ public class CoreConnectorTests
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
             ReadConfig: _ => null,
-            OpenPipe: (path, timeoutMs, ct) =>
+            OpenPipe: (endpoint, timeoutMs, ct) =>
             {
-                openCalls.Add((path, timeoutMs));
+                openCalls.Add((endpoint.Path, timeoutMs));
                 events.Add($"open:{timeoutMs}");
                 if (!daemonStarted) return Task.FromResult<Stream?>(null);
-                Assert.AreEqual(peer.PipePath, path);
+                Assert.AreEqual(peer.PipePath, endpoint.Path);
                 return peer.OpenStreamAsync(ct)!;
             },
             RunHc: (path, cmd, _) =>
@@ -648,9 +648,9 @@ public class CoreConnectorTests
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
             ReadConfig: _ => null,
-            OpenPipe: (path, timeoutMs, _) =>
+            OpenPipe: (endpoint, timeoutMs, _) =>
             {
-                openCalls.Add((path, timeoutMs));
+                openCalls.Add((endpoint.Path, timeoutMs));
                 return Task.FromResult<Stream?>(null);
             },
             RunHc: (path, cmd, _) =>
@@ -793,9 +793,9 @@ public class CoreConnectorTests
                 Assert.AreEqual(@"C:\cfg\herdr-core\config.toml", path);
                 return source == "config" ? $"socket = '{peer.PipePath}'" : null;
             },
-            OpenPipe: async (path, _, ct) =>
+            OpenPipe: async (endpoint, _, ct) =>
             {
-                openedPaths.Add(path);
+                openedPaths.Add(endpoint.Path);
                 if (!started) return null;
                 return await peer.OpenStreamAsync(ct);
             },

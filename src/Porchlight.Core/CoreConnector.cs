@@ -11,6 +11,12 @@ public sealed class CoreConnector
     const int ExplicitOpenTimeoutMs = 2000;
     const int PostStartOpenTimeoutMs = 2000;
 
+    const string AccessDeniedMessage = "Access denied. Run as the core's desktop user and verify its pipe.";
+    const string ExplicitNoAnswerMessage = "No HerdR core answered at the selected pipe. Check that HerdR is running at that pipe, then reopen Porchlight.";
+    const string BusyTimeoutMessage = "HerdR is busy and did not answer in time. Check HerdR and reopen Porchlight.";
+    const string PipeIoErrorMessage = "Cannot connect to the HerdR pipe. Check that HerdR is running and verify the pipe configuration.";
+    const string PostStartNoAnswerMessage = "HerdR started, but no core answered at the configured pipe. Check HerdR's logs and reopen Porchlight.";
+
     static readonly TimeSpan VersionProbeBudget = TimeSpan.FromSeconds(1);
     static readonly TimeSpan LookupTotalBudget = TimeSpan.FromSeconds(5);
     static readonly TimeSpan StarterBudget = TimeSpan.FromSeconds(30);
@@ -41,7 +47,7 @@ public sealed class CoreConnector
             return await CoreSession.FromConnectedPipeAsync(stream, cancellationToken, time).ConfigureAwait(false);
 
         if (endpoint.IsExplicit)
-            throw new CoreException("No HerdR core answered at the selected pipe. Check that HerdR is running at that pipe, then reopen Porchlight.");
+            throw new CoreException(ExplicitNoAnswerMessage);
 
         cancellationToken.ThrowIfCancellationRequested();
         onStarting?.Invoke();
@@ -50,7 +56,8 @@ public sealed class CoreConnector
         await StartCoreAsync(executable, cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
-        var reopened = await OpenPostStartPipeAsync(endpoint.Path, cancellationToken).ConfigureAwait(false);
+        var reopened = await OpenRequiredPipeAsync(
+            endpoint, PostStartOpenTimeoutMs, PostStartNoAnswerMessage, PostStartNoAnswerMessage, cancellationToken).ConfigureAwait(false);
         return await CoreSession.FromConnectedPipeAsync(reopened, cancellationToken, time).ConfigureAwait(false);
     }
 
@@ -59,67 +66,48 @@ public sealed class CoreConnector
         int initialTimeoutMs = endpoint.IsExplicit ? ExplicitOpenTimeoutMs : DiscoveredInitialOpenTimeoutMs;
         try
         {
-            return await io.OpenPipe(endpoint.Path, initialTimeoutMs, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            throw new CoreException("Access denied. Run as the core's desktop user and verify its pipe.");
+            return await OpenPipeCheckedAsync(endpoint, initialTimeoutMs, PipeIoErrorMessage, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (endpoint.IsExplicit)
-                throw new CoreException("No HerdR core answered at the selected pipe. Check that HerdR is running at that pipe, then reopen Porchlight.");
+                throw new CoreException(ExplicitNoAnswerMessage);
 
             // Pipe exists and was busy within the initial probe: stay on direct connect up to 2 s and never spawn a helper.
-            return await OpenBusyDiscoveredPipeAsync(endpoint.Path, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is IOException or Win32Exception)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new CoreException("Cannot connect to the HerdR pipe. Check that HerdR is running and verify the pipe configuration.");
+            return await OpenRequiredPipeAsync(
+                endpoint, DirectBusyRetryTimeoutMs, BusyTimeoutMessage, PipeIoErrorMessage, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    async Task<Stream> OpenBusyDiscoveredPipeAsync(string pipePath, CancellationToken cancellationToken)
+    async Task<Stream> OpenRequiredPipeAsync(
+        CoreEndpoint endpoint,
+        int timeoutMs,
+        string absentOrTimeoutMessage,
+        string ioErrorMessage,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var stream = await io.OpenPipe(pipePath, DirectBusyRetryTimeoutMs, cancellationToken).ConfigureAwait(false);
-            if (stream != null) return stream;
-            throw new CoreException("HerdR is busy and did not answer in time. Check HerdR and reopen Porchlight.");
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            throw new CoreException("Access denied. Run as the core's desktop user and verify its pipe.");
+            return await OpenPipeCheckedAsync(endpoint, timeoutMs, ioErrorMessage, cancellationToken).ConfigureAwait(false)
+                ?? throw new CoreException(absentOrTimeoutMessage);
         }
         catch (TimeoutException)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            throw new CoreException("HerdR is busy and did not answer in time. Check HerdR and reopen Porchlight.");
-        }
-        catch (Exception ex) when (ex is IOException or Win32Exception)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new CoreException("Cannot connect to the HerdR pipe. Check that HerdR is running and verify the pipe configuration.");
+            throw new CoreException(absentOrTimeoutMessage);
         }
     }
 
-    async Task<Stream> OpenPostStartPipeAsync(string pipePath, CancellationToken cancellationToken)
+    async Task<Stream?> OpenPipeCheckedAsync(
+        CoreEndpoint endpoint,
+        int timeoutMs,
+        string ioErrorMessage,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var stream = await io.OpenPipe(pipePath, PostStartOpenTimeoutMs, cancellationToken).ConfigureAwait(false);
-            if (stream != null) return stream;
-            throw new CoreException("HerdR started, but no core answered at the configured pipe. Check HerdR's logs and reopen Porchlight.");
+            return await io.OpenPipe(endpoint, timeoutMs, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -127,12 +115,12 @@ public sealed class CoreConnector
         }
         catch (UnauthorizedAccessException)
         {
-            throw new CoreException("Access denied. Run as the core's desktop user and verify its pipe.");
+            throw new CoreException(AccessDeniedMessage);
         }
-        catch (Exception ex) when (ex is TimeoutException or IOException or Win32Exception)
+        catch (Exception ex) when (ex is IOException or Win32Exception)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            throw new CoreException("HerdR started, but no core answered at the configured pipe. Check HerdR's logs and reopen Porchlight.");
+            throw new CoreException(ioErrorMessage);
         }
     }
 
