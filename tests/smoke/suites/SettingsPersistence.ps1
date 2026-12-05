@@ -44,13 +44,29 @@ function Invoke-OfflineSettingsSession(
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-settings-' + [guid]::NewGuid().ToString('N'))
 try {
-    # 0. Absent explicit --pipe shows a visible, non-empty gateway Status without spawning herdr-core,
-    # while Settings stays independently usable and unchanged clicks never write settings.toml.
+    # 0. Absent explicit --pipe shows a visible, non-empty gateway Status without ever invoking
+    # herdr-core/hc (not even --version), while Settings stays independently usable and unchanged clicks never write settings.toml.
     $noopFile = Join-Path $scratch 'noop\settings.toml'
     $isolatedState = Join-Path $scratch 'isolated-herdr-state'
     $isolatedConfig = Join-Path $scratch 'isolated-herdr-config'
     $isolatedSession = 'pl-offline-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $sentinelBin = Join-Path $scratch 'sentinel-bin'
+    $fakeHcProj = (Resolve-Path "$PSScriptRoot/../../Porchlight.FakeHc/Porchlight.FakeHc.csproj").Path
+    & dotnet build $fakeHcProj -c Debug -o $sentinelBin --nologo -v quiet | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build Porchlight.FakeHc sentinel for offline --pipe smoke check.' }
+    $sentinelExe = Join-Path $sentinelBin 'Porchlight.FakeHc.exe'
+    Copy-Item -LiteralPath $sentinelExe -Destination (Join-Path $sentinelBin 'herdr-core.exe') -Force
+    Copy-Item -LiteralPath $sentinelExe -Destination (Join-Path $sentinelBin 'hc.exe') -Force
+    Set-Content -LiteralPath (Join-Path $sentinelBin 'mode.txt') -Value 'sentinel' -NoNewline
+
+    # Self-test the sentinel so a silent wiring bug can never mask a probe invocation.
+    $sentinelMarker = Join-Path $sentinelBin 'invoked.txt'
+    & (Join-Path $sentinelBin 'herdr-core.exe') --version | Out-Null
+    if (!(Test-Path -LiteralPath $sentinelMarker)) { throw 'Sentinel self-test failed to write invoked.txt.' }
+    Remove-Item -LiteralPath $sentinelMarker -Force
+
     Invoke-OfflineSettingsSession -SettingsPath $noopFile -ChildEnvironment @{
+        PATH = "$sentinelBin;$env:PATH"
         HC_SOCKET = $null
         HC_TERMINAL_SOCKET = $null
         HC_TERMINAL_ID = $null
@@ -90,6 +106,10 @@ try {
     }
     if (Test-Path -LiteralPath (Split-Path $noopFile)) {
         throw "Browsing Settings and clicking unchanged backdrop/intense/scrollbar choices must not create $(Split-Path $noopFile)"
+    }
+    if (Test-Path -LiteralPath $sentinelMarker) {
+        $observed = Get-Content -LiteralPath $sentinelMarker -Raw
+        throw "Explicit --pipe must never invoke herdr-core/hc (not even --version), but sentinel recorded: $observed"
     }
     if (Test-Path -LiteralPath $isolatedState) {
         throw "Explicit --pipe must never spawn herdr-core, but $isolatedState was created"

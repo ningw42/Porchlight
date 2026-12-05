@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -6,6 +7,32 @@ namespace Porchlight.Core.Tests;
 public class CoreConnectorTests
 {
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
+
+    static void ForbiddenStarting() => Assert.Fail("onStarting must not be called.");
+
+    static Task<HcRunResult> ForbiddenRunHc(string path, HcCommand cmd, CancellationToken _) =>
+        throw new AssertFailedException($"RunHc({cmd}, {path}) must not be called.");
+
+    static Task<Stream?> ForbiddenOpenPipe(CoreEndpoint endpoint, int timeoutMs, CancellationToken _) =>
+        throw new AssertFailedException($"OpenPipe({endpoint.Path}, {timeoutMs}) must not be called.");
+
+    sealed class TrackingStream : MemoryStream
+    {
+        public int DisposeCount { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) DisposeCount++;
+            base.Dispose(disposing);
+        }
+    }
+
+    sealed class SingleThreadUiContext : SynchronizationContext
+    {
+        public int ThreadId { get; } = Environment.CurrentManagedThreadId;
+
+        public override void Post(SendOrPostCallback d, object? state) => d(state);
+    }
 
     [TestMethod]
     public async Task WarmDiscoveredPipeConnectsDirectlyWithoutStartingOrRunningHc()
@@ -16,7 +43,6 @@ public class CoreConnectorTests
             ["HC_SOCKET"] = peer.PipePath
         };
         var openCalls = new List<(string Path, int TimeoutMs)>();
-        int startingCalls = 0, runHcCalls = 0;
 
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
@@ -27,22 +53,16 @@ public class CoreConnectorTests
                 Assert.AreEqual(peer.PipePath, endpoint.Path);
                 return peer.OpenStreamAsync(ct)!;
             },
-            RunHc: (_, _, _) =>
-            {
-                runHcCalls++;
-                return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
-            });
+            RunHc: ForbiddenRunHc);
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
-        var connecting = connector.ConnectAsync(onStarting: () => startingCalls++);
+        var connector = new CoreConnector(io, new FakeTimeProvider());
+        var connecting = connector.ConnectAsync(onStarting: ForbiddenStarting);
         await peer.Hello();
         await peer.Call("events.subscribe");
         await peer.Subscribe();
 
         await using var session = await connecting.WaitAsync(Limit);
         Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
-        Assert.AreEqual(0, startingCalls);
-        Assert.AreEqual(0, runHcCalls);
         Assert.AreEqual(1, openCalls.Count);
         Assert.AreEqual(150, openCalls[0].TimeoutMs);
     }
@@ -67,7 +87,6 @@ public class CoreConnectorTests
         };
 
         var openCalls = new List<(string Path, int TimeoutMs)>();
-        int startingCalls = 0, runHcCalls = 0;
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
             ReadConfig: _ => null,
@@ -76,22 +95,48 @@ public class CoreConnectorTests
                 openCalls.Add((endpoint.Path, timeoutMs));
                 return Task.FromResult<Stream?>(null);
             },
-            RunHc: (_, _, _) =>
-            {
-                runHcCalls++;
-                return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
-            });
+            RunHc: ForbiddenRunHc);
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() =>
-            connector.ConnectAsync(explicitPipe, onStarting: () => startingCalls++));
+            connector.ConnectAsync(explicitPipe, onStarting: ForbiddenStarting));
 
         StringAssert.Contains(ex.Message, "selected pipe");
-        Assert.AreEqual(0, startingCalls);
-        Assert.AreEqual(0, runHcCalls);
         Assert.AreEqual(1, openCalls.Count);
         Assert.AreEqual(explicitPipe, openCalls[0].Path);
         Assert.AreEqual(2000, openCalls[0].TimeoutMs);
+    }
+
+    [TestMethod]
+    public async Task ExplicitValidPipeStaysIndependentOfInvalidDiscoveryHcSession()
+    {
+        using var peer = new Peer();
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["HC_SESSION"] = "bad/session",
+            ["XDG_CONFIG_HOME"] = @"C:\cfg"
+        };
+
+        var io = new LaunchIo(
+            ReadEnvironment: key => env.GetValueOrDefault(key),
+            ReadConfig: _ => throw new AssertFailedException("Explicit pipe must not read config.toml."),
+            OpenPipe: (endpoint, timeoutMs, ct) =>
+            {
+                Assert.IsTrue(endpoint.IsExplicit);
+                Assert.AreEqual(peer.PipePath, endpoint.Path);
+                Assert.AreEqual(2000, timeoutMs);
+                return peer.OpenStreamAsync(ct)!;
+            },
+            RunHc: ForbiddenRunHc);
+
+        var connector = new CoreConnector(io, new FakeTimeProvider());
+        var connecting = connector.ConnectAsync(peer.PipePath, onStarting: ForbiddenStarting);
+        await peer.Hello();
+        await peer.Call("events.subscribe");
+        await peer.Subscribe();
+
+        await using var session = await connecting.WaitAsync(Limit);
+        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
     }
 
     [TestMethod, DataRow("path-hc"), DataRow("localappdata"), DataRow("cargo")]
@@ -150,7 +195,7 @@ public class CoreConnectorTests
                 return Task.FromResult<HcRunResult>(new HcRunResult.Exited(0, ""));
             });
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         int startingCalls = 0;
         var connecting = connector.ConnectAsync(onStarting: () =>
         {
@@ -169,7 +214,6 @@ public class CoreConnectorTests
         Assert.IsTrue(events[2].StartsWith("run:Version:", StringComparison.Ordinal));
         CollectionAssert.AreEqual(new[] { (peer.PipePath, 150), (peer.PipePath, 2000) }, openCalls);
 
-        // Verify exact candidate order, deduplication, and relative/empty filtering up to winner.
         var versionCandidates = runCalls.Where(c => c.Command == HcCommand.Version).Select(c => c.Path).ToArray();
         string[] allExpected =
         [
@@ -193,7 +237,6 @@ public class CoreConnectorTests
         using var peer = new Peer();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["HC_SOCKET"] = peer.PipePath };
         var openCalls = new List<int>();
-        int startingCalls = 0, runHcCalls = 0;
 
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
@@ -204,18 +247,16 @@ public class CoreConnectorTests
                 if (openCalls.Count == 1) throw new TimeoutException("pipe busy");
                 return peer.OpenStreamAsync(ct)!;
             },
-            RunHc: (_, _, _) => { runHcCalls++; return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value); });
+            RunHc: ForbiddenRunHc);
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
-        var connecting = connector.ConnectAsync(onStarting: () => startingCalls++);
+        var connector = new CoreConnector(io, new FakeTimeProvider());
+        var connecting = connector.ConnectAsync(onStarting: ForbiddenStarting);
         await peer.Hello();
         await peer.Call("events.subscribe");
         await peer.Subscribe();
 
         await using var session = await connecting.WaitAsync(Limit);
         Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
-        Assert.AreEqual(0, startingCalls);
-        Assert.AreEqual(0, runHcCalls);
         CollectionAssert.AreEqual(new[] { 150, 1850 }, openCalls);
     }
 
@@ -228,7 +269,6 @@ public class CoreConnectorTests
             ["PATH"] = @"C:\Scoop\shims"
         };
         var openCalls = new List<int>();
-        int startingCalls = 0, runHcCalls = 0;
 
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
@@ -239,15 +279,13 @@ public class CoreConnectorTests
                 if (openCalls.Count == 1 || !secondReturnsNull) throw new TimeoutException("SECRET_BUSY_DETAIL");
                 return Task.FromResult<Stream?>(null);
             },
-            RunHc: (_, _, _) => { runHcCalls++; return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value); });
+            RunHc: ForbiddenRunHc);
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() =>
-            connector.ConnectAsync(onStarting: () => startingCalls++));
+            connector.ConnectAsync(onStarting: ForbiddenStarting));
 
         Assert.IsFalse(ex.Message.Contains("SECRET_BUSY_DETAIL", StringComparison.Ordinal));
-        Assert.AreEqual(0, startingCalls);
-        Assert.AreEqual(0, runHcCalls);
         CollectionAssert.AreEqual(new[] { 150, 1850 }, openCalls);
     }
 
@@ -259,7 +297,7 @@ public class CoreConnectorTests
             ["HC_SOCKET"] = @"\\.\pipe\denied-pipe",
             ["PATH"] = @"C:\Scoop\shims"
         };
-        int openCalls = 0, startingCalls = 0, runHcCalls = 0;
+        int openCalls = 0;
 
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
@@ -269,17 +307,15 @@ public class CoreConnectorTests
                 openCalls++;
                 throw new UnauthorizedAccessException("SECRET_OS_DACL_DETAIL");
             },
-            RunHc: (_, _, _) => { runHcCalls++; return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value); });
+            RunHc: ForbiddenRunHc);
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() =>
-            connector.ConnectAsync(explicitPipe, onStarting: () => startingCalls++));
+            connector.ConnectAsync(explicitPipe, onStarting: ForbiddenStarting));
 
         StringAssert.Contains(ex.Message, "Access denied");
         Assert.IsFalse(ex.Message.Contains("SECRET_OS_DACL_DETAIL", StringComparison.Ordinal));
         Assert.AreEqual(1, openCalls);
-        Assert.AreEqual(0, startingCalls);
-        Assert.AreEqual(0, runHcCalls);
     }
 
     [TestMethod]
@@ -290,27 +326,37 @@ public class CoreConnectorTests
             ["HC_SOCKET"] = @"\\.\pipe\broken-pipe",
             ["PATH"] = @"C:\Scoop\shims"
         };
-        int startingCalls = 0, runHcCalls = 0;
 
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
             ReadConfig: _ => null,
             OpenPipe: (_, _, _) => throw new IOException("SECRET_KERNEL_ERROR_42"),
-            RunHc: (_, _, _) => { runHcCalls++; return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value); });
+            RunHc: ForbiddenRunHc);
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() =>
-            connector.ConnectAsync(onStarting: () => startingCalls++));
+            connector.ConnectAsync(onStarting: ForbiddenStarting));
 
         Assert.IsFalse(ex.Message.Contains("SECRET_KERNEL_ERROR_42", StringComparison.Ordinal));
-        Assert.AreEqual(0, startingCalls);
-        Assert.AreEqual(0, runHcCalls);
     }
 
-    [TestMethod, DataRow("invalid-pipe"), DataRow("invalid-hc-socket"), DataRow("invalid-hc-session"),
-     DataRow("malformed-config"), DataRow("unreadable-config")]
-    public async Task ConfigurationErrorsTranslateToCoreExceptionWithoutTouchingPipeOrHc(string kind)
+    [TestMethod]
+    [DataRow("invalid-pipe", "local Windows core pipe")]
+    [DataRow("anonymous-pipe", "local Windows core pipe")]
+    [DataRow("anonymous-hc-socket", "local Windows core pipe")]
+    [DataRow("invalid-hc-socket", "local Windows core pipe")]
+    [DataRow("invalid-hc-session", "HC_SESSION")]
+    [DataRow("invalid-hc-session-with-hc-socket", "HC_SESSION")]
+    [DataRow("invalid-hc-session-with-config-socket", "HC_SESSION")]
+    [DataRow("malformed-config", "Invalid HerdR config.toml")]
+    [DataRow("non-string-config-socket", "config.socket")]
+    [DataRow("unreadable-config-acl", "Cannot read HerdR config.toml")]
+    [DataRow("unreadable-config-io", "Cannot read HerdR config.toml")]
+    [DataRow("unreadable-config-arg", "Cannot read HerdR config.toml")]
+    [DataRow("unreadable-env-io", "Cannot read HerdR configuration")]
+    public async Task ConfigurationErrorsPreserveDistinctClientAuthoredCategoriesWithoutLeakingSentinels(string kind, string expectedFragment)
     {
+        const string sentinel = "SENTINEL_RAW_BOUNDARY_DETAIL_98765";
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["XDG_CONFIG_HOME"] = @"C:\cfg",
@@ -318,63 +364,65 @@ public class CoreConnectorTests
         };
         string? explicitPipe = null;
         if (kind == "invalid-pipe") explicitPipe = @"\\remote\pipe\evil";
+        if (kind == "anonymous-pipe") explicitPipe = @"\\.\pipe\anonymous";
+        if (kind == "anonymous-hc-socket") env["HC_SOCKET"] = @"\\.\pipe\ANONYMOUS";
         if (kind == "invalid-hc-socket") env["HC_SOCKET"] = "/tmp/unix.sock";
-        if (kind == "invalid-hc-session") env["HC_SESSION"] = "bad/session";
+        if (kind is "invalid-hc-session" or "invalid-hc-session-with-hc-socket" or "invalid-hc-session-with-config-socket")
+            env["HC_SESSION"] = "bad/session";
+        if (kind == "invalid-hc-session-with-hc-socket")
+            env["HC_SOCKET"] = @"\\.\pipe\valid-socket";
 
-        int openCalls = 0, startingCalls = 0, runHcCalls = 0;
         var io = new LaunchIo(
-            ReadEnvironment: key => env.GetValueOrDefault(key),
+            ReadEnvironment: key =>
+            {
+                if (kind == "unreadable-env-io") throw new IOException(sentinel);
+                return env.GetValueOrDefault(key);
+            },
             ReadConfig: _ => kind switch
             {
                 "malformed-config" => "[[broken",
-                "unreadable-config" => throw new UnauthorizedAccessException("SECRET_FS_PATH"),
+                "non-string-config-socket" => "socket = 42",
+                "invalid-hc-session-with-config-socket" => "socket = '\\\\.\\pipe\\valid-config'",
+                "unreadable-config-acl" => throw new UnauthorizedAccessException(sentinel),
+                "unreadable-config-io" => throw new IOException(sentinel),
+                "unreadable-config-arg" => throw new ArgumentException(sentinel),
                 _ => null
             },
-            OpenPipe: (_, _, _) => { openCalls++; return Task.FromResult<Stream?>(null); },
-            RunHc: (_, _, _) => { runHcCalls++; return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value); });
+            OpenPipe: ForbiddenOpenPipe,
+            RunHc: ForbiddenRunHc);
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() =>
-            connector.ConnectAsync(explicitPipe, onStarting: () => startingCalls++));
+            connector.ConnectAsync(explicitPipe, onStarting: ForbiddenStarting));
 
-        Assert.IsFalse(ex.Message.Contains("SECRET_FS_PATH", StringComparison.Ordinal));
-        Assert.AreEqual(0, openCalls);
-        Assert.AreEqual(0, startingCalls);
-        Assert.AreEqual(0, runHcCalls);
+        StringAssert.Contains(ex.Message, expectedFragment);
+        Assert.IsFalse(ex.Message.Contains(sentinel, StringComparison.Ordinal));
     }
 
     [TestMethod, DataRow("slow-hello"), DataRow("bad-generation"), DataRow("refused-subscribe")]
     public async Task ConnectedPipeProtocolFailuresDisposePipeAndNeverStartCore(string mode)
     {
         using var peer = new Peer();
-        var clock = new ManualTimeProvider();
+        var clock = new FakeTimeProvider();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["HC_SOCKET"] = peer.PipePath,
             ["PATH"] = @"C:\Scoop\shims"
         };
-        int startingCalls = 0, runHcCalls = 0;
-        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var io = new LaunchIo(
             ReadEnvironment: key => env.GetValueOrDefault(key),
             ReadConfig: _ => null,
-            OpenPipe: async (_, _, ct) =>
-            {
-                var s = await peer.OpenStreamAsync(ct);
-                connected.TrySetResult();
-                return s;
-            },
-            RunHc: (_, _, _) => { runHcCalls++; return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value); });
+            OpenPipe: (_, _, ct) => peer.OpenStreamAsync(ct)!,
+            RunHc: ForbiddenRunHc);
 
         var connector = new CoreConnector(io, clock);
-        var connecting = connector.ConnectAsync(onStarting: () => startingCalls++);
-        await connected.Task.WaitAsync(Limit);
+        var connecting = connector.ConnectAsync(onStarting: ForbiddenStarting);
 
         if (mode == "slow-hello")
         {
+            // Observing the peer's incoming hello proves CoreSession already armed its 10 s timer.
             await peer.ReadHelloRequestAsync();
-            await clock.WaitForActiveTimerAsync().WaitAsync(Limit);
             clock.Advance(TimeSpan.FromSeconds(10));
         }
         else if (mode == "bad-generation")
@@ -392,8 +440,6 @@ public class CoreConnectorTests
         if (mode == "bad-generation") StringAssert.Contains(ex.Message, "generation 1");
         if (mode == "refused-subscribe") StringAssert.Contains(ex.Message, "events.subscribe");
         Assert.IsFalse(ex.Message.Contains("Target no longer available", StringComparison.Ordinal));
-        Assert.AreEqual(0, startingCalls);
-        Assert.AreEqual(0, runHcCalls);
         await peer.ExpectEnd();
     }
 
@@ -419,7 +465,7 @@ public class CoreConnectorTests
                 return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
             });
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() =>
             connector.ConnectAsync(onStarting: () => startingCalls++));
 
@@ -431,7 +477,7 @@ public class CoreConnectorTests
     [TestMethod, DataRow("probe-timeout"), DataRow("permission-denied")]
     public async Task InconclusiveProbeErrorIsNotMisreportedAsNotInstalled(string kind)
     {
-        var clock = new ManualTimeProvider();
+        var clock = new FakeTimeProvider();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["HC_SOCKET"] = @"\\.\pipe\absent-pipe",
@@ -474,7 +520,7 @@ public class CoreConnectorTests
     public async Task TimedOutProbeContinuesToNextVerifiedCandidateWithinAggregateBudget()
     {
         using var peer = new Peer();
-        var clock = new ManualTimeProvider();
+        var clock = new FakeTimeProvider();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["HC_SOCKET"] = peer.PipePath,
@@ -520,7 +566,7 @@ public class CoreConnectorTests
     [TestMethod]
     public async Task LookupAggregateBudgetCapsTotalProbeTimeAtFiveSeconds()
     {
-        var clock = new ManualTimeProvider();
+        var clock = new FakeTimeProvider();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["HC_SOCKET"] = @"\\.\pipe\absent-pipe",
@@ -546,8 +592,6 @@ public class CoreConnectorTests
         currentProbe = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var connecting = connector.ConnectAsync();
 
-        // Advance 1 s per hung candidate; the 5 s aggregate cap stops the search after 5 candidates
-        // instead of probing all 8 candidates.
         for (int i = 0; i < 5; i++)
         {
             await currentProbe.Task.WaitAsync(Limit);
@@ -558,6 +602,51 @@ public class CoreConnectorTests
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connecting.WaitAsync(Limit));
         Assert.IsFalse(ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase));
         Assert.AreEqual(5, probed.Count);
+    }
+
+    [TestMethod]
+    public async Task StalledNonCooperativeCandidateIsBoundedAndLateResultNeverAcceptedOrStartsConnect()
+    {
+        var clock = new FakeTimeProvider();
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["HC_SOCKET"] = @"\\.\pipe\absent-pipe",
+            ["PATH"] = @"\\slow-unc\share"
+        };
+        var probeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLateResult = new TaskCompletionSource<HcRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probed = new List<string>();
+
+        var io = new LaunchIo(
+            ReadEnvironment: key => env.GetValueOrDefault(key),
+            ReadConfig: _ => null,
+            OpenPipe: (_, _, _) => Task.FromResult<Stream?>(null),
+            RunHc: (path, cmd, _) =>
+            {
+                if (cmd == HcCommand.Connect)
+                    throw new AssertFailedException("Late probe result after timeout must never launch connect.");
+                probed.Add(path);
+                if (path.EndsWith("herdr-core.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    probeEntered.TrySetResult();
+                    // Ignores ct completely, simulating a stalled UNC probe that resolves late.
+                    return releaseLateResult.Task;
+                }
+                return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
+            });
+
+        var connector = new CoreConnector(io, clock);
+        var connecting = connector.ConnectAsync();
+        await probeEntered.Task.WaitAsync(Limit);
+
+        // 1 s probe budget moves past the stalled candidate even though it ignored ct.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connecting.WaitAsync(Limit));
+
+        // Even when the stalled probe resolves late with a valid hc version, nothing accepts it or spawns connect.
+        releaseLateResult.TrySetResult(new HcRunResult.Exited(0, "hc 0.1.23"));
+        Assert.IsFalse(ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase));
+        Assert.AreEqual(2, probed.Count);
     }
 
     [TestMethod, DataRow(1), DataRow(42)]
@@ -586,7 +675,7 @@ public class CoreConnectorTests
                 return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
             });
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connector.ConnectAsync());
 
         Assert.AreEqual(1, connectCalls);
@@ -597,7 +686,7 @@ public class CoreConnectorTests
     [TestMethod]
     public async Task StarterDeadlineEnforcesThirtySecondWindowBeforeFailing()
     {
-        var clock = new ManualTimeProvider();
+        var clock = new FakeTimeProvider();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["HC_SOCKET"] = @"\\.\pipe\absent-pipe",
@@ -625,7 +714,6 @@ public class CoreConnectorTests
         var connecting = connector.ConnectAsync();
         await connectEntered.Task.WaitAsync(Limit);
 
-        // 29 s is still inside herdr-core's two sequential 15 s waits.
         clock.Advance(TimeSpan.FromSeconds(29));
         Assert.IsFalse(connecting.IsCompleted);
 
@@ -665,7 +753,7 @@ public class CoreConnectorTests
                 return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
             });
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connector.ConnectAsync());
 
         Assert.AreEqual(1, connectCalls);
@@ -676,7 +764,7 @@ public class CoreConnectorTests
     [TestMethod, DataRow("version-probe"), DataRow("starter"), DataRow("open-pipe")]
     public async Task CallerCancellationOverridesPhaseTimeoutsAndPropagates(string phase)
     {
-        var clock = new ManualTimeProvider();
+        var clock = new FakeTimeProvider();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["HC_SOCKET"] = @"\\.\pipe\cancel-pipe",
@@ -721,9 +809,198 @@ public class CoreConnectorTests
         await entered.Task.WaitAsync(Limit);
         callerCts.Cancel();
 
-        // Even if the phase deadline also fires, caller cancellation wins.
         clock.Advance(TimeSpan.FromSeconds(60));
         await Assert.ThrowsAsync<OperationCanceledException>(() => connecting.WaitAsync(Limit));
+    }
+
+    [TestMethod]
+    [DataRow("live-stream")]
+    [DataRow("explicit-null")]
+    [DataRow("post-start-null")]
+    [DataRow("access-denied")]
+    [DataRow("final-lookup-notfound")]
+    [DataRow("final-lookup-denied")]
+    [DataRow("starter-nonzero")]
+    public async Task CallerCancellationWinsOverReturnAndErrorRacesWithoutLeakingStreamOrExtraStarts(string race)
+    {
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["HC_SOCKET"] = @"\\.\pipe\race-pipe",
+            ["PATH"] = @"C:\Scoop\shims"
+        };
+        using var callerCts = new CancellationTokenSource();
+        TrackingStream? returnedStream = null;
+        int openCalls = 0, connectCalls = 0;
+
+        var io = new LaunchIo(
+            ReadEnvironment: key => env.GetValueOrDefault(key),
+            ReadConfig: _ => null,
+            OpenPipe: (_, _, _) =>
+            {
+                openCalls++;
+                if (race == "live-stream")
+                {
+                    returnedStream = new TrackingStream();
+                    callerCts.Cancel();
+                    return Task.FromResult<Stream?>(returnedStream);
+                }
+                if (race == "explicit-null")
+                {
+                    callerCts.Cancel();
+                    return Task.FromResult<Stream?>(null);
+                }
+                if (race == "access-denied")
+                {
+                    callerCts.Cancel();
+                    throw new UnauthorizedAccessException("denied");
+                }
+                if (race == "post-start-null" && openCalls == 2)
+                {
+                    callerCts.Cancel();
+                    return Task.FromResult<Stream?>(null);
+                }
+                return Task.FromResult<Stream?>(null);
+            },
+            RunHc: (path, cmd, _) =>
+            {
+                if (race is "live-stream" or "explicit-null" or "access-denied")
+                    throw new AssertFailedException("RunHc must not run on canceled initial open.");
+
+                if (cmd == HcCommand.Version)
+                {
+                    if (race == "final-lookup-notfound" && path.EndsWith("hc.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        callerCts.Cancel();
+                        return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
+                    }
+                    if (race == "final-lookup-denied" && path.EndsWith("hc.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        callerCts.Cancel();
+                        throw new UnauthorizedAccessException("acl");
+                    }
+                    if (path.EndsWith("hc.exe", StringComparison.OrdinalIgnoreCase))
+                        return Task.FromResult<HcRunResult>(new HcRunResult.Exited(0, "hc 0.1.23"));
+                    return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
+                }
+
+                connectCalls++;
+                if (race == "starter-nonzero")
+                {
+                    callerCts.Cancel();
+                    return Task.FromResult<HcRunResult>(new HcRunResult.Exited(1, "boom"));
+                }
+                return Task.FromResult<HcRunResult>(new HcRunResult.Exited(0, ""));
+            });
+
+        var connector = new CoreConnector(io, new FakeTimeProvider());
+        string? explicitPipe = race == "explicit-null" ? @"\\.\pipe\race-explicit" : null;
+        Action? onStarting = race is "live-stream" or "explicit-null" or "access-denied" ? ForbiddenStarting : null;
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            connector.ConnectAsync(explicitPipe, onStarting, callerCts.Token).WaitAsync(Limit));
+
+        if (returnedStream != null)
+            Assert.AreEqual(1, returnedStream.DisposeCount);
+        if (race is "post-start-null" or "starter-nonzero")
+            Assert.AreEqual(1, connectCalls);
+        else
+            Assert.AreEqual(0, connectCalls);
+        if (race == "starter-nonzero")
+            Assert.AreEqual(1, openCalls);
+    }
+
+    [TestMethod]
+    public async Task StalledConfigReadDoesNotBlockCallerUiThreadAndCancelsPromptly()
+    {
+        var configEntered = new ManualResetEventSlim(false);
+        var releaseConfig = new ManualResetEventSlim(false);
+        using var callerCts = new CancellationTokenSource();
+
+        var io = new LaunchIo(
+            ReadEnvironment: key => key == "XDG_CONFIG_HOME" ? @"C:\slow-cfg" : null,
+            ReadConfig: _ =>
+            {
+                configEntered.Set();
+                releaseConfig.Wait(TimeSpan.FromSeconds(10));
+                return null;
+            },
+            OpenPipe: ForbiddenOpenPipe,
+            RunHc: ForbiddenRunHc);
+
+        var connector = new CoreConnector(io, new FakeTimeProvider());
+        var callReturnedOnUi = new TaskCompletionSource<Task<CoreSession>>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var uiThread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new SingleThreadUiContext());
+            try
+            {
+                // Must return immediately without blocking on the stalled ReadConfig call.
+                var task = connector.ConnectAsync(onStarting: ForbiddenStarting, cancellationToken: callerCts.Token);
+                callReturnedOnUi.SetResult(task);
+            }
+            catch (Exception ex)
+            {
+                callReturnedOnUi.SetException(ex);
+            }
+        });
+        uiThread.Start();
+
+        try
+        {
+            var connecting = await callReturnedOnUi.Task.WaitAsync(Limit);
+            Assert.IsTrue(configEntered.Wait(Limit), "ReadConfig should have started on a background thread.");
+            Assert.IsFalse(connecting.IsCompleted);
+
+            // Window teardown cancellation completes ConnectAsync promptly even while ReadConfig remains stalled.
+            callerCts.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => connecting.WaitAsync(Limit));
+        }
+        finally
+        {
+            releaseConfig.Set();
+            uiThread.Join(Limit);
+            configEntered.Dispose();
+            releaseConfig.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public async Task OnStartingRunsOffCallerUiThreadEvenWhenOpenPipeCompletesSynchronously()
+    {
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["HC_SOCKET"] = @"\\.\pipe\sync-miss"
+        };
+        var observed = new TaskCompletionSource<(int ThreadId, SynchronizationContext? SyncCtx)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var io = new LaunchIo(
+            ReadEnvironment: key => env.GetValueOrDefault(key),
+            ReadConfig: _ => null,
+            OpenPipe: (_, _, _) => Task.FromResult<Stream?>(null),
+            RunHc: (_, _, _) => Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value));
+
+        var connector = new CoreConnector(io, new FakeTimeProvider());
+        int uiThreadId = -1;
+        var started = new TaskCompletionSource<Task<CoreSession>>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var uiThread = new Thread(() =>
+        {
+            var uiCtx = new SingleThreadUiContext();
+            uiThreadId = uiCtx.ThreadId;
+            SynchronizationContext.SetSynchronizationContext(uiCtx);
+            started.SetResult(connector.ConnectAsync(onStarting: () =>
+                observed.TrySetResult((Environment.CurrentManagedThreadId, SynchronizationContext.Current))));
+        });
+        uiThread.Start();
+
+        var connecting = await started.Task.WaitAsync(Limit);
+        uiThread.Join(Limit);
+
+        await Assert.ThrowsExactlyAsync<CoreException>(() => connecting.WaitAsync(Limit));
+        var callbackThread = await observed.Task.WaitAsync(Limit);
+        Assert.AreNotEqual(uiThreadId, callbackThread.ThreadId);
+        Assert.IsNull(callbackThread.SyncCtx);
     }
 
     [TestMethod]
@@ -756,7 +1033,7 @@ public class CoreConnectorTests
                 return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
             });
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         await Assert.ThrowsExactlyAsync<CoreException>(() => connector.ConnectAsync());
 
         installed = true;
@@ -769,20 +1046,27 @@ public class CoreConnectorTests
         Assert.AreEqual(1, connectCalls);
     }
 
-    [TestMethod, DataRow("config"), DataRow("session")]
+    [TestMethod, DataRow("config"), DataRow("session"), DataRow("userprofile-roaming")]
     public async Task DiscoveredConfigAndSessionPipeColdStartsThatExactPipe(string source)
     {
         using var peer = new Peer();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["XDG_CONFIG_HOME"] = @"C:\cfg",
             ["USERNAME"] = "alice",
             ["HC_SESSION"] = "work",
             ["PATH"] = @"C:\Scoop\shims"
         };
-        string expectedPipe = source == "config"
-            ? peer.PipePath
-            : @"\\.\pipe\herdr-core-alice-work.sock";
+        if (source == "userprofile-roaming")
+            env["USERPROFILE"] = @"D:\Profiles\alice";
+        else
+            env["XDG_CONFIG_HOME"] = @"C:\cfg";
+
+        string expectedConfigPath = source == "userprofile-roaming"
+            ? @"D:\Profiles\alice\AppData\Roaming\herdr-core\config.toml"
+            : @"C:\cfg\herdr-core\config.toml";
+        string expectedPipe = source == "session"
+            ? @"\\.\pipe\herdr-core-alice-work.sock"
+            : peer.PipePath;
         var openedPaths = new List<string>();
         bool started = false;
 
@@ -790,8 +1074,8 @@ public class CoreConnectorTests
             ReadEnvironment: key => env.GetValueOrDefault(key),
             ReadConfig: path =>
             {
-                Assert.AreEqual(@"C:\cfg\herdr-core\config.toml", path);
-                return source == "config" ? $"socket = '{peer.PipePath}'" : null;
+                Assert.AreEqual(expectedConfigPath, path);
+                return source == "session" ? null : $"socket = '{peer.PipePath}'";
             },
             OpenPipe: async (endpoint, _, ct) =>
             {
@@ -811,7 +1095,7 @@ public class CoreConnectorTests
                 return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
             });
 
-        var connector = new CoreConnector(io, new ManualTimeProvider());
+        var connector = new CoreConnector(io, new FakeTimeProvider());
         var connecting = connector.ConnectAsync();
         await peer.Hello();
         await peer.Call("events.subscribe");

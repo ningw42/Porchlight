@@ -2,11 +2,7 @@ using System.Diagnostics;
 
 if (args.Length >= 2 && args[0] == "--child-hold")
 {
-    var dir = args[1];
-    var pidPath = Path.Combine(dir, "child.pid");
-    var tmp = pidPath + ".tmp";
-    File.WriteAllText(tmp, Environment.ProcessId.ToString());
-    File.Move(tmp, pidPath, overwrite: true);
+    WriteIdentity(Path.Combine(args[1], "child.pid"));
     Thread.Sleep(TimeSpan.FromSeconds(30));
     return 0;
 }
@@ -17,6 +13,10 @@ var arg = args.Length == 1 ? args[0] : "";
 
 switch (mode)
 {
+    case "sentinel":
+        File.WriteAllText(Path.Combine(baseDir, "invoked.txt"), $"{Environment.ProcessId}:{string.Join(' ', args)}");
+        return 1;
+
     case "version-ok":
         if (arg != "--version") return 2;
         Console.Write("hc 0.1.23-fake\n");
@@ -26,7 +26,17 @@ switch (mode)
 
     case "version-hang-tree":
         if (arg != "--version") return 2;
-        SpawnHolderAndWait(baseDir);
+        WriteIdentity(Path.Combine(baseDir, "parent.pid"));
+        SpawnHolder(baseDir);
+        Thread.Sleep(TimeSpan.FromSeconds(30));
+        return 0;
+
+    case "version-wrapper-exits-worker-hangs":
+        if (arg != "--version") return 2;
+        WriteIdentity(Path.Combine(baseDir, "parent.pid"));
+        SpawnHolder(baseDir);
+        Console.Write("hc 0.1.23-fake\n");
+        Console.Out.Flush();
         return 0;
 
     case "connect-eof-exit":
@@ -40,18 +50,30 @@ switch (mode)
 
     case "connect-shim-cancel":
         if (arg != "connect") return 2;
-        SpawnHolderAndWait(baseDir);
+        WriteIdentity(Path.Combine(baseDir, "parent.pid"));
+        SpawnHolder(baseDir);
+        Thread.Sleep(TimeSpan.FromSeconds(30));
+        return 0;
+
+    case "late-spawn-hold":
+        WriteIdentity(Path.Combine(baseDir, "parent.pid"));
+        Thread.Sleep(TimeSpan.FromSeconds(30));
         return 0;
 
     default:
         return 99;
 }
 
-static void SpawnHolderAndWait(string baseDir)
+static void WriteIdentity(string path)
 {
-    var parentPath = Path.Combine(baseDir, "parent.pid");
-    File.WriteAllText(parentPath, Environment.ProcessId.ToString());
+    using var current = Process.GetCurrentProcess();
+    var tmp = path + ".tmp";
+    File.WriteAllText(tmp, $"{current.Id}\n{current.StartTime.ToUniversalTime().Ticks}");
+    File.Move(tmp, path, overwrite: true);
+}
 
+static void SpawnHolder(string baseDir)
+{
     var exe = Environment.ProcessPath ?? throw new InvalidOperationException("No ProcessPath.");
     var startInfo = new ProcessStartInfo
     {
@@ -62,12 +84,4 @@ static void SpawnHolderAndWait(string baseDir)
     startInfo.ArgumentList.Add("--child-hold");
     startInfo.ArgumentList.Add(baseDir);
     using var child = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start child.");
-
-    var childPidPath = Path.Combine(baseDir, "child.pid");
-    var deadline = DateTime.UtcNow.AddSeconds(5);
-    while (!File.Exists(childPidPath) && DateTime.UtcNow < deadline)
-        Thread.Sleep(10);
-
-    File.WriteAllText(Path.Combine(baseDir, "ready.txt"), "ready");
-    Thread.Sleep(TimeSpan.FromSeconds(30));
 }

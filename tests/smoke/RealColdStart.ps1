@@ -1,25 +1,12 @@
 #requires -Version 7.4
 # Opt-in isolated cold-start smoke check against a real local herdr-core installation.
-# Uses a unique scratch HC_SESSION, XDG_STATE_HOME, and XDG_CONFIG_HOME, and stops only that scratch core in finally.
+# Uses a unique scratch HC_SESSION, XDG_STATE_HOME, and XDG_CONFIG_HOME.
+# Stops ONLY the verified scratch core via direct RPC on its original pipe, and retains scratch state on uncertain teardown.
 [CmdletBinding()]
 param([ValidateSet('Debug','Release')][string]$Configuration = 'Debug')
 $ErrorActionPreference = 'Stop'
 
 $exe = (Resolve-Path "$PSScriptRoot/../../src/Porchlight.App/bin/x64/$Configuration/net10.0-windows10.0.26100.0/win-x64/Porchlight.exe").Path
-$hcPath = (Get-Command herdr-core.exe, hc.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)?.Source
-if (!$hcPath) {
-    $fallbackDirs = @(
-        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\herdr-core' }),
-        $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.cargo\bin' })
-    ) | Where-Object { $_ }
-    $hcPath = $(foreach ($dir in $fallbackDirs) {
-        foreach ($name in 'herdr-core.exe','hc.exe') {
-            $candidate = Join-Path $dir $name
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
-        }
-    }) | Select-Object -First 1
-}
-if (!$hcPath) { throw 'Install herdr-core (PATH, %LOCALAPPDATA%\Programs\herdr-core, or %USERPROFILE%\.cargo\bin) before running RealColdStart.ps1.' }
 
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -44,29 +31,53 @@ $user = -join (($env:USERNAME ?? '').ToCharArray() | Where-Object { [char]::IsAs
 $pipeName = "herdr-core-$user-$session.sock"
 $pipePath = "\\.\pipe\$pipeName"
 
+if ($env:HC_TERMINAL_SOCKET -and $env:HC_TERMINAL_SOCKET -ieq $pipePath) {
+    throw "Scratch pipe $pipePath unexpectedly matches caller HC_TERMINAL_SOCKET; refusing to proceed."
+}
+
 function Test-PipeExists([string]$path) {
     if ([PorchlightColdStartNative]::WaitNamedPipeW($path, 1)) { return $true }
     $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
     return $err -ne 2 # ERROR_FILE_NOT_FOUND
 }
 
-function Invoke-Hello([string]$name) {
-    $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut', 'Asynchronous,CurrentUserOnly', 'Identification')
+function Invoke-PipeRpc([IO.Pipes.NamedPipeClientStream]$wire, [IO.StreamReader]$reader, [int]$id, [string]$method, [hashtable]$params) {
+    $msg = (@{ jsonrpc = '2.0'; id = $id; method = $method; params = $params } | ConvertTo-Json -Depth 8 -Compress) + "`n"
+    $bytes = [Text.Encoding]::UTF8.GetBytes($msg)
+    $wire.Write($bytes, 0, $bytes.Length)
+    $wire.Flush()
+    $line = $reader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult()
+    if ($null -eq $line) { throw "Pipe closed while awaiting reply to $method." }
+    $resp = $line | ConvertFrom-Json -Depth 16
+    if ($resp.id -ne $id -or $resp.error) { throw "Core refused $method on $pipePath." }
+    return $resp.result
+}
+
+function Read-ScratchIdentity {
+    $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, 'InOut', 'Asynchronous,CurrentUserOnly', 'Identification')
     $reader = $null
     try {
         $wire.Connect(3000)
         $reader = [IO.StreamReader]::new($wire, [Text.UTF8Encoding]::new($false), $false, 4096, $true)
-        $msg = '{"jsonrpc":"2.0","id":1,"method":"hello","params":{"generation":1}}' + "`n"
-        $bytes = [Text.Encoding]::UTF8.GetBytes($msg)
-        $wire.Write($bytes, 0, $bytes.Length)
-        $wire.Flush()
-        $line = $reader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult()
-        $resp = $line | ConvertFrom-Json -Depth 16
-        if ($resp.id -ne 1 -or $resp.error) { throw 'Scratch core rejected hello.' }
-        return $resp.result
+        $hello = Invoke-PipeRpc $wire $reader 1 'hello' @{ generation = 1 }
+        $status = Invoke-PipeRpc $wire $reader 2 'server.status' @{}
+        return @{ Hello = $hello; Status = $status }
     } finally {
         if ($reader) { $reader.Dispose() }
         $wire.Dispose()
+    }
+}
+
+function Test-VerifiedProcessAlive([int]$pidToCheck, [long]$expectedStartTicks) {
+    try {
+        $p = [Diagnostics.Process]::GetProcessById($pidToCheck)
+        try {
+            return !$p.HasExited -and $p.StartTime.ToUniversalTime().Ticks -eq $expectedStartTicks
+        } finally {
+            $p.Dispose()
+        }
+    } catch {
+        return $false
     }
 }
 
@@ -77,29 +88,6 @@ function Set-ScratchEnvironment($envMap) {
     $envMap['HC_SESSION'] = $session
     $envMap['XDG_CONFIG_HOME'] = $xdgConfig
     $envMap['XDG_STATE_HOME'] = $xdgState
-}
-
-function Stop-ScratchCore {
-    if (!(Test-PipeExists $pipePath)) { return }
-    $psi = [Diagnostics.ProcessStartInfo]::new($hcPath)
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    Set-ScratchEnvironment $psi.Environment
-    $psi.ArgumentList.Add('server')
-    $psi.ArgumentList.Add('stop')
-    $proc = [Diagnostics.Process]::Start($psi)
-    try {
-        [void]$proc.StandardOutput.ReadToEndAsync()
-        [void]$proc.StandardError.ReadToEndAsync()
-        if (!$proc.WaitForExit(15000)) {
-            $proc.Kill($true)
-            throw "Timed out stopping scratch herdr-core session $session."
-        }
-    } finally {
-        $proc.Dispose()
-    }
 }
 
 function Find-ById($within, [string]$id) {
@@ -117,6 +105,11 @@ function Check-Owner([IntPtr]$hwnd, [int]$pidExpected) {
 if (Test-PipeExists $pipePath) { throw "Scratch pipe $pipePath already exists before launch." }
 
 $viewer = $null
+$ownedCoreId = $null
+$ownedPid = $null
+$ownedStartTicks = $null
+$mainFailed = $false
+
 try {
     $psi = [Diagnostics.ProcessStartInfo]::new($exe)
     $psi.UseShellExecute = $false
@@ -183,13 +176,32 @@ try {
         $pipeUp = Test-PipeExists $pipePath
         throw "Timed out waiting for Local, connected after cold start (sawStarting=$sawStarting, Status='$statusText', pipeUp=$pipeUp)."
     }
+
+    # Verify identity on the original scratch pipe and scratch state directory before recording ownership.
+    $before = Read-ScratchIdentity
+    $coreId = $before.Hello.core.id
+    $corePid = [int]$before.Status.pid
+    if (!$coreId -or $coreId -cne $connectedGroupId -or $before.Status.core.id -cne $coreId) {
+        throw "Connected UI core ($connectedGroupId) did not match scratch pipe identity ($coreId / $($before.Status.core.id)); refusing to claim ownership."
+    }
+    if ($corePid -le 0 -or $before.Status.live -ne 0 -or $before.Status.finished -ne 0) {
+        throw "Unexpected scratch core state (pid=$corePid, live=$($before.Status.live), finished=$($before.Status.finished)); refusing to claim ownership."
+    }
+    if (!(Get-ChildItem -LiteralPath $xdgState -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        throw "Scratch state directory $xdgState is empty; refusing to claim ownership of $pipePath."
+    }
+    $procHandle = [Diagnostics.Process]::GetProcessById($corePid)
+    try {
+        $startTicks = $procHandle.StartTime.ToUniversalTime().Ticks
+    } finally {
+        $procHandle.Dispose()
+    }
+    $ownedCoreId = $coreId
+    $ownedPid = $corePid
+    $ownedStartTicks = $startTicks
+
     if (!$sawStarting) {
         throw "Connected to $connectedGroupId, but never observed 'Starting HerdR…' during cold start."
-    }
-
-    $helloBefore = Invoke-Hello $pipeName
-    if ($helloBefore.core.id -cne $connectedGroupId) {
-        throw "Connected UI core ($connectedGroupId) did not match scratch pipe core ($($helloBefore.core.id))."
     }
 
     Check-Owner $viewer.MainWindowHandle $viewer.Id
@@ -198,30 +210,88 @@ try {
     }
     if ($viewer.ExitCode -ne 0) { throw "Unexpected Porchlight exit code $($viewer.ExitCode)." }
 
-    # Verify the auto-started scratch daemon stays alive in the background after Porchlight exits.
-    $helloAfter = Invoke-Hello $pipeName
-    if ($helloAfter.core.id -cne $connectedGroupId) {
-        throw "Scratch core identity changed after Porchlight closed ($($helloAfter.core.id) vs $connectedGroupId)."
+    # Verify the auto-started scratch daemon stays alive with the same identity and PID after Porchlight exits.
+    $after = Read-ScratchIdentity
+    if ($after.Hello.core.id -cne $ownedCoreId -or [int]$after.Status.pid -ne $ownedPid) {
+        throw "Scratch core identity changed after Porchlight closed ($($after.Hello.core.id)/$($after.Status.pid) vs $ownedCoreId/$ownedPid)."
     }
 
-    "Passed: cold launch showed 'Starting HerdR…', connected to Local [$connectedGroupId] on $pipePath, and daemon survived Porchlight close."
+    "Passed: cold launch showed 'Starting HerdR…', connected to Local [$ownedCoreId, PID $ownedPid] on $pipePath, and daemon survived Porchlight close."
+} catch {
+    $mainFailed = $true
+    throw
 } finally {
     if ($viewer -and !$viewer.HasExited) {
         try { $viewer.Kill(); [void]$viewer.WaitForExit(3000) } catch { }
     }
     if ($viewer) { $viewer.Dispose() }
-    try {
-        Stop-ScratchCore
-        $stopDeadline = [DateTime]::UtcNow.AddSeconds(10)
-        while ((Test-PipeExists $pipePath) -and [DateTime]::UtcNow -lt $stopDeadline) {
-            Start-Sleep -Milliseconds 100
-        }
-    } finally {
-        if (Test-Path -LiteralPath $scratch) {
-            for ($i = 0; $i -lt 10; $i++) {
-                try { Remove-Item -LiteralPath $scratch -Recurse -Force; break }
-                catch { Start-Sleep -Milliseconds 150 }
+
+    $teardownError = $null
+    $canDeleteScratch = $false
+
+    if ($ownedCoreId -and $ownedPid -and $ownedStartTicks) {
+        if (!(Test-PipeExists $pipePath)) {
+            $canDeleteScratch = !(Test-VerifiedProcessAlive $ownedPid $ownedStartTicks)
+            if (!$canDeleteScratch) {
+                $teardownError = "Scratch pipe $pipePath disappeared, but verified PID $ownedPid is still alive. Scratch state retained at $scratch."
+            }
+        } else {
+            # Re-verify ownership on the original pipe immediately before sending server.stop on that same connection.
+            $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, 'InOut', 'Asynchronous,CurrentUserOnly', 'Identification')
+            $reader = $null
+            try {
+                $wire.Connect(3000)
+                $reader = [IO.StreamReader]::new($wire, [Text.UTF8Encoding]::new($false), $false, 4096, $true)
+                $helloNow = Invoke-PipeRpc $wire $reader 1 'hello' @{ generation = 1 }
+                $statusNow = Invoke-PipeRpc $wire $reader 2 'server.status' @{}
+                $pidMatches = ([int]$statusNow.pid -eq $ownedPid) -and (Test-VerifiedProcessAlive $ownedPid $ownedStartTicks)
+                if ($helloNow.core.id -cne $ownedCoreId -or $statusNow.core.id -cne $ownedCoreId -or !$pidMatches -or $statusNow.live -ne 0) {
+                    $teardownError = "Ownership re-verification failed on $pipePath (expected $ownedCoreId/$ownedPid, observed $($helloNow.core.id)/$($statusNow.pid), live=$($statusNow.live)); skipped server.stop and retained scratch state at $scratch."
+                } else {
+                    $stopReply = Invoke-PipeRpc $wire $reader 3 'server.stop' @{}
+                    if (!$stopReply.stopped) {
+                        $teardownError = "server.stop returned stopped=$($stopReply.stopped) for $ownedCoreId on $pipePath; retained scratch state at $scratch."
+                    }
+                }
+            } catch {
+                $teardownError = "Failed during verified teardown of $pipePath ($ownedCoreId, PID $ownedPid): $($_.Exception.Message). Scratch state retained at $scratch."
+            } finally {
+                if ($reader) { $reader.Dispose() }
+                $wire.Dispose()
+            }
+
+            if (!$teardownError) {
+                $stopDeadline = [DateTime]::UtcNow.AddSeconds(10)
+                while (((Test-PipeExists $pipePath) -or (Test-VerifiedProcessAlive $ownedPid $ownedStartTicks)) -and [DateTime]::UtcNow -lt $stopDeadline) {
+                    Start-Sleep -Milliseconds 100
+                }
+                $pipeStillExists = Test-PipeExists $pipePath
+                $procStillAlive = Test-VerifiedProcessAlive $ownedPid $ownedStartTicks
+                if ($pipeStillExists -or $procStillAlive) {
+                    $teardownError = "Scratch core [$ownedCoreId, PID $ownedPid] on $pipePath did not fully exit after server.stop (pipeExists=$pipeStillExists, procAlive=$procStillAlive). Scratch state retained at $scratch; recover manually."
+                } else {
+                    $canDeleteScratch = $true
+                }
             }
         }
+    } else {
+        # Ownership was never verified (early failure or identity mismatch): never stop an unverified listener.
+        if (Test-PipeExists $pipePath) {
+            $teardownError = "Pipe $pipePath exists without verified ownership after failure; skipped server.stop and retained scratch state at $scratch for manual inspection."
+        } else {
+            $canDeleteScratch = $true
+        }
+    }
+
+    if ($canDeleteScratch -and (Test-Path -LiteralPath $scratch)) {
+        for ($i = 0; $i -lt 10; $i++) {
+            try { Remove-Item -LiteralPath $scratch -Recurse -Force; break }
+            catch { Start-Sleep -Milliseconds 150 }
+        }
+    }
+
+    if ($teardownError) {
+        if ($mainFailed) { Write-Error $teardownError }
+        else { throw $teardownError }
     }
 }
