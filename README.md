@@ -6,13 +6,13 @@ Switching tabs or closing the window leaves programs running. **Closing a tab is
 
 ## Getting started
 
-You need an x64 Windows desktop and a running HerdR core owned by your Windows user. Follow [Build and launch](build-and-run.md) to install a Release copy in your Start menu, run a separate Debug build, or import your Windows Terminal appearance.
+You need an x64 Windows desktop and an installed HerdR core (`herdr-core` / `hc`) owned by your Windows user. If no local core is listening on the discovered pipe at launch, Porchlight starts it automatically in the background. Follow [Build and launch](build-and-run.md) to install a Release copy in your Start menu, run a separate Debug build, or import your Windows Terminal appearance.
 
 ## Architecture
 
 - [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. It restores the saved tab order and appends unplaced terminals and new tabs at the right edge. Porchlight saves new positions in the background. Closing doesn’t wait for a save; the next Porchlight connection places any live tabs still missing from the layout. Only the selected tab has an interactive pane.
-- [Porchlight.Core](src/Porchlight.Core) keeps one connection to the local HerdR gateway. It reads the machine and terminal catalog and switches the pane’s attachment without reconnecting the gateway.
-- HerdR starts and owns the shells and relays connections to its configured remote machines. Porchlight doesn’t start a core or open an SSH session.
+- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and keeps one connection to read the machine and terminal catalog and switch the pane’s attachment without reconnecting.
+- HerdR owns the background daemon and shells and relays connections to its configured remote machines. Porchlight doesn’t open SSH sessions, and explicit `--pipe` targets never auto-start a core.
 
 ## Credits
 

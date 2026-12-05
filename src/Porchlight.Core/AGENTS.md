@@ -1,5 +1,10 @@
 # Gateway and routing
 
+- Split local gateway acquisition (`CoreConnector` over the internal `LaunchIo` port and `TimeProvider`) from connected wire-session ownership (`CoreSession.FromConnectedPipeAsync(stream)`). Once a pipe connects, handshake failures, protocol mismatches, and later disconnects never fall back to process startup.
+- Keep `CoreConnector` stateless across calls and `CoreEndpoint` internal with structural `IsExplicit` provenance. Only a confirmed missing discovered pipe (`ERROR_FILE_NOT_FOUND` from `WaitNamedPipeW` after a direct same-user `NamedPipeClientStream` open) may trigger cold start; explicit `--pipe` overrides, busy pipes, permission denials, and configuration errors fail closed without spawning a helper.
+- Locate `herdr-core.exe` then `hc.exe` across normalized, quoted/relative-filtered `PATH` entries followed by `%LOCALAPPDATA%\Programs\herdr-core` and `%USERPROFILE%\.cargo\bin`, verifying candidates with `--version` (exit `0`, ordinal ASCII `hc ` prefix) before invoking unmodified-environment `connect` with immediate stdin EOF (never injecting a synthetic `HC_SOCKET`).
+- Tree-kill only hung/cancelled `--version` probes; on `connect` cancellation or timeout, kill only the direct child handle (`Kill(entireProcessTree: false)`) and abort/dispose stdio immediately (`CancelIoEx`) so detached `herdr-core` daemons survive and inherited Scoop-shim handles never block teardown. Caller cancellation always takes precedence over phase timeouts and propagates as `OperationCanceledException`.
+- Keep `CoreException` strictly client-authored: never leak raw stderr, RPC errors, OS messages, version output, or terminal bytes.
 - Open only the selected, same-user local pipe. Route remote aliases through that gateway.
 - Pin launch, attach and kill requests to the selected machine’s stable ID. Require the full terminal address to match on attach; never substitute another target.
 

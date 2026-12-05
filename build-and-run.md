@@ -33,7 +33,7 @@ By default Porchlight opens the first live tab in the first space with live term
 & $app --select=yuki/t6  # Open exactly this terminal (use t6 for a local one)
 ```
 
-A missing exact target leaves the pane empty. The gateway is chosen once at launch: explicit `--pipe`, then `HC_SOCKET`, then the top-level `socket` in `herdr-core/config.toml` (under `XDG_CONFIG_HOME` or, by default, `%APPDATA%`), then the default pipe for your Windows user and `HC_SESSION`. An invalid endpoint or unreadable configuration is an error, not a reason to try another core.
+A missing exact target leaves the pane empty. The gateway is chosen once at launch: explicit `--pipe`, then `HC_SOCKET`, then the top-level `socket` in `herdr-core/config.toml` (under `XDG_CONFIG_HOME` or, by default, `%APPDATA%`), then the default pipe for your Windows user and `HC_SESSION`. When no core is listening on a discovered gateway, Porchlight automatically locates `herdr-core` (`herdr-core.exe` or `hc.exe`) and starts the local daemon in a clean Windows user environment; an explicit `--pipe` never auto-starts a core. An invalid endpoint or unreadable configuration is an error, not a reason to try another core.
 
 From inside a HerdR terminal, you can explicitly browse **its hosting core**, which may differ from your configured gateway:
 

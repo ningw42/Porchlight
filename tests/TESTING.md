@@ -32,7 +32,7 @@ Automated smoke suites never mutate live Windows desktop settings. To verify liv
 | Rendered glyphs or variable font axes | `-Suite FontRendering`. Install variable Cascadia Code and leave the specimen unobscured. |
 | Space-switch responsiveness | `-MeasureSwitchTabs 12` instead of `-Suite`. Compare on the same desktop; it measures tab layout, not terminal repaint. |
 
-## Attach to a real core
+## Attach and cold start with a real core
 
 Use [RealAttach.ps1](smoke/RealAttach.ps1) only to verify real attach, resize, and survival across window close and reopen. Build Debug and put x64 `python.exe` (Python 3) on PATH. From a HerdR terminal on the target interactive desktop:
 
@@ -42,3 +42,9 @@ pwsh -NoProfile -File .\tests\smoke\RealAttach.ps1 -Pipe $env:HC_TERMINAL_SOCKET
 ```
 
 Alternatively, pass the exact local pipe to `-Pipe`. The test creates a uniquely named and labelled `pl-smoke-*` program; it does not accept an existing terminal ID. Leave both successive viewer windows alone. If interrupted, the fixture expires after three minutes. Verify the printed name, label, and original core before removing a leftover finished record.
+
+Use [RealColdStart.ps1](smoke/RealColdStart.ps1) to verify cold launch against an installed local `herdr-core` in an isolated scratch session (`HC_SESSION`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME`). It confirms Porchlight transitions through `"Starting HerdR…"` to a connected Local machine, verifies the auto-started scratch daemon stays alive after Porchlight closes, and stops only that scratch core in `finally`:
+
+```powershell
+pwsh -NoProfile -File .\tests\smoke\RealColdStart.ps1 -Configuration Debug
+```
