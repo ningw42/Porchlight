@@ -17,10 +17,13 @@
 - Allow only user-initiated clipboard access. Disable VT-requested clipboard writes and keep terminal input, output, and clipboard contents out of logs.
 - Confine WinRT control types and renderer properties (`CursorStyle`, `ScrollbarState`, `IntenseIsBold`/`IntenseIsBright`, `float` font size, comma-formatted `FontFace`, widened `NativeFeatures`) to `ControlSettings` and the native adapter boundary.
 
-# Settings lifecycle
+# Settings and gateway lifecycle
 
-- Await `SettingsStore.OpenAsync` independently of gateway connection before enabling Settings or mounting the first pane. Display settings warnings in `SettingsStatus`, separate from transient gateway `Status`.
-- On `AppWindow.Closing`, close `SettingsWindow`, await any in-progress startup settings load, and await `SettingsStore.FlushAsync()` alongside teardown without passing the cancelled window lifetime token; notify the user if flush fails.
+- Keep launch-argument and settings-storage validation synchronous before starting `LoadSettingsAsync` and `CoreConnector.ConnectAsync` independently.
+- Marshal `CoreConnector`'s `onStarting` callback (`"Starting HerdR…"`) onto the UI thread via `DispatcherQueue.TryEnqueue`, ignoring late callbacks once the connect attempt settles or the window begins closing (never marshal `SynchronizationContext` inside `Porchlight.Core`). Clear `Status` before calling `RefreshList` so real initial selection notices are preserved.
+- Display settings warnings in `SettingsStatus`, layout warnings in `LayoutStatus`, and gateway/selection notices in `Status`—keep all three strictly separate. Keep `WatchGateway` manual on mid-session disconnects without respawning a core.
+- Await `SettingsStore.OpenAsync` independently of gateway connection before enabling Settings or mounting the first pane.
+- On `AppWindow.Closing`, close `SettingsWindow`, cancel the window lifetime token, await any in-progress `connecting` task and startup settings load, and await `SettingsStore.FlushAsync()` alongside teardown without passing the cancelled window lifetime token; notify the user if flush fails.
 - Attach every window to `AppTheme` after `InitializeComponent()` (and after `ConfigureTitleBar()` on `MainWindow`) and before `Activate()`; `AppTheme` owns `RequestedTheme`, `AppWindowTitleBar.PreferredTheme`, and `Window.SystemBackdrop`, uses a theme- and High-Contrast-aware solid composition brush for `None` and unsupported OS fallback, and disposes/clears the active backdrop while detaching on `Window.Closed`.
 - Update `RequestedTheme` under a re-entrancy guard before reading the primary root's `ActualTheme` to resolve the terminal scheme, and place control-level `<StaticResource>` brush aliases inside `<ResourceDictionary.ThemeDictionaries>` (`Default`, `Light`, `HighContrast`) so runtime theme switches re-evaluate them.
 

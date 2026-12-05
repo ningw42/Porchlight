@@ -11,6 +11,7 @@ public sealed partial class MainWindow : Window
 {
     sealed record Target(string MachineId, string Address);
     readonly CancellationTokenSource lifetime = new();
+    readonly CoreConnector connector = new();
     readonly SpaceTabMemory spaceTabs = new();
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
@@ -23,7 +24,7 @@ public sealed partial class MainWindow : Window
     TerminalSpace? selectedSpace;
     Task<SettingsStore>? loadingSettings;
     Task? connecting;
-    bool busy, closing, mayClose, active, updatingSelection, startupPending, creating;
+    bool closing, mayClose, active, updatingSelection, startupPending, creating;
     long selectionIntent;
     string? viewerNotice;
 
@@ -75,16 +76,7 @@ public sealed partial class MainWindow : Window
             Title = "Porchlight · Windows Terminal font";
 
         loadingSettings = LoadSettingsAsync(storageRoot);
-
-        try
-        {
-            var endpoint = options.Pipe == null ? CoreEndpoint.Discover() : CoreEndpoint.Select(options.Pipe);
-            connecting = ConnectTo(endpoint);
-        }
-        catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            ShowStatus($"Launch settings: {ex.Message} Correct the options and reopen Porchlight.");
-        }
+        connecting = ConnectAsync(options.Pipe);
     }
 
     async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
@@ -157,28 +149,35 @@ public sealed partial class MainWindow : Window
         LayoutStatus.Visibility = warning == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    static string SetupMessage(Exception ex) => ex switch {
-        CoreException { IsConnectionTimeout: true } => "",
-        CoreException or FormatException or ArgumentException or IOException => ex.Message,
-        _ => "Cannot connect to the configured gateway."
-    };
-
-    async Task ConnectTo(CoreEndpoint endpoint)
+    async Task ConnectAsync(string? explicitPipe)
     {
-        busy = true; Controls();
+        bool pending = true;
         ShowStatus();
         try
         {
-            var s = await CoreSession.ConnectAsync(endpoint, lifetime.Token);
+            var s = await connector.ConnectAsync(
+                explicitPipe,
+                onStarting: () => DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (pending && !closing) ShowStatus("Starting HerdR…");
+                }),
+                cancellationToken: lifetime.Token);
+            pending = false;
             if (closing) { await s.DisposeAsync(); return; }
             session = s;
+            ShowStatus();
             s.CatalogChanged += () => DispatcherQueue.TryEnqueue(() => RefreshList(s));
             RefreshList(s, initial: true);
             _ = WatchGateway(s);
         }
         catch (OperationCanceledException) when (closing) { }
-        catch (Exception ex) { ShowStatus(SetupMessage(ex)); }
-        finally { busy = false; Controls(); }
+        catch (CoreException ex) { ShowStatus(ex.Message); }
+        catch { ShowStatus("Cannot connect to the configured gateway."); }
+        finally
+        {
+            pending = false;
+            if (!closing) Controls();
+        }
     }
 
     readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
@@ -358,7 +357,7 @@ public sealed partial class MainWindow : Window
 
     void SpaceChanged(MachineSpaceGroup group)
     {
-        if (updatingSelection || session == null || busy || closing) return;
+        if (updatingSelection || session == null || closing) return;
         var catalog = session.Directory;
         var machine = catalog.Machines.FirstOrDefault(m => m.Id == group.Machine.Id);
         var space = machine != null && group.SelectedSpace is { } pick ? catalog.SpacesFor(machine).FirstOrDefault(s => s.Id == pick.Id) : null;
@@ -388,7 +387,7 @@ public sealed partial class MainWindow : Window
 
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingSelection || closing || busy || session == null || selectedMachine is not { Available: true } machine ||
+        if (updatingSelection || closing || session == null || selectedMachine is not { Available: true } machine ||
             selectedSpace is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: Target target } || target.MachineId != machine.Id) return;
         ++selectionIntent; startupPending = false; viewerNotice = null;
         spaceTabs.Remember(machine, space, target.Address);
@@ -404,11 +403,10 @@ public sealed partial class MainWindow : Window
     void Controls()
     {
         if (TerminalTabs == null || SettingsButton == null) return;
-        bool idle = !busy && !closing;
         SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
-        MachineBrowser.IsEnabled = idle && session != null;
+        MachineBrowser.IsEnabled = !closing && session != null;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selectedMachine is { Available: true };
-        bool canCreate = idle && !creating && session?.SupportsCreate == true;
+        bool canCreate = !closing && !creating && session?.SupportsCreate == true;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
             group.CanCreateSpace = canCreate && group.Machine.Available;
         TerminalTabs.IsAddTabButtonVisible = canCreate && selectedMachine is { Available: true } && selectedSpace != null;

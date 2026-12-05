@@ -14,7 +14,7 @@ public class KillTests
 
     static async Task<CoreSession> Open(Peer p, bool docs = false)
     {
-        var connecting = CoreSession.ConnectAsync(p.Endpoint);
+        var connecting = p.Open();
         await p.Hello(machines: true, kill: true, docs: docs); await ListMachines(p);
         await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80,
             terminals = new[] { Peer.Target(Local), Peer.Target(Remote) } });

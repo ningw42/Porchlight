@@ -22,7 +22,7 @@ public class CheckoutRpcTests
 
     static async Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true)
     {
-        var connecting = CoreSession.ConnectAsync(p.Endpoint);
+        var connecting = p.Open();
         await p.Hello(machines: remote, docs: true, exec: exec);
         if (remote)
         {

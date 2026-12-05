@@ -24,7 +24,7 @@ public class LayoutRpcTests
     [TestMethod]
     public async Task RemoteAndLocalTwinReceiveOnlyTheirOwnLayouts()
     {
-        using var p = new Peer(); var open = CoreSession.ConnectAsync(p.Endpoint);
+        using var p = new Peer(); var open = p.Open();
         await p.Hello(machines: true, docs: true); await p.Call("machine.list");
         await p.Reply(4, new { machines = new[] { new { id = "core-studio", name = "studio", state = "connected" },
             new { id = "offline", name = "away", state = "unreachable" } } });
@@ -53,7 +53,7 @@ public class LayoutRpcTests
     [TestMethod, DataRow(false), DataRow(true)]
     public async Task MissingOrRefusedLayoutDoesNotBlockStartup(bool advertised)
     {
-        using var p = new Peer(); var open = CoreSession.ConnectAsync(p.Endpoint);
+        using var p = new Peer(); var open = p.Open();
         await p.Hello(docs: advertised); await p.Call("events.subscribe"); await p.Subscribe();
         await using var s = await open; var machine = s.Directory.Machines.Single();
         if (advertised)
@@ -68,7 +68,7 @@ public class LayoutRpcTests
     [TestMethod, DataRow("original"), DataRow("replacement")]
     public async Task RetiredReplyCannotOverwriteReconnectedOrReassignedMachine(string currentId)
     {
-        using var p = new Peer(); var open = CoreSession.ConnectAsync(p.Endpoint);
+        using var p = new Peer(); var open = p.Open();
         Task Listing(string id, string state) => p.Reply(4, new { machines = new[] { new { id, name = "studio", state } } });
         await p.Hello(machines: true, docs: true); await p.Call("machine.list"); await Listing("original", "connected");
         await p.Call("events.subscribe");
@@ -87,7 +87,7 @@ public class LayoutRpcTests
     [TestMethod]
     public async Task DirtyReadRetriesOnceAfterOptionalErrorWhileAttachIsPending()
     {
-        using var p = new Peer(); var open = CoreSession.ConnectAsync(p.Endpoint);
+        using var p = new Peer(); var open = p.Open();
         await p.Hello(docs: true); await p.Call("events.subscribe"); await p.Subscribe();
         await using var s = await open.WaitAsync(TimeSpan.FromSeconds(4));
         int first = await ReadDocument(p);

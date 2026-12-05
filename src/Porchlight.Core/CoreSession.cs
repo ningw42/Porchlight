@@ -49,14 +49,16 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     CoreSession(Stream pipe) { this.pipe = pipe; reader = new BufferedStream(pipe, 16384); }
 
-    public static async Task<CoreSession> ConnectAsync(CoreEndpoint endpoint, CancellationToken token = default)
+    internal static async Task<CoreSession> FromConnectedPipeAsync(Stream pipe, CancellationToken token = default, TimeProvider? time = null)
     {
-        using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
-        setup.CancelAfter(TimeSpan.FromSeconds(10));
+        ArgumentNullException.ThrowIfNull(pipe);
         CoreSession? session = null;
         try
         {
-            session = new(await endpoint.OpenAsync(setup.Token).ConfigureAwait(false));
+            session = new(pipe);
+            token.ThrowIfCancellationRequested();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10), time ?? TimeProvider.System);
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
             await session.Negotiate(setup.Token).ConfigureAwait(false);
             _ = Task.Run(session.Run);
             return session;
@@ -64,10 +66,11 @@ public sealed partial class CoreSession : IAsyncDisposable
         catch (Exception e)
         {
             if (session != null) { session.DisposePipe(); session.stop.Dispose(); }
+            else pipe.Dispose();
             token.ThrowIfCancellationRequested();
             throw e switch {
                 CoreException safe => safe,
-                TimeoutException or OperationCanceledException => new CoreException("Core did not answer. Check that HerdR is running at the selected pipe, then reconnect.") { IsConnectionTimeout = true },
+                TimeoutException or OperationCanceledException => new CoreException("Core did not answer. Check that HerdR is running at the selected pipe, then reconnect."),
                 UnauthorizedAccessException => new CoreException("Access denied. Run as the core's desktop user and verify its pipe."),
                 _ => new CoreException("Cannot negotiate with this pipe. Verify the endpoint and that the running core supports generation 1 framed events and attach.")
             };

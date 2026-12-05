@@ -1,57 +1,86 @@
-using System.IO.Pipes;
-using System.Security.Principal;
 using Tomlyn;
 
 namespace Porchlight.Core;
 
-public sealed record CoreEndpoint
+internal sealed record CoreEndpoint
 {
     public const string Prefix = @"\\.\pipe\";
-    public string Path { get; }
-    public string Source { get; }
+    internal const string InvalidPipeMessage = @"Select a local Windows core pipe, for example \\.\pipe\herdr-core-user-default.sock.";
+    internal const string InvalidSessionMessage = "Invalid HC_SESSION. Correct it or select the exact core pipe.";
+    internal const string UnreadableConfigMessage = "Cannot read HerdR config.toml. Check permissions or select the exact core pipe.";
+    internal const string InvalidConfigMessage = "Invalid HerdR config.toml. Correct it or select the exact core pipe.";
+    internal const string InvalidConfigSocketTypeMessage = "HerdR config.socket must be a pipe path string.";
+    internal const string UnreadableEnvironmentMessage = "Cannot read HerdR configuration. Check your environment and config.toml, or select the exact core pipe.";
 
-    private CoreEndpoint(string path, string source)
+    public string Path { get; }
+    public bool IsExplicit { get; }
+    internal string PipeName => Path[Prefix.Length..];
+
+    private CoreEndpoint(string path, bool isExplicit)
     {
-        if (!path.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) || path.Length > 256 ||
-            path[Prefix.Length..] is "" or "." or ".." || path[Prefix.Length..].Any(c => char.IsControl(c) || "/\\:".Contains(c)))
-            throw new ArgumentException(@"Select a local Windows core pipe, for example \\.\pipe\herdr-core-user-default.sock.");
+        if (!path.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) || path.Length > 256)
+            throw new CoreException(InvalidPipeMessage);
+        string pipeName = path[Prefix.Length..];
+        if (pipeName is "" or "." or ".." ||
+            pipeName.Equals("anonymous", StringComparison.OrdinalIgnoreCase) ||
+            pipeName.Any(c => char.IsControl(c) || "/\\:".Contains(c)))
+            throw new CoreException(InvalidPipeMessage);
         Path = path;
-        Source = source;
+        IsExplicit = isExplicit;
     }
 
-    public static CoreEndpoint Select(string path) => new(path, "selected");
-    public static CoreEndpoint Discover() => Discover(Environment.GetEnvironmentVariable, File.ReadAllText);
-
-    internal static CoreEndpoint Discover(Func<string, string?> env, Func<string, string> readConfig)
+    public static CoreEndpoint Select(string path)
     {
-        if (env("HC_SOCKET") is { Length: > 0 } socket) return new(socket, "HC_SOCKET");
-        var home = env("XDG_CONFIG_HOME") is { Length: > 0 } xdg ? xdg : env("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var config = System.IO.Path.Combine(home, "herdr-core", "config.toml");
+        if (path is null) throw new CoreException(InvalidPipeMessage);
+        return new(path, isExplicit: true);
+    }
+
+    internal static CoreEndpoint Discover(Func<string, string?> env, Func<string, string?> readConfig)
+    {
+        string? ReadEnv(string name)
+        {
+            try { return env(name); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or FormatException or NotSupportedException)
+            { throw new CoreException(UnreadableEnvironmentMessage); }
+        }
+
+        // Match upstream herdr-core Paths::from_env: validate HC_SESSION on every discovered endpoint,
+        // even when HC_SOCKET or config.toml socket overrides the pipe path.
+        string session = ReadEnv("HC_SESSION")?.Trim() is { Length: > 0 } s ? s : "default";
+        if (session is "." or ".." || session.IndexOfAny("/\\:*?\"<>|".ToCharArray()) >= 0 || session.Any(char.IsControl))
+            throw new CoreException(InvalidSessionMessage);
+
+        if (ReadEnv("HC_SOCKET") is { Length: > 0 } socket)
+            return new(socket, isExplicit: false);
+
+        // Match upstream herdr-core platform/windows.rs config_dir precedence:
+        // XDG_CONFIG_HOME (non-empty) -> APPDATA -> (USERPROFILE ?? C:\)\AppData\Roaming.
+        string home = ReadEnv("XDG_CONFIG_HOME") is { Length: > 0 } xdg
+            ? xdg
+            : ReadEnv("APPDATA") ?? System.IO.Path.Combine(ReadEnv("USERPROFILE") ?? @"C:\", "AppData", "Roaming");
+
         string? text = null;
-        try { text = readConfig(config); }
+        try
+        {
+            var config = System.IO.Path.Combine(home, "herdr-core", "config.toml");
+            text = readConfig(config);
+        }
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { throw new IOException("Cannot read HerdR config.toml. Check permissions or select the exact core pipe."); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or FormatException)
+        {
+            throw new CoreException(UnreadableConfigMessage);
+        }
+
         if (text != null)
         {
             var parsed = Toml.Parse(text);
-            if (parsed.HasErrors) throw new FormatException("Invalid HerdR config.toml. Correct it or select the exact core pipe.");
+            if (parsed.HasErrors) throw new CoreException(InvalidConfigMessage);
             if (parsed.ToModel().TryGetValue("socket", out var value))
-                return new(value as string ?? throw new FormatException("HerdR config.socket must be a pipe path string."), "config.toml");
+                return new(value as string ?? throw new CoreException(InvalidConfigSocketTypeMessage), isExplicit: false);
         }
-        string session = env("HC_SESSION")?.Trim() is { Length: > 0 } s ? s : "default";
-        if (session is "." or ".." || session.IndexOfAny("/\\:*?\"<>|".ToCharArray()) >= 0 || session.Any(char.IsControl))
-            throw new ArgumentException("Invalid HC_SESSION. Correct it or select the exact core pipe.");
-        string user = new((env("USERNAME") ?? "").Where(char.IsAsciiLetterOrDigit).ToArray());
-        return new($"{Prefix}herdr-core-{user}-{session}.sock", "session: " + session);
-    }
 
-    internal async Task<NamedPipeClientStream> OpenAsync(CancellationToken token)
-    {
-        var pipe = new NamedPipeClientStream(".", Path[Prefix.Length..], PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-            TokenImpersonationLevel.Identification);
-        try { await pipe.ConnectAsync(2000, token).ConfigureAwait(false); return pipe; }
-        catch { pipe.Dispose(); throw; }
+        string user = new((ReadEnv("USERNAME") ?? "").Where(char.IsAsciiLetterOrDigit).ToArray());
+        return new($"{Prefix}herdr-core-{user}-{session}.sock", isExplicit: false);
     }
 }

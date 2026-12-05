@@ -6,13 +6,20 @@ using namespace System.Windows.Automation
 
 # Launch Porchlight without any gateway listener so we can edit Settings and immediately
 # request MainWindow close without waiting for a gateway handshake or the debounce timer.
-function Invoke-OfflineSettingsSession([Parameter(Mandatory)][string]$SettingsPath, [Parameter(Mandatory)][scriptblock]$EditAndClose) {
+function Invoke-OfflineSettingsSession(
+    [Parameter(Mandatory)][string]$SettingsPath,
+    [Parameter(Mandatory)][scriptblock]$EditAndClose,
+    [hashtable]$ChildEnvironment = @{}) {
     $name = 'porchlight-smoke-offline-' + [guid]::NewGuid().ToString('N')
     $peer = [pscustomobject]@{ State = 'Running' }
     $viewer = $root = $null
     try {
         $start = [Diagnostics.ProcessStartInfo]::new($exePath); $start.UseShellExecute = $false
         $start.Environment['HERDR_APP_HOME'] = Join-Path ([IO.Path]::GetTempPath()) $name
+        foreach ($key in $ChildEnvironment.Keys) {
+            if ($null -eq $ChildEnvironment[$key]) { [void]$start.Environment.Remove($key) }
+            else { $start.Environment[$key] = $ChildEnvironment[$key] }
+        }
         $start.ArgumentList.Add("--pipe=\\.\pipe\$name")
         $start.ArgumentList.Add("--settings=$SettingsPath")
         $viewer = [Diagnostics.Process]::Start($start)
@@ -37,9 +44,37 @@ function Invoke-OfflineSettingsSession([Parameter(Mandatory)][string]$SettingsPa
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-settings-' + [guid]::NewGuid().ToString('N'))
 try {
-    # 0. Opening Settings, switching pages, and re-selecting active Appearance/Terminal choices never writes settings.toml.
+    # 0. Absent explicit --pipe shows a visible, non-empty gateway Status without ever invoking
+    # herdr-core/hc (not even --version), while Settings stays independently usable and unchanged clicks never write settings.toml.
     $noopFile = Join-Path $scratch 'noop\settings.toml'
-    Invoke-OfflineSettingsSession -SettingsPath $noopFile -EditAndClose {
+    $isolatedState = Join-Path $scratch 'isolated-herdr-state'
+    $isolatedConfig = Join-Path $scratch 'isolated-herdr-config'
+    $isolatedSession = 'pl-offline-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $sentinelBin = Join-Path $scratch 'sentinel-bin'
+    $fakeHcProj = (Resolve-Path "$PSScriptRoot/../../Porchlight.FakeHc/Porchlight.FakeHc.csproj").Path
+    & dotnet build $fakeHcProj -c Debug -o $sentinelBin --nologo -v quiet | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build Porchlight.FakeHc sentinel for offline --pipe smoke check.' }
+    $sentinelExe = Join-Path $sentinelBin 'Porchlight.FakeHc.exe'
+    Copy-Item -LiteralPath $sentinelExe -Destination (Join-Path $sentinelBin 'herdr-core.exe') -Force
+    Copy-Item -LiteralPath $sentinelExe -Destination (Join-Path $sentinelBin 'hc.exe') -Force
+    Set-Content -LiteralPath (Join-Path $sentinelBin 'mode.txt') -Value 'sentinel' -NoNewline
+
+    # Self-test the sentinel so a silent wiring bug can never mask a probe invocation.
+    $sentinelMarker = Join-Path $sentinelBin 'invoked.txt'
+    & (Join-Path $sentinelBin 'herdr-core.exe') --version | Out-Null
+    if (!(Test-Path -LiteralPath $sentinelMarker)) { throw 'Sentinel self-test failed to write invoked.txt.' }
+    Remove-Item -LiteralPath $sentinelMarker -Force
+
+    Invoke-OfflineSettingsSession -SettingsPath $noopFile -ChildEnvironment @{
+        PATH = "$sentinelBin;$env:PATH"
+        HC_SOCKET = $null
+        HC_TERMINAL_SOCKET = $null
+        HC_TERMINAL_ID = $null
+        HC_SCOPE = $null
+        HC_SESSION = $isolatedSession
+        XDG_STATE_HOME = $isolatedState
+        XDG_CONFIG_HOME = $isolatedConfig
+    } -EditAndClose {
         $settings = OpenSettings
         [void](WaitFor 'initial Mica Alt backdrop on Appearance' { (SelectedBackdrop $settings) -ceq 'Mica Alt' })
         SelectBackdrop $settings 'Mica Alt'
@@ -55,10 +90,29 @@ try {
         SelectIntenseTextStyle $settings Bright
         SelectScrollbarVisibility $settings Visible
         CloseSettings $settings
+        $gatewayStatus = WaitFor 'visible gateway Status for absent explicit --pipe' {
+            $status = FindId Status
+            if ($status -and !$status.Current.IsOffscreen -and ![string]::IsNullOrWhiteSpace($status.Current.Name)) {
+                $status.Current.Name
+            }
+        }
+        if ($gatewayStatus.Contains('Starting HerdR')) {
+            throw "Explicit --pipe must never auto-start HerdR, but Status showed: $gatewayStatus"
+        }
+        if (!$gatewayStatus.Contains('selected pipe')) {
+            throw "Expected explicit --pipe Status mentioning selected pipe, got: $gatewayStatus"
+        }
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     if (Test-Path -LiteralPath (Split-Path $noopFile)) {
         throw "Browsing Settings and clicking unchanged backdrop/intense/scrollbar choices must not create $(Split-Path $noopFile)"
+    }
+    if (Test-Path -LiteralPath $sentinelMarker) {
+        $observed = Get-Content -LiteralPath $sentinelMarker -Raw
+        throw "Explicit --pipe must never invoke herdr-core/hc (not even --version), but sentinel recorded: $observed"
+    }
+    if (Test-Path -LiteralPath $isolatedState) {
+        throw "Explicit --pipe must never spawn herdr-core, but $isolatedState was created"
     }
 
     # 1. Pre-connect Settings edits persist across immediate MainWindow close (no gateway, no debounce wait) and restart.
