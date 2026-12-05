@@ -79,19 +79,21 @@ internal static class WindowsLaunch
     }
 
     internal static Task<HcRunResult> RunHcAsync(string executablePath, HcCommand command, CancellationToken cancellationToken) =>
-        RunHcAsync(executablePath, command, cancellationToken, preflightPath: null, startProcess: null);
+        RunHcAsync(executablePath, command, cancellationToken, preflightPath: null, startProcess: null, acquireCompleted: null);
 
     internal static async Task<HcRunResult> RunHcAsync(
         string executablePath,
         HcCommand command,
         CancellationToken cancellationToken,
         Func<string, bool>? preflightPath,
-        Func<string, HcCommand, Process?>? startProcess)
+        Func<string, HcCommand, Process?>? startProcess,
+        TaskCompletionSource? acquireCompleted = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         bool killTree = command == HcCommand.Version;
 
-        using var process = await AcquireProcessAsync(executablePath, command, killTree, cancellationToken, preflightPath, startProcess).ConfigureAwait(false);
+        using var process = await AcquireProcessAsync(
+            executablePath, command, killTree, cancellationToken, preflightPath, startProcess, acquireCompleted).ConfigureAwait(false);
         if (process is null)
             return HcRunResult.NotFound.Value;
 
@@ -155,7 +157,8 @@ internal static class WindowsLaunch
         bool killTree,
         CancellationToken cancellationToken,
         Func<string, bool>? preflightPath,
-        Func<string, HcCommand, Process?>? customStart)
+        Func<string, HcCommand, Process?>? customStart,
+        TaskCompletionSource? acquireCompleted)
     {
         object ownerGate = new();
         bool abandoned = false;
@@ -168,32 +171,39 @@ internal static class WindowsLaunch
 
         var acquireTask = Task.Run(() =>
         {
-            if (IsCanceledOrAbandoned()) return;
-
-            // Authoritative preflight without spawning on missing files/directories.
-            bool exists = preflightPath is not null
-                ? preflightPath(executablePath)
-                : CheckExecutableExists(executablePath);
-            if (!exists) return;
-
-            // Recheck immediately before OS Process.Start so a stalled preflight that unblocks
-            // after timeout or window close can never launch a late process or detached daemon.
-            if (IsCanceledOrAbandoned()) return;
-
-            var proc = customStart is not null
-                ? customStart(executablePath, command)
-                : StartProcess(executablePath, command);
-            if (proc is null) return;
-
-            bool keep;
-            lock (ownerGate)
+            try
             {
-                keep = !abandoned && !cancellationToken.IsCancellationRequested;
-                if (keep) owned = proc;
-            }
+                if (IsCanceledOrAbandoned()) return;
 
-            if (!keep)
-                CleanupAbandoned(proc, killTree);
+                // Authoritative preflight without spawning on missing files/directories.
+                bool exists = preflightPath is not null
+                    ? preflightPath(executablePath)
+                    : CheckExecutableExists(executablePath);
+                if (!exists) return;
+
+                // Recheck immediately before OS Process.Start so a stalled preflight that unblocks
+                // after timeout or window close can never launch a late process or detached daemon.
+                if (IsCanceledOrAbandoned()) return;
+
+                var proc = customStart is not null
+                    ? customStart(executablePath, command)
+                    : StartProcess(executablePath, command);
+                if (proc is null) return;
+
+                bool keep;
+                lock (ownerGate)
+                {
+                    keep = !abandoned && !cancellationToken.IsCancellationRequested;
+                    if (keep) owned = proc;
+                }
+
+                if (!keep)
+                    CleanupAbandoned(proc, killTree);
+            }
+            finally
+            {
+                acquireCompleted?.TrySetResult();
+            }
         }, CancellationToken.None);
 
         ObserveInBackground(acquireTask);

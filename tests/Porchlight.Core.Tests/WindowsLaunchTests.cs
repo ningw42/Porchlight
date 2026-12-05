@@ -392,7 +392,7 @@ public class WindowsLaunchTests
     {
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        using var preflightExited = new ManualResetEventSlim(false);
+        var acquireCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cts = new CancellationTokenSource();
         bool spawnCalled = false;
 
@@ -404,14 +404,14 @@ public class WindowsLaunchTests
             {
                 entered.Set();
                 release.Wait(TimeSpan.FromSeconds(10));
-                try { return true; }
-                finally { preflightExited.Set(); }
+                return true;
             },
             startProcess: (_, _) =>
             {
                 spawnCalled = true;
                 return null;
-            });
+            },
+            acquireCompleted: acquireCompleted);
 
         try
         {
@@ -419,9 +419,10 @@ public class WindowsLaunchTests
             cts.Cancel();
             await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
 
-            // Even after the stalled preflight unblocks, cancellation must prevent OS Process.Start.
+            // Release the stalled preflight and await completion of the entire acquire worker (including
+            // the post-preflight cancellation gate and any spawn path) before asserting zero spawn.
             release.Set();
-            Assert.IsTrue(preflightExited.Wait(Limit));
+            await acquireCompleted.Task.WaitAsync(Limit);
             Assert.IsFalse(spawnCalled, "Stalled preflight unblocking after cancel must never spawn a process.");
         }
         finally
@@ -436,6 +437,7 @@ public class WindowsLaunchTests
         using var sandbox = new FakeHcSandbox("late-spawn-hold");
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
+        var acquireCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cts = new CancellationTokenSource();
         var watchedLate = new TaskCompletionSource<Process>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -465,15 +467,17 @@ public class WindowsLaunchTests
                 Assert.IsFalse(pinned.IsInvalid);
                 watchedLate.TrySetResult(watcher);
                 return proc;
-            });
+            },
+            acquireCompleted: acquireCompleted);
 
         Assert.IsTrue(entered.Wait(Limit));
         cts.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
 
-        // Release the stalled spawn after RunHcAsync already canceled: the late-started process
-        // must be killed and cleaned up automatically instead of leaking.
+        // Release the stalled spawn after RunHcAsync already canceled: wait for the acquire worker to finish
+        // CleanupAbandoned and verify the late-started process exited immediately.
         release.Set();
+        await acquireCompleted.Task.WaitAsync(Limit);
         using var watch = await watchedLate.Task.WaitAsync(Limit);
         using var waitExitCts = new CancellationTokenSource(Limit);
         await watch.WaitForExitAsync(waitExitCts.Token);

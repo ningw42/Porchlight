@@ -1028,6 +1028,31 @@ public class CoreConnectorTests
     }
 
     [TestMethod]
+    public async Task OverallCeilingDuringOpenTranslatesToCoreExceptionWithoutCallerCancel()
+    {
+        var clock = new FakeTimeProvider();
+        var openEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var io = new LaunchIo(
+            ReadEnvironment: key => key == "HC_SOCKET" ? @"\\.\pipe\stalled-open" : null,
+            ReadConfig: _ => null,
+            OpenPipe: async (_, _, ct) =>
+            {
+                openEntered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return null;
+            },
+            RunHc: ForbiddenRunHc);
+
+        var connector = new CoreConnector(io, clock);
+        var connecting = connector.ConnectAsync(onStarting: ForbiddenStarting);
+        await openEntered.Task.WaitAsync(Limit);
+
+        clock.Advance(TimeSpan.FromSeconds(45));
+        var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connecting.WaitAsync(Limit));
+        StringAssert.Contains(ex.Message, "Timed out");
+    }
+
+    [TestMethod]
     public async Task StalledConfigReadDoesNotBlockCallerUiThreadAndCancelsPromptly()
     {
         var configEntered = new ManualResetEventSlim(false);
