@@ -14,8 +14,8 @@ public class WindowsLaunchTests
 {
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
-    /// Owns a verified OS Process handle whose PID, start time, and executable path match our fixture,
-    /// so assertions and cleanup never touch an unrelated process after PID reuse.
+    /// Pins an OS SafeProcessHandle before validating PID, start time, and executable path,
+    /// so assertions and direct-process cleanup stay bound to the verified fixture instance.
     sealed class VerifiedProcess : IDisposable
     {
         readonly Process handle;
@@ -47,7 +47,7 @@ public class WindowsLaunchTests
             {
                 if (!handle.HasExited)
                 {
-                    handle.Kill(entireProcessTree: true);
+                    handle.Kill(entireProcessTree: false);
                     handle.WaitForExit(2000);
                 }
             }
@@ -67,6 +67,10 @@ public class WindowsLaunchTests
 
             try
             {
+                // Force acquisition and retention of a real OS process handle BEFORE checking identity
+                // so the kernel cannot recycle the process object underneath subsequent checks or Kill().
+                var pinned = proc.SafeHandle;
+                if (pinned.IsInvalid || pinned.IsClosed) { proc.Dispose(); return null; }
                 if (proc.HasExited) { proc.Dispose(); return null; }
                 if (proc.StartTime.ToUniversalTime().Ticks != expectedTicks) { proc.Dispose(); return null; }
                 if (!string.Equals(proc.MainModule?.FileName, expectedExePath, StringComparison.OrdinalIgnoreCase))
@@ -89,6 +93,7 @@ public class WindowsLaunchTests
     sealed class FakeHcSandbox : IDisposable
     {
         readonly List<VerifiedProcess> tracked = [];
+        readonly HashSet<string> trackedFiles = new(StringComparer.OrdinalIgnoreCase);
 
         public string DirectoryPath { get; } = Path.Combine(
             Path.GetTempPath(),
@@ -117,10 +122,9 @@ public class WindowsLaunchTests
                     if (verified != null)
                     {
                         tracked.Add(verified);
+                        trackedFiles.Add(identityFileName);
                         return verified;
                     }
-                    // If the file exists atomically and the process already exited (e.g. wrapper-exits-first),
-                    // let callers distinguish via WaitForExitOrMissingAsync.
                     throw new InvalidOperationException($"Fixture process in {identityFileName} exited before handle verification.");
                 }
                 await Task.Delay(15);
@@ -143,24 +147,30 @@ public class WindowsLaunchTests
         public VerifiedProcess? TryOpenTracked(string identityFileName)
         {
             var verified = VerifiedProcess.TryOpen(Path.Combine(DirectoryPath, identityFileName), ExePath);
-            if (verified != null) tracked.Add(verified);
+            if (verified != null)
+            {
+                tracked.Add(verified);
+                trackedFiles.Add(identityFileName);
+            }
             return verified;
         }
 
         public void Dispose()
         {
-            // Clean up any tracked verified handles first, plus any untracked fixture identities still alive.
-            foreach (var name in new[] { "child.pid", "parent.pid" })
-            {
-                using var extra = VerifiedProcess.TryOpen(Path.Combine(DirectoryPath, name), ExePath);
-                extra?.KillIfAlive();
-            }
+            // Terminate already-pinned verified handles directly first, then check any untracked fixture files.
             foreach (var proc in tracked)
             {
                 proc.KillIfAlive();
                 proc.Dispose();
             }
             tracked.Clear();
+            foreach (var name in new[] { "child.pid", "parent.pid" })
+            {
+                if (trackedFiles.Contains(name)) continue;
+                using var extra = VerifiedProcess.TryOpen(Path.Combine(DirectoryPath, name), ExePath);
+                extra?.KillIfAlive();
+            }
+            trackedFiles.Clear();
             try
             {
                 if (Directory.Exists(DirectoryPath))
@@ -356,7 +366,7 @@ public class WindowsLaunchTests
     }
 
     [TestMethod]
-    public async Task RunHcVersionWrapperExitsFirstStillKillsOrphanedWorkerHoldingStdout()
+    public async Task RunHcVersionWrapperExitsFirstStillReturnsPromptlyWhenWorkerHoldsStdout()
     {
         using var sandbox = new FakeHcSandbox("version-wrapper-exits-worker-hangs");
         using var cts = new CancellationTokenSource();
@@ -364,15 +374,60 @@ public class WindowsLaunchTests
 
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
         await sandbox.WaitUntilIdentityFileAppearsAsync("parent.pid", Limit);
-        // Wait until the top-level wrapper has actually exited while the worker still holds stdout open.
+        // Wait until the top-level wrapper has exited while its worker still holds stdout open.
         if (sandbox.TryOpenTracked("parent.pid") is { } wrapper)
             await wrapper.WaitForExitAsync(Limit);
         Assert.IsTrue(child.IsAlive);
         Assert.IsFalse(runTask.IsCompleted);
 
+        var sw = Stopwatch.StartNew();
         cts.Cancel();
-        await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
-        await child.WaitForExitAsync(Limit);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(TimeSpan.FromSeconds(3)));
+        sw.Stop();
+        Assert.IsTrue(sw.Elapsed < TimeSpan.FromSeconds(2), $"Cancellation took {sw.Elapsed}, likely blocked on inherited stdout.");
+    }
+
+    [TestMethod]
+    public async Task RunHcStalledPreflightCancelsPromptlyWithoutEverSpawningProcess()
+    {
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        using var preflightExited = new ManualResetEventSlim(false);
+        using var cts = new CancellationTokenSource();
+        bool spawnCalled = false;
+
+        var runTask = WindowsLaunch.RunHcAsync(
+            @"\\slow-unc\share\hc.exe",
+            HcCommand.Connect,
+            cts.Token,
+            preflightPath: _ =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+                try { return true; }
+                finally { preflightExited.Set(); }
+            },
+            startProcess: (_, _) =>
+            {
+                spawnCalled = true;
+                return null;
+            });
+
+        try
+        {
+            Assert.IsTrue(entered.Wait(Limit));
+            cts.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
+
+            // Even after the stalled preflight unblocks, cancellation must prevent OS Process.Start.
+            release.Set();
+            Assert.IsTrue(preflightExited.Wait(Limit));
+            Assert.IsFalse(spawnCalled, "Stalled preflight unblocking after cancel must never spawn a process.");
+        }
+        finally
+        {
+            release.Set();
+        }
     }
 
     [TestMethod]
@@ -388,6 +443,7 @@ public class WindowsLaunchTests
             sandbox.ExePath,
             HcCommand.Version,
             cts.Token,
+            preflightPath: _ => true,
             startProcess: (path, _) =>
             {
                 entered.Set();
@@ -403,8 +459,11 @@ public class WindowsLaunchTests
                 };
                 psi.ArgumentList.Add("--version");
                 var proc = Process.Start(psi)!;
-                // Open an independent handle before handing ownership of proc to WindowsLaunch.
-                watchedLate.TrySetResult(Process.GetProcessById(proc.Id));
+                // Pin an independent handle before handing ownership of proc to WindowsLaunch.
+                var watcher = Process.GetProcessById(proc.Id);
+                var pinned = watcher.SafeHandle;
+                Assert.IsFalse(pinned.IsInvalid);
+                watchedLate.TrySetResult(watcher);
                 return proc;
             });
 
@@ -412,7 +471,7 @@ public class WindowsLaunchTests
         cts.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
 
-        // Release the stalled acquisition after RunHcAsync already canceled: the late-started process
+        // Release the stalled spawn after RunHcAsync already canceled: the late-started process
         // must be killed and cleaned up automatically instead of leaking.
         release.Set();
         using var watch = await watchedLate.Task.WaitAsync(Limit);

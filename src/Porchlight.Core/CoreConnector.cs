@@ -16,7 +16,10 @@ public sealed class CoreConnector
     const string BusyTimeoutMessage = "HerdR is busy and did not answer in time. Check HerdR and reopen Porchlight.";
     const string PipeIoErrorMessage = "Cannot connect to the HerdR pipe. Check that HerdR is running and verify the pipe configuration.";
     const string PostStartNoAnswerMessage = "HerdR started, but no core answered at the configured pipe. Check HerdR's logs and reopen Porchlight.";
+    const string ConfigTimeoutMessage = "Timed out reading HerdR configuration. Check your configuration location or select the exact core pipe.";
+    const string OverallTimeoutMessage = "Timed out connecting to HerdR. Check HerdR and reopen Porchlight.";
 
+    static readonly TimeSpan OverallAttemptBudget = TimeSpan.FromSeconds(45);
     static readonly TimeSpan VersionProbeBudget = TimeSpan.FromSeconds(1);
     static readonly TimeSpan LookupTotalBudget = TimeSpan.FromSeconds(5);
     static readonly TimeSpan StarterBudget = TimeSpan.FromSeconds(30);
@@ -50,35 +53,77 @@ public sealed class CoreConnector
     async Task<CoreSession> ConnectCoreAsync(
         string? explicitPipe,
         Action? onStarting,
-        CancellationToken cancellationToken)
+        CancellationToken callerToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var endpoint = await ResolveEndpointAsync(explicitPipe, cancellationToken).ConfigureAwait(false);
+        callerToken.ThrowIfCancellationRequested();
+        using var overallBudget = new CancellationTokenSource(OverallAttemptBudget, time);
+        using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken, overallBudget.Token);
+        var attemptToken = attemptCts.Token;
 
-        var stream = await TryInitialOpenAsync(endpoint, cancellationToken).ConfigureAwait(false);
+        var endpoint = await ResolveEndpointAsync(explicitPipe, callerToken, attemptToken).ConfigureAwait(false);
+
+        var stream = await TryInitialOpenAsync(endpoint, callerToken, attemptToken).ConfigureAwait(false);
         if (stream != null)
-            return await CoreSession.FromConnectedPipeAsync(stream, cancellationToken, time).ConfigureAwait(false);
+            return await NegotiateOwnedStreamAsync(stream, callerToken, attemptToken).ConfigureAwait(false);
 
-        cancellationToken.ThrowIfCancellationRequested();
+        callerToken.ThrowIfCancellationRequested();
+        if (overallBudget.IsCancellationRequested)
+            throw new CoreException(OverallTimeoutMessage);
         if (endpoint.IsExplicit)
             throw new CoreException(ExplicitNoAnswerMessage);
 
         onStarting?.Invoke();
 
-        string executable = await FindVerifiedExecutableAsync(cancellationToken).ConfigureAwait(false);
-        await StartCoreAsync(executable, cancellationToken).ConfigureAwait(false);
+        string executable = await FindVerifiedExecutableAsync(callerToken, attemptToken, overallBudget.Token).ConfigureAwait(false);
+        await StartCoreAsync(executable, callerToken, attemptToken).ConfigureAwait(false);
 
-        cancellationToken.ThrowIfCancellationRequested();
+        callerToken.ThrowIfCancellationRequested();
+        if (overallBudget.IsCancellationRequested)
+            throw new CoreException(OverallTimeoutMessage);
+
         var reopened = await OpenRequiredPipeAsync(
-            endpoint, PostStartOpenTimeoutMs, PostStartNoAnswerMessage, PostStartNoAnswerMessage, cancellationToken).ConfigureAwait(false);
-        return await CoreSession.FromConnectedPipeAsync(reopened, cancellationToken, time).ConfigureAwait(false);
+            endpoint, PostStartOpenTimeoutMs, PostStartNoAnswerMessage, PostStartNoAnswerMessage, callerToken, attemptToken).ConfigureAwait(false);
+        return await NegotiateOwnedStreamAsync(reopened, callerToken, attemptToken).ConfigureAwait(false);
     }
 
-    async Task<CoreEndpoint> ResolveEndpointAsync(string? explicitPipe, CancellationToken cancellationToken)
+    async Task<CoreSession> NegotiateOwnedStreamAsync(
+        Stream stream,
+        CancellationToken callerToken,
+        CancellationToken attemptToken)
+    {
+        try
+        {
+            return await CoreSession.FromConnectedPipeAsync(stream, attemptToken, time).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
+        {
+            throw new CoreException(OverallTimeoutMessage);
+        }
+    }
+
+    async Task<CoreEndpoint> ResolveEndpointAsync(
+        string? explicitPipe,
+        CancellationToken callerToken,
+        CancellationToken attemptToken)
     {
         var resolveTask = Task.Run(() => ResolveEndpoint(explicitPipe), CancellationToken.None);
         ObserveInBackground(resolveTask);
-        return await resolveTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var endpoint = await resolveTask.WaitAsync(attemptToken).ConfigureAwait(false);
+            callerToken.ThrowIfCancellationRequested();
+            if (attemptToken.IsCancellationRequested)
+                throw new CoreException(ConfigTimeoutMessage);
+            return endpoint;
+        }
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw new CoreException(ConfigTimeoutMessage);
+        }
     }
 
     CoreEndpoint ResolveEndpoint(string? explicitPipe) =>
@@ -86,22 +131,27 @@ public sealed class CoreConnector
             ? CoreEndpoint.Select(explicitPipe)
             : CoreEndpoint.Discover(io.ReadEnvironment, io.ReadConfig);
 
-    async Task<Stream?> TryInitialOpenAsync(CoreEndpoint endpoint, CancellationToken cancellationToken)
+    async Task<Stream?> TryInitialOpenAsync(
+        CoreEndpoint endpoint,
+        CancellationToken callerToken,
+        CancellationToken attemptToken)
     {
         int initialTimeoutMs = endpoint.IsExplicit ? ExplicitOpenTimeoutMs : DiscoveredInitialOpenTimeoutMs;
         try
         {
-            return await OpenPipeCheckedAsync(endpoint, initialTimeoutMs, PipeIoErrorMessage, cancellationToken).ConfigureAwait(false);
+            return await OpenPipeCheckedAsync(endpoint, initialTimeoutMs, PipeIoErrorMessage, callerToken, attemptToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            callerToken.ThrowIfCancellationRequested();
             if (endpoint.IsExplicit)
                 throw new CoreException(ExplicitNoAnswerMessage);
+            if (attemptToken.IsCancellationRequested)
+                throw new CoreException(OverallTimeoutMessage);
 
             // Pipe exists and was busy within the initial probe: stay on direct connect up to 2 s and never spawn a helper.
             return await OpenRequiredPipeAsync(
-                endpoint, DirectBusyRetryTimeoutMs, BusyTimeoutMessage, PipeIoErrorMessage, cancellationToken).ConfigureAwait(false);
+                endpoint, DirectBusyRetryTimeoutMs, BusyTimeoutMessage, PipeIoErrorMessage, callerToken, attemptToken).ConfigureAwait(false);
         }
     }
 
@@ -110,17 +160,23 @@ public sealed class CoreConnector
         int timeoutMs,
         string absentOrTimeoutMessage,
         string ioErrorMessage,
-        CancellationToken cancellationToken)
+        CancellationToken callerToken,
+        CancellationToken attemptToken)
     {
         try
         {
-            var stream = await OpenPipeCheckedAsync(endpoint, timeoutMs, ioErrorMessage, cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            return stream ?? throw new CoreException(absentOrTimeoutMessage);
+            var stream = await OpenPipeCheckedAsync(endpoint, timeoutMs, ioErrorMessage, callerToken, attemptToken).ConfigureAwait(false);
+            // Hand non-null streams directly to NegotiateOwnedStreamAsync / CoreSession.FromConnectedPipeAsync
+            // so a cancellation racing this continuation never leaks an already-opened stream.
+            if (stream != null) return stream;
+            callerToken.ThrowIfCancellationRequested();
+            if (attemptToken.IsCancellationRequested)
+                throw new CoreException(OverallTimeoutMessage);
+            throw new CoreException(absentOrTimeoutMessage);
         }
         catch (TimeoutException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            callerToken.ThrowIfCancellationRequested();
             throw new CoreException(absentOrTimeoutMessage);
         }
     }
@@ -129,44 +185,58 @@ public sealed class CoreConnector
         CoreEndpoint endpoint,
         int timeoutMs,
         string ioErrorMessage,
-        CancellationToken cancellationToken)
+        CancellationToken callerToken,
+        CancellationToken attemptToken)
     {
         try
         {
-            var stream = await io.OpenPipe(endpoint, timeoutMs, cancellationToken).ConfigureAwait(false);
-            if (cancellationToken.IsCancellationRequested)
+            var openTask = io.OpenPipe(endpoint, timeoutMs, attemptToken);
+            var stream = await openTask.ConfigureAwait(false);
+            if (callerToken.IsCancellationRequested)
             {
                 stream?.Dispose();
-                cancellationToken.ThrowIfCancellationRequested();
+                callerToken.ThrowIfCancellationRequested();
+            }
+            if (attemptToken.IsCancellationRequested)
+            {
+                stream?.Dispose();
+                throw new CoreException(OverallTimeoutMessage);
             }
             return stream;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
         {
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            throw new CoreException(OverallTimeoutMessage);
+        }
         catch (UnauthorizedAccessException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            callerToken.ThrowIfCancellationRequested();
             throw new CoreException(AccessDeniedMessage);
         }
         catch (Exception ex) when (ex is IOException or Win32Exception)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            callerToken.ThrowIfCancellationRequested();
             throw new CoreException(ioErrorMessage);
         }
     }
 
-    async Task<string> FindVerifiedExecutableAsync(CancellationToken cancellationToken)
+    async Task<string> FindVerifiedExecutableAsync(
+        CancellationToken callerToken,
+        CancellationToken attemptToken,
+        CancellationToken overallBudgetToken)
     {
         using var lookupBudget = new CancellationTokenSource(LookupTotalBudget, time);
-        using var lookupLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lookupBudget.Token);
+        using var lookupLinked = CancellationTokenSource.CreateLinkedTokenSource(attemptToken, lookupBudget.Token);
         bool hadInconclusiveError = false;
 
-        foreach (var candidate in EnumerateCandidates(io.ReadEnvironment))
+        foreach (var candidate in EnumerateCandidates(io.ReadEnvironment, () => hadInconclusiveError = true))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (lookupBudget.IsCancellationRequested) break;
+            callerToken.ThrowIfCancellationRequested();
+            if (lookupBudget.IsCancellationRequested || overallBudgetToken.IsCancellationRequested) break;
 
             using var probeBudget = new CancellationTokenSource(VersionProbeBudget, time);
             using var probeLinked = CancellationTokenSource.CreateLinkedTokenSource(lookupLinked.Token, probeBudget.Token);
@@ -177,11 +247,11 @@ public sealed class CoreConnector
                 ObserveInBackground(runTask);
                 result = await runTask.WaitAsync(probeLinked.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
             {
                 throw;
             }
-            catch (OperationCanceledException) when (lookupBudget.IsCancellationRequested)
+            catch (OperationCanceledException) when (lookupBudget.IsCancellationRequested || overallBudgetToken.IsCancellationRequested)
             {
                 break;
             }
@@ -192,14 +262,14 @@ public sealed class CoreConnector
             }
             catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or Win32Exception)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (lookupBudget.IsCancellationRequested) break;
+                callerToken.ThrowIfCancellationRequested();
+                if (lookupBudget.IsCancellationRequested || overallBudgetToken.IsCancellationRequested) break;
                 hadInconclusiveError = true;
                 continue;
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            if (lookupBudget.IsCancellationRequested) break;
+            callerToken.ThrowIfCancellationRequested();
+            if (lookupBudget.IsCancellationRequested || overallBudgetToken.IsCancellationRequested) break;
             if (probeBudget.IsCancellationRequested)
             {
                 hadInconclusiveError = true;
@@ -211,19 +281,22 @@ public sealed class CoreConnector
                 return candidate;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        if (lookupBudget.IsCancellationRequested)
+        callerToken.ThrowIfCancellationRequested();
+        if (lookupBudget.IsCancellationRequested || overallBudgetToken.IsCancellationRequested)
             throw new CoreException("Timed out searching for HerdR. Check PATH and your herdr-core installation, then reopen Porchlight.");
         if (hadInconclusiveError)
             throw new CoreException("Could not verify an installed HerdR executable. Check permissions and PATH, then reopen Porchlight.");
         throw new CoreException("HerdR (herdr-core) was not found. Install herdr-core or add it to PATH, then reopen Porchlight.");
     }
 
-    async Task StartCoreAsync(string executable, CancellationToken cancellationToken)
+    async Task StartCoreAsync(
+        string executable,
+        CancellationToken callerToken,
+        CancellationToken attemptToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        callerToken.ThrowIfCancellationRequested();
         using var starterBudget = new CancellationTokenSource(StarterBudget, time);
-        using var starterLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, starterBudget.Token);
+        using var starterLinked = CancellationTokenSource.CreateLinkedTokenSource(attemptToken, starterBudget.Token);
         HcRunResult result;
         try
         {
@@ -231,23 +304,23 @@ public sealed class CoreConnector
             ObserveInBackground(runTask);
             result = await runTask.WaitAsync(starterLinked.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            callerToken.ThrowIfCancellationRequested();
             throw new CoreException("HerdR did not finish starting in time. Check HerdR's logs and reopen Porchlight.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            callerToken.ThrowIfCancellationRequested();
             throw new CoreException("Could not start HerdR. Check HerdR's logs and reopen Porchlight.");
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        if (starterBudget.IsCancellationRequested)
+        callerToken.ThrowIfCancellationRequested();
+        if (starterBudget.IsCancellationRequested || attemptToken.IsCancellationRequested)
             throw new CoreException("HerdR did not finish starting in time. Check HerdR's logs and reopen Porchlight.");
 
         if (result is not HcRunResult.Exited(0, _))
@@ -257,20 +330,23 @@ public sealed class CoreConnector
     static void ObserveInBackground(Task task) =>
         _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
 
-    static IEnumerable<string> EnumerateCandidates(Func<string, string?> readEnvironment)
+    static IEnumerable<string> EnumerateCandidates(Func<string, string?> readEnvironment, Action onLookupEnvironmentError)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        static string? SafeReadEnv(Func<string, string?> env, string name)
+        string? SafeReadEnv(string name)
         {
-            try { return env(name); }
+            try { return readEnvironment(name); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or FormatException or NotSupportedException)
-            { return null; }
+            {
+                onLookupEnvironmentError();
+                return null;
+            }
         }
 
-        static IEnumerable<string> Directories(Func<string, string?> env)
+        IEnumerable<string> Directories()
         {
-            var pathVar = SafeReadEnv(env, "PATH");
+            var pathVar = SafeReadEnv("PATH");
             if (!string.IsNullOrEmpty(pathVar))
             {
                 foreach (var entry in pathVar.Split(';'))
@@ -280,14 +356,14 @@ public sealed class CoreConnector
                 }
             }
 
-            if (TryNormalizeAbsoluteDirectory(SafeReadEnv(env, "LOCALAPPDATA")) is { } localAppData)
+            if (TryNormalizeAbsoluteDirectory(SafeReadEnv("LOCALAPPDATA")) is { } localAppData)
                 yield return Path.Combine(localAppData, "Programs", "herdr-core");
 
-            if (TryNormalizeAbsoluteDirectory(SafeReadEnv(env, "USERPROFILE")) is { } userProfile)
+            if (TryNormalizeAbsoluteDirectory(SafeReadEnv("USERPROFILE")) is { } userProfile)
                 yield return Path.Combine(userProfile, ".cargo", "bin");
         }
 
-        foreach (var dir in Directories(readEnvironment))
+        foreach (var dir in Directories())
         {
             foreach (var exe in new[] { "herdr-core.exe", "hc.exe" })
             {

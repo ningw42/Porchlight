@@ -815,6 +815,8 @@ public class CoreConnectorTests
 
     [TestMethod]
     [DataRow("live-stream")]
+    [DataRow("busy-retry-live-stream")]
+    [DataRow("post-start-live-stream")]
     [DataRow("explicit-null")]
     [DataRow("post-start-null")]
     [DataRow("access-denied")]
@@ -844,6 +846,19 @@ public class CoreConnectorTests
                     callerCts.Cancel();
                     return Task.FromResult<Stream?>(returnedStream);
                 }
+                if (race == "busy-retry-live-stream")
+                {
+                    if (openCalls == 1) throw new TimeoutException("busy");
+                    returnedStream = new TrackingStream();
+                    callerCts.Cancel();
+                    return Task.FromResult<Stream?>(returnedStream);
+                }
+                if (race == "post-start-live-stream" && openCalls == 2)
+                {
+                    returnedStream = new TrackingStream();
+                    callerCts.Cancel();
+                    return Task.FromResult<Stream?>(returnedStream);
+                }
                 if (race == "explicit-null")
                 {
                     callerCts.Cancel();
@@ -863,8 +878,8 @@ public class CoreConnectorTests
             },
             RunHc: (path, cmd, _) =>
             {
-                if (race is "live-stream" or "explicit-null" or "access-denied")
-                    throw new AssertFailedException("RunHc must not run on canceled initial open.");
+                if (race is "live-stream" or "busy-retry-live-stream" or "explicit-null" or "access-denied")
+                    throw new AssertFailedException("RunHc must not run on canceled initial or busy-retry open.");
 
                 if (cmd == HcCommand.Version)
                 {
@@ -894,19 +909,122 @@ public class CoreConnectorTests
 
         var connector = new CoreConnector(io, new FakeTimeProvider());
         string? explicitPipe = race == "explicit-null" ? @"\\.\pipe\race-explicit" : null;
-        Action? onStarting = race is "live-stream" or "explicit-null" or "access-denied" ? ForbiddenStarting : null;
+        Action? onStarting = race is "live-stream" or "busy-retry-live-stream" or "explicit-null" or "access-denied" ? ForbiddenStarting : null;
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             connector.ConnectAsync(explicitPipe, onStarting, callerCts.Token).WaitAsync(Limit));
 
         if (returnedStream != null)
             Assert.AreEqual(1, returnedStream.DisposeCount);
-        if (race is "post-start-null" or "starter-nonzero")
+        if (race is "post-start-null" or "post-start-live-stream" or "starter-nonzero")
             Assert.AreEqual(1, connectCalls);
         else
             Assert.AreEqual(0, connectCalls);
         if (race == "starter-nonzero")
             Assert.AreEqual(1, openCalls);
+    }
+
+    [TestMethod, DataRow("PATH", "SECRET_PATH_ACL"), DataRow("LOCALAPPDATA", "SECRET_LOCAL_IO")]
+    public async Task SearchLocationEnvironmentErrorsReportInconclusiveInsteadOfNotInstalledWithoutLeakingRawText(string failingVar, string sentinel)
+    {
+        var io = new LaunchIo(
+            ReadEnvironment: key =>
+            {
+                if (key == "HC_SOCKET") return @"\\.\pipe\env-err-absent";
+                if (string.Equals(key, failingVar, StringComparison.OrdinalIgnoreCase))
+                    throw failingVar == "PATH" ? new UnauthorizedAccessException(sentinel) : new IOException(sentinel);
+                return null;
+            },
+            ReadConfig: _ => null,
+            OpenPipe: (_, _, _) => Task.FromResult<Stream?>(null),
+            RunHc: ForbiddenRunHc);
+
+        var connector = new CoreConnector(io, new FakeTimeProvider());
+        var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connector.ConnectAsync().WaitAsync(Limit));
+
+        Assert.IsFalse(ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase));
+        Assert.IsFalse(ex.Message.Contains(sentinel, StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task SearchLocationEnvironmentErrorStillFallsBackToRemainingVerifiedLocation()
+    {
+        using var peer = new Peer();
+        bool started = false;
+        var io = new LaunchIo(
+            ReadEnvironment: key => key switch
+            {
+                "HC_SOCKET" => peer.PipePath,
+                "PATH" => throw new UnauthorizedAccessException("SECRET_PATH_ACL"),
+                "USERPROFILE" => @"C:\Users\alice",
+                _ => null
+            },
+            ReadConfig: _ => null,
+            OpenPipe: async (_, _, ct) => started ? await peer.OpenStreamAsync(ct) : null,
+            RunHc: (path, cmd, _) =>
+            {
+                if (cmd == HcCommand.Version && string.Equals(path, @"C:\Users\alice\.cargo\bin\hc.exe", StringComparison.OrdinalIgnoreCase))
+                    return Task.FromResult<HcRunResult>(new HcRunResult.Exited(0, "hc 0.1.23"));
+                if (cmd == HcCommand.Connect)
+                {
+                    Assert.AreEqual(@"C:\Users\alice\.cargo\bin\hc.exe", path);
+                    started = true;
+                    return Task.FromResult<HcRunResult>(new HcRunResult.Exited(0, ""));
+                }
+                return Task.FromResult<HcRunResult>(HcRunResult.NotFound.Value);
+            });
+
+        var connector = new CoreConnector(io, new FakeTimeProvider());
+        var connecting = connector.ConnectAsync();
+        await peer.Hello();
+        await peer.Call("events.subscribe");
+        await peer.Subscribe();
+        await using var session = await connecting.WaitAsync(Limit);
+        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+    }
+
+    [TestMethod]
+    public async Task StuckConfigReadTimesOutAtOverallCeilingWithoutCallerCancelOrHelperStart()
+    {
+        var clock = new FakeTimeProvider();
+        using var configEntered = new ManualResetEventSlim(false);
+        using var releaseConfig = new ManualResetEventSlim(false);
+        using var configExited = new ManualResetEventSlim(false);
+
+        var io = new LaunchIo(
+            ReadEnvironment: key => key == "XDG_CONFIG_HOME" ? @"\\slow-share\cfg" : null,
+            ReadConfig: _ =>
+            {
+                configEntered.Set();
+                releaseConfig.Wait(TimeSpan.FromSeconds(10));
+                try { return "socket = '\\\\.\\pipe\\late-config'"; }
+                finally { configExited.Set(); }
+            },
+            OpenPipe: ForbiddenOpenPipe,
+            RunHc: ForbiddenRunHc);
+
+        var connector = new CoreConnector(io, clock);
+        var connecting = connector.ConnectAsync(onStarting: ForbiddenStarting);
+
+        try
+        {
+            Assert.IsTrue(configEntered.Wait(Limit));
+            clock.Advance(TimeSpan.FromSeconds(44));
+            Assert.IsFalse(connecting.IsCompleted);
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connecting.WaitAsync(Limit));
+            StringAssert.Contains(ex.Message, "Timed out");
+            StringAssert.Contains(ex.Message, "configuration");
+
+            // A late config read completing after the overall ceiling must never proceed to a pipe or helper.
+            releaseConfig.Set();
+            Assert.IsTrue(configExited.Wait(Limit));
+        }
+        finally
+        {
+            releaseConfig.Set();
+        }
     }
 
     [TestMethod]

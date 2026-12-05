@@ -77,12 +77,13 @@ public class EndpointTests
     }
 
     [TestMethod]
-    public void ConfigDirectoryFallsBackToUserProfileRoamingThenDriveRootUsingInjectedEnv()
+    public void ConfigDirectoryFallsBackToUserProfileRoamingThenDriveRootAppDataRoamingUsingInjectedEnv()
     {
         var observedPaths = new List<string>();
         var env = new Dictionary<string, string>
         {
             ["USERNAME"] = "bob",
+            ["XDG_CONFIG_HOME"] = "", // empty XDG_CONFIG_HOME is ignored per upstream paths.rs
             ["USERPROFILE"] = @"D:\Profiles\bob"
         };
 
@@ -101,7 +102,8 @@ public class EndpointTests
             observedPaths.Add(path);
             return null;
         });
-        Assert.AreEqual(@"C:\herdr-core\config.toml", observedPaths.Single());
+        // Upstream herdr-core platform/windows.rs: profile = USERPROFILE ?? C:\, roaming = APPDATA ?? profile\AppData\Roaming.
+        Assert.AreEqual(@"C:\AppData\Roaming\herdr-core\config.toml", observedPaths.Single());
         Assert.AreEqual(@"\\.\pipe\herdr-core-bob-default.sock", fromRoot.Path);
     }
 

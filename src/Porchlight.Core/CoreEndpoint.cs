@@ -54,14 +54,10 @@ internal sealed record CoreEndpoint
             return new(socket, isExplicit: false);
 
         // Match upstream herdr-core platform/windows.rs config_dir precedence:
-        // XDG_CONFIG_HOME -> APPDATA -> USERPROFILE\AppData\Roaming -> C:\
+        // XDG_CONFIG_HOME (non-empty) -> APPDATA -> (USERPROFILE ?? C:\)\AppData\Roaming.
         string home = ReadEnv("XDG_CONFIG_HOME") is { Length: > 0 } xdg
             ? xdg
-            : ReadEnv("APPDATA") is { Length: > 0 } appData
-                ? appData
-                : ReadEnv("USERPROFILE") is { Length: > 0 } userProfile
-                    ? System.IO.Path.Combine(userProfile, "AppData", "Roaming")
-                    : @"C:\";
+            : ReadEnv("APPDATA") ?? System.IO.Path.Combine(ReadEnv("USERPROFILE") ?? @"C:\", "AppData", "Roaming");
 
         string? text = null;
         try

@@ -72,7 +72,8 @@ function Test-VerifiedProcessAlive([int]$pidToCheck, [long]$expectedStartTicks) 
     try {
         $p = [Diagnostics.Process]::GetProcessById($pidToCheck)
         try {
-            return !$p.HasExited -and $p.StartTime.ToUniversalTime().Ticks -eq $expectedStartTicks
+            $h = $p.SafeHandle
+            return !$h.IsInvalid -and !$h.IsClosed -and !$p.HasExited -and $p.StartTime.ToUniversalTime().Ticks -eq $expectedStartTicks
         } finally {
             $p.Dispose()
         }
@@ -105,6 +106,7 @@ function Check-Owner([IntPtr]$hwnd, [int]$pidExpected) {
 if (Test-PipeExists $pipePath) { throw "Scratch pipe $pipePath already exists before launch." }
 
 $viewer = $null
+$viewerLaunched = $false
 $ownedCoreId = $null
 $ownedPid = $null
 $ownedStartTicks = $null
@@ -119,6 +121,7 @@ try {
     $psi.ArgumentList.Add('--no-settings')
     $psi.ArgumentList.Add('--no-sidebar-animation')
 
+    $viewerLaunched = $true
     $viewer = [Diagnostics.Process]::Start($psi)
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     $hwnd = [IntPtr]::Zero
@@ -276,8 +279,11 @@ try {
         }
     } else {
         # Ownership was never verified (early failure or identity mismatch): never stop an unverified listener.
-        if (Test-PipeExists $pipePath) {
-            $teardownError = "Pipe $pipePath exists without verified ownership after failure; skipped server.stop and retained scratch state at $scratch for manual inspection."
+        # Once Porchlight was launched, a daemon may still be initializing scratch state even if the pipe is
+        # not listening at this instant, so retain scratch state for manual review.
+        if ($viewerLaunched) {
+            $pipeNow = Test-PipeExists $pipePath
+            $teardownError = "Failure occurred after launch without verified core ownership (pipeExists=$pipeNow at $pipePath); skipped server.stop and retained scratch state at $scratch for manual inspection."
         } else {
             $canDeleteScratch = $true
         }
