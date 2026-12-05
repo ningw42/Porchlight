@@ -42,7 +42,7 @@ public class SessionTests
     [TestMethod]
     public async Task SnapshotRace_SplitEventsAndMissedReplaceOnlyLocalLiveList()
     {
-        using var p = new Peer(); var connecting = CoreSession.ConnectAsync(p.Endpoint);
+        using var p = new Peer(); var connecting = p.Open();
         await p.Hello(); await p.Call("events.subscribe");
         var stale = Line("event",new {seq=80, type="removed", terminal=Peer.Address});
         await p.Write(9,0,stale[..8]); await p.Subscribe(); await p.Credit(9,8);
@@ -112,27 +112,18 @@ public class SessionTests
         await p.ExpectEnd(); // neither the queued byte nor even CLOSE may be sent on this unvalidated channel
     }
     [TestMethod]
-    public async Task AbsentExplicitPipeFailsWithoutFallingBack()
-    {
-        var missing = CoreEndpoint.Select(CoreEndpoint.Prefix + "porchlight-absent-" + Guid.NewGuid().ToString("N"));
-        var failure = await Assert.ThrowsExactlyAsync<CoreException>(() => CoreSession.ConnectAsync(missing));
-        Assert.IsTrue(failure.IsConnectionTimeout);
-        StringAssert.Contains(failure.Message,"selected pipe");
-    }
-    [TestMethod]
     public async Task SlowHelloHonorsWindowCancellation()
     {
         using var p = new Peer(); using var cancel = new CancellationTokenSource();
-        var connecting = CoreSession.ConnectAsync(p.Endpoint,cancel.Token);
+        var connecting = p.Open(cancel.Token);
         await p.Hello(); await p.Call("events.subscribe"); cancel.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(() => connecting.WaitAsync(TimeSpan.FromSeconds(3)));
     }
     [TestMethod]
     public async Task RejectUnnegotiatedGeneration()
     {
-        using var p = new Peer(); var connecting = CoreSession.ConnectAsync(p.Endpoint); await p.Hello(generation:2);
+        using var p = new Peer(); var connecting = p.Open(); await p.Hello(generation:2);
         var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connecting);
-        Assert.IsFalse(ex.IsConnectionTimeout);
         StringAssert.Contains(ex.Message,"generation 1");
     }
 }

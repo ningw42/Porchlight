@@ -97,7 +97,7 @@ public sealed partial class MainWindow
 
     async Task CreateShell(HerdMachine machine, TerminalSpace? space)
     {
-        if (busy || closing || creating || !machine.Available || session is not { SupportsCreate: true } gateway) return;
+        if (closing || creating || !machine.Available || session is not { SupportsCreate: true } gateway) return;
         creating = true;
         var intent = ++selectionIntent;
         startupPending = false;

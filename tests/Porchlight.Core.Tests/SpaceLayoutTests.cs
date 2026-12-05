@@ -59,7 +59,7 @@ public class SpaceLayoutTests
             [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new { seq, type, terminal, data } }), 10];
 
         using var p = new Peer();
-        var opening = CoreSession.ConnectAsync(p.Endpoint);
+        var opening = p.Open();
         await p.Hello(docs: true); await p.Call("events.subscribe");
         await p.Reply(2, new { channel = 9, seq = 80, terminals = new[] { Terminal("t2"), Terminal("t3"), Terminal("t4") } });
         await using var s = await opening;

@@ -12,7 +12,7 @@ public class RemoteTests
 
     static async Task<CoreSession> Open(Peer p)
     {
-        var open = CoreSession.ConnectAsync(p.Endpoint);
+        var open = p.Open();
         await p.Hello(machines: true);
         await p.Call("machine.list"); await Machines(p, Machine(), Machine("empty", "other"), Machine("away", "absent", "needs_login"));
         await p.Call("events.subscribe");

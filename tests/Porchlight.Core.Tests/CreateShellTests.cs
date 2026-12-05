@@ -11,7 +11,7 @@ public class CreateShellTests
 
     static async Task<CoreSession> Connect(Peer p)
     {
-        var connecting = CoreSession.ConnectAsync(p.Endpoint);
+        var connecting = p.Open();
         await p.Hello(run: true, kill: true, machines: true);
         await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] {
             new { id = "remote-id", name = "studio", state = "connected" } } });
@@ -60,7 +60,7 @@ public class CreateShellTests
 
     static async Task<CoreSession> ConnectToEmptySavedSpace(Peer p)
     {
-        var open = CoreSession.ConnectAsync(p.Endpoint);
+        var open = p.Open();
         await p.Hello(run: true, docs: true); await p.Call("events.subscribe"); await p.Subscribe();
         var s = await open;
         await p.Reply((await p.Request("doc.get")).Id, new { version = 5, value = new { spaces = new[] {
@@ -151,7 +151,7 @@ public class CreateShellTests
     [TestMethod, DataRow("other-id", "remote-id"), DataRow("test", "extra")]
     public async Task AnAmbiguousRemotePrefixIsRejectedBeforeSendingAnyRoutedRequest(string otherId, string otherName)
     {
-        using var p = new Peer(); var open = CoreSession.ConnectAsync(p.Endpoint);
+        using var p = new Peer(); var open = p.Open();
         await p.Hello(run: true, machines: true, docs: true);
         await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] {
             new { id = otherId, name = otherName, state = "connected" },

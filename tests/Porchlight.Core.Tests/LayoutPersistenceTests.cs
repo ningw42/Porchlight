@@ -24,7 +24,7 @@ public class LayoutPersistenceTests
 
     static async Task<CoreSession> Connect(Peer p, object[] terminals, bool remote = false, bool docs = true, bool save = true)
     {
-        var opening = CoreSession.ConnectAsync(p.Endpoint);
+        var opening = p.Open();
         await p.Hello(run: true, docs: docs, save: save, machines: remote);
         if (remote) await p.Reply((await p.Request("machine.list")).Id,
             new { machines = new[] { new { id = Studio, name = "studio", state = "connected" } } });

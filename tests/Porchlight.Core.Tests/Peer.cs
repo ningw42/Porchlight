@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Security.Principal;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -12,24 +13,29 @@ sealed class Peer : IDisposable
     internal static object Target(string id = Address) => new { address = id, state = "live", name = "fixture" };
     readonly NamedPipeServerStream pipe;
     readonly CancellationTokenSource deadline;
-    internal CoreEndpoint Endpoint { get; }
+    readonly string pipeName;
+    internal string PipePath { get; }
     internal Peer(int timeoutSeconds = 10)
     {
         deadline = new(TimeSpan.FromSeconds(timeoutSeconds));
-        var name = "porchlight-test-" + Guid.NewGuid().ToString("N");
-        Endpoint = CoreEndpoint.Select(CoreEndpoint.Prefix + name);
+        pipeName = "porchlight-test-" + Guid.NewGuid().ToString("N");
+        PipePath = CoreEndpoint.Prefix + pipeName;
         // Let a complete CLOSE ack reach the pipe while the client reader is blocked in
         // render. A zero output quota can make the fake peer wait for that very reader.
-        pipe = new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+        pipe = new(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
             inBufferSize: 4096, outBufferSize: 4096);
     }
-    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false, bool save = false)
+    internal async Task ReadHelloRequestAsync()
     {
         await pipe.WaitForConnectionAsync(deadline.Token);
         using var line = new MemoryStream(); byte[] one = [0];
         do { await pipe.ReadExactlyAsync(one, deadline.Token); if (one[0] != 10) line.WriteByte(one[0]); } while (one[0] != 10);
         var msg = JsonDocument.Parse(line.ToArray()).RootElement;
         Assert.AreEqual("hello", msg.GetProperty("method").GetString()); Assert.IsTrue(msg.GetProperty("params").GetProperty("framed").GetBoolean());
+    }
+    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false, bool save = false)
+    {
+        await ReadHelloRequestAsync();
         var methods = new List<string> { "events.subscribe", "terminal.attach" };
         if (machines) methods.Add("machine.list");
         if (docs) methods.Add("doc.get");
@@ -83,9 +89,26 @@ sealed class Peer : IDisposable
     internal Task Refuse(int id) => Write(0,0,JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc="2.0",id,
         error=new { code=-32000,message="Target no longer available" } }));
     internal async Task Credit(uint ch,int len) => Assert.AreEqual(len,BinaryPrimitives.ReadInt32LittleEndian(await Expect(ch,1)));
+    internal async Task<Stream> OpenStreamAsync(CancellationToken token = default)
+    {
+        var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+        try
+        {
+            await client.ConnectAsync(2000, token).ConfigureAwait(false);
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+    internal async Task<CoreSession> Open(CancellationToken token = default, TimeProvider? time = null) =>
+        await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, time).ConfigureAwait(false);
     internal async Task<CoreSession> Connect(bool auto=true)
     {
-        var task = CoreSession.ConnectAsync(Endpoint); await Hello(auto);
+        var task = Open(); await Hello(auto);
         await Call("events.subscribe"); await Subscribe(); return await task;
     }
     internal async Task<TerminalAttachment> Attach(CoreSession s, Action<char[]> consume)

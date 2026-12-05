@@ -11,5 +11,12 @@
     <PackageReference Include="MSTest.TestAdapter" Version="4.1.0" />
     <PackageReference Include="MSTest.TestFramework" Version="4.1.0" />
     <ProjectReference Include="../../src/Porchlight.Core/Porchlight.Core.csproj" />
+    <ProjectReference Include="../Porchlight.FakeHc/Porchlight.FakeHc.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <Target Name="CopyFakeHc" AfterTargets="Build">
+    <ItemGroup>
+      <FakeHcFiles Include="../Porchlight.FakeHc/bin/$(Configuration)/net10.0/Porchlight.FakeHc.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FakeHcFiles)" DestinationFolder="$(OutDir)FakeHc" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
