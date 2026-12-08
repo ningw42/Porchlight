@@ -176,45 +176,38 @@ function CheckRetainedSettings($settings, $text, $pt, $height, $face, $scrollbar
     })
 }
 
-function CheckIntenseTextStyle($settings, $text, $live, $address, $originalPane) {
-    # Emit SGR 1;37, SGR 1;30, and non-intense SGR 33 spans into the live pane alongside the preview specimen.
-    CursorProbe $address "`e[1;37mINTENSE_W`e[m `e[1;30mINTENSE_K`e[m `e[33mPLAIN_Y`e[m`r`n" '' 'to paint intense ANSI spans in the live pane'
-    [void](WaitForTerminalText PaneHost $root 'INTENSE_W')
+function CheckIntenseTextStyle($settings, $text, $address, $originalPane) {
+    # Paint the preview's ANSI spans on the live pane, with plain SGR 37 as a control for intense white.
+    CursorProbe $address "`e[33mgit`e[m `e[1;37mdiff`e[m `e[1;30m└─`e[m `e[1;36m0123456789`e[m `e[37mPLAIN_W`e[m`r`n" '' 'to paint the live color specimen'
 
-    # Verify all four modes update IntenseIsBright live on both preview (diff / └─) and live pane without altering git or replacing TermControl.
-    # Catppuccin Macchiato COLORREFs (0xBBGGRR): white=#B8C0E0, brightWhite=#A5ADCB, black=#494D64, brightBlack=#5B6078, yellow=#EED49F.
-    $macchiatoYellow = 0x9FD4EE
-    $cases = @(
-        @{ Style = 'Bright'; White = 0xCBADA5; Black = 0x78605B },
-        @{ Style = 'None';   White = 0xE0C0B8; Black = 0x644D49 },
-        @{ Style = 'Bold';   White = 0xE0C0B8; Black = 0x644D49 },
-        @{ Style = 'Both';   White = 0xCBADA5; Black = 0x78605B },
-        @{ Style = 'Bold';   White = 0xE0C0B8; Black = 0x644D49 }
-    )
+    # Mocha foregrounds as UI Automation COLORREFs (0xBBGGRR).
+    $normal = @{ White = 0xC8ADA6; Black = 0x5A4745; Cyan = 0xD5E294 }
+    $bright = @{ White = 0xDEC2BA; Black = 0x705B58; Cyan = 0xCAD76B }
     if ((SelectedIntenseTextStyle $settings) -cne 'Bright') { throw 'Expected initial Intense text style to be Bright' }
 
     # While Settings configures a steady cursor, let the program request a blinking cursor before switching Intense text style:
     # intense-only edits must not emit a spurious cursor-blink reset.
     CheckLiveCursor $address Blinking Underscore -programBlinks
-    foreach ($case in $cases) {
-        SelectIntenseTextStyle $settings $case.Style
-        $currentLive = WaitForTerminalText PaneHost $root 'INTENSE_W'
+    foreach ($style in 'Bright','None','Bold','Both','Bold') {
+        SelectIntenseTextStyle $settings $style
+        $currentLive = WaitForTerminalText PaneHost $root 'PLAIN_W'
         if (!$originalPane.Equals($currentLive.DocumentRange.GetEnclosingElement())) {
-            throw "Switching Intense text style to $($case.Style) replaced the active TermControl"
+            throw "Switching Intense text style to $style replaced the active TermControl"
         }
-        [void](WaitFor "preview and live IntenseIsBright colors for $($case.Style) under Macchiato" {
-            (SelectedIntenseTextStyle $settings) -ceq $case.Style -and
-                (TextSpanColor $text 'diff') -eq $case.White -and
-                (TextSpanColor $text '└─') -eq $case.Black -and
-                (TextSpanColor $text 'git') -eq $macchiatoYellow -and
-                (TextSpanColor $currentLive 'INTENSE_W') -eq $case.White -and
-                (TextSpanColor $currentLive 'INTENSE_K') -eq $case.Black -and
-                (TextSpanColor $currentLive 'PLAIN_Y') -eq $macchiatoYellow
-        })
+        $expected = if ($style -in 'Bright','Both') { $bright } else { $normal }
+        foreach ($surface in @{ Preview = $text; Live = $currentLive }.GetEnumerator()) {
+            [void](WaitFor "$($surface.Key) Mocha colors under $style" {
+                (TextSpanColor $surface.Value 'diff') -eq $expected.White -and
+                    (TextSpanColor $surface.Value '└─') -eq $expected.Black -and
+                    (TextSpanColor $surface.Value '0123456789') -eq $expected.Cyan -and
+                    (TextSpanColor $surface.Value 'git') -eq 0xAFE2F9
+            })
+        }
+        [void](WaitFor "plain live white stays normal under $style" { (TextSpanColor $currentLive 'PLAIN_W') -eq $normal.White })
         CheckLiveCursor $address Blinking Underscore
     }
 
-    # Verify Catppuccin Latte (Light) preview └─ (1;30) shifts between black (#5C5F77 -> 0x775F5C) and brightBlack (#ACB0BE -> 0xBEB0AC).
+    # Latte's black (#5C5F77) and brightBlack (#6C6F85) stay distinct on the light background.
     SelectSettingsPage $settings Appearance
     SelectColorMode $settings Light
     SelectSettingsPage $settings Terminal
@@ -224,19 +217,20 @@ function CheckIntenseTextStyle($settings, $text, $live, $address, $originalPane)
     })
     SelectIntenseTextStyle $settings Both
     [void](WaitFor 'Latte brightBlack on preview └─ under Both' {
-        (TextSpanColor $lightText '└─') -eq 0xBEB0AC -and (TextSpanColor $lightText 'git') -eq 0x1D8EDF
+        (TextSpanColor $lightText '└─') -eq 0x856F6C -and (TextSpanColor $lightText 'git') -eq 0x1D8EDF
     })
     SelectIntenseTextStyle $settings Bold
     [void](WaitFor 'Latte normal black restored on preview └─ under Bold' {
         (TextSpanColor $lightText '└─') -eq 0x775F5C
     })
-    # Return to Dark (Catppuccin Macchiato) and leave Intense text style at Bold (distinct from default Bright).
+    # Leave a non-default dark scheme and intense style active for the subsequent font and persistence checks.
     SelectSettingsPage $settings Appearance
     SelectColorMode $settings Dark
+    ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
     SelectSettingsPage $settings Terminal
     $returnedText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
     [void](WaitFor 'Macchiato normal white on preview diff under Bold after returning to Dark' {
-        (TextSpanColor $returnedText 'diff') -eq 0xE0C0B8 -and (TextSpanColor $returnedText 'git') -eq $macchiatoYellow
+        (TextSpanColor $returnedText 'diff') -eq 0xCBADA5 -and (TextSpanColor $returnedText 'git') -eq 0x9FD4EE
     })
     return $returnedText
 }
@@ -284,10 +278,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     $originalPane = $live.DocumentRange.GetEnclosingElement()
     $launchFace = NativeFace $live
     $settings = OpenSettings
-    # Use non-default preferences so a font edit or reset that reloads unrelated settings is observable.
-    $modes = @(SegmentedItems (FindId ColorModePicker $settings))
-    $modes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
-    ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
+    SelectColorMode $settings Dark
     SelectSettingsPage $settings Terminal
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
     CheckFontPicker $settings $text $live
@@ -295,7 +286,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     CheckOpenTypePicker $settings
     SetSteadyCursor $settings Underscore
     CheckLiveCursor t75 Steady Underscore
-    $text = CheckIntenseTextStyle $settings $text $live t75 $originalPane
+    $text = CheckIntenseTextStyle $settings $text t75 $originalPane
     # The program overrides the configured steady underline AND OSC 4/10/11/12/17 colors.
     CursorProbe t75 "`e[5 q`e]4;1;rgb:12/34/56`a`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to choose a blinking bar and custom OSC 4/10/11/12/17 colors'
     CheckLiveCursor t75 Blinking Bar
@@ -356,10 +347,10 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     [void](WaitFor 'later mount uses the edited font face and cell height' { (NativeFace $next) -ceq $face -and (TerminalRowHeight $next 'Fixture') -eq $height })
     CheckColor t77 '4;1' '#ED8796' 'to mount the retained Macchiato palette'
     CheckLiveCursor t77 Steady Underscore # A fresh pane gets the saved steady underline, not t75's override.
-    # Verify newly mounted pane inherits active IntenseTextStyle (Bold -> IntenseIsBright=false -> normal Macchiato white #B8C0E0).
+    # Verify newly mounted pane inherits active IntenseTextStyle (Bold -> IntenseIsBright=false -> normal Macchiato white #A5ADCB).
     CursorProbe t77 "`e[1;37mFRESH_W`e[m`r`n" '' 'to paint intense white on newly mounted t77'
     [void](WaitFor 'newly mounted t77 honors active Bold (non-bright) intense text style' {
-        (TextSpanColor $next 'FRESH_W') -eq 0xE0C0B8
+        (TextSpanColor $next 'FRESH_W') -eq 0xCBADA5
     })
     # Verify newly mounted pane inherits active Always scrollbar visibility immediately on mount.
     CursorProbe t77 ("`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback t77 $_`r`n" }) -join '') + "Fixture t77`r`n") '' 'to populate t77 scrollback'

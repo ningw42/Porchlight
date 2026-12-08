@@ -215,7 +215,7 @@ try {
         [void](WaitFor 'persisted ordered font face on live pane' { (NativeFace $live) -ceq 'Cascadia Code, Consolas' })
         [void](WaitForScrollbarGutter ($live.DocumentRange.GetEnclosingElement()) $false 'relaunched live pane (persisted Hidden)')
         CursorProbe t75 "`e[1;37mPERSIST_BOLD`e[m`r`n" '' 'to verify persisted Bold intense text style on live pane'
-        [void](WaitFor 'persisted Bold (non-bright) Macchiato white on live pane' { (TextSpanColor $live 'PERSIST_BOLD') -eq 0xE0C0B8 })
+        [void](WaitFor 'persisted Bold (non-bright) Macchiato white on live pane' { (TextSpanColor $live 'PERSIST_BOLD') -eq 0xCBADA5 })
         WaitForMainWindowTheme Dark 'persisted Dark + None startup'
         WaitForBackdropOpacity $hwnd { param($s) MainWindowTitleBarDragRect $s } Opaque 'persisted None startup MainWindow'
 
@@ -260,7 +260,7 @@ try {
                 $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
                 $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
                 (SelectedIntenseTextStyle $settings) -ceq 'Bold' -and
-                (TextSpanColor $previewText 'diff') -eq 0xE0C0B8 -and
+                (TextSpanColor $previewText 'diff') -eq 0xCBADA5 -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and
                 $sample.Current.HelpText -ceq 'Underscore cursor'
         })
@@ -294,7 +294,7 @@ try {
         $firstPane = $firstLive.DocumentRange.GetEnclosingElement()
         CursorProbe $firstAddress "`e[?25l`e[2J`e[H`e[1;37mPERSIST_ALL`e[m `e[1;36;48;2;0;0;0m0123456789WWW`e[m`r`n" '' 'to verify persisted Both intense text style on first live pane'
         $firstLive = WaitForTerminalText PaneHost $root 'PERSIST_ALL'
-        [void](WaitFor 'persisted Both (bright) Mocha brightWhite on first live pane' { (TextSpanColor $firstLive 'PERSIST_ALL') -eq 0xC8ADA6 })
+        [void](WaitFor 'persisted Both (bright) Mocha brightWhite on first live pane' { (TextSpanColor $firstLive 'PERSIST_ALL') -eq 0xDEC2BA })
         $checkInk = !(WindowsHighContrastEnabled)
         if ($checkInk) {
             $restoredLiveInk = MeasureTextSpanInk $hwnd ($firstLive.DocumentRange.FindText('0123456789WWW', $false, $false)) 'restored first live pane (Both)' 'G' ''
@@ -305,14 +305,14 @@ try {
         SelectSettingsPage $settings Terminal
         $previewText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
         [void](WaitFor 'persisted Both selected and Mocha brightWhite in preview' {
-            (SelectedIntenseTextStyle $settings) -ceq 'Both' -and (TextSpanColor $previewText 'diff') -eq 0xC8ADA6
+            (SelectedIntenseTextStyle $settings) -ceq 'Both' -and (TextSpanColor $previewText 'diff') -eq 0xDEC2BA
         })
         if ($checkInk) {
             $restoredPreviewInk = MeasureTextSpanInk $settingsHwnd ($previewText.DocumentRange.FindText('0123456789', $false, $false)) 'restored preview (Both)' 'G' ''
             # Distinguish restored Both (IntenseIsBold=true) from default Bright (IntenseIsBold=false) on both preview and first live pane.
             SelectIntenseTextStyle $settings Bright
             $previewAfterBright = WaitForTerminalText TerminalPreviewSample $settings $previewLines
-            [void](WaitFor 'preview diff stays Mocha brightWhite after switching Both -> Bright' { (TextSpanColor $previewAfterBright 'diff') -eq 0xC8ADA6 })
+            [void](WaitFor 'preview diff stays Mocha brightWhite after switching Both -> Bright' { (TextSpanColor $previewAfterBright 'diff') -eq 0xDEC2BA })
             $brightPreviewInk = MeasureTextSpanInk $settingsHwnd ($previewAfterBright.DocumentRange.FindText('0123456789', $false, $false)) 'preview switched to Bright' 'G' ''
             if ($restoredPreviewInk.ink -le 1.10 * $brightPreviewInk.ink) {
                 throw "Restored Both preview ink ($($restoredPreviewInk.ink)) did not exceed Bright ($($brightPreviewInk.ink))"
@@ -456,12 +456,12 @@ try {
                 param($live)
                 CursorProbe t75 "`e[1;37mFALLBACK_BRIGHT`e[m`r`n" '' 'to verify Bright fallback on live pane'
                 $live = WaitForTerminalText PaneHost $root 'FALLBACK_BRIGHT'
-                [void](WaitFor 'live pane fallback to Bright (Mocha brightWhite)' { (TextSpanColor $live 'FALLBACK_BRIGHT') -eq 0xC8ADA6 })
+                [void](WaitFor 'live pane fallback to Bright (Mocha brightWhite)' { (TextSpanColor $live 'FALLBACK_BRIGHT') -eq 0xDEC2BA })
             }
             CheckPreview = {
                 param($settings, $preview)
                 [void](WaitFor 'broken [terminal] falls back to Bright in picker and preview' {
-                    (SelectedIntenseTextStyle $settings) -ceq 'Bright' -and (TextSpanColor $preview 'diff') -eq 0xC8ADA6
+                    (SelectedIntenseTextStyle $settings) -ceq 'Bright' -and (TextSpanColor $preview 'diff') -eq 0xDEC2BA
                 })
             }
         },
