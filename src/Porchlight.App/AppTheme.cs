@@ -25,10 +25,10 @@ internal sealed class AppTheme
         internal WindowBackdrop? EffectiveBackdrop { get; private set; }
         internal SolidBackdrop? SolidBackdrop { get; private set; }
 
-        internal void SyncBackdrop(WindowBackdrop requested)
+        internal void SyncBackdrop(WindowBackdrop requested, bool refreshMaterial)
         {
             var (target, create) = ResolveBackdrop(requested);
-            if (EffectiveBackdrop == target)
+            if (EffectiveBackdrop == target && (!refreshMaterial || target == WindowBackdrop.None))
             {
                 SolidBackdrop?.UpdateColor();
                 return;
@@ -77,7 +77,7 @@ internal sealed class AppTheme
             return;
 
         var entry = new WindowEntry(window, root);
-        Apply(entry, syncBackdrop: true);
+        Apply(entry);
         attached.Add(entry);
 
         TypedEventHandler<FrameworkElement, object> themeChanged = (_, _) =>
@@ -107,14 +107,15 @@ internal sealed class AppTheme
             mode = coordinator.Mode;
             backdrop = coordinator.Backdrop;
             foreach (var entry in attached)
-                Apply(entry, syncBackdrop: backdropChanged);
+                Apply(entry);
         }
         return coordinator.ResolveScheme(attached[0].Root.ActualTheme == ElementTheme.Light);
     }
 
-    void Apply(WindowEntry entry, bool syncBackdrop)
+    void Apply(WindowEntry entry)
     {
         var (elementTheme, titleBarTheme) = MapTheme(mode);
+        bool returningToSystem = elementTheme == ElementTheme.Default && entry.Root.RequestedTheme != elementTheme;
         bool wasApplying = applying;
         applying = true;
         try
@@ -123,10 +124,9 @@ internal sealed class AppTheme
                 entry.Root.RequestedTheme = elementTheme;
             if (AppWindowTitleBar.IsCustomizationSupported() && entry.Window.AppWindow.TitleBar.PreferredTheme != titleBarTheme)
                 entry.Window.AppWindow.TitleBar.PreferredTheme = titleBarTheme;
-            if (syncBackdrop)
-                entry.SyncBackdrop(backdrop);
-            else
-                entry.SolidBackdrop?.UpdateColor();
+            // WinUI 1.8 can leave the native caption material in the old forced theme
+            // even after the XAML root and title bar return to System.
+            entry.SyncBackdrop(backdrop, refreshMaterial: returningToSystem);
         }
         finally
         {

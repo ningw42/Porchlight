@@ -30,6 +30,7 @@
 - Await `SettingsStore.OpenAsync` independently of gateway connection before enabling Settings or mounting the first pane.
 - On `AppWindow.Closing`, close `SettingsWindow`, cancel the window lifetime token, await any in-progress `connecting` task and startup settings load, and await `SettingsStore.FlushAsync()` alongside teardown without passing the cancelled window lifetime token; notify the user if flush fails.
 - Attach every window to `AppTheme` after `InitializeComponent()` (and after `ConfigureTitleBar()` on `MainWindow`) and before `Activate()`; `AppTheme` owns `RequestedTheme`, `AppWindowTitleBar.PreferredTheme`, and `Window.SystemBackdrop`, uses a theme- and High-Contrast-aware solid composition brush for `None` and unsupported OS fallback, and disposes/clears the active backdrop while detaching on `Window.Closed`.
+- Returning from a forced color mode to System must update the native caption material as well as the XAML body.
 - Update `RequestedTheme` under a re-entrancy guard before reading the primary root's `ActualTheme` to resolve the terminal scheme, and place control-level `<StaticResource>` brush aliases inside `<ResourceDictionary.ThemeDictionaries>` (`Default`, `Light`, `HighContrast`) so runtime theme switches re-evaluate them.
 
 # Guides
