@@ -33,12 +33,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
-        // A UIA Invoke may focus the button before clicking it. Match both sides of that focus
-        // change without projecting the native TermControl into managed code.
-        Guid leavingPane = default;
-        PaneHost.LosingFocus += (_, e) => leavingPane = e.CorrelationId;
-        SettingsButton.GettingFocus += (_, e) => settingsPaneRevision = mountedViewer != null &&
-            e.FocusState == FocusState.Programmatic && e.CorrelationId == leavingPane ? revision : null;
+        SettingsButton.AutomationFocusRequested += RememberPaneBeforeSettingsFocus;
         SettingsButton.LosingFocus += (_, _) => settingsPaneRevision = null;
         // A physical press on the already-focused button is a new interaction, not that Invoke.
         SettingsButton.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) => settingsPaneRevision = null);
@@ -383,6 +378,17 @@ public sealed partial class MainWindow : Window
 
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
         new(settingsCoordinator!, appearance, SyncAppearance, settingsHwnd);
+
+    void RememberPaneBeforeSettingsFocus()
+    {
+        settingsPaneRevision = null;
+        if (closing || mountedViewer == null) return;
+        try
+        {
+            if (ReferenceEquals(viewerHost.FocusMarker(), PaneHost)) settingsPaneRevision = revision;
+        }
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); }
+    }
 
     void OpenSettings(object sender, RoutedEventArgs e)
     {

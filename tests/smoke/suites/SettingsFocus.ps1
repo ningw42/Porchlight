@@ -79,6 +79,11 @@ Invoke-SmokeFixture -Test {
     SendFixtureKey $root Spacebar # Space on an already-focused button
     CloseSettings (WaitFor 'Space-opened Settings' { FindSettings })
     [void](WaitFor 'explicit Settings focus preserved' { $button.Current.HasKeyboardFocus })
+    FocusFixturePane t75
+    $button.SetFocus()
+    [void](WaitFor 'explicit automation focus before Invoke' { $button.Current.HasKeyboardFocus })
+    CloseSettings (OpenSettings)
+    [void](WaitFor 'already-focused automation trigger after Invoke' { $button.Current.HasKeyboardFocus })
     $sidebar.SetFocus()
     for ($i = 0; !$button.Current.HasKeyboardFocus -and $i -lt 32; $i++) {
         SendFixtureKey $root Tab # Tab through MainWindow's actual navigation order.
