@@ -3,12 +3,12 @@
 Use PowerShell 7.4+ on Windows ARM64 or x64. To launch Porchlight, use an interactive desktop.
 
 - **Build host:** Install the .NET 10 SDK for your OS (ARM64 or x64) and Visual Studio or Build Tools with the Windows 11 SDK 10.0.26100.0, including C++/WinRT. The first restore needs NuGet access.
-- **Build target:** Install the MSVC ARM64/ARM64EC tools for ARM64, or the MSVC x64/x86 tools for x64. Also install the **Visual C++ UWP desktop runtime SDK references** (`Microsoft.VCLibs.Desktop`) for each target. In Visual Studio Installer, select the C++ Universal Windows Platform tools and, for ARM64, **C++ Universal Windows Platform support for ARM64/ARM64EC**. Install both sets to cross-compile in either direction; a second .NET SDK isn't needed.
+- **Build target:** Install the MSVC ARM64/ARM64EC tools for ARM64, or the MSVC x64/x86 tools for x64. Also install the **Visual C++ UWP desktop runtime SDK references** (`Microsoft.VCLibs.Desktop`) for each target. In Visual Studio Installer, select the C++ Universal Windows Platform tools and, for ARM64, **C++ Universal Windows Platform support for ARM64/ARM64EC**. A native ARM64 build needs no x64/x86 tools. To cross-compile, add the other target's components if available; a second .NET SDK isn't needed.
 - **Run:** Install the .NET 10 runtime and Windows App Runtime 1.8 matching the **app**, not just the OS. An ARM64 build needs ARM64 runtimes; testing an x64 build under emulation on ARM64 needs the x64 runtimes as well.
 
 ## Install for daily use
 
-From the repository root, run `.\Install-Porchlight.ps1` in PowerShell, then open **Start → Porchlight**. No administrator access is needed. By default, the script builds Release for your OS architecture. To choose the target explicitly, run `.\Install-Porchlight.ps1 -Platform ARM64` or `.\Install-Porchlight.ps1 -Platform x64` (for example, to test emulation on ARM64).
+From the repository root, run `.\Install-Porchlight.ps1` in PowerShell, then open **Start → Porchlight**. No administrator access is needed. By default, the script builds Release for your OS architecture. To choose the target explicitly, run `.\Install-Porchlight.ps1 -Platform ARM64` or `.\Install-Porchlight.ps1 -Platform x64` when the selected target’s build tools are installed.
 
 To update or switch architectures, close the installed window and rerun the script. Each install replaces the contents of `%LOCALAPPDATA%\Programs\Porchlight`; keep personal files outside that directory. Your settings are stored separately. Building or cleaning the checkout won’t change the installed copy. To uninstall, delete the `Porchlight` Start menu shortcut and the `%LOCALAPPDATA%\Programs\Porchlight` folder. This leaves your settings intact.
 
