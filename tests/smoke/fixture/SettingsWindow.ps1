@@ -96,9 +96,6 @@ function SetSteadyCursor($settings, $shape) {
     [void](WaitFor "steady $shape cursor" { (FindId TerminalPreviewSample $settings).Current.HelpText -ceq "$shape cursor" })
 }
 
-# Expected UI Automation foregrounds (COLORREF, 0xBBGGRR) shared by the typography and persistence suites.
-$mochaBrightWhite = 0xDEC2BA
-$macchiatoWhite = 0xCBADA5
 $darkSchemes = 'Catppuccin Frappe','Catppuccin Macchiato','Catppuccin Mocha'
 function ChooseScheme($settings, $mode, [string[]]$expected, $current, $next) {
     $combo = WaitFor "enabled $mode color scheme picker" {
@@ -191,7 +188,11 @@ function SelectedIntenseTextStyle($settings) {
 
 function TextSpanColor($text, [string]$word) {
     $match = $text.DocumentRange.FindText($word, $false, $false)
-    if ($match) { $match.GetAttributeValue([TextPattern]::ForegroundColorAttribute) }
+    if (!$match) { return $null }
+    $color = $match.GetAttributeValue([TextPattern]::ForegroundColorAttribute)
+    if ($color -isnot [int] -or $color -lt 0 -or $color -gt 0xFFFFFF) { return $null }
+    # UI Automation puts red in the low byte of a COLORREF.
+    '#{0:X2}{1:X2}{2:X2}' -f ($color -band 255), (($color -shr 8) -band 255), ($color -shr 16)
 }
 
 function MeasureTextSpanInk([IntPtr]$targetHwnd, $range, [string]$label, [ValidateSet('R','G')][string]$channel = 'R', [string]$requireFont = 'Cascadia Code') {
