@@ -6,7 +6,7 @@ Switching tabs or closing the window leaves programs running. **Closing a tab is
 
 ## Getting started
 
-You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core` / `hc`) owned by your Windows user. If no local core is listening on the discovered pipe at launch, Porchlight starts it automatically in the background. Follow [Build and launch](build-and-run.md) to install a native Release build in your Start menu, choose the other architecture, run a separate Debug build, or import your Windows Terminal appearance.
+You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core` / `hc`) owned by your Windows user. If no local core is listening on the discovered pipe at launch, Porchlight starts it automatically in the background. Follow [Build and launch](build-and-run.md) to install a native Release build in your Start menu, build for either architecture, run a separate Debug build, or import your Windows Terminal appearance.
 
 ## Architecture
 

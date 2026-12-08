@@ -4,7 +4,7 @@ Use PowerShell 7.4+ on Windows ARM64 or x64. To launch Porchlight, use an intera
 
 - **Build host:** Install the .NET 10 SDK for your OS (ARM64 or x64) and Visual Studio or Build Tools with the Windows 11 SDK 10.0.26100.0, including C++/WinRT. The first restore needs NuGet access.
 - **Build target:** Install the MSVC ARM64/ARM64EC tools for ARM64, or the MSVC x64/x86 tools for x64. Also install the **Visual C++ UWP desktop runtime SDK references** (`Microsoft.VCLibs.Desktop`) for each target. In Visual Studio Installer, select the C++ Universal Windows Platform tools and, for ARM64, **C++ Universal Windows Platform support for ARM64/ARM64EC**. A native ARM64 build needs no x64/x86 tools. To cross-compile, add the other target's components if available; a second .NET SDK isn't needed.
-- **Run:** Install the .NET 10 runtime and Windows App Runtime 1.8 matching the **app**, not just the OS. An ARM64 build needs ARM64 runtimes; testing an x64 build under emulation on ARM64 needs the x64 runtimes as well.
+- **Run:** Install the .NET 10 runtime and Windows App Runtime 1.8 matching the **app**, not just the OS. An ARM64 build runs only on ARM64 Windows. An x64 desktop can cross-compile it for another machine, but should install the x64 build locally. Testing an x64 build under emulation on ARM64 needs the x64 runtimes as well.
 
 ## Install for daily use
 
