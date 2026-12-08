@@ -20,6 +20,7 @@ public sealed partial class MainWindow : Window
     CoreSession? session;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
+    long? paneRevisionBeforeSettingsFocus;
     HerdMachine? selectedMachine;
     TerminalSpace? selectedSpace;
     Task<SettingsStore>? loadingSettings;
@@ -32,6 +33,10 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
+        SettingsButton.AutomationFocusRequested += () => paneRevisionBeforeSettingsFocus = FocusedPaneRevision();
+        SettingsButton.LosingFocus += (_, _) => paneRevisionBeforeSettingsFocus = null;
+        // A physical press on the already-focused button is a new interaction, not that Invoke.
+        SettingsButton.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) => paneRevisionBeforeSettingsFocus = null);
         appearance.Changed += ApplyLiveAppearance;
         ConfigureTitleBar();
         appTheme.Attach(this, SyncAppearance);
@@ -377,6 +382,10 @@ public sealed partial class MainWindow : Window
     void OpenSettings(object sender, RoutedEventArgs e)
     {
         if (closing || settingsCoordinator == null) return;
+        // Leave focus in the current pane before switching windows. Windows can then restore
+        // it on normal activation, even if another application is in front when Settings closes.
+        RestorePaneFocus(paneRevisionBeforeSettingsFocus);
+        paneRevisionBeforeSettingsFocus = null;
         if (settingsWindow == null)
         {
             settingsWindow = new SettingsWindow(this, appTheme);

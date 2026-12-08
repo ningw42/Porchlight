@@ -19,6 +19,7 @@
 
 # Settings and gateway lifecycle
 
+- Keep Settings modeless and unowned. When invoked from a focused pane, preserve input to that mounted pane on normal window activation; respect later focus changes and keyboard navigation. Closing Settings must not raise the main window.
 - Keep launch-argument and settings-storage validation synchronous before starting `LoadSettingsAsync` and `CoreConnector.ConnectAsync` independently.
 - Marshal `CoreConnector`'s `onStarting` callback (`"Starting HerdR…"`) onto the UI thread via `DispatcherQueue.TryEnqueue`, ignoring late callbacks once the connect attempt settles or the window begins closing (never marshal `SynchronizationContext` inside `Porchlight.Core`). Clear `Status` before calling `RefreshList` so real initial selection notices are preserved.
 - Display settings warnings in `SettingsStatus`, layout warnings in `LayoutStatus`, and gateway/selection notices in `Status`—keep all three strictly separate. Keep `WatchGateway` manual on mid-session disconnects without respawning a core.

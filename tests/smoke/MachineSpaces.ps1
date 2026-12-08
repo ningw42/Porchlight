@@ -8,7 +8,7 @@ param(
     [ValidateSet('Default','Select','Browse')][string]$Startup = 'Default',
     [switch]$CheckFocus,
     [switch]$CheckSidebarPixels,
-    [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence',
+    [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsFocus','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence',
         'Sidebar','Spaces','TabClose','TerminalResize','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
     [string[]]$Suite = @('Settings','Sidebar','Spaces','TabClose','TerminalResize')
 )
@@ -24,7 +24,10 @@ if ($MeasureSwitchTabs) {
 } else {
     if ($CheckSidebarPixels -and 'SidebarPixels' -notin $Suite) { $Suite += 'SidebarPixels' }
     $expanded = foreach ($name in $Suite) {
-        if ($name -eq 'Settings') { 'SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence' } else { $name }
+        if ($name -eq 'Settings') {
+            'SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence'
+            if ($CheckFocus) { 'SettingsFocus' }
+        } else { $name }
     }
     foreach ($name in $expanded | Select-Object -Unique -CaseInsensitive) {
         Write-Host "Running smoke suite: $name"

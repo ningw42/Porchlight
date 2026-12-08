@@ -108,6 +108,9 @@ internal sealed class ViewerHost(Border host)
         return TakeObject(value) as SwapChainPanel;
     }
 
+    // The native marker uses the host in place of its focused TermControl.
+    internal bool HasKeyboardFocus() => ReferenceEquals(FocusMarker(), host);
+
     internal object? FocusMarker()
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
