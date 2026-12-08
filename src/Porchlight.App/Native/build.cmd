@@ -1,6 +1,7 @@
 @echo off
 setlocal
 set "target=%~3"
+set "osArchitecture=%~4"
 set "component="
 if /i "%target%"=="arm64" set "component=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
 if /i "%target%"=="x64" set "component=Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
@@ -17,7 +18,7 @@ if not defined install (
 )
 set /p "toolsVersion="<"%install%\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" || exit /b 1
 set "host=x64"
-if /i "%~4"=="ARM64" if exist "%install%\VC\Tools\MSVC\%toolsVersion%\bin\HostARM64\%target%\cl.exe" set "host=arm64"
+if /i "%osArchitecture%"=="ARM64" if exist "%install%\VC\Tools\MSVC\%toolsVersion%\bin\HostARM64\%target%\cl.exe" set "host=arm64"
 call "%install%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=%target% -host_arch=%host% >nul || exit /b 1
 pushd "%~1" || exit /b 1
 cppwinrt @projection.rsp -output generated || exit /b 1
