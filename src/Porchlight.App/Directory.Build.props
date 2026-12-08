@@ -1,0 +1,11 @@
+<Project>
+  <!-- Choose the app platform before the .NET SDK defaults it to AnyCPU. -->
+  <PropertyGroup Condition="'$(Platform)' == ''">
+    <Platform Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64'">ARM64</Platform>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+  </PropertyGroup>
+  <PropertyGroup>
+    <!-- NuGet's assets and generated imports must match this build's RID. -->
+    <MSBuildProjectExtensionsPath>obj\$(Platform)\</MSBuildProjectExtensionsPath>
+  </PropertyGroup>
+</Project>

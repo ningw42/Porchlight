@@ -1,3 +1,7 @@
+# Build platforms
+
+- Keep the app RID, NuGet assets, and native helper aligned with the selected target platform. The compiler host may differ from the target when cross-compiling.
+
 # Selection and lifetime
 
 - Remember the selected tab per machine and space for this window only. Catalog updates may refresh tabs but switch viewers only to finish a confirmed close.

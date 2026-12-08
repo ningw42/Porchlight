@@ -1,8 +1,14 @@
-# Run from an interactive x64 Windows desktop (PowerShell 7). Never accepts a terminal ID.
+#requires -Version 7.4
+# Run from an interactive Windows desktop. Never accepts a terminal ID.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Pipe, [ValidateSet('Debug','Release')][string]$Configuration = 'Debug', [string]$WindowsTerminalSettings)
+param(
+    [Parameter(Mandatory)][string]$Pipe,
+    [ValidateSet('Debug','Release')][string]$Configuration = 'Debug',
+    [string]$WindowsTerminalSettings,
+    [ValidateSet('ARM64','x64')][string]$Platform = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+)
 $ErrorActionPreference = 'Stop'
-$exe = (Resolve-Path "$PSScriptRoot/../../src/Porchlight.App/bin/x64/$Configuration/net10.0-windows10.0.26100.0/win-x64/Porchlight.exe").Path
+$exe = & "$PSScriptRoot/Resolve-PorchlightExe.ps1" -Platform $Platform -Configuration $Configuration
 $program = (Resolve-Path "$PSScriptRoot/program.py").Path
 $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
 $prefix = '\\.\pipe\'
@@ -11,13 +17,13 @@ $nonce = [Guid]::NewGuid().ToString('N'); $name = 'pl-smoke-' + $nonce.Substring
 $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $Pipe.Substring($prefix.Length), 'InOut','Asynchronous,CurrentUserOnly','Identification')
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 . "$PSScriptRoot/Find-TerminalItem.ps1"
+. "$PSScriptRoot/fixture/ScreenPixels.ps1"
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class PorchlightSmokeWindow {
   [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint owner);
   [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
-  [DllImport("user32")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
 }
 '@
 $sequence = 0; $id = $null; $viewer = $null
@@ -120,7 +126,12 @@ try {
                 if ($f -and $f.grid -eq "$($meta.cols)x$($meta.rows)") { $f }
             }
             CheckOwner $hw
-            if (![PorchlightSmokeWindow]::SetWindowPos($hw,0,0,0,1060,800,0x16)) { throw 'Resize failed.' }
+            # Change columns without shrinking away the one-time challenge at the top of the PTY.
+            $bounds = SaveWindowRect $hw
+            $width = if ($bounds.Width -ge 1200) { $bounds.Width - 160 } else { $bounds.Width + 160 }
+            WithPerMonitorDpi {
+                if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hw,0,0,0,$width,$bounds.Height,0x16)) { throw 'Resize failed.' }
+            }
             $resized=Await 'changed program grid' {
                 $f=FrameState 1; $meta=Owned
                 if ($f -and $f.grid -ne $before.grid -and $f.grid -eq "$($meta.cols)x$($meta.rows)") { $f }
