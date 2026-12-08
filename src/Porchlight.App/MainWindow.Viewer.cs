@@ -149,6 +149,20 @@ public sealed partial class MainWindow
         if (bridge != null) viewerHost.Close();
     }
 
+    long? FocusedPaneRevision()
+    {
+        if (closing || mountedViewer == null) return null;
+        try { return viewerHost.HasKeyboardFocus() ? revision : null; }
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); return null; }
+    }
+
+    void RestorePaneFocus(long? capturedRevision)
+    {
+        if (closing || mountedViewer == null || revision != capturedRevision) return;
+        try { viewerHost.Focus(); }
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); }
+    }
+
     void PaneGotFocus(object sender, RoutedEventArgs args) { insidePane = true; SendFocus(); }
     void PaneLostFocus(object sender, RoutedEventArgs args) { insidePane = false; SendFocus(); }
     void SendFocus() => connection?.Focus(!closing && active && insidePane);

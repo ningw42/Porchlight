@@ -123,6 +123,13 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $targets.t74.foreground = @{argv=@('C:\tools\lazygit.exe'); cwd='C:\fixture\Work\src'}
                 WriteEvent @{ type='foreground'; terminal='t74'; data=$targets.t74.foreground }
             }
+            'exit-t75' {
+                if (!$active -or $state.activeAddress -cne 't75') { throw 'Expected the attached t75 to exit' }
+                WriteFrame $active 2 ($utf8.GetBytes('{"reason":"exited","exit_code":0}'))
+                $active = 0; $state.activeAddress = $null
+                $targets.Remove('t75')
+                WriteEvent @{ type='finished'; terminal='t75'; data=@{reason='exited'; exit_code=0} }
+            }
             'finish-hidden' {
                 if ($state.activeAddress -cne 'core-studio/t76') { throw 'Expected the remote t76 while local t76 finishes' }
                 $targets.Remove('t76')

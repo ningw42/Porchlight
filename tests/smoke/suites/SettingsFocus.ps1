@@ -55,8 +55,18 @@ Invoke-SmokeFixture -Test {
     SelectSpace core-local Personal $personal t75
     $null = OpenFromPane t75
     SelectColorMode $settings Dark
+    SelectBackdrop $settings None
+    ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Frappe'
     SelectSettingsPage $settings Terminal
     SetSteadyCursor $settings Bar
+    SelectIntenseTextStyle $settings Both
+    $live = WaitForTerminalText PaneHost $root 'Fixture t75'
+    $height = WaitFor 'initial row height on t75' { TerminalRowHeight $live 'Fixture' }
+    $size = (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern)
+    $size.SetValue($size.Current.Value + 4)
+    [void](WaitFor 'font size applied to t75' { (TerminalRowHeight $live 'Fixture') -gt $height })
+    SelectScrollbarVisibility $settings Hidden
+    [void](WaitForScrollbarGutter $live.DocumentRange.GetEnclosingElement() $false 'live t75')
     CloseSettings $settings
     CheckFirstKeystroke t75
 
@@ -73,12 +83,14 @@ Invoke-SmokeFixture -Test {
     $button = SettingsButton
     [void](WaitFor 'non-terminal return to the Settings trigger' { $button.Current.HasKeyboardFocus })
     # Explicit UIA focus on the trigger is not itself an invocation from the pane.
-    FocusFixturePane t75
-    $button.SetFocus()
-    [void](WaitFor 'explicit focus on Settings' { $button.Current.HasKeyboardFocus })
-    SendFixtureKey $root Spacebar # Space on an already-focused button
-    CloseSettings (WaitFor 'Space-opened Settings' { FindSettings })
-    [void](WaitFor 'explicit Settings focus preserved' { $button.Current.HasKeyboardFocus })
+    foreach ($key in 'Enter','Spacebar') {
+        FocusFixturePane t75
+        $button.SetFocus()
+        [void](WaitFor 'explicit focus on Settings' { $button.Current.HasKeyboardFocus })
+        SendFixtureKey $root $key
+        CloseSettings (WaitFor "Settings opened by $key" { FindSettings })
+        [void](WaitFor "explicit Settings focus preserved after $key" { $button.Current.HasKeyboardFocus })
+    }
     FocusFixturePane t75
     $button.SetFocus()
     [void](WaitFor 'explicit automation focus before Invoke' { $button.Current.HasKeyboardFocus })
@@ -106,5 +118,18 @@ Invoke-SmokeFixture -Test {
     SelectSpace core-local Archive @{}
     CloseSettings $settings
     CheckScope core-local Archive @{}
+
+    # Unlike a space switch, the program can exit without any action in MainWindow.
+    SelectSpace core-local Personal $personal t75
+    $settings = OpenFromPane t75
+    $state.catalogEdit.SetResult('exit-t75')
+    $exitNotice = 'Program exited (code 0).'
+    [void](WaitFor 'normal exit and removal of the mounted t75 while Settings is open' {
+        (FindId Status).Current.Name -ceq $exitNotice -and (TabsMatch @() '') -and (PaneMatches $null '') -and
+            !(FindId PaneHost).FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
+    })
+    CloseSettings $settings
+    [void](WaitFor 'MainWindow active after terminal exit' { [PorchlightChrome]::GetForegroundWindow() -eq $hwnd })
+    if ((FindId Status).Current.Name -cne $exitNotice) { throw 'Closing Settings replaced the normal program exit notice' }
     $null = OpenSettings # Fixture teardown closes MainWindow while Settings is open.
 }
