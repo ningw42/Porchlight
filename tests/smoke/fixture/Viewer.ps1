@@ -14,6 +14,7 @@ public static class PorchlightChrome {
         // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
         if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, w, h, 0x16)) throw new System.ComponentModel.Win32Exception();
     }
+    [DllImport("user32")] public static extern uint MapVirtualKey(uint code, uint mapType);
     [DllImport("user32")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32")] static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     public static int Hit(IntPtr hwnd, int x, int y) =>
@@ -25,15 +26,16 @@ public static class PorchlightChrome {
 function FindId($id, $within = $root) {
     $within.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id))
 }
-function SendFixtureKey($window, [int]$key, [int]$scan) {
+function SendFixtureKey($window, [ConsoleKey]$key) {
     # Address only this fixture window's input site, never the desktop keyboard.
     $site = $window.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'InputSiteWindowClass'))
     $child = [IntPtr]$site.Current.NativeWindowHandle
     if ($child -eq [IntPtr]::Zero -or $site.Current.ProcessId -ne $viewer.Id -or [PorchlightChrome]::GetForegroundWindow() -ne [IntPtr]$window.Current.NativeWindowHandle) {
         throw 'No active fixture window input site'
     }
-    $down = ($scan -shl 16) -bor 1
-    if (![PorchlightChrome]::PostMessage($child, 0x100, $key, $down) -or ![PorchlightChrome]::PostMessage($child, 0x101, $key, (0xc0000000L -bor $down))) {
+    $vk = [int]$key
+    $down = ([PorchlightChrome]::MapVirtualKey($vk, 0) -shl 16) -bor 1
+    if (![PorchlightChrome]::PostMessage($child, 0x100, $vk, $down) -or ![PorchlightChrome]::PostMessage($child, 0x101, $vk, (0xc0000000L -bor $down))) {
         throw "Could not send key $key to the fixture window"
     }
 }

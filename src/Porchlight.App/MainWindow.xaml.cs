@@ -33,12 +33,15 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
-        // Pointer presses and UI Automation Invoke can move focus before Click runs. Capture the
-        // direct pane-to-button transition, not the last pane that happened to have focus.
+        // A UIA Invoke may focus the button before clicking it. Match both sides of that focus
+        // change without projecting the native TermControl into managed code.
+        Guid leavingPane = default;
+        PaneHost.LosingFocus += (_, e) => leavingPane = e.CorrelationId;
         SettingsButton.GettingFocus += (_, e) => settingsPaneRevision = mountedViewer != null &&
-            e.FocusState != FocusState.Keyboard && ReferenceEquals(viewerHost.FocusMarker(), PaneHost) ? revision : null;
+            e.FocusState == FocusState.Programmatic && e.CorrelationId == leavingPane ? revision : null;
         SettingsButton.LosingFocus += (_, _) => settingsPaneRevision = null;
-        SettingsButton.PreviewKeyDown += (_, _) => settingsPaneRevision = null;
+        // A physical press on the already-focused button is a new interaction, not that Invoke.
+        SettingsButton.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) => settingsPaneRevision = null);
         appearance.Changed += ApplyLiveAppearance;
         ConfigureTitleBar();
         appTheme.Attach(this, SyncAppearance);
@@ -387,7 +390,10 @@ public sealed partial class MainWindow : Window
         // Leave focus in the current pane before switching windows. Windows can then restore
         // it on normal activation, even if another application is in front when Settings closes.
         if (mountedViewer != null && settingsPaneRevision == revision)
-            viewerHost.Focus();
+        {
+            try { viewerHost.Focus(); }
+            catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); }
+        }
         settingsPaneRevision = null;
         if (settingsWindow == null)
         {

@@ -315,7 +315,7 @@ Invoke-SmokeFixture -BeforeConnect {
     if ($CheckFocus) {
         CheckCategoryFocus $settings TerminalCategory
         # The preview sits between navigation and the first editor. Tab must skip it.
-        SendFixtureKey $settings 0x09 0x0f
+        SendFixtureKey $settings Tab
         [void](WaitFor 'Tab skips the preview and enters the font picker' {
             $picker = FindId TerminalFontPicker $settings
             $picker.Current.HasKeyboardFocus -or $picker.FindFirst('Descendants',
