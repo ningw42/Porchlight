@@ -12,8 +12,6 @@ function EnsureScreenPixelHelpers {
 [DllImport("user32.dll")] public static extern IntPtr WindowFromPhysicalPoint(System.Drawing.Point point);
 [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
 [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hwnd, ref NativePoint point);
-[DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref NativePoint point);
-[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out Rect rect, int size);
 
 static bool CheckPointOwned(IntPtr ownerHwnd, int px, int py, out IntPtr occluder, out int badX, out int badY) {
     var root = GetAncestor(WindowFromPhysicalPoint(new System.Drawing.Point(px, py)), 2);

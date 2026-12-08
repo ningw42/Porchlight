@@ -27,6 +27,32 @@ function OpenSettings {
     }
     $settings
 }
+
+function HitTestedSettingsTitleBar($settings) {
+    $window = [IntPtr]$settings.Current.NativeWindowHandle
+    $titleBar = FindId SettingsTitleBar $settings
+    if (!$titleBar -or $titleBar.Current.Name -cne $settings.Current.Name) { return }
+    $bar = $titleBar.Current.BoundingRectangle
+    if ($bar.IsEmpty) { return }
+    $x = $bar.Left + $bar.Width / 2
+    $y = $bar.Top + $bar.Height / 2
+    if ([PorchlightChrome]::Hit($window, $x, $y) -ne 2) { return } # HTCAPTION
+    $scale = [PorchlightChrome]::GetDpiForWindow($window) / 96.0
+    $drag = NewScreenRect ($x - 24 * $scale) ($y - 6 * $scale) (48 * $scale) (12 * $scale)
+
+    # Maximize and Restore have different UIA IDs but must both hit HTMAXBUTTON.
+    $maximized = $settings.GetCurrentPattern([WindowPattern]::Pattern).Current.WindowVisualState -eq 'Maximized'
+    $zoom = if ($maximized) { 'Restore' } else { 'Maximize' }
+    $hits = [ordered]@{ Minimize = 8; $zoom = 9; Close = 20 }
+    $rects = [ordered]@{}
+    foreach ($id in $hits.Keys) {
+        $r = (FindId $id $settings).Current.BoundingRectangle
+        if (!$r -or $r.IsEmpty -or [PorchlightChrome]::Hit($window, $r.Left + $r.Width / 2, $r.Top + $r.Height / 2) -ne $hits[$id]) { return }
+        $rects[$id] = $r
+    }
+    [pscustomobject]@{ Bounds = $bar; Drag = $drag; Buttons = $rects }
+}
+
 function SelectSettingsPage($settings, $name) {
     $item = WaitFor "$name navigation item" { FindId "${name}Category" $settings }
     if ($CheckFocus) { $item.SetFocus() }

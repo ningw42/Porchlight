@@ -265,6 +265,19 @@ function CheckSettingsLayout($settings) {
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
 }
 
+function CheckAppearanceTitleBar($settings) {
+    [void](WaitFor 'extended Settings title bar with a native drag region above navigation and Appearance' {
+        $chrome = HitTestedSettingsTitleBar $settings
+        if (!$chrome) { return }
+        $nav = (FindId Categories $settings).Current.BoundingRectangle
+        $heading = (FindId AppearancePageHeading $settings).Current.BoundingRectangle
+        if (!$nav -or $nav.IsEmpty -or !$heading -or $heading.IsEmpty -or
+            $nav.Top -lt $chrome.Bounds.Bottom -or $heading.Top -lt $chrome.Bounds.Bottom) { return }
+        foreach ($r in $chrome.Buttons.Values) { if ($r.Bottom -gt $nav.Top) { return } }
+        $true
+    })
+}
+
 function CheckAppearanceLayout($settings) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
     $original = $settings.Current.BoundingRectangle
@@ -290,14 +303,32 @@ function CheckAppearanceLayout($settings) {
                 (SelectedBackdrop $settings) -ceq 'Mica Alt' -and
                 $mr.Bottom -lt $br.Top
         })
+        CheckAppearanceTitleBar $settings
     }
+    $windowPattern = $settings.GetCurrentPattern([WindowPattern]::Pattern)
+    $windowPattern.SetWindowVisualState('Maximized')
+    [void](WaitFor 'maximized Settings' { $windowPattern.Current.WindowVisualState -eq 'Maximized' })
+    CheckAppearanceTitleBar $settings
+    $windowPattern.SetWindowVisualState('Normal')
+    [void](WaitFor 'restored Settings' { $windowPattern.Current.WindowVisualState -eq 'Normal' })
+    CheckAppearanceTitleBar $settings
     [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
 }
 
 Invoke-SmokeFixture -BeforeConnect {
     CheckNoGatewayControls $root
     $settings = OpenSettings # The fake peer has not even read the gateway hello.
-    if ($CheckFocus) { CheckCategoryFocus $settings AppearanceCategory }
+    $titleBar = WaitFor 'Settings title bar' { FindId SettingsTitleBar $settings }
+    if ($titleBar.Current.IsKeyboardFocusable) { throw 'The Settings title bar is keyboard-focusable' }
+    if ($CheckFocus) {
+        CheckCategoryFocus $settings AppearanceCategory
+        # Tab from the last Appearance editor must wrap to navigation, skipping the title bar.
+        $lastEditor = FindId TintAppSwitch $settings
+        $lastEditor.SetFocus()
+        [void](WaitFor 'tint switch focused' { $lastEditor.Current.HasKeyboardFocus })
+        SendFixtureKey $settings Tab
+        CheckCategoryFocus $settings AppearanceCategory
+    }
     if ((FindId AppearanceCategory $settings).Current.BoundingRectangle.Top -ge (FindId TerminalCategory $settings).Current.BoundingRectangle.Top) {
         throw 'Expected Appearance above Terminal'
     }

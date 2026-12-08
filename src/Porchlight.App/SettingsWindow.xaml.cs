@@ -15,6 +15,12 @@ public sealed partial class SettingsWindow : Window
     {
         this.owner = owner;
         InitializeComponent();
+        if (AppWindowTitleBar.IsCustomizationSupported())
+        {
+            ExtendsContentIntoTitleBar = true;
+            SettingsTitleBar.Visibility = Visibility.Visible;
+            SetTitleBar(SettingsTitleBar);
+        }
         appTheme.Attach(this);
         // Give the window a focus target before the page chooses its first editor.
         CategoryPage.Loaded += (_, _) => AppearanceCategory.Focus(FocusState.Programmatic);

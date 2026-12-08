@@ -129,11 +129,12 @@ function WithTopMostOnScreen([IntPtr]$targetHwnd, [scriptblock]$Action) {
         $x = [Math]::Clamp($original.X, $area.X, $area.X + $area.Width - $w)
         $y = [Math]::Clamp($original.Y, $area.Y, $area.Y + $area.Height - $h)
         # Keep the top title bar away from a stationary cursor so buttons are sampled in their resting state.
+        $titleBand = [Math]::Ceiling(64 * [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0)
         $pt = [Drawing.Point]::Empty
         if ([PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and
-            $pt.X -ge $x -and $pt.X -lt $x + $w -and $pt.Y -ge $y -and $pt.Y -lt $y + 96) {
-            $altY = $area.Y + $area.Height - $h
-            if ($pt.Y -lt $altY -or $pt.Y -ge $altY + 96) { $y = $altY }
+            $pt.X -ge $x -and $pt.X -lt $x + $w -and $pt.Y -ge $y -and $pt.Y -lt $y + $titleBand) {
+            $y = if ($pt.Y -ge $area.Top + $titleBand) { $area.Top } else { $pt.Y + 1 }
+            $h = [Math]::Min($h, $area.Bottom - $y)
         }
         if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [intptr](-1), $x, $y, $w, $h, 0x0010)) {
             throw 'Could not position fixture window topmost for theme pixel check'
@@ -259,30 +260,20 @@ function WaitForSettingsWindowTheme($settings, [ValidateSet('Light','Dark')]$exp
         $script:lastSettingsThemeSample = $null
         try {
             [void](WaitFor "$label SettingsWindow body and title bar ($expected)" {
-                $termEl = FindId TerminalCategory $settings
-                $categoriesEl = FindId Categories $settings
                 $headingEl = FindId AppearancePageHeading $settings
                 if (!$headingEl) { $headingEl = FindId TerminalPageHeading $settings }
-                if (!$termEl -or !$categoriesEl -or !$headingEl) { return }
-                $termItem = $termEl.Current.BoundingRectangle
-                $categories = $categoriesEl.Current.BoundingRectangle
                 $heading = $headingEl.Current.BoundingRectangle
-                if ($termItem.IsEmpty -or $categories.IsEmpty -or $heading.IsEmpty) { return }
+                if (!$heading -or $heading.IsEmpty) { return }
 
-                $tb = WithPerMonitorDpi {
-                    $ext = New-Object PorchlightSmoke.ScreenPixels+Rect
-                    if ([PorchlightSmoke.ScreenPixels]::DwmGetWindowAttribute($settingsHwnd, 9, [ref]$ext, [Runtime.InteropServices.Marshal]::SizeOf($ext)) -ne 0) {
-                        return
-                    }
-                    $origin = New-Object PorchlightSmoke.ScreenPixels+NativePoint
-                    if (![PorchlightSmoke.ScreenPixels]::ClientToScreen($settingsHwnd, [ref]$origin)) { return }
-                    $tbH = $origin.Y - $ext.Top
-                    if ($tbH -lt 12) { return }
-                    $tw = [Math]::Max(24, [int][Math]::Floor([Math]::Min(64 * $scale, ($ext.Right - $ext.Left) * 0.22)))
-                    $tx = $ext.Left + [int][Math]::Floor(($ext.Right - $ext.Left) * 0.45)
-                    $ty = $ext.Top + [int][Math]::Floor($tbH * 0.35)
-                    $th = [Math]::Max(4, [int][Math]::Floor($tbH * 0.35))
-                    MeasureThemeRegion $settingsHwnd (NewScreenRect $tx $ty $tw $th)
+                $chrome = HitTestedSettingsTitleBar $settings
+                if (!$chrome) { return }
+                $tb = MeasureThemeRegion $settingsHwnd $chrome.Drag
+                $buttons = [ordered]@{}
+                foreach ($id in $chrome.Buttons.Keys) {
+                    $r = $chrome.Buttons[$id]
+                    # Sample the centered system glyph and its resting background, not the window border.
+                    $buttonRect = NewScreenRect ($r.Left + $r.Width / 2 - 10 * $scale) ($r.Top + $r.Height / 2 - 9 * $scale) (20 * $scale) (18 * $scale)
+                    $buttons[$id] = MeasureThemeRegion $settingsHwnd $buttonRect
                 }
 
                 $navRect = SettingsWindowNavPaneRect $settings $scale
@@ -298,8 +289,12 @@ function WaitForSettingsWindowTheme($settings, [ValidateSet('Light','Dark')]$exp
                 $script:lastSettingsThemeSample = [pscustomobject]@{
                     Expected = $expected
                     TitleBar = $tb
+                    CaptionButtons = $buttons
                     NavPane = $navPane
                     PageBody = $pageBody
+                }
+                foreach ($button in $buttons.Values) {
+                    if (!(Test-SurfacePolarity $button $expected -requireGlyphContrast)) { return $false }
                 }
                 (Test-SurfacePolarity $tb $expected) -and
                     (Test-SurfacePolarity $navPane $expected) -and

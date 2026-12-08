@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
 function CheckFirstKeystroke($address) {
     [void](WaitFor 'MainWindow to regain foreground' { [PorchlightChrome]::GetForegroundWindow() -eq $hwnd })
@@ -122,6 +123,9 @@ Invoke-SmokeFixture -Test {
     # Unlike a space switch, the program can exit without any action in MainWindow.
     SelectSpace core-local Personal $personal t75
     $settings = OpenFromPane t75
+    [void](WaitFor 'Settings category focused before program exit' { (FindId AppearanceCategory $settings).Current.HasKeyboardFocus })
+    # Fence the opening focus notifications on the live stream before the fake peer retires its channel.
+    CursorProbe t75 "`e[5n" "`e[0n" 'to answer a status query while Settings has focus'
     $state.catalogEdit.SetResult('exit-t75')
     $exitNotice = 'Program exited (code 0).'
     [void](WaitFor 'normal exit and removal of the mounted t75 while Settings is open' {
