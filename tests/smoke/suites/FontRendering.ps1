@@ -27,9 +27,8 @@ if ($again.hash -cne $a.hash -or $again.size -ne $a.size) { throw 'Reference gly
 if ($feature.size -ne $a.size -or $feature.hash -ceq $a.hash) { throw 'calt did not independently change the rendered glyphs' }
 if ($axis.size -ne $a.size -or $axis.ink -le 1.10 * $a.ink) { throw 'Explicit wght axis did not independently increase glyph ink' }
 
-# Verify IntenseIsBold via unobscured rendered glyph-ink comparison on SGR 1;36 text in Cascadia Code.
-# Mocha's cyan and brightCyan are both #94E2D5 (G=226 > 127), so None <-> Bright isolates IntenseIsBright
-# with zero ink change while None -> Bold and Bright -> Both isolate IntenseIsBold via measurable ink gain.
+# SGR 1 on the default foreground isolates bold weight: IntenseIsBright only promotes ANSI colors.
+# Use Dark mode so the foreground has enough contrast against the specimen's black background.
 $intenseMarker = '0123456789WWW'
 $intenseFontFile = New-TemporaryFile
 try {
@@ -38,12 +37,13 @@ try {
     $samples = @{}
     Invoke-SmokeFixture -FontArguments @("--wt-font=$($intenseFontFile.FullName)") -Test {
         if (!$state.activeAddress) { CommitTerminal $localWork t74 }
-        CursorProbe $state.activeAddress "`e[?25l`e[2J`e[H`e[1;36;48;2;0;0;0m$intenseMarker`e[m" '' 'credit after intense bold specimen paint'
+        CursorProbe $state.activeAddress "`e[?25l`e[2J`e[H`e[1;39;48;2;0;0;0m$intenseMarker`e[m" '' 'credit after intense bold specimen paint'
         $initialLive = WaitForTerminalText PaneHost $root $intenseMarker
         $originalPane = $initialLive.DocumentRange.GetEnclosingElement()
 
         foreach ($mode in 'None','Bold','Bright','Both') {
             $settings = OpenSettings
+            if ($mode -eq 'None') { SelectColorMode $settings Dark }
             SelectSettingsPage $settings Terminal
             [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
             SelectIntenseTextStyle $settings $mode
@@ -62,7 +62,7 @@ try {
         throw 'Intense text style unexpectedly altered specimen cell geometry'
     }
     if ($samples.None.ink -ne $samples.Bright.ink -or $samples.None.hash -cne $samples.Bright.hash) {
-        throw "Expected None ($($samples.None.ink)) and Bright ($($samples.Bright.ink)) to render identical non-bold glyph ink on Mocha cyan"
+        throw "Expected None ($($samples.None.ink)) and Bright ($($samples.Bright.ink)) to render identical non-bold glyph ink"
     }
     if ($samples.Bold.ink -le 1.10 * $samples.None.ink) {
         throw "Switching None -> Bold did not measurably increase SGR 1 glyph ink (None=$($samples.None.ink), Bold=$($samples.Bold.ink))"
@@ -71,6 +71,6 @@ try {
         throw "Switching Bright -> Both did not measurably increase SGR 1 glyph ink (Bright=$($samples.Bright.ink), Both=$($samples.Both.ink))"
     }
     if ($samples.Bold.ink -ne $samples.Both.ink -or $samples.Bold.hash -cne $samples.Both.hash) {
-        throw "Expected Bold ($($samples.Bold.ink)) and Both ($($samples.Both.ink)) to render identical bold glyph ink on Mocha cyan"
+        throw "Expected Bold ($($samples.Bold.ink)) and Both ($($samples.Both.ink)) to render identical bold glyph ink"
     }
 } finally { Remove-Item -LiteralPath $intenseFontFile -Force }

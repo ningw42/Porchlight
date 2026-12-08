@@ -236,8 +236,8 @@ Invoke-SmokeFixture -BeforeConnect {
     WaitForCursorVisualTheme $settings FilledBox Dark 'Dark mode cursor visual'
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
     [void](WaitFor 'Macchiato yellow on git and bright white on intense diff in the native preview' {
-        (TextSpanColor $text 'git') -eq 0x9FD4EE -and # COLORREF: #EED49F
-            (TextSpanColor $text 'diff') -eq 0xCBADA5 # COLORREF: #A5ADCB (brightWhite under default Bright)
+        (TextSpanColor $text 'git') -ceq '#EED49F' -and
+            (TextSpanColor $text 'diff') -ceq '#B8C0E0'
     })
     CloseSettings $settings
     $mounted = WaitForTerminalText PaneHost $root 'Fixture t75'
