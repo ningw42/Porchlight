@@ -27,6 +27,28 @@ function CheckAppearance($settings, $mode, $backdrop, $tint) {
             $toggle -and $toggle.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq $tint
     })
 }
+function CheckReactivatedSettingsColors($settings) {
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    foreach ($bd in 'Acrylic','Mica','Mica Alt','None') {
+        SelectBackdrop $settings $bd
+        # Start and end in System; visit each directed transition without changing Windows settings.
+        foreach ($mode in 'Dark','Light','System','Light','Dark','System') {
+            $option = SegmentedItems (FindId ColorModePicker $settings) | Where-Object { $_.Current.Name -ceq $mode }
+            $selection = $option.GetCurrentPattern([SelectionItemPattern]::Pattern)
+            [void][PorchlightChrome]::SetForegroundWindow($hwnd)
+            [void](WaitFor 'Settings inactive behind its fixture MainWindow' { [PorchlightChrome]::GetForegroundWindow() -eq $hwnd })
+            # Resolve UIA before activating: select immediately, not a polling interval later.
+            if (![PorchlightChrome]::SetForegroundWindow($settingsHwnd)) { throw 'Could not reactivate fixture Settings' }
+            $selection.Select()
+            [void](WaitFor "reactivated Settings with $mode selected" {
+                [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd -and $selection.Current.IsSelected
+            })
+            $expected = if ($mode -eq 'System') { $systemTheme } else { $mode }
+            WaitForSettingsWindowTheme $settings $expected "reactivated $bd → $mode"
+        }
+    }
+}
+
 function CheckMacchiatoResets($address) {
     foreach ($case in @(
         @('4;1', '104;1', '#ED8796'), @('4;1', '104', '#ED8796'), @('10', '110', '#CAD3F5'),
@@ -133,6 +155,7 @@ Invoke-SmokeFixture -BeforeConnect {
     SelectColorMode $settings System
     CheckAppearance $settings System None On
     WaitForAppTheme $settings $systemTheme 'None backdrop returned to System mode'
+    CheckReactivatedSettingsColors $settings
 
     # Material behavior checks when Windows Transparency Effects are on and High Contrast is off:
     # Acrylic reflects contrasting backing surfaces while None stays opaque; Mica vs Mica Alt contrasts on Win11.

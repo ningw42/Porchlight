@@ -27,6 +27,22 @@ function OpenSettings {
     }
     $settings
 }
+
+# Native caption controls have different UIA IDs for Maximize and Restore, but both must hit HTMAXBUTTON.
+function SettingsCaptionButtonRects($settings) {
+    $window = [IntPtr]$settings.Current.NativeWindowHandle
+    $maximized = $settings.GetCurrentPattern([WindowPattern]::Pattern).Current.WindowVisualState -eq 'Maximized'
+    $zoom = if ($maximized) { 'Restore' } else { 'Maximize' }
+    $hits = [ordered]@{ Minimize = 8; $zoom = 9; Close = 20 }
+    $rects = [ordered]@{}
+    foreach ($id in $hits.Keys) {
+        $r = (FindId $id $settings).Current.BoundingRectangle
+        if (!$r -or $r.IsEmpty -or [PorchlightChrome]::Hit($window, $r.Left + $r.Width / 2, $r.Top + $r.Height / 2) -ne $hits[$id]) { return }
+        $rects[$id] = $r
+    }
+    $rects
+}
+
 function SelectSettingsPage($settings, $name) {
     $item = WaitFor "$name navigation item" { FindId "${name}Category" $settings }
     if ($CheckFocus) { $item.SetFocus() }

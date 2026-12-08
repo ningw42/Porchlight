@@ -29,7 +29,8 @@
 - Display settings warnings in `SettingsStatus`, layout warnings in `LayoutStatus`, and gateway/selection notices in `Status`—keep all three strictly separate. Keep `WatchGateway` manual on mid-session disconnects without respawning a core.
 - Await `SettingsStore.OpenAsync` independently of gateway connection before enabling Settings or mounting the first pane.
 - On `AppWindow.Closing`, close `SettingsWindow`, cancel the window lifetime token, await any in-progress `connecting` task and startup settings load, and await `SettingsStore.FlushAsync()` alongside teardown without passing the cancelled window lifetime token; notify the user if flush fails.
-- Attach every window to `AppTheme` after `InitializeComponent()` (and after `ConfigureTitleBar()` on `MainWindow`) and before `Activate()`; `AppTheme` owns `RequestedTheme`, `AppWindowTitleBar.PreferredTheme`, and `Window.SystemBackdrop`, uses a theme- and High-Contrast-aware solid composition brush for `None` and unsupported OS fallback, and disposes/clears the active backdrop while detaching on `Window.Closed`.
+- After `InitializeComponent()`, configure the title bar, attach the window to `AppTheme`, then `Activate()`. Settings extends its backdrop into a WinUI `TitleBar` with system caption buttons when customization is supported; the main window keeps its custom tab strip.
+- `AppTheme` owns `RequestedTheme`, `AppWindowTitleBar.PreferredTheme`, and `Window.SystemBackdrop`, uses a theme- and High-Contrast-aware solid composition brush for `None` and unsupported OS fallback, and disposes/clears the active backdrop while detaching on `Window.Closed`.
 - Update `RequestedTheme` under a re-entrancy guard before reading the primary root's `ActualTheme` to resolve the terminal scheme, and place control-level `<StaticResource>` brush aliases inside `<ResourceDictionary.ThemeDictionaries>` (`Default`, `Light`, `HighContrast`) so runtime theme switches re-evaluate them.
 
 # Guides
