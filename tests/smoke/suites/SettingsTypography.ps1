@@ -40,7 +40,7 @@ function CheckFontSize($settings, $text, $live) {
     function CommitSizeText([string]$text) {
         $edit.SetFocus()
         $inputValue.SetValue($text)
-        if ($CheckFocus) { SendSettingsKey $settings 0x0d 0x1c } # Enter
+        if ($CheckFocus) { SendFixtureKey $settings 0x0d 0x1c } # Enter
         else { (FindId TerminalCategory $settings).SetFocus() }
     }
     CommitSizeText (12.5).ToString([cultureinfo]::CurrentCulture)
@@ -90,17 +90,17 @@ function CheckOpenTypePicker($settings) {
         $edit = FindId TextBox $picker
         $edit.SetFocus()
         [void](WaitFor 'feature suggestions open on deliberate focus' { $edit.Current.HasKeyboardFocus -and (VisibleSuggestions $settings) })
-        SendSettingsKey $settings 0x1b 0x01 # Escape
+        SendFixtureKey $settings 0x1b 0x01 # Escape
         [void](WaitFor 'dismiss initial suggestions without committing a token' {
             $edit.Current.HasKeyboardFocus -and !(VisibleSuggestions $settings) -and (ChipsAre @())
         })
-        SendSettingsKey $settings 0x43 0x2e # C
+        SendFixtureKey $settings 0x43 0x2e # C
         [void](WaitFor 'typed c in feature editor' { $value.Current.Value -ceq 'c' -and (Suggestion case) })
-        SendSettingsKey $settings 0x1b 0x01 # Escape
+        SendFixtureKey $settings 0x1b 0x01 # Escape
         [void](WaitFor 'one Escape closes suggestions without leaving the editor or changing its text' {
             $edit.Current.HasKeyboardFocus -and $value.Current.Value -ceq 'c' -and !(VisibleSuggestions $settings)
         })
-        SendSettingsKey $settings 0x41 0x1e # A, without refocusing the editor
+        SendFixtureKey $settings 0x41 0x1e # A, without refocusing the editor
     } else { QueryFeatures 'ca' }
     [void](WaitFor 'ca offers case, not the grouped calt tag' { $value.Current.Value -ceq 'ca' -and (Suggestion case) -and !(Suggestion calt) })
     QueryFeatures 'm'

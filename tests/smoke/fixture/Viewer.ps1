@@ -25,6 +25,19 @@ public static class PorchlightChrome {
 function FindId($id, $within = $root) {
     $within.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id))
 }
+function SendFixtureKey($window, [int]$key, [int]$scan) {
+    # Address only this fixture window's input site, never the desktop keyboard.
+    $site = $window.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'InputSiteWindowClass'))
+    $child = [IntPtr]$site.Current.NativeWindowHandle
+    if ($child -eq [IntPtr]::Zero -or $site.Current.ProcessId -ne $viewer.Id -or [PorchlightChrome]::GetForegroundWindow() -ne [IntPtr]$window.Current.NativeWindowHandle) {
+        throw 'No active fixture window input site'
+    }
+    $down = ($scan -shl 16) -bor 1
+    if (![PorchlightChrome]::PostMessage($child, 0x100, $key, $down) -or ![PorchlightChrome]::PostMessage($child, 0x101, $key, (0xc0000000L -bor $down))) {
+        throw "Could not send key $key to the fixture window"
+    }
+}
+
 function WaitForTerminalText($hostId, $within, [string[]]$expected) {
     WaitFor "$hostId native terminal buffer: $($expected -join ' / ')" {
         $frame = FindId $hostId $within

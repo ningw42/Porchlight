@@ -55,19 +55,6 @@ function VisibleSuggestions($settings) {
         [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'SuggestionsList'),
         [PropertyCondition]::new([AutomationElement]::IsOffscreenProperty, $false)))
 }
-function SendSettingsKey($settings, [int]$key, [int]$scan) {
-    # Address only this fixture's Settings input site, never the desktop keyboard.
-    $site = $settings.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'InputSiteWindowClass'))
-    $child = [IntPtr]$site.Current.NativeWindowHandle
-    if ($child -eq [IntPtr]::Zero -or $site.Current.ProcessId -ne $viewer.Id -or [PorchlightChrome]::GetForegroundWindow() -ne [IntPtr]$settings.Current.NativeWindowHandle) {
-        throw 'No active fixture Settings input site'
-    }
-    $down = ($scan -shl 16) -bor 1
-    if (![PorchlightChrome]::PostMessage($child, 0x100, $key, $down) -or ![PorchlightChrome]::PostMessage($child, 0x101, $key, (0xc0000000L -bor $down))) {
-        throw "Could not send key $key to Settings"
-    }
-}
-
 function SegmentedItems($picker) {
     if ($picker) {
         $picker.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::IsSelectionItemPatternAvailableProperty, $true))

@@ -186,7 +186,10 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                     PaintCells $state.rows $wide
                 }
             }
-            4 { if ($n -ne 1 -or $body[0] -gt 1) { throw 'Invalid terminal focus' } }
+            4 {
+                if ($n -ne 1 -or $body[0] -gt 1) { throw 'Invalid terminal focus' }
+                $state.focusedAddress = if ($body[0]) { $state.activeAddress }
+            }
             default { throw "Unexpected frame kind $kind on channel $channel" }
         }
         # Credit follows synchronous render, even for an unfinished CSI with no reply of its own.

@@ -20,6 +20,7 @@ public sealed partial class MainWindow : Window
     CoreSession? session;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
+    long? settingsPaneRevision;
     HerdMachine? selectedMachine;
     TerminalSpace? selectedSpace;
     Task<SettingsStore>? loadingSettings;
@@ -32,6 +33,12 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
+        // Pointer presses and UI Automation Invoke can move focus before Click runs. Capture the
+        // direct pane-to-button transition, not the last pane that happened to have focus.
+        SettingsButton.GettingFocus += (_, e) => settingsPaneRevision = mountedViewer != null &&
+            e.FocusState != FocusState.Keyboard && ReferenceEquals(viewerHost.FocusMarker(), PaneHost) ? revision : null;
+        SettingsButton.LosingFocus += (_, _) => settingsPaneRevision = null;
+        SettingsButton.PreviewKeyDown += (_, _) => settingsPaneRevision = null;
         appearance.Changed += ApplyLiveAppearance;
         ConfigureTitleBar();
         appTheme.Attach(this, SyncAppearance);
@@ -377,6 +384,11 @@ public sealed partial class MainWindow : Window
     void OpenSettings(object sender, RoutedEventArgs e)
     {
         if (closing || settingsCoordinator == null) return;
+        // Leave focus in the current pane before switching windows. Windows can then restore
+        // it on normal activation, even if another application is in front when Settings closes.
+        if (mountedViewer != null && settingsPaneRevision == revision)
+            viewerHost.Focus();
+        settingsPaneRevision = null;
         if (settingsWindow == null)
         {
             settingsWindow = new SettingsWindow(this, appTheme);
