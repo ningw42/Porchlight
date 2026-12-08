@@ -1,4 +1,5 @@
-# Run from an interactive Windows desktop (PowerShell 7). Never accepts a terminal ID.
+#requires -Version 7.4
+# Run from an interactive Windows desktop. Never accepts a terminal ID.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Pipe,

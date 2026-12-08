@@ -1,6 +1,6 @@
 # Build and launch
 
-Use PowerShell 7 on Windows ARM64 or x64. To launch Porchlight, use an interactive desktop.
+Use PowerShell 7.4+ on Windows ARM64 or x64. To launch Porchlight, use an interactive desktop.
 
 - **Build host:** Install the .NET 10 SDK for your OS (ARM64 or x64) and Visual Studio or Build Tools with the Windows 11 SDK 10.0.26100.0, including C++/WinRT. The first restore needs NuGet access.
 - **Build target:** Install the MSVC ARM64/ARM64EC tools for ARM64, or the MSVC x64/x86 tools for x64. Also install the **Visual C++ UWP desktop runtime SDK references** (`Microsoft.VCLibs.Desktop`) for each target. In Visual Studio Installer, select the C++ Universal Windows Platform tools and, for ARM64, **C++ Universal Windows Platform support for ARM64/ARM64EC**. Install both sets to cross-compile in either direction; a second .NET SDK isn't needed.
@@ -8,7 +8,7 @@ Use PowerShell 7 on Windows ARM64 or x64. To launch Porchlight, use an interacti
 
 ## Install for daily use
 
-From the repository root, run `.\Install-Porchlight.ps1` in PowerShell 7, then open **Start → Porchlight**. No administrator access is needed. By default, the script builds Release for your OS architecture. To choose the target explicitly, run `.\Install-Porchlight.ps1 -Platform ARM64` or `.\Install-Porchlight.ps1 -Platform x64` (for example, to test emulation on ARM64).
+From the repository root, run `.\Install-Porchlight.ps1` in PowerShell, then open **Start → Porchlight**. No administrator access is needed. By default, the script builds Release for your OS architecture. To choose the target explicitly, run `.\Install-Porchlight.ps1 -Platform ARM64` or `.\Install-Porchlight.ps1 -Platform x64` (for example, to test emulation on ARM64).
 
 To update or switch architectures, close the installed window and rerun the script. Each install replaces the contents of `%LOCALAPPDATA%\Programs\Porchlight`; keep personal files outside that directory. Your settings are stored separately. Building or cleaning the checkout won’t change the installed copy. To uninstall, delete the `Porchlight` Start menu shortcut and the `%LOCALAPPDATA%\Programs\Porchlight` folder. This leaves your settings intact.
 
@@ -24,7 +24,7 @@ $app = Join-Path $out 'Porchlight.exe'
 & $app
 ```
 
-To target a specific architecture, use `-p:Platform` for either the project or the solution:
+For solution builds, specify the platform rather than relying on the solution configuration order. The same overrides work for direct project builds:
 
 ```powershell
 dotnet build Porchlight.slnx -c Debug -p:Platform=ARM64
