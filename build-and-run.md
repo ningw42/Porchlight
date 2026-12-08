@@ -1,27 +1,37 @@
 # Build and launch
 
-Use PowerShell 7 on an interactive x64 Windows desktop.
+Use PowerShell 7 on Windows ARM64 or x64. To launch Porchlight, use an interactive desktop.
 
-- **Build:** .NET 10 x64 SDK; Visual Studio or Build Tools with MSVC x64 desktop tools, Windows SDK 10.0.26100.0 (including C++/WinRT headers), and the Visual C++ UWP desktop runtime SDK references. The first restore needs NuGet access.
-- **Run:** x64 .NET 10 runtime and Windows App Runtime 1.8 x64.
+- **Build host:** Install the .NET 10 SDK for your OS (ARM64 or x64) and Visual Studio or Build Tools with the Windows 11 SDK 10.0.26100.0, including C++/WinRT. The first restore needs NuGet access.
+- **Build target:** Install the MSVC ARM64/ARM64EC tools for ARM64, or the MSVC x64/x86 tools for x64. Also install the **Visual C++ UWP desktop runtime SDK references** (`Microsoft.VCLibs.Desktop`) for each target. In Visual Studio Installer, select the C++ Universal Windows Platform tools and, for ARM64, **C++ Universal Windows Platform support for ARM64/ARM64EC**. Install both sets to cross-compile in either direction; a second .NET SDK isn't needed.
+- **Run:** Install the .NET 10 runtime and Windows App Runtime 1.8 matching the **app**, not just the OS. An ARM64 build needs ARM64 runtimes; testing an x64 build under emulation on ARM64 needs the x64 runtimes as well.
 
 ## Install for daily use
 
-From the repository root, run `.\Install-Porchlight.ps1` in PowerShell 7, then open **Start → Porchlight**. No administrator access is needed. The script copies the x64 Release build to `%LOCALAPPDATA%\Programs\Porchlight`; building or cleaning the checkout won’t change the installed copy.
+From the repository root, run `.\Install-Porchlight.ps1` in PowerShell 7, then open **Start → Porchlight**. No administrator access is needed. By default, the script builds Release for your OS architecture. To choose the target explicitly, run `.\Install-Porchlight.ps1 -Platform ARM64` or `.\Install-Porchlight.ps1 -Platform x64` (for example, to test emulation on ARM64).
 
-To update, close the installed window and rerun the script. To uninstall, delete the `Porchlight` Start menu shortcut and the `%LOCALAPPDATA%\Programs\Porchlight` folder. This leaves your settings intact.
+To update or switch architectures, close the installed window and rerun the script. Each install replaces the contents of `%LOCALAPPDATA%\Programs\Porchlight`; keep personal files outside that directory. Your settings are stored separately. Building or cleaning the checkout won’t change the installed copy. To uninstall, delete the `Porchlight` Start menu shortcut and the `%LOCALAPPDATA%\Programs\Porchlight` folder. This leaves your settings intact.
 
 ## Run a development build
 
 From the repository root:
 
 ```powershell
-dotnet build Porchlight.slnx -c Debug -p:Platform=x64
-$app = (Resolve-Path '.\src\Porchlight.App\bin\x64\Debug\net10.0-windows10.0.26100.0\win-x64\Porchlight.exe').Path
+$project = '.\src\Porchlight.App\Porchlight.App.csproj'
+dotnet build $project -c Debug                       # defaults to your OS architecture
+$out = dotnet msbuild $project -nologo -p:Configuration=Debug -getProperty:TargetDir
+$app = Join-Path $out 'Porchlight.exe'
 & $app
 ```
 
-The build compiles the native helper. Run the unpackaged EXE in its output directory with its DLLs, manifest, and resources beside it. Debug and the installed copy share settings by default; use `& $app --browse --no-settings` to test without attaching to your active terminal or changing your preferences.
+To target a specific architecture, use `-p:Platform` for either the project or the solution:
+
+```powershell
+dotnet build Porchlight.slnx -c Debug -p:Platform=ARM64
+dotnet build Porchlight.slnx -c Debug -p:Platform=x64
+```
+
+The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26100.0\win-arm64\` and `src\Porchlight.App\bin\x64\Debug\net10.0-windows10.0.26100.0\win-x64\`. Use the same platform in the `TargetDir` query to locate a cross-compiled EXE. The build compiles the native helper for that target. Run the unpackaged EXE in its output directory with its DLLs, manifest, and resources beside it. Debug and the installed copy share settings by default; use `& $app --browse --no-settings` to test without attaching to your active terminal or changing your preferences.
 
 ## Choose a gateway and terminal
 

@@ -3,10 +3,13 @@
 # Uses a unique scratch HC_SESSION, XDG_STATE_HOME, and XDG_CONFIG_HOME.
 # Stops ONLY the verified scratch core via direct RPC on its original pipe, and retains scratch state on uncertain teardown.
 [CmdletBinding()]
-param([ValidateSet('Debug','Release')][string]$Configuration = 'Debug')
+param(
+    [ValidateSet('Debug','Release')][string]$Configuration = 'Debug',
+    [ValidateSet('ARM64','x64')][string]$Platform = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+)
 $ErrorActionPreference = 'Stop'
 
-$exe = (Resolve-Path "$PSScriptRoot/../../src/Porchlight.App/bin/x64/$Configuration/net10.0-windows10.0.26100.0/win-x64/Porchlight.exe").Path
+$exe = & "$PSScriptRoot/Resolve-PorchlightExe.ps1" -Platform $Platform -Configuration $Configuration
 
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'

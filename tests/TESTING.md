@@ -1,6 +1,6 @@
 # Testing Porchlight
 
-Run commands from the repository root. For the core tests (no running core needed):
+Run commands from the repository root with the .NET 10 SDK for your Windows host (ARM64 or x64). The core tests need no running core:
 
 ```powershell
 dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
@@ -8,7 +8,7 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 
 ## Desktop smoke tests
 
-[Build Debug](../build-and-run.md) and set `$app` to the EXE as shown there. Use PowerShell 7.4+ on an interactive Windows desktop. [MachineSpaces.ps1](smoke/MachineSpaces.ps1) starts its own viewer on a private fake gateway.
+[Build Debug](../build-and-run.md#run-a-development-build) and set `$app` to the EXE for the target under `bin\ARM64\Debug` or `bin\x64\Debug` as shown there. Use PowerShell 7.4+ on an interactive desktop with the [.NET and Windows App runtimes](../build-and-run.md) for that target. [MachineSpaces.ps1](smoke/MachineSpaces.ps1) starts its own viewer on a private fake gateway.
 
 ```powershell
 .\tests\smoke\MachineSpaces.ps1 -Exe $app                        # all standard suites
@@ -38,14 +38,16 @@ Automated smoke suites never mutate live Windows desktop settings. To verify liv
 
 ## Attach and cold start with a real core
 
-Use [RealAttach.ps1](smoke/RealAttach.ps1) only to verify real attach, resize, and survival across window close and reopen. Build Debug and put x64 `python.exe` (Python 3) on PATH. From a HerdR terminal on the target interactive desktop:
+Use [RealAttach.ps1](smoke/RealAttach.ps1) only to verify real attach, resize, and survival across window close and reopen. Build Debug and put Python 3 (`python.exe`) on PATH; native ARM64 Python works, and its architecture need not match Porchlight. From a HerdR terminal on the target interactive desktop:
 
 ```powershell
 if (!$env:HC_TERMINAL_SOCKET) { throw 'Pass the exact local Windows core pipe to -Pipe.' }
 pwsh -NoProfile -File .\tests\smoke\RealAttach.ps1 -Pipe $env:HC_TERMINAL_SOCKET
 ```
 
-Alternatively, pass the exact local pipe to `-Pipe`. The test creates a uniquely named and labelled `pl-smoke-*` program; it does not accept an existing terminal ID. Leave both successive viewer windows alone. If interrupted, the fixture expires after three minutes. Verify the printed name, label, and original core before removing a leftover finished record.
+Outside a HerdR terminal, pass the exact local pipe to `-Pipe`. The test creates a uniquely named and labelled `pl-smoke-*` program; it does not accept an existing terminal ID. Leave both successive viewer windows alone. If interrupted, the fixture expires after three minutes. Verify the printed name, label, and original core before removing a leftover finished record.
+
+Both real-core scripts default to the build for your OS architecture. Add `-Platform ARM64` or `-Platform x64` to select another output, and `-Configuration Release` to test Release instead of Debug.
 
 Use [RealColdStart.ps1](smoke/RealColdStart.ps1) to verify cold launch against an installed local `herdr-core` in an isolated scratch session (`HC_SESSION`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME`). It confirms Porchlight transitions through `"Starting HerdR…"` to a connected Local machine, verifies the auto-started scratch daemon stays alive after Porchlight closes, and stops only that scratch core in `finally`:
 

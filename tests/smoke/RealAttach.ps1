@@ -1,8 +1,13 @@
-# Run from an interactive x64 Windows desktop (PowerShell 7). Never accepts a terminal ID.
+# Run from an interactive Windows desktop (PowerShell 7). Never accepts a terminal ID.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Pipe, [ValidateSet('Debug','Release')][string]$Configuration = 'Debug', [string]$WindowsTerminalSettings)
+param(
+    [Parameter(Mandatory)][string]$Pipe,
+    [ValidateSet('Debug','Release')][string]$Configuration = 'Debug',
+    [string]$WindowsTerminalSettings,
+    [ValidateSet('ARM64','x64')][string]$Platform = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+)
 $ErrorActionPreference = 'Stop'
-$exe = (Resolve-Path "$PSScriptRoot/../../src/Porchlight.App/bin/x64/$Configuration/net10.0-windows10.0.26100.0/win-x64/Porchlight.exe").Path
+$exe = & "$PSScriptRoot/Resolve-PorchlightExe.ps1" -Platform $Platform -Configuration $Configuration
 $program = (Resolve-Path "$PSScriptRoot/program.py").Path
 $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
 $prefix = '\\.\pipe\'
