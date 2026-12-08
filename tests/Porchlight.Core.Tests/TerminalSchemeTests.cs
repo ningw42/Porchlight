@@ -39,20 +39,20 @@ public class TerminalSchemeTests
     }
 
     [TestMethod]
-    [DataRow("Catppuccin Latte", "4C4F69", "EFF1F5", "DC8A78", "ACB0BE",
-        "5C5F77 D20F39 40A02B DF8E1D 1E66F5 EA76CB 179299 ACB0BE " +
-        "6C6F85 DE293E 49AF3D EEA02D 456EFF FE85D8 2D9FA8 BCC0CC")]
-    [DataRow("Catppuccin Frappe", "C6D0F5", "303446", "F2D5CF", "626880",
-        "51576D E78284 A6D189 E5C890 8CAAEE F4B8E4 81C8BE A5ADCE " +
-        "626880 E67172 8EC772 D9BA73 7B9EF0 F2A4DB 5ABFB5 B5BFE2")]
-    [DataRow("Catppuccin Macchiato", "CAD3F5", "24273A", "F4DBD6", "5B6078",
-        "494D64 ED8796 A6DA95 EED49F 8AADF4 F5BDE6 8BD5CA A5ADCB " +
-        "5B6078 EC7486 8CCF7F E1C682 78A1F6 F2A9DD 63CBC0 B8C0E0")]
-    [DataRow("Catppuccin Mocha", "CDD6F4", "1E1E2E", "F5E0DC", "585B70",
-        "45475A F38BA8 A6E3A1 F9E2AF 89B4FA F5C2E7 94E2D5 A6ADC8 " +
-        "585B70 F37799 89D88B EBD391 74A8FC F2AEDE 6BD7CA BAC2DE")]
+    [DataRow("Catppuccin Latte", "4C4F69", "EFF1F5", "DC8A78", "ACB0BE", new[] {
+        "5C5F77", "D20F39", "40A02B", "DF8E1D", "1E66F5", "EA76CB", "179299", "ACB0BE",
+        "6C6F85", "DE293E", "49AF3D", "EEA02D", "456EFF", "FE85D8", "2D9FA8", "BCC0CC" })]
+    [DataRow("Catppuccin Frappe", "C6D0F5", "303446", "F2D5CF", "626880", new[] {
+        "51576D", "E78284", "A6D189", "E5C890", "8CAAEE", "F4B8E4", "81C8BE", "A5ADCE",
+        "626880", "E67172", "8EC772", "D9BA73", "7B9EF0", "F2A4DB", "5ABFB5", "B5BFE2" })]
+    [DataRow("Catppuccin Macchiato", "CAD3F5", "24273A", "F4DBD6", "5B6078", new[] {
+        "494D64", "ED8796", "A6DA95", "EED49F", "8AADF4", "F5BDE6", "8BD5CA", "A5ADCB",
+        "5B6078", "EC7486", "8CCF7F", "E1C682", "78A1F6", "F2A9DD", "63CBC0", "B8C0E0" })]
+    [DataRow("Catppuccin Mocha", "CDD6F4", "1E1E2E", "F5E0DC", "585B70", new[] {
+        "45475A", "F38BA8", "A6E3A1", "F9E2AF", "89B4FA", "F5C2E7", "94E2D5", "A6ADC8",
+        "585B70", "F37799", "89D88B", "EBD391", "74A8FC", "F2AEDE", "6BD7CA", "BAC2DE" })]
     public void CatppuccinSchemeMatchesOfficialAnsiPalette(string name, string foreground, string background,
-        string cursor, string selection, string ansi)
+        string cursor, string selection, string[] ansi)
     {
         var scheme = BuiltInTerminalSchemes.Light.Concat(BuiltInTerminalSchemes.Dark).Single(s => s.Name == name);
         static string Hex(Rgb color) => $"{color.R:X2}{color.G:X2}{color.B:X2}";
@@ -61,10 +61,9 @@ public class TerminalSchemeTests
         Assert.AreEqual(background, Hex(scheme.Background));
         Assert.AreEqual(cursor, Hex(scheme.Cursor));
         Assert.AreEqual(selection, Hex(scheme.Selection));
-        var slots = ansi.Split(' ');
-        Assert.AreEqual(slots.Length, scheme.Ansi.Count);
-        for (int i = 0; i < slots.Length; i++)
-            Assert.AreEqual(slots[i], Hex(scheme.Ansi[i]), $"{name}, ANSI slot {i}");
+        Assert.AreEqual(ansi.Length, scheme.Ansi.Count);
+        for (int i = 0; i < ansi.Length; i++)
+            Assert.AreEqual(ansi[i], Hex(scheme.Ansi[i]), $"{name}, ANSI slot {i}");
     }
 
     [TestMethod]

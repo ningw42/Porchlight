@@ -182,7 +182,7 @@ function CheckIntenseTextStyle($settings, $text, $address, $originalPane) {
 
     # Mocha foregrounds as UI Automation COLORREFs (0xBBGGRR).
     $normal = @{ White = 0xC8ADA6; Black = 0x5A4745; Cyan = 0xD5E294 }
-    $bright = @{ White = 0xDEC2BA; Black = 0x705B58; Cyan = 0xCAD76B }
+    $bright = @{ White = $mochaBrightWhite; Black = 0x705B58; Cyan = 0xCAD76B }
     if ((SelectedIntenseTextStyle $settings) -cne 'Bright') { throw 'Expected initial Intense text style to be Bright' }
 
     # While Settings configures a steady cursor, let the program request a blinking cursor before switching Intense text style:
@@ -223,16 +223,6 @@ function CheckIntenseTextStyle($settings, $text, $address, $originalPane) {
     [void](WaitFor 'Latte normal black restored on preview └─ under Bold' {
         (TextSpanColor $lightText '└─') -eq 0x775F5C
     })
-    # Leave a non-default dark scheme and intense style active for the subsequent font and persistence checks.
-    SelectSettingsPage $settings Appearance
-    SelectColorMode $settings Dark
-    ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
-    SelectSettingsPage $settings Terminal
-    $returnedText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
-    [void](WaitFor 'Macchiato normal white on preview diff under Bold after returning to Dark' {
-        (TextSpanColor $returnedText 'diff') -eq 0xCBADA5 -and (TextSpanColor $returnedText 'git') -eq 0x9FD4EE
-    })
-    return $returnedText
 }
 
 function CheckLiveScrollbarCycle($settings, $liveText, $address) {
@@ -286,7 +276,17 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     CheckOpenTypePicker $settings
     SetSteadyCursor $settings Underscore
     CheckLiveCursor t75 Steady Underscore
-    $text = CheckIntenseTextStyle $settings $text t75 $originalPane
+    CheckIntenseTextStyle $settings $text t75 $originalPane
+
+    # Leave a non-default dark scheme active for the remaining font and persistence checks.
+    SelectSettingsPage $settings Appearance
+    SelectColorMode $settings Dark
+    ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
+    SelectSettingsPage $settings Terminal
+    $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+    [void](WaitFor 'Macchiato normal white on preview diff under Bold after returning to Dark' {
+        (TextSpanColor $text 'diff') -eq $macchiatoWhite -and (TextSpanColor $text 'git') -eq 0x9FD4EE
+    })
     # The program overrides the configured steady underline AND OSC 4/10/11/12/17 colors.
     CursorProbe t75 "`e[5 q`e]4;1;rgb:12/34/56`a`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to choose a blinking bar and custom OSC 4/10/11/12/17 colors'
     CheckLiveCursor t75 Blinking Bar
@@ -350,7 +350,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     # Verify newly mounted pane inherits active IntenseTextStyle (Bold -> IntenseIsBright=false -> normal Macchiato white #A5ADCB).
     CursorProbe t77 "`e[1;37mFRESH_W`e[m`r`n" '' 'to paint intense white on newly mounted t77'
     [void](WaitFor 'newly mounted t77 honors active Bold (non-bright) intense text style' {
-        (TextSpanColor $next 'FRESH_W') -eq 0xCBADA5
+        (TextSpanColor $next 'FRESH_W') -eq $macchiatoWhite
     })
     # Verify newly mounted pane inherits active Always scrollbar visibility immediately on mount.
     CursorProbe t77 ("`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback t77 $_`r`n" }) -join '') + "Fixture t77`r`n") '' 'to populate t77 scrollback'

@@ -96,6 +96,9 @@ function SetSteadyCursor($settings, $shape) {
     [void](WaitFor "steady $shape cursor" { (FindId TerminalPreviewSample $settings).Current.HelpText -ceq "$shape cursor" })
 }
 
+# Expected UI Automation foregrounds (COLORREF, 0xBBGGRR) shared by the typography and persistence suites.
+$mochaBrightWhite = 0xDEC2BA
+$macchiatoWhite = 0xCBADA5
 $darkSchemes = 'Catppuccin Frappe','Catppuccin Macchiato','Catppuccin Mocha'
 function ChooseScheme($settings, $mode, [string[]]$expected, $current, $next) {
     $combo = WaitFor "enabled $mode color scheme picker" {
