@@ -265,7 +265,7 @@ function WaitForSettingsWindowTheme($settings, [ValidateSet('Light','Dark')]$exp
                 $heading = $headingEl.Current.BoundingRectangle
                 if (!$heading -or $heading.IsEmpty) { return }
 
-                $chrome = SettingsTitleBarGeometry $settings
+                $chrome = HitTestedSettingsTitleBar $settings
                 if (!$chrome) { return }
                 $tb = MeasureThemeRegion $settingsHwnd $chrome.Drag
                 $buttons = [ordered]@{}

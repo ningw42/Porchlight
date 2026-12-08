@@ -28,7 +28,7 @@ function OpenSettings {
     $settings
 }
 
-function SettingsTitleBarGeometry($settings) {
+function HitTestedSettingsTitleBar($settings) {
     $window = [IntPtr]$settings.Current.NativeWindowHandle
     $titleBar = FindId SettingsTitleBar $settings
     if (!$titleBar -or $titleBar.Current.Name -cne $settings.Current.Name) { return }

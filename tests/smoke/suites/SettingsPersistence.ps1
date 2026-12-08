@@ -232,7 +232,7 @@ try {
         })
         WaitForSettingsWindowTheme $settings Dark 'persisted Dark + None startup'
         WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { param($s) SettingsWindowNavPaneRect $settings $s } Opaque 'persisted None startup SettingsWindow nav pane'
-        WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { (SettingsTitleBarGeometry $settings).Drag } Opaque 'persisted None startup SettingsWindow title bar'
+        WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { (HitTestedSettingsTitleBar $settings).Drag } Opaque 'persisted None startup SettingsWindow title bar'
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Macchiato' 'Catppuccin Macchiato'
 
         SelectSettingsPage $settings Terminal
@@ -353,7 +353,7 @@ try {
         [void](WaitFor 'persisted Acrylic selected on Appearance' { (SelectedBackdrop $settings) -ceq 'Acrylic' })
         WaitForSettingsWindowTheme $settings Light 'persisted Light + Acrylic startup'
         WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { param($s) SettingsWindowNavPaneRect $settings $s } Translucent 'persisted Acrylic startup SettingsWindow nav pane (distinct from Mica Alt)'
-        WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { (SettingsTitleBarGeometry $settings).Drag } Translucent 'persisted Acrylic startup SettingsWindow title bar'
+        WaitForBackdropOpacity ([IntPtr]$settings.Current.NativeWindowHandle) { (HitTestedSettingsTitleBar $settings).Drag } Translucent 'persisted Acrylic startup SettingsWindow title bar'
         CloseSettings $settings
     }
 
