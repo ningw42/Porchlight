@@ -17,13 +17,13 @@ $nonce = [Guid]::NewGuid().ToString('N'); $name = 'pl-smoke-' + $nonce.Substring
 $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $Pipe.Substring($prefix.Length), 'InOut','Asynchronous,CurrentUserOnly','Identification')
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 . "$PSScriptRoot/Find-TerminalItem.ps1"
+. "$PSScriptRoot/fixture/ScreenPixels.ps1"
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class PorchlightSmokeWindow {
   [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint owner);
   [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
-  [DllImport("user32")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
 }
 '@
 $sequence = 0; $id = $null; $viewer = $null
@@ -127,9 +127,11 @@ try {
             }
             CheckOwner $hw
             # Change columns without shrinking away the one-time challenge at the top of the PTY.
-            $bounds = $root.Current.BoundingRectangle
+            $bounds = SaveWindowRect $hw
             $width = if ($bounds.Width -ge 1200) { $bounds.Width - 160 } else { $bounds.Width + 160 }
-            if (![PorchlightSmokeWindow]::SetWindowPos($hw,0,0,0,$width,$bounds.Height,0x16)) { throw 'Resize failed.' }
+            WithPerMonitorDpi {
+                if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hw,0,0,0,$width,$bounds.Height,0x16)) { throw 'Resize failed.' }
+            }
             $resized=Await 'changed program grid' {
                 $f=FrameState 1; $meta=Owned
                 if ($f -and $f.grid -ne $before.grid -and $f.grid -eq "$($meta.cols)x$($meta.rows)") { $f }
