@@ -55,15 +55,6 @@ function MainWindowTitleBarDragRect([double]$scale) {
     NewScreenRect $dx $dy $dw $dh
 }
 
-function SettingsTitleBarDragRect($settings, [double]$scale) {
-    $bar = (FindId SettingsTitleBar $settings).Current.BoundingRectangle
-    if (!$bar -or $bar.IsEmpty) { return }
-    $x = $bar.Left + $bar.Width / 2
-    $y = $bar.Top + $bar.Height / 2
-    if ([PorchlightChrome]::Hit([IntPtr]$settings.Current.NativeWindowHandle, $x, $y) -ne 2) { return } # HTCAPTION
-    NewScreenRect ($x - 24 * $scale) ($y - 6 * $scale) (48 * $scale) (12 * $scale)
-}
-
 function SettingsWindowNavPaneRect($settings, [double]$scale) {
     $termEl = FindId TerminalCategory $settings
     $categoriesEl = FindId Categories $settings
@@ -138,11 +129,12 @@ function WithTopMostOnScreen([IntPtr]$targetHwnd, [scriptblock]$Action) {
         $x = [Math]::Clamp($original.X, $area.X, $area.X + $area.Width - $w)
         $y = [Math]::Clamp($original.Y, $area.Y, $area.Y + $area.Height - $h)
         # Keep the top title bar away from a stationary cursor so buttons are sampled in their resting state.
+        $titleBand = [Math]::Ceiling(64 * [PorchlightChrome]::GetDpiForWindow($targetHwnd) / 96.0)
         $pt = [Drawing.Point]::Empty
         if ([PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and
-            $pt.X -ge $x -and $pt.X -lt $x + $w -and $pt.Y -ge $y -and $pt.Y -lt $y + 96) {
-            $altY = $area.Y + $area.Height - $h
-            if ($pt.Y -lt $altY -or $pt.Y -ge $altY + 96) { $y = $altY }
+            $pt.X -ge $x -and $pt.X -lt $x + $w -and $pt.Y -ge $y -and $pt.Y -lt $y + $titleBand) {
+            $y = if ($pt.Y -ge $area.Top + $titleBand) { $area.Top } else { $pt.Y + 1 }
+            $h = [Math]::Min($h, $area.Bottom - $y)
         }
         if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [intptr](-1), $x, $y, $w, $h, 0x0010)) {
             throw 'Could not position fixture window topmost for theme pixel check'
@@ -273,14 +265,12 @@ function WaitForSettingsWindowTheme($settings, [ValidateSet('Light','Dark')]$exp
                 $heading = $headingEl.Current.BoundingRectangle
                 if (!$heading -or $heading.IsEmpty) { return }
 
-                $dragRect = SettingsTitleBarDragRect $settings $scale
-                if (!$dragRect) { return }
-                $tb = MeasureThemeRegion $settingsHwnd $dragRect
-                $rects = SettingsCaptionButtonRects $settings
-                if (!$rects) { return }
+                $chrome = SettingsTitleBarGeometry $settings
+                if (!$chrome) { return }
+                $tb = MeasureThemeRegion $settingsHwnd $chrome.Drag
                 $buttons = [ordered]@{}
-                foreach ($id in $rects.Keys) {
-                    $r = $rects[$id]
+                foreach ($id in $chrome.Buttons.Keys) {
+                    $r = $chrome.Buttons[$id]
                     # Sample the centered system glyph and its resting background, not the window border.
                     $buttonRect = NewScreenRect ($r.Left + $r.Width / 2 - 10 * $scale) ($r.Top + $r.Height / 2 - 9 * $scale) (20 * $scale) (18 * $scale)
                     $buttons[$id] = MeasureThemeRegion $settingsHwnd $buttonRect

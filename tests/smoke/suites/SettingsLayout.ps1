@@ -266,19 +266,15 @@ function CheckSettingsLayout($settings) {
 }
 
 function CheckSettingsTitleBar($settings) {
-    $window = [IntPtr]$settings.Current.NativeWindowHandle
     [void](WaitFor 'extended Settings title bar with a native drag region above navigation and page' {
-        $titleBar = FindId SettingsTitleBar $settings
-        if (!$titleBar -or $titleBar.Current.Name -cne $settings.Current.Name) { return }
-        $bar = $titleBar.Current.BoundingRectangle
+        $chrome = SettingsTitleBarGeometry $settings
+        if (!$chrome) { return }
         $nav = (FindId Categories $settings).Current.BoundingRectangle
         $heading = (FindId AppearancePageHeading $settings).Current.BoundingRectangle
-        if ($bar.IsEmpty -or !$nav -or $nav.IsEmpty -or !$heading -or $heading.IsEmpty -or
-            $nav.Top -lt $bar.Bottom -or $heading.Top -lt $bar.Bottom) { return }
-        $buttons = SettingsCaptionButtonRects $settings
-        if (!$buttons) { return }
-        foreach ($r in $buttons.Values) { if ($r.Bottom -gt $nav.Top) { return } }
-        [PorchlightChrome]::Hit($window, $bar.Left + $bar.Width / 2, $bar.Top + $bar.Height / 2) -eq 2 # HTCAPTION
+        if (!$nav -or $nav.IsEmpty -or !$heading -or $heading.IsEmpty -or
+            $nav.Top -lt $chrome.Bounds.Bottom -or $heading.Top -lt $chrome.Bounds.Bottom) { return }
+        foreach ($r in $chrome.Buttons.Values) { if ($r.Bottom -gt $nav.Top) { return } }
+        $true
     })
 }
 
