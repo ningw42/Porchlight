@@ -126,7 +126,10 @@ try {
                 if ($f -and $f.grid -eq "$($meta.cols)x$($meta.rows)") { $f }
             }
             CheckOwner $hw
-            if (![PorchlightSmokeWindow]::SetWindowPos($hw,0,0,0,1060,800,0x16)) { throw 'Resize failed.' }
+            # Change columns without shrinking away the one-time challenge at the top of the PTY.
+            $bounds = $root.Current.BoundingRectangle
+            $width = if ($bounds.Width -ge 1200) { $bounds.Width - 160 } else { $bounds.Width + 160 }
+            if (![PorchlightSmokeWindow]::SetWindowPos($hw,0,0,0,$width,$bounds.Height,0x16)) { throw 'Resize failed.' }
             $resized=Await 'changed program grid' {
                 $f=FrameState 1; $meta=Owned
                 if ($f -and $f.grid -ne $before.grid -and $f.grid -eq "$($meta.cols)x$($meta.rows)") { $f }
