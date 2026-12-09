@@ -106,8 +106,48 @@ function CheckSidebarClearance($browser, $scale) {
     }
 }
 
+function CheckGroupReflow($scale) {
+    Add-Type -AssemblyName PresentationFramework
+    $animations = [Windows.SystemParameters]::ClientAreaAnimation
+    $local = FindId MachineGroup-core-local
+    $next = FindId MachineGroup-core-extra
+    $pattern = $local.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+    $expandedTop = $next.Current.BoundingRectangle.Top
+    foreach ($action in 'Collapse','Expand') {
+        $positions = [Collections.Generic.List[double]]::new()
+        $positions.Add($next.Current.BoundingRectangle.Top)
+        $pattern.$action()
+        # Observe the whole transition; don't assume any particular frame rate or easing curve.
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $before = $next.Current.BoundingRectangle.Top
+            $bottom = $local.Current.BoundingRectangle.Bottom
+            $after = $next.Current.BoundingRectangle.Top
+            # UIA reads can straddle frames. Only compare edges known to be from one layout.
+            if ($before -eq $after) {
+                if ([Math]::Abs($after - $bottom - 6 * $scale) -gt 1) { throw "Wrong group spacing on ${action}: $bottom to $after" }
+                $positions.Add($after)
+            }
+            Start-Sleep -Milliseconds 5
+        } while ($clock.Elapsed.TotalSeconds -lt 1)
+
+        $steps = @($positions | Select-Object -Unique)
+        $direction = if ($action -eq 'Expand') { 1 } else { -1 }
+        if (($positions[-1] - $positions[0]) * $direction -le 1 -or ($action -eq 'Expand' -and $positions[-1] -ne $expandedTop)) {
+            throw "Incorrect settled lower group position on ${action}: $steps"
+        }
+        for ($i = 1; $i -lt $positions.Count; $i++) {
+            if (($positions[$i] - $positions[$i-1]) * $direction -lt 0) { throw "Lower group reversed on ${action}: $steps" }
+        }
+        if (($animations -and $steps.Count -lt 4) -or (!$animations -and $steps.Count -ne 2)) {
+            throw "Unexpected lower group motion on $action (Windows animations: $animations): $steps"
+        }
+    }
+}
+
 Invoke-SmokeFixture -Instant -BeforeConnect { $state.supportsRun = $true } -Test {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    CheckGroupReflow $scale
     foreach ($width in 920,480) {
         # The standard catalog overflows this height with Local expanded, but fits with it collapsed.
         [PorchlightChrome]::Resize($hwnd, $width * $scale, 410 * $scale)
