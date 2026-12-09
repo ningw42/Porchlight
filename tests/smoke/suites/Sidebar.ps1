@@ -106,8 +106,53 @@ function CheckSidebarClearance($browser, $scale) {
     }
 }
 
+function CheckGroupReflow($scale) {
+    Add-Type -AssemblyName PresentationFramework
+    $animations = [Windows.SystemParameters]::ClientAreaAnimation
+    $local = FindId MachineGroup-core-local
+    $next = FindId MachineGroup-core-extra
+    $pattern = $local.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+    $expandedTop = $next.Current.BoundingRectangle.Top
+    $gap = 6 * $scale
+    foreach ($action in 'Collapse','Expand') {
+        $positions = [Collections.Generic.List[double]]::new()
+        $positions.Add($next.Current.BoundingRectangle.Top)
+        $expanding = $action -eq 'Expand'
+        $direction = if ($expanding) { 1 } else { -1 }
+        $pattern.$action()
+        # Observe the whole transition; don't assume any particular frame rate or easing curve.
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            # WinUI clips a growing peer’s UIA bounds to the preceding composition frame.
+            # Bound that lag by recent samples; on collapse bracket the non-atomic UIA reads.
+            $earliest = if ($expanding) { $positions[[Math]::Max(0, $positions.Count - 2)] } else { $next.Current.BoundingRectangle.Top }
+            $bottom = $local.Current.BoundingRectangle.Bottom
+            $after = $next.Current.BoundingRectangle.Top
+            $edge = $bottom + $gap
+            if ($edge -lt [Math]::Min($earliest, $after) - 1 -or $edge -gt [Math]::Max($earliest, $after) + 1) {
+                throw "Wrong group spacing on ${action}: expected $edge between $earliest and $after"
+            }
+            $positions.Add($after)
+            Start-Sleep -Milliseconds 16
+        } while ($clock.Elapsed.TotalSeconds -lt 1)
+
+        if ([Math]::Abs($positions[-1] - $local.Current.BoundingRectangle.Bottom - $gap) -gt 1) { throw "Wrong settled spacing on $action" }
+        $steps = @($positions | Select-Object -Unique)
+        if (($positions[-1] - $positions[0]) * $direction -le 1 -or ($expanding -and $positions[-1] -ne $expandedTop)) {
+            throw "Incorrect settled lower group position on ${action}: $steps"
+        }
+        for ($i = 1; $i -lt $positions.Count; $i++) {
+            if (($positions[$i] - $positions[$i-1]) * $direction -lt 0) { throw "Lower group reversed on ${action}: $steps" }
+        }
+        if (($animations -and $steps.Count -lt 4) -or (!$animations -and $steps.Count -ne 2)) {
+            throw "Unexpected lower group motion on $action (Windows animations: $animations): $steps"
+        }
+    }
+}
+
 Invoke-SmokeFixture -Instant -BeforeConnect { $state.supportsRun = $true } -Test {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    CheckGroupReflow $scale
     foreach ($width in 920,480) {
         # The standard catalog overflows this height with Local expanded, but fits with it collapsed.
         [PorchlightChrome]::Resize($hwnd, $width * $scale, 410 * $scale)
@@ -129,7 +174,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect { $state.supportsRun = $true } -Test
         $collapsed = $local.Current.BoundingRectangle
         if ($collapsed.Left -ne $expanded.Left -or $collapsed.Right -ne $expanded.Right) { throw 'Local shifted when the scrollbar disappeared' }
         $expander.Expand()
-        [void](WaitFor 'vertical scrolling after expanding Local' { $scroll.Current.VerticallyScrollable })
+        [void](WaitFor 'vertical scrolling with Local fully expanded' { $scroll.Current.VerticallyScrollable -and $local.Current.BoundingRectangle.Height -eq $expanded.Height })
         $scroll.SetScrollPercent([ScrollPattern]::NoScroll, 100)
         $bottomItem = WaitFor 'last studio space visible at the bottom of the browser' {
             $item = SpaceItem core-studio Work
