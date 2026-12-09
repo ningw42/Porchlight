@@ -123,14 +123,12 @@ function CheckGroupReflow($scale) {
         # Observe the whole transition; don't assume any particular frame rate or easing curve.
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
-            $before = $next.Current.BoundingRectangle.Top
+            # WinUI clips a growing peer’s UIA bounds to the preceding composition frame.
+            # Bound that lag by recent samples; on collapse bracket the non-atomic UIA reads.
+            $earliest = if ($expanding) { $positions[[Math]::Max(0, $positions.Count - 2)] } else { $next.Current.BoundingRectangle.Top }
             $bottom = $local.Current.BoundingRectangle.Bottom
             $after = $next.Current.BoundingRectangle.Top
-            # WinUI clips a growing peer’s UIA bounds to the preceding composition frame.
-            # Bound that lag by recent samples (even if the lower card pauses), and bracket
-            # the non-atomic UIA reads. The settled gap has no such allowance.
             $edge = $bottom + $gap
-            $earliest = if ($expanding) { $positions[[Math]::Max(0, $positions.Count - 2)] } else { $before }
             if ($edge -lt [Math]::Min($earliest, $after) - 1 -or $edge -gt [Math]::Max($earliest, $after) + 1) {
                 throw "Wrong group spacing on ${action}: expected $edge between $earliest and $after"
             }
