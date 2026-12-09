@@ -95,15 +95,22 @@ function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
 }
 
 $extraMachines = @(
-    @{ id='core-dialing';  name='dialing';  wire='connecting';   expectedState='connecting' }
+    @{ id='core-dialing';  name='dialing';  wire='connecting';   expectedState='connecting'; settled='connected' }
     @{ id='core-outdated'; name='outdated'; wire='needs_update'; expectedState='needs update' }
     @{ id='core-offline';  name='offline';  wire='unreachable';  expectedState='unreachable' }
-    @{ id='core-missing';  name='missing';  wire='unavailable';  expectedState='unavailable' }
+    @{ id='core-missing';  name='missing';  wire='connecting';   expectedState='connecting'; settled='unavailable' }
 )
+
+function ExtraRoutes([switch]$settled) {
+    foreach ($m in $extraMachines) {
+        $wire = if ($settled -and $m.settled) { $m.settled } else { $m.wire }
+        @{ id=$m.id; name=$m.name; state=$wire }
+    }
+}
 
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
-    $state.extraMachines = @($extraMachines | ForEach-Object { @{ id=$_.id; name=$_.name; state=$_.wire } })
+    $state.extraMachines = @(ExtraRoutes)
 } -Test {
     CheckNoAttachButtons; CheckLocalOrder; CheckHeaderVisualMapping
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
@@ -154,6 +161,25 @@ Invoke-SmokeFixture -BeforeConnect {
     }
     (Pattern 'MachineGroup-core-local' ([ScrollItemPattern]::Pattern)).ScrollIntoView()
     ExpandGroup core-extra $false
+    $dialing = FindId MachineGroup-core-dialing
+    $missing = FindId MachineGroup-core-missing
+    if ($CheckFocus) { (FindId SettingsButton).SetFocus() }
+    # Only the next machine.list can observe this change. Neither route has a live terminal.
+    $state.extraMachines = @(ExtraRoutes -settled)
+    [void](WaitFor 'dialing connected with its saved space, missing unavailable' {
+        $dialing.Current.Name -ceq 'dialing, connected' -and (SpaceItem core-dialing 'Saved on dialing') -and
+            $missing.Current.Name -ceq 'missing, unavailable'
+    })
+    if ((FindId StateLabel $dialing) -or !(SpaceButton dialing).Current.IsEnabled -or
+        (FindId StateLabel $missing).Current.Name -cne 'unavailable' -or
+        $dialing.FindFirst('Descendants', $ringCondition) -or $missing.FindFirst('Descendants', $ringCondition)) {
+        throw 'Settled routes must clear their rings and show the corresponding caption and controls'
+    }
+    CheckUnavailable (SpaceButton missing)
+    CheckScope core-local Work $localWork $startupTerminal
+    if (IsExpanded core-extra) { throw 'Machine refresh reset expansion' }
+    if ($CheckFocus -and !(FindId SettingsButton).Current.HasKeyboardFocus) { throw 'Machine refresh moved keyboard focus' }
+
     foreach ($expanded in $false,$true) {
         ExpandGroup core-studio $expanded; CheckScope core-local Work $localWork $startupTerminal
     }
