@@ -135,7 +135,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (supportsDocuments)
         {
             catalog.DocumentChanged += alias => {
-                var machine = machines.FirstOrDefault(m => m.Available && (alias is null ? m.IsLocal : !m.IsLocal && m.Name == alias));
+                var machine = machines.FirstOrDefault(m => m.Available && m.RouteAlias == alias);
                 if (machine != null) RequestDocument(machine);
             };
             catalog.DocumentsMissed += RefreshDocuments;
@@ -182,7 +182,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         var current = Directory;
         var target = current.Terminals.FirstOrDefault(t => t.Address == address)
             ?? throw new CoreException("That program or machine is no longer available. Select a live terminal.");
-        var machine = machines.SingleOrDefault(m => m.Available && (target.MachineAlias is null ? m.IsLocal : !m.IsLocal && m.Name == target.MachineAlias));
+        var alias = target.MachineAlias;
+        var machine = machines.SingleOrDefault(m => m.Available && m.RouteAlias == alias);
         if (machine == null || machine.Id != expectedMachineId) throw new CoreException("The selected machine changed. Select a terminal on the intended machine.");
         // Pin the outbound route even if a later refresh reassigns this alias.
         return machine.IsLocal ? address : machine.Id + address[address.IndexOf('/')..];
@@ -441,9 +442,9 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             var ch = Wire.Channel(result);
             string address = lease.Address;
-            int slash = address.IndexOf('/');
+            var alias = LiveTerminal.AliasOf(address);
             if (ch == events || result.GetProperty("terminal").GetProperty("address").GetString() != address ||
-                !machines.Any(m => m.Id == lease.MachineId && m.Available && (slash < 0 ? m.IsLocal : !m.IsLocal && m.Name == address[..slash])))
+                !machines.Any(m => m.Id == lease.MachineId && m.Available && m.RouteAlias == alias))
                 throw new CoreException("Unexpected attach channel or terminal identity. Reconnect and reselect.");
             lease.Accept(ch, helloAuto && Wire.Flag(result, "automatic_input"));
             if (lease.Detaching) Queue(lease.Writes, new(ch, Kind.Close, [])); // still on its original detach deadline

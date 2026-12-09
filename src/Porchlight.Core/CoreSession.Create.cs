@@ -44,8 +44,7 @@ public sealed partial class CoreSession
         }
         if (!reply.TryGetProperty("result", out var result)) throw new CoreException("The core did not confirm the launch. Check the machine before trying again.");
         var address = SpaceLayout.Text(result, "address");
-        bool expectedRoute = machine.IsLocal ? LiveTerminal.IsLocal(address) :
-            LiveTerminal.IsAddress(address) && address!.StartsWith(machine.Name + "/", StringComparison.Ordinal);
+        bool expectedRoute = LiveTerminal.IsAddress(address) && LiveTerminal.AliasOf(address!) == machine.RouteAlias;
         if (!expectedRoute || snapshot.Terminals.Any(t => t.Address == address))
             throw new CoreException("The core returned an unexpected terminal address. Check the machine before trying again.");
         return await ConfirmPlacement(machine, address!, id).ConfigureAwait(false);
