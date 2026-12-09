@@ -22,33 +22,40 @@ public class RemoteTests
         return await open;
     }
 
-    static async Task<CoreSession> OpenConnecting(Peer p, FakeTimeProvider clock, bool metadata = false, params object[] terminals)
+    static async Task<CoreSession> OpenConnecting(Peer p, FakeTimeProvider clock, object[]? machines = null, bool metadata = false, params object[] terminals)
     {
         var open = p.Open(time: clock);
         await p.Hello(machines: true, docs: metadata, exec: metadata, save: metadata);
-        await p.Call("machine.list"); await Machines(p, Machine(state: "connecting"));
+        await p.Call("machine.list"); await Machines(p, machines ?? [Machine(state: "connecting")]);
         await p.Call("events.subscribe"); await p.Reply(2, new { channel = 9, seq = 80, terminals });
         return await open;
     }
 
+    static async Task ExpectMachinePoll(Peer p, FakeTimeProvider clock)
+    {
+        clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list");
+    }
+
     [TestMethod]
-    public async Task ConnectingRemoteLoadsItsSavedSpaceWithoutTerminalEvents()
+    public async Task ConnectingRemoteLoadsItsSavedSpaceWhileAnotherKeepsDialingWithoutTerminalEvents()
     {
         using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await OpenConnecting(p, clock, metadata: true);
+        var dialing = Machine("away", "second", "connecting");
+        await using var s = await OpenConnecting(p, clock, [Machine(state: "connecting"), dialing], metadata: true);
         var local = s.Directory.Machines.Single(m => m.IsLocal);
         var layout = new { version = 1, value = new { spaces = new[] { new { id = "sp1", name = "Saved", tabs = Array.Empty<object>() } } } };
         await p.Reply((await p.Request("doc.get")).Id, layout); await p.Fence();
         Assert.AreEqual("Saved", s.Directory.SpacesFor(local).Single().DisplayName);
-        Assert.AreEqual("connecting", s.Directory.Machines.Single(m => !m.IsLocal).State);
+        Assert.AreEqual("connecting", s.Directory.Machines.Single(m => m.Id == Id).State);
 
-        clock.Advance(TimeSpan.FromSeconds(5));
-        await p.Call("machine.list"); await Machines(p, Machine());
+        await ExpectMachinePoll(p, clock); await Machines(p, Machine(), dialing);
         var (id, args) = await p.Request("doc.get"); Assert.AreEqual(Id, args.GetProperty("on").GetString());
         await p.Reply(id, layout); await p.Fence();
-        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
+        var remote = s.Directory.Machines.Single(m => m.Id == Id);
         Assert.IsTrue(remote.Available);
         Assert.AreEqual("Saved", s.Directory.SpacesFor(remote).Single().DisplayName);
+        await ExpectMachinePoll(p, clock); await Machines(p, Machine(), Machine("away", "second", "needs_login"));
+        await p.Fence(); Assert.AreEqual("needs_login", s.Directory.Machines.Single(m => m.Id == "second").State);
         clock.Advance(TimeSpan.FromHours(1)); await p.Fence(); // settled: no further RPCs
     }
 
@@ -58,7 +65,7 @@ public class RemoteTests
         using var p = new Peer(); var clock = new FakeTimeProvider();
         var local = new { address = Local, state = "live", cwd = "/repo/src" };
         var remote = new { address = Remote, state = "live", labels = new Dictionary<string, string> { ["herdr.space"] = "sp1" } };
-        await using var s = await OpenConnecting(p, clock, true, local, remote);
+        await using var s = await OpenConnecting(p, clock, metadata: true, terminals: [local]);
         var tab = new { root = new { type = "block", content = new { terminal = Local } } };
         await p.Reply((await p.Request("doc.get")).Id, new { version = 1, value = new { spaces = new[] { new { id = "sp1", tabs = new[] { tab } } } } });
         await p.Reply((await p.Request("machine.exec")).Id, new { code = 0, stdout = Convert.ToBase64String("/repo\nmain\n"u8) });
@@ -69,8 +76,13 @@ public class RemoteTests
         clock.Advance(TimeSpan.FromMinutes(2)); await p.Fence();
         await Machines(p, Machine(state: "connecting")); await p.Fence();
         Assert.AreEqual(0, changes);
-        clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list");
+        await ExpectMachinePoll(p, clock);
         s.RefreshMachines(); clock.Advance(TimeSpan.FromMinutes(2)); await p.Fence(); // No overlapping list.
+        byte[] created = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
+            seq = 81, type = "created", terminal = Remote, data = remote } }), 10];
+        await p.Write(9, 0, created); await p.Credit(9, created.Length);
+        Assert.AreEqual(Local, s.Terminals.Single().Address); // Remote arrival preceded the route becoming visible.
+        changes = 0;
         await Machines(p, Machine());
         var (read, args) = await p.Request("doc.get"); Assert.AreEqual(Id, args.GetProperty("on").GetString());
         await p.Fence(); // Neither a remote write before its read, nor a redundant Local lookup.
@@ -88,7 +100,7 @@ public class RemoteTests
     {
         using var p = new Peer(); var clock = new FakeTimeProvider();
         await using var s = await OpenConnecting(p, clock);
-        clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list");
+        await ExpectMachinePoll(p, clock);
         await Machines(p, Machine(state: state)); await p.Fence();
         Assert.AreEqual(state, s.Directory.Machines.Single(m => !m.IsLocal).State);
         clock.Advance(TimeSpan.FromHours(1)); await p.Fence();
@@ -98,9 +110,9 @@ public class RemoteTests
     public async Task ClosingWithScheduledOrPendingPollDoesNotWaitForMachines(bool pending)
     {
         using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await OpenConnecting(p, clock, false, Peer.Target());
+        await using var s = await OpenConnecting(p, clock, terminals: [Peer.Target()]);
         await p.Attach(s, _ => { });
-        if (pending) { clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list"); }
+        if (pending) await ExpectMachinePoll(p, clock);
         var close = s.DisposeAsync(); await p.Expect(4, 2);
         if (pending) await Machines(p, Machine(state: "connecting"));
         clock.Advance(TimeSpan.FromMinutes(1));
@@ -113,7 +125,7 @@ public class RemoteTests
     {
         using var p = new Peer(); var clock = new FakeTimeProvider();
         await using var s = await OpenConnecting(p, clock);
-        if (pending) { clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list"); }
+        if (pending) await ExpectMachinePoll(p, clock);
         p.Dispose(); Assert.AreEqual(EndKind.Disconnected, (await s.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
         clock.Advance(TimeSpan.FromMinutes(1));
     }

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -20,9 +21,9 @@ public class CheckoutRpcTests
         timed_out = false, truncated = false, stdout = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{top}\n{branch}\n")), stderr = "" });
     static string Name(CoreSession s, string address) => s.Terminals.Single(t => t.Address == address).Space.DisplayName;
 
-    static async Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true)
+    static async Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true, TimeProvider? time = null)
     {
-        var connecting = p.Open();
+        var connecting = p.Open(time: time);
         await p.Hello(machines: remote, docs: true, exec: exec);
         if (remote)
         {
@@ -106,6 +107,22 @@ public class CheckoutRpcTests
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
         Assert.IsFalse(s.Directory.AwaitingLayout(remote));
         Assert.AreEqual("repo", s.Directory.SpacesFor(remote).Single().DisplayName);
+    }
+
+    [TestMethod]
+    public async Task LayoutEditRechecksAnExpiredCheckoutOnItsOwnMachine()
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await Open(p, [Terminal(Local, "/work/src")], time: clock);
+        var work = Space("work", "", Local);
+        await Layout(p, (await p.Request("doc.get")).Id, work);
+        await Checkout(p, await Probe(p, "/work/src"), "/old"); await p.Fence();
+        clock.Advance(TimeSpan.FromMinutes(2));
+        byte[] edit = "{\"method\":\"event\",\"params\":{\"seq\":81,\"type\":\"doc\",\"data\":{\"name\":\"herdr-app\"}}}\n"u8.ToArray();
+        await p.Write(9, 0, edit); var read = await p.Request("doc.get"); await p.Credit(9, edit.Length);
+        await Layout(p, read.Id, work);
+        await Checkout(p, await Probe(p, "/work/src"), "/new"); await p.Fence();
+        Assert.AreEqual("new", Name(s, Local));
     }
 
     [TestMethod]

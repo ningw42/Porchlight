@@ -93,6 +93,7 @@ public sealed partial class CoreSession
             if (!slot.ReadRequested) slot.Projection ??= new(); // Release startup without discarding a previous projection.
             if (supportsLayoutWrites) BlockWrites(slot);
         }
+        if (supportsCheckout) checkoutNames.MarkRouteChanged(slot.Machine.RouteAlias);
         PublishCatalog();
     }
 

@@ -131,6 +131,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             catalog.Consume(e.Bytes);
             if (e.Bytes.Length != 0) await Wire.WriteAsync(pipe, Wire.Credit(e), ct).ConfigureAwait(false);
         }
+        if (supportsCheckout) catalog.TerminalChanged += checkoutNames.MarkRouteChanged;
         if (supportsDocuments)
         {
             catalog.DocumentChanged += alias => {
@@ -354,11 +355,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes))
-                {
-                    checkoutNames.RecheckExpired();
-                    PublishCatalog();
-                }
+                if (catalog.Consume(f.Bytes)) PublishCatalog();
                 lock (gate) if (!closing && f.Bytes.Length != 0) Enqueue(Wire.Credit(f));
                 continue;
             }

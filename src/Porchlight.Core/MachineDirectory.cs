@@ -7,6 +7,7 @@ namespace Porchlight.Core;
 public sealed record HerdMachine(string Id, string Name, string State, bool IsLocal)
 {
     public bool Available => State == "connected";
+    internal string? RouteAlias => IsLocal ? null : Name;
     public string DisplayName => IsLocal ? "Local" : Name;
     public override string ToString() => DisplayName;
 }
@@ -27,7 +28,7 @@ public sealed class MachineDirectory(IReadOnlyList<HerdMachine> machines, IReadO
     internal bool ExpectsLayouts { get; init; }
     internal IReadOnlyDictionary<string, TerminalSpace[]> LayoutSpaces { get; init; } = new Dictionary<string, TerminalSpace[]>();
     readonly ILookup<string?, LiveTerminal> byMachine = terminals.ToLookup(t => t.MachineAlias, StringComparer.Ordinal);
-    internal IEnumerable<LiveTerminal> On(HerdMachine machine) => machine.Available ? byMachine[machine.IsLocal ? null : machine.Name] : [];
+    internal IEnumerable<LiveTerminal> On(HerdMachine machine) => machine.Available ? byMachine[machine.RouteAlias] : [];
 
     public IReadOnlyList<TerminalSpace> SpacesFor(HerdMachine machine)
     {

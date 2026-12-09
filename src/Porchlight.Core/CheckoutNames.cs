@@ -13,6 +13,10 @@ internal sealed class CheckoutNames(TimeProvider time)
     readonly Dictionary<Location, Probe> cache = [];
     readonly Dictionary<int, Probe> inFlight = [];
     readonly HashSet<Location> visible = [];
+    readonly HashSet<string?> changedRoutes = [];
+
+    // Only terminal or document activity on this route can age out its cached names.
+    public void MarkRouteChanged(string? alias) => changedRoutes.Add(alias);
 
     public string? Lookup(HerdMachine machine, string folder)
     {
@@ -20,20 +24,16 @@ internal sealed class CheckoutNames(TimeProvider time)
         var key = new Location(machine, folder);
         visible.Add(key);
         if (!cache.TryGetValue(key, out var probe)) cache.Add(key, probe = new());
+        if (probe.Top != null && changedRoutes.Contains(machine.RouteAlias) && time.GetElapsedTime(probe.Checked) >= TimeSpan.FromMinutes(1))
+            probe.NeedsRead = true;
         return probe.Top;
-    }
-
-    // Recheck known worktrees on terminal activity, not because another machine finished dialing.
-    public void RecheckExpired()
-    {
-        foreach (var probe in cache.Values)
-            if (probe.Top != null && time.GetElapsedTime(probe.Checked) >= TimeSpan.FromMinutes(1)) probe.NeedsRead = true;
     }
 
     public void FinishProjection(Func<int> nextId, Action<Frame> send)
     {
         foreach (var key in cache.Keys.Where(k => !visible.Contains(k)).ToArray()) cache.Remove(key);
         visible.Clear();
+        changedRoutes.Clear();
         foreach (var (key, probe) in cache)
         {
             if (inFlight.Count >= 4) break;
