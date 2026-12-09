@@ -24,7 +24,7 @@ public class SpaceNameTests
     [DataRow("relative/project")]
     public void UntrustedNonLocalOrRelativePathNeverStartsACheckoutProbe(string path)
     {
-        var probes = new CheckoutNames();
+        var probes = new CheckoutNames(TimeProvider.System);
         Assert.IsNull(probes.Lookup(new("core-id", "machine", "connected", false), path));
         probes.FinishProjection(() => throw new AssertFailedException("Unexpected request"), _ => Assert.Fail());
     }
@@ -39,7 +39,7 @@ public class SpaceNameTests
     public void OnlyCompleteTwoLineGitSuccessSuppliesACheckout(string output, int code, bool truncated, string? expected)
     {
         var machine = new HerdMachine("core", "local", "connected", true);
-        var probes = new CheckoutNames();
+        var probes = new CheckoutNames(TimeProvider.System);
         probes.Lookup(machine, "/repo/sub");
         probes.FinishProjection(() => 17, _ => { });
         var reply = System.Text.Json.JsonSerializer.SerializeToElement(new { result = new { code, truncated,

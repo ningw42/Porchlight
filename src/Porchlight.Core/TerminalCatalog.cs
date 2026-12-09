@@ -11,7 +11,8 @@ public sealed record LiveTerminal(string Address, string? Name)
     // The compact header is just Title. Details/automation also disambiguate identical captions.
     public string Label => Name == null || Name == Title ? $"{Address} · {Title}" : $"{Address} · {Name} · {Title}";
     // The gateway mirrors tN (local) and alias/tN (directly configured machine).
-    public string? MachineAlias => Address.IndexOf('/') is >= 0 and var slash ? Address[..slash] : null;
+    public string? MachineAlias => AliasOf(Address);
+    internal static string? AliasOf(string address) => address.IndexOf('/') is >= 0 and var slash ? address[..slash] : null;
     public override string ToString() => Label;
     internal static bool IsAddress(string? address)
     {
@@ -49,6 +50,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);
     readonly MemoryStream partial = new();
     ulong seq;
+    public event Action<string?>? TerminalChanged;
     public event Action<string?>? DocumentChanged;
     public event Action? DocumentsMissed;
 
@@ -60,7 +62,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         var byMachine = live.Values.ToLookup(e => e.Terminal.MachineAlias, StringComparer.Ordinal);
         foreach (var machine in machines.Where(m => m.Available))
         {
-            var terminals = byMachine[machine.IsLocal ? null : machine.Name];
+            var terminals = byMachine[machine.RouteAlias];
             var saved = layouts?.GetValueOrDefault(machine.Id);
             var layout = saved ?? new SpaceLayout();
             string? CheckoutFolder(string? cwd) => cwd == null || machine.IsLocal && cwd == home ? cwd : checkoutTop?.Invoke(machine, cwd) ?? cwd;
@@ -191,14 +193,16 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
                     }
                     return false;
                 }
-                if (!p.TryGetProperty("terminal", out var address) || !LiveTerminal.IsAddress(address.GetString())) return false;
-                return type switch {
-                    "labels" => Relabel(address.GetString()!, p.GetProperty("data")),
-                    "foreground" or "status" or "title" => Observe(type, address.GetString()!, p.GetProperty("data")),
-                    "created" or "restarted" when p.GetProperty("data").GetProperty("address").GetString() == address.GetString() => Update(p.GetProperty("data")),
-                    "removed" or "finished" or "lost" => live.Remove(address.GetString()!),
+                if (!p.TryGetProperty("terminal", out var terminal) || terminal.GetString() is not { } address || !LiveTerminal.IsAddress(address)) return false;
+                bool changed = type switch {
+                    "labels" => Relabel(address, p.GetProperty("data")),
+                    "foreground" or "status" or "title" => Observe(type, address, p.GetProperty("data")),
+                    "created" or "restarted" when p.GetProperty("data").GetProperty("address").GetString() == address => Update(p.GetProperty("data")),
+                    "removed" or "finished" or "lost" => live.Remove(address),
                     _ => false
                 };
+                if (changed) TerminalChanged?.Invoke(LiveTerminal.AliasOf(address));
+                return changed;
             default: return false; // heartbeat or additive protocol extension
         }
     }

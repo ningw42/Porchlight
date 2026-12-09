@@ -28,7 +28,7 @@ public sealed partial class CoreSession
         if (id != null) args["labels"] = new Dictionary<string, string> { ["herdr.space"] = id, ["herdr.tab"] = $"tb{Guid.NewGuid():N}" };
         // Follow a pane only on this machine and in the target space (or when opening a new space).
         var cwd = snapshot.Terminals.FirstOrDefault(t => t.Address == sourceAddress &&
-            t.MachineAlias == (machine.IsLocal ? null : machine.Name) && (space == null || space.Id == t.Space.Id))?.Folder;
+            t.MachineAlias == machine.RouteAlias && (space == null || space.Id == t.Space.Id))?.Folder;
         if (!MachineDirectory.IsMachineFolder(cwd) && space != null) cwd = snapshot.SpacesFor(machine).FirstOrDefault(s => s.Id == space.Id)?.Folder;
         var home = machine.IsLocal ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : null;
         if (!MachineDirectory.IsMachineFolder(cwd)) cwd = home;
@@ -44,8 +44,7 @@ public sealed partial class CoreSession
         }
         if (!reply.TryGetProperty("result", out var result)) throw new CoreException("The core did not confirm the launch. Check the machine before trying again.");
         var address = SpaceLayout.Text(result, "address");
-        bool expectedRoute = machine.IsLocal ? LiveTerminal.IsLocal(address) :
-            LiveTerminal.IsAddress(address) && address!.StartsWith(machine.Name + "/", StringComparison.Ordinal);
+        bool expectedRoute = LiveTerminal.IsAddress(address) && LiveTerminal.AliasOf(address!) == machine.RouteAlias;
         if (!expectedRoute || snapshot.Terminals.Any(t => t.Address == address))
             throw new CoreException("The core returned an unexpected terminal address. Check the machine before trying again.");
         return await ConfirmPlacement(machine, address!, id).ConfigureAwait(false);

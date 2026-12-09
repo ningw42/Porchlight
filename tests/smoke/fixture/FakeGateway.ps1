@@ -208,16 +208,18 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     if ($state.switchesOnly -and $request.method -cne 'terminal.attach') { throw "Unexpected benchmark RPC: $($request.method)" }
     switch -CaseSensitive ($request.method) {
         'machine.list' {
-            if ($listed -or $subscribed) { throw 'Expected machine.list only once at startup' }; $listed = $true
+            if ($listed -and (!$subscribed -or !$expectMachinePoll)) { throw 'Unexpected machine.list without a connecting route' }
+            $listed = $true
             $machines = @(
                 @{ id='core-studio'; name='studio'; state='connected' }
                 @{ id='core-extra'; name='extra'; state='needs_login' }
             )
             if ($state.extraMachines) { $machines += $state.extraMachines }
+            $expectMachinePoll = 'connecting' -cin $machines.state
             $result = @{ machines=$machines }
         }
         'events.subscribe' {
-            if ($subscribed) { throw 'Viewer subscribed a second time' }; $subscribed = $true
+            if (!$listed -or $subscribed) { throw 'Expected one subscription after the initial machine.list' }; $subscribed = $true
             $result = @{ channel=$eventChannel; seq=$script:eventSeq; terminals=@($targets.Values) }
         }
         'terminal.attach' {
@@ -276,6 +278,10 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                     if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; name="bench-$g"; tabs=@() } } }
                 }
                 'core-studio' { $work.name = $studioSpaceName; $work.tabs[0].name = 'remote twin'; $work }
+                'core-dialing' {
+                    if (!($machines | Where-Object { $_.id -ceq 'core-dialing' -and $_.state -ceq 'connected' })) { throw 'Layout read before route connected' }
+                    @{ id='sp1'; name='Saved on dialing'; tabs=@() }
+                }
                 default { throw 'Unexpected document target' }
             }
             $version = if ($request.params.on -ceq 'core-studio' -and $studioSpaceName -cne 'Work') { 2 } else { 1 }

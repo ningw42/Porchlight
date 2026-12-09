@@ -93,6 +93,7 @@ public sealed partial class CoreSession
             if (!slot.ReadRequested) slot.Projection ??= new(); // Release startup without discarding a previous projection.
             if (supportsLayoutWrites) BlockWrites(slot);
         }
+        if (supportsCheckout) checkoutNames.MarkRouteChanged(slot.Machine.RouteAlias);
         PublishCatalog();
     }
 
@@ -107,6 +108,12 @@ public sealed partial class CoreSession
     }
 
     void PublishCatalog()
+    {
+        UpdateCatalog();
+        CatalogChanged?.Invoke();
+    }
+
+    void UpdateCatalog()
     {
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warning = slots.Values.FirstOrDefault(s => s.Blocked) is { } blocked ? $"{blocked.Machine.DisplayName}: tab order can't be saved." : null;
@@ -124,6 +131,5 @@ public sealed partial class CoreSession
         }
         Volatile.Write(ref directory, changed ? Project() : next);
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
-        CatalogChanged?.Invoke();
     }
 }
