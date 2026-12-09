@@ -116,6 +116,7 @@ function CheckGroupReflow($scale) {
     foreach ($action in 'Collapse','Expand') {
         $positions = [Collections.Generic.List[double]]::new()
         $positions.Add($next.Current.BoundingRectangle.Top)
+        $previousTop = $positions[0]
         $pattern.$action()
         # Observe the whole transition; don't assume any particular frame rate or easing curve.
         $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -123,14 +124,20 @@ function CheckGroupReflow($scale) {
             $before = $next.Current.BoundingRectangle.Top
             $bottom = $local.Current.BoundingRectangle.Bottom
             $after = $next.Current.BoundingRectangle.Top
-            # UIA reads can straddle frames. Only compare edges known to be from one layout.
-            if ($before -eq $after) {
-                if ([Math]::Abs($after - $bottom - 6 * $scale) -gt 1) { throw "Wrong group spacing on ${action}: $bottom to $after" }
-                $positions.Add($after)
+            if ($after -ne $positions[-1]) { $previousTop = $positions[-1] }
+            # WinUI clips the growing peer's UIA bounds to the preceding composition frame.
+            # Its reported edge + spacing must track the lower group within that frame, not
+            # stay at either endpoint. Bracket non-atomic UIA reads as well.
+            $edge = $bottom + 6 * $scale
+            $earliest = if ($action -eq 'Expand') { $previousTop } else { $before }
+            if ($edge -lt [Math]::Min($earliest, $after) - 1 -or $edge -gt [Math]::Max($earliest, $after) + 1) {
+                throw "Wrong group spacing on ${action}: expected $edge between $earliest and $after"
             }
+            $positions.Add($after)
             Start-Sleep -Milliseconds 5
         } while ($clock.Elapsed.TotalSeconds -lt 1)
 
+        if ([Math]::Abs($positions[-1] - $local.Current.BoundingRectangle.Bottom - 6 * $scale) -gt 1) { throw "Wrong settled spacing on $action" }
         $steps = @($positions | Select-Object -Unique)
         $direction = if ($action -eq 'Expand') { 1 } else { -1 }
         if (($positions[-1] - $positions[0]) * $direction -le 1 -or ($action -eq 'Expand' -and $positions[-1] -ne $expandedTop)) {
@@ -169,7 +176,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect { $state.supportsRun = $true } -Test
         $collapsed = $local.Current.BoundingRectangle
         if ($collapsed.Left -ne $expanded.Left -or $collapsed.Right -ne $expanded.Right) { throw 'Local shifted when the scrollbar disappeared' }
         $expander.Expand()
-        [void](WaitFor 'vertical scrolling after expanding Local' { $scroll.Current.VerticallyScrollable })
+        [void](WaitFor 'vertical scrolling with Local fully expanded' { $scroll.Current.VerticallyScrollable -and $local.Current.BoundingRectangle.Height -eq $expanded.Height })
         $scroll.SetScrollPercent([ScrollPattern]::NoScroll, 100)
         $bottomItem = WaitFor 'last studio space visible at the bottom of the browser' {
             $item = SpaceItem core-studio Work

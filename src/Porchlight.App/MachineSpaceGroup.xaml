@@ -1,7 +1,10 @@
 <UserControl x:Class="Porchlight.App.MachineSpaceGroup"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:core="using:Porchlight.Core">
-  <Expander x:Name="Group" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="0">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:core="using:Porchlight.Core" xmlns:local="using:Porchlight.App">
+  <UserControl.Resources>
+    <ResourceDictionary Source="ReflowExpander.xaml" />
+  </UserControl.Resources>
+  <local:ReflowExpander x:Name="Group" Template="{StaticResource ReflowExpanderTemplate}" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="0">
     <Expander.Resources>
       <Thickness x:Key="ExpanderChevronMargin">4,0,8,0</Thickness>
     </Expander.Resources>
@@ -97,5 +100,5 @@
         </DataTemplate>
       </ListView.ItemTemplate>
     </ListView>
-  </Expander>
+  </local:ReflowExpander>
 </UserControl>
