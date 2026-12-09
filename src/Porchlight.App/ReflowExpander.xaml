@@ -12,6 +12,7 @@
             </VisualState.Setters>
           </VisualState>
           <VisualState x:Name="CollapseUp" />
+          <VisualState x:Name="Empty" />
         </VisualStateGroup>
       </VisualStateManager.VisualStateGroups>
       <ToggleButton x:Name="ExpanderHeader" AutomationProperties.AutomationId="ExpanderToggleButton"

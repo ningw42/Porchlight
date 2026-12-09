@@ -113,10 +113,12 @@ function CheckGroupReflow($scale) {
     $next = FindId MachineGroup-core-extra
     $pattern = $local.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
     $expandedTop = $next.Current.BoundingRectangle.Top
+    $gap = 6 * $scale
     foreach ($action in 'Collapse','Expand') {
         $positions = [Collections.Generic.List[double]]::new()
         $positions.Add($next.Current.BoundingRectangle.Top)
-        $previousTop = $positions[0]
+        $expanding = $action -eq 'Expand'
+        $direction = if ($expanding) { 1 } else { -1 }
         $pattern.$action()
         # Observe the whole transition; don't assume any particular frame rate or easing curve.
         $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -124,23 +126,21 @@ function CheckGroupReflow($scale) {
             $before = $next.Current.BoundingRectangle.Top
             $bottom = $local.Current.BoundingRectangle.Bottom
             $after = $next.Current.BoundingRectangle.Top
-            if ($after -ne $positions[-1]) { $previousTop = $positions[-1] }
-            # WinUI clips the growing peer's UIA bounds to the preceding composition frame.
-            # Its reported edge + spacing must track the lower group within that frame, not
-            # stay at either endpoint. Bracket non-atomic UIA reads as well.
-            $edge = $bottom + 6 * $scale
-            $earliest = if ($action -eq 'Expand') { $previousTop } else { $before }
+            # WinUI clips a growing peer’s UIA bounds to the preceding composition frame.
+            # Bound that lag by recent samples (even if the lower card pauses), and bracket
+            # the non-atomic UIA reads. The settled gap has no such allowance.
+            $edge = $bottom + $gap
+            $earliest = if ($expanding) { $positions[[Math]::Max(0, $positions.Count - 2)] } else { $before }
             if ($edge -lt [Math]::Min($earliest, $after) - 1 -or $edge -gt [Math]::Max($earliest, $after) + 1) {
                 throw "Wrong group spacing on ${action}: expected $edge between $earliest and $after"
             }
             $positions.Add($after)
-            Start-Sleep -Milliseconds 5
+            Start-Sleep -Milliseconds 16
         } while ($clock.Elapsed.TotalSeconds -lt 1)
 
-        if ([Math]::Abs($positions[-1] - $local.Current.BoundingRectangle.Bottom - 6 * $scale) -gt 1) { throw "Wrong settled spacing on $action" }
+        if ([Math]::Abs($positions[-1] - $local.Current.BoundingRectangle.Bottom - $gap) -gt 1) { throw "Wrong settled spacing on $action" }
         $steps = @($positions | Select-Object -Unique)
-        $direction = if ($action -eq 'Expand') { 1 } else { -1 }
-        if (($positions[-1] - $positions[0]) * $direction -le 1 -or ($action -eq 'Expand' -and $positions[-1] -ne $expandedTop)) {
+        if (($positions[-1] - $positions[0]) * $direction -le 1 -or ($expanding -and $positions[-1] -ne $expandedTop)) {
             throw "Incorrect settled lower group position on ${action}: $steps"
         }
         for ($i = 1; $i -lt $positions.Count; $i++) {

@@ -12,24 +12,42 @@ public sealed class ReflowExpander : Expander
     readonly UISettings uiSettings = new();
     Border? clip;
     Storyboard? animation;
+    double targetHeight;
 
     public ReflowExpander()
     {
-        RegisterPropertyChangedCallback(IsExpandedProperty, (_, _) => Toggle());
+        RegisterPropertyChangedCallback(IsExpandedProperty, (_, _) => UpdateReveal());
         Unloaded += (_, _) => Settle();
     }
 
     protected override void OnApplyTemplate()
     {
+        if (clip?.Child is FrameworkElement oldBody) oldBody.SizeChanged -= BodySizeChanged;
         Settle();
         base.OnApplyTemplate(); // WinUI clips ExpanderContentClip and wires the native header/peer.
         clip = (Border)GetTemplateChild("ExpanderContentClip");
+        ((FrameworkElement)clip.Child).SizeChanged += BodySizeChanged;
         Settle();
+        UpdateExpandedHeader();
     }
 
-    void Toggle()
+    void BodySizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!IsExpanded || e.PreviousSize.Height == e.NewSize.Height) return;
+        if (animation is not null && e.NewSize.Height != targetHeight) UpdateReveal();
+        else if (e.PreviousSize.Height == 0 || e.NewSize.Height == 0) UpdateExpandedHeader();
+    }
+
+    void UpdateExpandedHeader()
+    {
+        // A logically expanded but empty group has no card body to finish its bottom corners.
+        if (IsExpanded) VisualStateManager.GoToState(this, Content is UIElement { Visibility: Visibility.Collapsed } ? "Empty" : "ExpandDown", false);
+    }
+
+    void UpdateReveal()
     {
         if (clip is null) return;
+        UpdateExpandedHeader();
         if (!IsLoaded || !uiSettings.AnimationsEnabled)
         {
             Settle();
@@ -38,7 +56,7 @@ public sealed class ReflowExpander : Expander
 
         double from = clip.Visibility == Visibility.Collapsed ? 0 : clip.ActualHeight;
         StopAnimation();
-        clip.Height = from;
+        clip.MaxHeight = from; // A shrinking/empty body never reserves more than its natural height.
         clip.Visibility = Visibility.Visible;
         double to = 0;
         if (IsExpanded)
@@ -47,19 +65,20 @@ public sealed class ReflowExpander : Expander
             clip.Child.Measure(new Size(ActualWidth, double.PositiveInfinity));
             to = clip.Child.DesiredSize.Height;
         }
-        if (from == to)
+        if (from == to || (IsExpanded && to == 0))
         {
             Settle();
             return;
         }
 
+        targetHeight = to;
         var reveal = new DoubleAnimation
         {
             From = from, To = to, Duration = TimeSpan.FromMilliseconds(IsExpanded ? 333 : 167),
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }, EnableDependentAnimation = true
         };
         Storyboard.SetTarget(reveal, clip);
-        Storyboard.SetTargetProperty(reveal, "Height");
+        Storyboard.SetTargetProperty(reveal, "MaxHeight");
         animation = new Storyboard();
         animation.Children.Add(reveal);
         animation.Completed += RevealCompleted;
@@ -84,6 +103,6 @@ public sealed class ReflowExpander : Expander
         StopAnimation();
         if (clip is null) return;
         clip.Visibility = IsExpanded ? Visibility.Visible : Visibility.Collapsed;
-        clip.ClearValue(HeightProperty); // Expanded content tracks subsequent catalog changes at its natural height.
+        clip.ClearValue(MaxHeightProperty); // Expanded content tracks subsequent catalog changes at its natural height.
     }
 }

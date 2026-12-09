@@ -2,6 +2,10 @@
 
 - Keep the app RID, NuGet assets, and native helper aligned with the selected target platform. The compiler host may differ from the target when cross-compiling.
 
+# Sidebar layout
+
+- Machine groups own their reveal height so adjacent cards keep their 6 DIP spacing throughout expand and collapse. At rest an expanded group follows the space list’s natural height.
+
 # Selection and lifetime
 
 - Remember the selected tab per machine and space for this window only. Catalog updates may refresh tabs but switch viewers only to finish a confirmed close.
