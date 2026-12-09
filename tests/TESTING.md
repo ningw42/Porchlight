@@ -17,6 +17,12 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 
 Run the standard set for changes to startup or the shared fixture. Run `-Suite SettingsFocus` on a foreground desktop to verify the first keystroke after closing Settings. It is also included in `-Suite Settings -CheckFocus`. For the other Settings checks, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. `SettingsColors` and `SettingsPersistence` pixel luminance assertions require standard (non-High-Contrast) Windows theming, and backdrop translucency/Mica contrast checks also require Windows Transparency Effects (plus Windows 11 for Mica vs Mica Alt); when those OS gates are off, pixel assertions skip cleanly while all UIA assertions still run. Qualify the extended title bars on Windows 11 with title-bar customization support; these suites do not qualify the native-caption fallback. Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
 
+### Manual sidebar scrollbar check
+
+1. Expand enough machines or shorten the window until the sidebar scrolls. Hover over the scrollbar: the expanded track should stay clear of the machine chevrons, create buttons, and space rows.
+2. Click a chevron and the right edge of a visible space row. Each should activate its control without grabbing the scrollbar. Drag the thumb to the bottom and select the last space.
+3. Repeat with Windows **Settings → Accessibility → Visual effects → Always show scrollbars** both off and on, then restore the original setting.
+
 ### Manual Settings pointer check
 
 Type in a pane, click **Settings**, close it, and type again without clicking: the first key must reach that pane. Repeat from a different pane. Then focus the sidebar toggle, click **Settings**, and close it: Space must toggle the sidebar rather than type into the terminal. The desktop suite uses UI Automation Invoke; posting mouse messages to the fixture input HWND does not exercise a WinUI pointer click. Do not inject clicks into the shared desktop.
