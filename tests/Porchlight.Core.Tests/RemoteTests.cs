@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -19,6 +20,102 @@ public class RemoteTests
         await p.Reply(2, new { channel = 9, seq = 80, terminals = new[] { Peer.Target(Local), Peer.Target(Remote),
             Peer.Target("away/t1"), Peer.Target("ghost/t1"), Peer.Target("studio/nested/t4") } });
         return await open;
+    }
+
+    static async Task<CoreSession> OpenConnecting(Peer p, FakeTimeProvider clock, bool metadata = false, params object[] terminals)
+    {
+        var open = p.Open(time: clock);
+        await p.Hello(machines: true, docs: metadata, exec: metadata, save: metadata);
+        await p.Call("machine.list"); await Machines(p, Machine(state: "connecting"));
+        await p.Call("events.subscribe"); await p.Reply(2, new { channel = 9, seq = 80, terminals });
+        return await open;
+    }
+
+    [TestMethod]
+    public async Task ConnectingRemoteLoadsItsSavedSpaceWithoutTerminalEvents()
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await OpenConnecting(p, clock, metadata: true);
+        var local = s.Directory.Machines.Single(m => m.IsLocal);
+        var layout = new { version = 1, value = new { spaces = new[] { new { id = "sp1", name = "Saved", tabs = Array.Empty<object>() } } } };
+        await p.Reply((await p.Request("doc.get")).Id, layout); await p.Fence();
+        Assert.AreEqual("Saved", s.Directory.SpacesFor(local).Single().DisplayName);
+        Assert.AreEqual("connecting", s.Directory.Machines.Single(m => !m.IsLocal).State);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await p.Call("machine.list"); await Machines(p, Machine());
+        var (id, args) = await p.Request("doc.get"); Assert.AreEqual(Id, args.GetProperty("on").GetString());
+        await p.Reply(id, layout); await p.Fence();
+        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
+        Assert.IsTrue(remote.Available);
+        Assert.AreEqual("Saved", s.Directory.SpacesFor(remote).Single().DisplayName);
+        clock.Advance(TimeSpan.FromHours(1)); await p.Fence(); // settled: no further RPCs
+    }
+
+    [TestMethod]
+    public async Task SlowRemoteDoesNotReloadLocalMetadataAndAdoptsItsBufferedTerminalOnlyAfterRead()
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        var local = new { address = Local, state = "live", cwd = "/repo/src" };
+        var remote = new { address = Remote, state = "live", labels = new Dictionary<string, string> { ["herdr.space"] = "sp1" } };
+        await using var s = await OpenConnecting(p, clock, true, local, remote);
+        var tab = new { root = new { type = "block", content = new { terminal = Local } } };
+        await p.Reply((await p.Request("doc.get")).Id, new { version = 1, value = new { spaces = new[] { new { id = "sp1", tabs = new[] { tab } } } } });
+        await p.Reply((await p.Request("machine.exec")).Id, new { code = 0, stdout = Convert.ToBase64String("/repo\nmain\n"u8) });
+        await p.Fence(); Assert.AreEqual("repo", s.Terminals.Single().Space.DisplayName);
+        int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
+
+        s.RefreshMachines(); await p.Call("machine.list"); // Explicit refresh wins the scheduled slot.
+        clock.Advance(TimeSpan.FromMinutes(2)); await p.Fence();
+        await Machines(p, Machine(state: "connecting")); await p.Fence();
+        Assert.AreEqual(0, changes);
+        clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list");
+        s.RefreshMachines(); clock.Advance(TimeSpan.FromMinutes(2)); await p.Fence(); // No overlapping list.
+        await Machines(p, Machine());
+        var (read, args) = await p.Request("doc.get"); Assert.AreEqual(Id, args.GetProperty("on").GetString());
+        await p.Fence(); // Neither a remote write before its read, nor a redundant Local lookup.
+        Assert.AreEqual(1, changes); Assert.AreEqual("repo", s.Terminals.Single(t => t.Address == Local).Space.DisplayName);
+        Assert.IsTrue(s.Directory.AwaitingLayout(s.Directory.Machines.Single(m => !m.IsLocal)));
+        await p.Reply(read, new { version = 7, value = new { spaces = new[] { new { id = "sp1", name = "Studio" } } } });
+        var (save, write) = await p.Request("doc.set"); Assert.AreEqual(Id, write.GetProperty("on").GetString());
+        Assert.AreEqual(7, write.GetProperty("version").GetInt32());
+        await p.Reply(save, new { version = 8 }); await p.Fence();
+        Assert.AreEqual("Studio", s.Terminals.Single(t => t.Address == Remote).Space.DisplayName);
+    }
+
+    [TestMethod, DataRow("needs_login"), DataRow("needs_update"), DataRow("unreachable"), DataRow("unavailable")]
+    public async Task ConnectingRemoteStopsPollingOnSettledError(string state)
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await OpenConnecting(p, clock);
+        clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list");
+        await Machines(p, Machine(state: state)); await p.Fence();
+        Assert.AreEqual(state, s.Directory.Machines.Single(m => !m.IsLocal).State);
+        clock.Advance(TimeSpan.FromHours(1)); await p.Fence();
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task ClosingWithScheduledOrPendingPollDoesNotWaitForMachines(bool pending)
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await OpenConnecting(p, clock, false, Peer.Target());
+        await p.Attach(s, _ => { });
+        if (pending) { clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list"); }
+        var close = s.DisposeAsync(); await p.Expect(4, 2);
+        if (pending) await Machines(p, Machine(state: "connecting"));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await p.Write(4, 2, []); await close.AsTask().WaitAsync(TimeSpan.FromSeconds(4));
+        await p.ExpectEnd(); clock.Advance(TimeSpan.FromMinutes(1));
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task DisconnectWithScheduledOrPendingPollCompletes(bool pending)
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await OpenConnecting(p, clock);
+        if (pending) { clock.Advance(TimeSpan.FromSeconds(5)); await p.Call("machine.list"); }
+        p.Dispose(); Assert.AreEqual(EndKind.Disconnected, (await s.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
+        clock.Advance(TimeSpan.FromMinutes(1));
     }
 
     [TestMethod]

@@ -108,6 +108,12 @@ public sealed partial class CoreSession
 
     void PublishCatalog()
     {
+        UpdateCatalog();
+        CatalogChanged?.Invoke();
+    }
+
+    void UpdateCatalog()
+    {
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warning = slots.Values.FirstOrDefault(s => s.Blocked) is { } blocked ? $"{blocked.Machine.DisplayName}: tab order can't be saved." : null;
         MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null, supportsCheckout ? checkoutNames.Lookup : null, warning);
@@ -124,6 +130,5 @@ public sealed partial class CoreSession
         }
         Volatile.Write(ref directory, changed ? Project() : next);
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
-        CatalogChanged?.Invoke();
     }
 }

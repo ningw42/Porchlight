@@ -104,8 +104,8 @@ sealed class Peer : IDisposable
             throw;
         }
     }
-    internal async Task<CoreSession> Open(CancellationToken token = default) =>
-        await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
+    internal async Task<CoreSession> Open(CancellationToken token = default, TimeProvider? time = null) =>
+        await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, time).ConfigureAwait(false);
     internal async Task<CoreSession> Connect(bool auto=true)
     {
         var task = Open(); await Hello(auto);

@@ -29,6 +29,8 @@ public sealed partial class CoreSession : IAsyncDisposable
     const int MachineListId = 4;
     IReadOnlyList<HerdMachine> machines = [];
     MachineDirectory directory = new([], []);
+    readonly TimeProvider time;
+    ITimer? machinePoll;
     bool refreshingMachines, supportsDocuments, supportsCheckout;
     // Odd IDs are unique user actions, allocated under gate.
     // Even IDs >= 6 remain reader-owned metadata requests.
@@ -37,7 +39,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     // Only one unacknowledged mutation per method. Attach has its own channel/lifetime contract.
     sealed record Mutation(string Method, TaskCompletionSource<JsonElement> Reply);
     readonly Dictionary<int, Mutation> mutations = [];
-    readonly CheckoutNames checkoutNames = new();
+    readonly CheckoutNames checkoutNames;
     int NextMetadataId() { int id = nextMetadataId; nextMetadataId = checked(id + 2); return id; }
     public bool SupportsMachineList { get; private set; }
     public bool SupportsKill { get; private set; }
@@ -47,7 +49,13 @@ public sealed partial class CoreSession : IAsyncDisposable
     public Task<SessionEnd> Completion => ended.Task;
     public event Action? CatalogChanged; // on the reader; marshal to UI, then read Terminals
 
-    CoreSession(Stream pipe) { this.pipe = pipe; reader = new BufferedStream(pipe, 16384); }
+    CoreSession(Stream pipe, TimeProvider time)
+    {
+        this.pipe = pipe;
+        reader = new BufferedStream(pipe, 16384);
+        this.time = time;
+        checkoutNames = new(time);
+    }
 
     internal static async Task<CoreSession> FromConnectedPipeAsync(Stream pipe, CancellationToken token = default, TimeProvider? time = null)
     {
@@ -55,9 +63,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         CoreSession? session = null;
         try
         {
-            session = new(pipe);
+            session = new(pipe, time ?? TimeProvider.System);
             token.ThrowIfCancellationRequested();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10), time ?? TimeProvider.System);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10), session.time);
             using var setup = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
             await session.Negotiate(setup.Token).ConfigureAwait(false);
             _ = Task.Run(session.Run);
@@ -133,7 +141,22 @@ public sealed partial class CoreSession : IAsyncDisposable
             RefreshDocuments(); // covers the snapshot and any early events; no reply needed to connect
         }
         PublishCatalog();
+        lock (gate) ScheduleMachinePoll();
     }
+
+    // Called after negotiation or a processed list reply, under gate. Explicit refreshes
+    // consume the same one-shot timer and in-flight slot as automatic refreshes.
+    void ScheduleMachinePoll()
+    {
+        if (closing || finished || stop.IsCancellationRequested || !machines.Any(m => m.State == "connecting")) return;
+        ITimer? scheduled = null;
+        machinePoll = scheduled = time.CreateTimer(_ => {
+            // Dispose cannot retract an old callback already waiting for gate.
+            lock (gate) if (machinePoll == scheduled) RefreshMachines();
+        }, null, TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+    }
+
+    void CancelMachinePoll() { machinePoll?.Dispose(); machinePoll = null; }
 
     static Frame MachineListRequest() => new(0, Kind.Data, Wire.Request(MachineListId, "machine.list", new { }));
 
@@ -142,6 +165,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         lock (gate)
         {
             if (!SupportsMachineList || refreshingMachines || closing || finished || stop.IsCancellationRequested) return;
+            CancelMachinePoll();
             refreshingMachines = true;
             Enqueue(MachineListRequest());
         }
@@ -281,6 +305,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         lock (gate)
         {
             finished = true;
+            CancelMachinePoll();
             foreach (var call in mutations.Values) call.Reply.SetCanceled();
             mutations.Clear();
             ClearDeadline(); writable.Writer.TryComplete(); stop.Cancel();
@@ -329,7 +354,11 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes)) PublishCatalog();
+                if (catalog.Consume(f.Bytes))
+                {
+                    checkoutNames.RecheckExpired();
+                    PublishCatalog();
+                }
                 lock (gate) if (!closing && f.Bytes.Length != 0) Enqueue(Wire.Credit(f));
                 continue;
             }
@@ -366,16 +395,23 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             if (!refreshingMachines) throw new InvalidDataException();
             machines = MachineDirectory.ReadMachines(Identity, Wire.Result(reply, MachineListId, "machine.list"));
-            refreshingMachines = false;
         }
-        if (supportsDocuments)
+        bool changed = !previous.SequenceEqual(machines);
+        if (changed)
         {
-            var connected = machines.Where(m => m.Available).ToHashSet();
-            foreach (var old in previous.Where(m => m.Available && !connected.Contains(m))) RetireLayout(old);
-            checkoutNames.Refresh();
-            RefreshDocuments();
+            if (supportsDocuments)
+            {
+                foreach (var old in previous.Except(machines).Where(m => m.Available)) RetireLayout(old);
+                foreach (var added in machines.Except(previous).Where(m => m.Available)) RequestDocument(added);
+            }
+            UpdateCatalog();
         }
-        PublishCatalog();
+        lock (gate)
+        {
+            refreshingMachines = false;
+            ScheduleMachinePoll();
+        }
+        if (changed) CatalogChanged?.Invoke();
     }
 
     // Null means an ordinary JSON-RPC refusal; malformed responses still fail closed.
@@ -461,6 +497,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (!closing && !finished)
             {
                 closing = true;
+                CancelMachinePoll();
                 if (active is { Channel: not 0 } lease) BeginDetach(lease);
                 else stop.Cancel(); // window shutdown need not wait for an outstanding attach RPC
             }

@@ -6,9 +6,9 @@ namespace Porchlight.Core;
 // Reader-owned, session-local cache. Only first panes of unnamed spaces participate.
 // Keys include the stable machine ID; the gateway runs this one Git operation as argv,
 // never a shell line, in its normal working directory (not inside the checkout).
-internal sealed class CheckoutNames
+internal sealed class CheckoutNames(TimeProvider time)
 {
-    sealed record Location(string Machine, bool Local, string Folder);
+    sealed record Location(HerdMachine Machine, string Folder);
     sealed class Probe { public string? Top; public bool NeedsRead = true; public long Checked; }
     readonly Dictionary<Location, Probe> cache = [];
     readonly Dictionary<int, Probe> inFlight = [];
@@ -17,15 +17,18 @@ internal sealed class CheckoutNames
     public string? Lookup(HerdMachine machine, string folder)
     {
         if (!MachineDirectory.IsMachineFolder(folder)) return null;
-        var key = new Location(machine.Id, machine.IsLocal, folder);
+        var key = new Location(machine, folder);
         visible.Add(key);
         if (!cache.TryGetValue(key, out var probe)) cache.Add(key, probe = new());
-        // Recheck known checkouts on later catalog activity, e.g. after a worktree move.
-        if (probe.Top != null && Environment.TickCount64 - probe.Checked >= 60_000) probe.NeedsRead = true;
         return probe.Top;
     }
 
-    public void Refresh() { foreach (var probe in cache.Values) probe.NeedsRead = true; }
+    // Recheck known worktrees on terminal activity, not because another machine finished dialing.
+    public void RecheckExpired()
+    {
+        foreach (var probe in cache.Values)
+            if (probe.Top != null && time.GetElapsedTime(probe.Checked) >= TimeSpan.FromMinutes(1)) probe.NeedsRead = true;
+    }
 
     public void FinishProjection(Func<int> nextId, Action<Frame> send)
     {
@@ -36,11 +39,11 @@ internal sealed class CheckoutNames
             if (inFlight.Count >= 4) break;
             if (!probe.NeedsRead || inFlight.ContainsValue(probe)) continue;
             probe.NeedsRead = false;
-            probe.Checked = Environment.TickCount64;
+            probe.Checked = time.GetTimestamp();
             int id = nextId();
             inFlight.Add(id, probe);
             string[] argv = ["git", "-C", key.Folder, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"];
-            object args = key.Local ? new { argv, timeout = 30 } : new { argv, timeout = 30, on = key.Machine };
+            object args = key.Machine.IsLocal ? new { argv, timeout = 30 } : new { argv, timeout = 30, on = key.Machine.Id };
             send(new(0, Kind.Data, Wire.Request(id, "machine.exec", args)));
         }
     }
@@ -49,7 +52,7 @@ internal sealed class CheckoutNames
     {
         if (!inFlight.Remove(id, out var probe)) return false;
         // If the pane moved (even away and back), this old Probe is no longer in cache.
-        probe.Checked = Environment.TickCount64;
+        probe.Checked = time.GetTimestamp();
         probe.Top = !reply.TryGetProperty("error", out _) && reply.TryGetProperty("result", out var result) ? ReadTop(result) : null;
         return true;
     }
