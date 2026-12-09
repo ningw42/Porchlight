@@ -77,3 +77,71 @@ Invoke-SmokeFixture -Test {
     $window.SetWindowVisualState('Normal')
     [void](WaitFor 'restored full-height caption buttons' { $window.Current.WindowVisualState -eq 'Normal' -and (CaptionFits 40) })
 }
+
+function CheckSidebarClearance($browser, $scale) {
+    $view = $browser.Current.BoundingRectangle
+    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $settings = (FindId SettingsButton).Current.BoundingRectangle
+    if ($view.Right -gt (FindId TerminalTabs).Current.BoundingRectangle.Left -or
+        [Math]::Abs($frame.Left - $view.Right - $scale) -gt 1) { throw "MachineBrowser must end at the sidebar's inner border: $view vs $frame" }
+    if ([Math]::Abs($settings.Left - $view.Left - 16 * $scale) -gt 1) { throw "Expected a 16-DIP footer inset: Settings $settings, viewport $view" }
+
+    # UIA may expose only the thin thumb (or nothing). Always test the expanded 12-DIP track plus its 1-DIP margins.
+    $bar = (FindId VerticalScrollBar $browser).Current.BoundingRectangle
+    $laneLeft = $view.Right - 14 * $scale
+    $visible = $browser.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::IsOffscreenProperty, $false))
+    if ('CreateSpaceButton' -notin $visible.Current.AutomationId) { throw 'Expected a visible machine header with a create button' }
+    foreach ($control in $visible) {
+        $info = $control.Current
+        $id = $info.AutomationId
+        $r = $info.BoundingRectangle
+        if ($id -like 'MachineGroup-*') { # The expander includes its native chevron.
+            if ([Math]::Abs($r.Left - $view.Left - 16 * $scale) -gt 1 -or [Math]::Abs($view.Right - $r.Right - 16 * $scale) -gt 1) {
+                throw "Expected 16-DIP margins around ${id}: $r, viewport $view"
+            }
+        } elseif ($id -ne 'CreateSpaceButton' -and $id -notlike 'Spaces-*' -and $info.ControlType -ne [ControlType]::ListItem) { continue }
+        if ($r.IsEmpty -or $r.Right -gt $laneLeft -or ($bar -and !$bar.IsEmpty -and $r.Right -ge $bar.Left)) {
+            throw "Invalid bounds for '$($info.Name)': $r, expanded lane starts at $laneLeft, exposed scrollbar $bar"
+        }
+    }
+}
+
+Invoke-SmokeFixture -Instant -BeforeConnect { $state.supportsRun = $true } -Test {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    foreach ($width in 920,480) {
+        # The standard catalog overflows this height with Local expanded, but fits with it collapsed.
+        [PorchlightChrome]::Resize($hwnd, $width * $scale, 410 * $scale)
+        if ($width -eq 480) {
+            [void](WaitFor 'auto-collapsed narrow sidebar' { $toggle.Current.ToggleState -eq 'Off' })
+            $toggle.Toggle()
+        }
+        $browser = WaitFor 'visible machine browser' { $b = FindId MachineBrowser; if ($b -and !$b.Current.IsOffscreen) { $b } }
+        $scroll = $browser.GetCurrentPattern([ScrollPattern]::Pattern)
+        [void](WaitFor 'overflowing machine groups' { $scroll.Current.VerticallyScrollable })
+        $scroll.SetScrollPercent([ScrollPattern]::NoScroll, 0)
+        [void](WaitFor 'last studio space offscreen at the top' { $scroll.Current.VerticalScrollPercent -eq 0 -and (SpaceItem core-studio Work).Current.IsOffscreen })
+        CheckSidebarClearance $browser $scale
+        $local = FindId MachineGroup-core-local
+        $expanded = $local.Current.BoundingRectangle
+        $expander = $local.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+        $expander.Collapse()
+        [void](WaitFor 'collapsed Local with no vertical scrolling' { !$scroll.Current.VerticallyScrollable })
+        $collapsed = $local.Current.BoundingRectangle
+        if ($collapsed.Left -ne $expanded.Left -or $collapsed.Right -ne $expanded.Right) { throw 'Local shifted when the scrollbar disappeared' }
+        $expander.Expand()
+        [void](WaitFor 'vertical scrolling after expanding Local' { $scroll.Current.VerticallyScrollable })
+        $scroll.SetScrollPercent([ScrollPattern]::NoScroll, 100)
+        $bottomItem = WaitFor 'last studio space visible at the bottom of the browser' {
+            $item = SpaceItem core-studio Work
+            if ($scroll.Current.VerticalScrollPercent -ge 99.9 -and $item -and !$item.Current.IsOffscreen -and
+                [Windows.Rect]::Intersect($browser.Current.BoundingRectangle, $item.Current.BoundingRectangle).Height -gt 0) { $item }
+        }
+        CheckSidebarClearance $browser $scale
+    }
+    $lastSpace = $bottomItem.GetCurrentPattern([SelectionItemPattern]::Pattern)
+    AuthorizeAttach core-studio/t74
+    $lastSpace.Select()
+    [void](WaitFor 'selected bottom space and attached its terminal' {
+        $lastSpace.Current.IsSelected -and (PaneMatches core-studio/t74 $remoteWork['core-studio/t74'])
+    })
+}

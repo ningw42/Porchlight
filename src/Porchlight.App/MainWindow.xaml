@@ -127,11 +127,11 @@
       <Grid x:Name="SidebarSlot" Width="0">
         <Grid x:Name="Sidebar" HorizontalAlignment="Right" Background="{ThemeResource LayerFillColorDefaultBrush}"
               BorderBrush="{ThemeResource SystemControlForegroundTransparentBrush}" BorderThickness="0,0,1,0"
-              Padding="12" RowDefinitions="*,Auto" RowSpacing="12">
-          <ScrollViewer x:Name="MachineBrowser" AutomationProperties.Name="Machines" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              Padding="0,12" RowDefinitions="*,Auto" RowSpacing="12">
+          <ScrollViewer x:Name="MachineBrowser" AutomationProperties.Name="Machines" Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="MachineGroups" Spacing="6" />
           </ScrollViewer>
-          <StackPanel Grid.Row="1" Spacing="8">
+          <StackPanel Grid.Row="1" Margin="16,0" Spacing="8">
             <TextBlock x:Name="SettingsStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="LayoutStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
