@@ -225,6 +225,19 @@ function CheckIntenseTextStyle($settings, $text, $address, $originalPane) {
     })
 }
 
+function SetProgramAppearance($address) {
+    CursorProbe $address "`e[5 q`e]4;1;rgb:12/34/56`a`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to choose a blinking bar and custom OSC 4/10/11/12/17 colors'
+}
+function CheckReloadedAppearance($address) {
+    # UpdateControlSettings restores the configured shape and palette, not the program's blink mode.
+    CheckLiveCursor $address Blinking Underscore
+    CheckColor $address '4;1' '#ED8796' 'to restore Macchiato ANSI red'
+    CheckColor $address '10' '#CAD3F5' 'to restore Macchiato foreground'
+    CheckColor $address '11' '#24273A' 'to restore Macchiato background'
+    CheckColor $address '12' '#F4DBD6' 'to restore Macchiato cursor color'
+    CheckColor $address '17' '#5B6078' 'to restore Macchiato selection color'
+}
+
 function CheckLiveScrollbarCycle($settings, $liveText, $address) {
     $livePane = $liveText.DocumentRange.GetEnclosingElement()
     # Clear the initial top banner before emitting scrollback so 'Fixture t75' remains visible at the bottom.
@@ -287,20 +300,19 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     [void](WaitFor 'Macchiato normal white on preview diff under Bold after returning to Dark' {
         (TextSpanColor $text 'diff') -ceq '#A5ADCB' -and (TextSpanColor $text 'git') -ceq '#EED49F'
     })
-    # The program overrides the configured steady underline AND OSC 4/10/11/12/17 colors.
-    CursorProbe t75 "`e[5 q`e]4;1;rgb:12/34/56`a`e]10;rgb:ab/cd/ef`a`e]11;rgb:11/22/33`a`e]12;rgb:44/55/66`a`e]17;rgb:77/88/99`a" '' 'to choose a blinking bar and custom OSC 4/10/11/12/17 colors'
+    SetProgramAppearance t75
     CheckLiveCursor t75 Blinking Bar
     CheckProgramColors t75
     CheckLiveScrollbarCycle $settings $live t75
-    CheckLiveCursor t75 Blinking Bar
-    CheckProgramColors t75
+    CheckReloadedAppearance t75
     $ligatures = (FindId CodingLigaturesSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
     foreach ($expected in 'On','Off') {
+        SetProgramAppearance t75
         $ligatures.Toggle()
         [void](WaitFor "ligatures $expected" { $ligatures.Current.ToggleState -eq $expected })
-        CheckLiveCursor t75 Blinking Bar
-        CheckProgramColors t75
+        CheckReloadedAppearance t75
     }
+    SetProgramAppearance t75
     $fonts = FindId TerminalFontPicker $settings
     $family = $fonts.GetCurrentPattern([ValuePattern]::Pattern)
     $family.SetValue('Consolas,')
@@ -314,8 +326,8 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     $height = WaitFor 'edited native height on both terminals' {
         $h = TerminalRowHeight $live 'Fixture'; if ($h -gt 0 -and $h -eq (TerminalRowHeight $text 'git')) { $h }
     }
-    CheckLiveCursor t75 Blinking Bar
-    CheckProgramColors t75
+    CheckReloadedAppearance t75
+    SetProgramAppearance t75 # Closing and reopening Settings without edits must leave these intact.
     CloseSettings $settings
     foreach ($cycle in 1..6) {
         $settings = OpenSettings
@@ -338,8 +350,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     if (!$originalPane.Equals($mounted.DocumentRange.GetEnclosingElement()) -or $mounted.DocumentRange.GetText(-1).Contains($previewLines[0])) {
         throw 'Settings replaced the active terminal or replayed the specimen into its buffer'
     }
-    CheckLiveCursor t75 Blinking Bar # No CLOSE/attach was authorized throughout these edits.
-    CheckProgramColors t75
+    CheckReloadedAppearance t75 # The size edits reloaded settings on the original attachment.
 
     SelectSpace core-local Unassigned $unassigned t77
     $next = WaitForTerminalText PaneHost $root 'Fixture t77'

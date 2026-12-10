@@ -40,18 +40,20 @@ Invoke-SmokeFixture -BeforeConnect {
     $blink = $toggle.GetCurrentPattern([TogglePattern]::Pattern)
     if ($toggle.Current.Name -cne 'Cursor blink' -or $blink.Current.ToggleState -ne 'Off') { throw 'Lost the pre-connect blink preference' }
     CheckLiveCursor t75 Steady Bar
+    CursorProbe t75 "`e[4 q`e]4;1;rgb:12/34/56`a" '' 'to override the configured Bar with a steady underscore and custom red'
     # Home, then park the program's parser inside CUP. Wait for credit, not a sleep or the pipe write.
     CursorProbe t75 "`e[H`e[4;" '' 'to consume the unfinished cursor-position command'
     $blink.Toggle()
     [void](WaitFor 'blinking Bar without changing shape' { $sample.Current.HelpText -ceq 'Blinking Bar cursor' })
     CursorProbe t75 "3H`e[6n" "`e[4;3R" 'to finish the split CUP at row 4, column 3'
-    CheckLiveCursor t75 Blinking Bar # Only now query the deferred blink edit; the suffix frame has finished.
+    CheckLiveCursor t75 Blinking Underscore # Blink alone must preserve the program's shape and colors.
+    CheckProgramColor t75
     # REP uses the last printed graphic. A complete CSI inserted after '@' would clear that register.
     CursorProbe t75 "`e[4;3H@" '' 'to print a repeatable graphic'
     $blink.Toggle()
     [void](WaitFor 'steady Bar requested after printable text' { $sample.Current.HelpText -ceq 'Bar cursor' })
     CursorProbe t75 "`e[3b`e[6n" "`e[4;7R" 'to repeat all three graphics before the deferred blink change'
-    CheckLiveCursor t75 Steady Bar
+    CheckLiveCursor t75 Steady Underscore
     $blink.Toggle()
     [void](WaitFor 'blinking Bar restored' { $sample.Current.HelpText -ceq 'Blinking Bar cursor' })
     # The older user Off must not land after a newer DECSET, even if the command spans DATA frames.
@@ -60,7 +62,7 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'Off requested at a printable prompt' { $sample.Current.HelpText -ceq 'Bar cursor' })
     CursorProbe t75 "`e[?12" '' 'to consume the prefix of DECSET 12'
     CursorProbe t75 'h' '' 'to complete the newer program blink request'
-    CheckLiveCursor t75 Blinking Bar
+    CheckLiveCursor t75 Blinking Underscore
     $blink.Toggle()
     [void](WaitFor 'blinking choice restored' { $sample.Current.HelpText -ceq 'Blinking Bar cursor' })
     foreach ($item in $options[0,2,3,4]) {

@@ -94,30 +94,6 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ApplyViewerSettings(void* hos
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall RefreshViewerFont(void* host, bool resetZoom) noexcept
-{
-    try
-    {
-        auto control = hostBorder(host).Child().as<term::TermControl>();
-        if (resetZoom) control.ResetFontSize();
-        else control.AdjustFontSize(0);
-        return S_OK;
-    }
-    catch (...) { return winrt::to_hresult(); }
-}
-
-extern "C" __declspec(dllexport) HRESULT __stdcall RefreshHostedScrollbar(void* host) noexcept
-{
-    try
-    {
-        auto control = hostBorder(host).Child().try_as<term::TermControl>();
-        if (!control) winrt::throw_hresult(E_FAIL);
-        applyHostedScrollbar(control);
-        return S_OK;
-    }
-    catch (...) { return winrt::to_hresult(); }
-}
-
 extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host) noexcept
 {
     try

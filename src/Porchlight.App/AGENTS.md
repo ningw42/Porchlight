@@ -18,9 +18,8 @@
 # Rendering and privacy
 
 - The live pane and Settings preview use separate native controls with one shared appearance snapshot. The preview renders sample text without connecting to a gateway and shares the same native scrollbar policy and presentation as live panes while staying read-only, non-tab-stop, and hit-test-transparent.
-- Both live panes and the Settings preview reconcile appearance snapshots through `TerminalAppearanceSession` (`Incremental` for live panes, `ScrollbarOnly` for preview).
-- Apply appearance edits in place: font-only edits preserve program colors, cursor shape, and blink; scrollbar-only edits use `RefreshHostedScrollbar` without forcing stationary-pointer repaints or calling `UpdateControlSettings`, preserving program colors, cursor shape, blink, and font zoom; blink changes go to the renderer at a safe VT boundary, never to the program.
-- Apply `IntenseTextStyle` edits via `UpdateControlSettings` alongside scheme and cursor shape changes because upstream `Terminal::UpdateAppearance` owns `IntenseIsBold`/`IntenseIsBright` and unconditionally resets cursor style and color scheme.
+- Give the mounted `TermControl` a fresh, getter-only `ControlSettings` via `UpdateControlSettings` for every control-settings edit. The control owns font, scrollbar, cursor shape, and palette update semantics; keep its connection attached.
+- Cursor blink is renderer-local: deliver live changes at a safe VT boundary, never to the program. The preview includes its effective blink mode when painting the specimen.
 - Keep window sizing under user control: program resize requests leave the window and terminal grid unchanged. User-driven pane resizes update the attached terminal, and size queries report the actual grid.
 - Allow only user-initiated clipboard access. Disable VT-requested clipboard writes and keep terminal input, output, and clipboard contents out of logs.
 - Confine WinRT control types and renderer properties (`CursorStyle`, `ScrollbarState`, `IntenseIsBold`/`IntenseIsBright`, `float` font size, comma-formatted `FontFace`, widened `NativeFeatures`) to `ControlSettings` and the native adapter boundary.

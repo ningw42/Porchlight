@@ -15,43 +15,33 @@ public sealed partial class TerminalAppearancePreview : UserControl
     sealed class PreviewTarget(TerminalAppearancePreview owner) : ITerminalAppearanceTarget
     {
         PreviewConnection? output;
-        ControlSettings? installed;
 
-        public void Apply(AppearanceStep step)
+        public void ReloadSettings(TerminalAppearance appearance)
         {
-            switch (step.Kind)
+            PreviewConnection? pendingConnection = null;
+            try
             {
-                case AppearanceStepKind.RefreshScrollbar:
-                {
-                    var current = installed ?? throw new InvalidOperationException("Preview settings are not initialized.");
-                    TerminalHost.ApplyScrollbarStep(owner.TerminalPreviewSample, current, step);
-                    break;
-                }
-                case AppearanceStepKind.ReloadSettings:
-                {
-                    PreviewConnection? pendingConnection = null;
-                    try
-                    {
-                        var settings = new ControlSettings(step.Next);
-                        ToolTipService.SetToolTip(owner.TerminalPreviewSample, settings.FontFace);
-                        var connection = output ?? (pendingConnection = new PreviewConnection(owner.DispatcherQueue, FitSample));
-                        connection.CursorBlink = step.Next.BlinkEnabled;
-                        PreviewHost.Show(owner.TerminalPreviewSample, owner.OwningHwnd, settings, connection);
-                        output = connection;
-                        pendingConnection = null;
-                        installed = settings;
-                        connection.Refresh();
-                    }
-                    catch
-                    {
-                        pendingConnection?.Close();
-                        throw;
-                    }
-                    break;
-                }
-                default:
-                    throw new InvalidOperationException($"Unsupported preview appearance step: {step.Kind}.");
+                var settings = new ControlSettings(appearance);
+                ToolTipService.SetToolTip(owner.TerminalPreviewSample, settings.FontFace);
+                var connection = output ?? (pendingConnection = new PreviewConnection(owner.DispatcherQueue, FitSample)
+                    { CursorBlink = appearance.BlinkEnabled });
+                PreviewHost.Show(owner.TerminalPreviewSample, owner.OwningHwnd, settings, connection);
+                output = connection;
+                pendingConnection = null;
+                connection.Refresh();
             }
+            catch
+            {
+                pendingConnection?.Close();
+                throw;
+            }
+        }
+
+        public void SetCursorBlink(bool enabled)
+        {
+            var connection = output ?? throw new InvalidOperationException("Preview is not mounted.");
+            connection.CursorBlink = enabled;
+            connection.Refresh();
         }
 
         internal void Close()
@@ -59,7 +49,6 @@ public sealed partial class TerminalAppearancePreview : UserControl
             if (output == null) return;
             output.Close();
             output = null;
-            installed = null;
             PreviewHost.Close(owner.TerminalPreviewSample);
         }
 
@@ -93,11 +82,12 @@ public sealed partial class TerminalAppearancePreview : UserControl
         if (session == null)
         {
             target = new PreviewTarget(this);
-            session = new TerminalAppearanceSession(target, initial: null, AppearanceDispatchMode.ScrollbarOnly);
+            session = new TerminalAppearanceSession(target, initial: null);
         }
         try
         {
-            session.Apply(appearance);
+            // Unlike a live program, the specimen always has a definite blink mode.
+            session.Apply(appearance with { Blink = appearance.BlinkEnabled });
         }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
         {

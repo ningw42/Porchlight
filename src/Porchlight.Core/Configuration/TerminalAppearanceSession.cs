@@ -1,48 +1,16 @@
 namespace Porchlight.Core.Configuration;
 
-public enum AppearanceDispatchMode
-{
-    Incremental,
-    ScrollbarOnly
-}
-
-public enum AppearanceStepKind
-{
-    ReloadSettings,
-    RefreshFont,
-    RefreshScrollbar,
-    SetCursorBlink
-}
-
-public readonly record struct AppearanceStep(
-    AppearanceStepKind Kind,
-    TerminalAppearance? Previous,
-    TerminalAppearance Next,
-    bool ResetZoom = false);
-
 public interface ITerminalAppearanceTarget
 {
-    void Apply(AppearanceStep step);
+    void ReloadSettings(TerminalAppearance appearance);
+    void SetCursorBlink(bool enabled);
 }
 
-public sealed class TerminalAppearanceSession
+public sealed class TerminalAppearanceSession(ITerminalAppearanceTarget target, TerminalAppearance? initial)
 {
-    readonly ITerminalAppearanceTarget target;
-    readonly AppearanceDispatchMode mode;
-    TerminalAppearance? applied;
+    readonly ITerminalAppearanceTarget target = target ?? throw new ArgumentNullException(nameof(target));
+    TerminalAppearance? applied = initial;
     bool revoked;
-
-    public TerminalAppearanceSession(
-        ITerminalAppearanceTarget target,
-        TerminalAppearance? initial,
-        AppearanceDispatchMode mode = AppearanceDispatchMode.Incremental)
-    {
-        this.target = target ?? throw new ArgumentNullException(nameof(target));
-        if (!Enum.IsDefined(mode))
-            throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported appearance dispatch mode.");
-        applied = initial;
-        this.mode = mode;
-    }
 
     public void Revoke() => revoked = true;
 
@@ -53,75 +21,26 @@ public sealed class TerminalAppearanceSession
 
         if (applied is not { } previous)
         {
-            target.Apply(new AppearanceStep(AppearanceStepKind.ReloadSettings, null, next));
+            target.ReloadSettings(next); // Mount includes the initial blink preference.
             applied = next;
             return true;
         }
 
-        if (mode == AppearanceDispatchMode.ScrollbarOnly)
+        var controlEdit = next with { Blink = previous.Blink };
+        bool dispatched = controlEdit != previous;
+        if (dispatched)
         {
-            var kind = (next with { Scrollbar = previous.Scrollbar }) == previous
-                ? AppearanceStepKind.RefreshScrollbar
-                : AppearanceStepKind.ReloadSettings;
-            target.Apply(new AppearanceStep(kind, previous, next));
-            applied = next;
-            return true;
+            target.ReloadSettings(next);
+            // Commit the control settings before blink: a retry must not reload the pane again.
+            // A new scheme requires reapplying even an unchanged explicit blink preference.
+            applied = next.Scheme == previous.Scheme ? controlEdit : controlEdit with { Blink = null };
         }
 
-        bool fontChanged = next.Font != previous.Font;
-        bool schemeChanged = next.Scheme != previous.Scheme;
-        bool scrollbarChanged = next.Scrollbar != previous.Scrollbar;
-        bool blinkChanged = next.Blink != previous.Blink;
-
-        bool requiresReload =
-            (next with { Font = previous.Font, Scrollbar = previous.Scrollbar, Blink = previous.Blink }) != previous ||
-            (fontChanged && (
-                next.Font.CellHeight != previous.Font.CellHeight ||
-                next.Font.CellWidth != previous.Font.CellWidth ||
-                next.Font.BuiltinGlyphs != previous.Font.BuiltinGlyphs ||
-                next.Font.ColorGlyphs != previous.Font.ColorGlyphs));
-
-        if (requiresReload)
+        if (next.Blink is bool blink && blink != applied.Blink)
         {
-            target.Apply(new AppearanceStep(AppearanceStepKind.ReloadSettings, previous, next));
-            if (next.Blink is bool && (schemeChanged || blinkChanged))
-            {
-                applied = next with { Blink = blinkChanged ? previous.Blink : null };
-                target.Apply(new AppearanceStep(AppearanceStepKind.SetCursorBlink, applied, next));
-            }
-            applied = next;
-            return true;
-        }
-
-        bool dispatched = false;
-        if (fontChanged)
-        {
-            var stepNext = applied with { Font = next.Font };
-            target.Apply(new AppearanceStep(
-                AppearanceStepKind.RefreshFont,
-                applied,
-                stepNext,
-                ResetZoom: next.Font.Size != applied.Font.Size));
-            applied = stepNext;
+            target.SetCursorBlink(blink);
             dispatched = true;
         }
-
-        if (scrollbarChanged)
-        {
-            var stepNext = applied with { Scrollbar = next.Scrollbar };
-            target.Apply(new AppearanceStep(AppearanceStepKind.RefreshScrollbar, applied, stepNext));
-            applied = stepNext;
-            dispatched = true;
-        }
-
-        if (blinkChanged && next.Blink is bool)
-        {
-            var stepNext = applied with { Blink = next.Blink };
-            target.Apply(new AppearanceStep(AppearanceStepKind.SetCursorBlink, applied, stepNext));
-            applied = stepNext;
-            dispatched = true;
-        }
-
         applied = next;
         return dispatched;
     }
