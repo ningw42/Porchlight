@@ -165,7 +165,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 if ($null -ne $state.expectInputByte -and $n -eq 1 -and $body.Length -eq 1 -and $body[0] -eq [byte]$state.expectInputByte) {
                     $state.expectInputByte = $null
                 } else {
-                    throw "Unexpected terminal DATA on channel $active (hex: $([Convert]::ToHexString($body)))"
+                    throw "Unexpected terminal DATA on channel $active ($n bytes)"
                 }
             }
             1 {

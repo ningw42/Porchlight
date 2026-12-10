@@ -262,7 +262,33 @@ function CheckSettingsLayout($settings) {
         $cursorPicker.Current.BoundingRectangle.Bottom -lt $scrolling.Current.BoundingRectangle.Top -and
             $scrolling.Current.BoundingRectangle.Bottom -lt $picker.Current.BoundingRectangle.Top
     })
+    $selection = FindId SelectionHeading $settings
+    $copy = FindId CopyOnSelectionSwitch $settings
+    if ($selection.Current.Name -cne 'Selection' -or $selection.GetCurrentPropertyValue([AutomationElement]::HeadingLevelProperty) -ne 'Level2' -or
+        $copy.Current.Name -cne 'Copy on selection' -or $copy.Current.IsOffscreen -or
+        (FindId ScrollbarVisibilityPicker $settings).Current.BoundingRectangle.Bottom -ge $selection.Current.BoundingRectangle.Top -or
+        $selection.Current.BoundingRectangle.Bottom -ge $copy.Current.BoundingRectangle.Top) { throw 'Expected accessible Selection section below Scrolling' }
+    $switch = $copy.GetCurrentPattern([TogglePattern]::Pattern)
+    if ($switch.Current.ToggleState -ne 'Off') { throw 'Copy on selection should default to Off' }
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
+}
+
+function CheckSelectionLeavesPreviewAlone($settings, $text) {
+    # UIA can mark a range without a pointer or clipboard. A specimen replay erases that selection.
+    $text.DocumentRange.FindText('diff', $false, $false).Select()
+    $mark = $text.GetSelection()[0].GetText(-1)
+    if ($mark.TrimEnd() -cne 'diff') { throw 'Could not mark the native preview specimen' }
+    $copy = (FindId CopyOnSelectionSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
+    foreach ($expected in 'On','Off') {
+        $copy.Toggle()
+        [void](WaitFor "Copy on selection $expected" { $copy.Current.ToggleState -eq $expected })
+        Start-Sleep -Milliseconds 250 # Specimen output is queued on the UI thread after a reload.
+        if ($text.GetSelection()[0].GetText(-1) -cne $mark) { throw 'Copy on selection replayed the preview specimen' }
+    }
+    $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
+    $blink.Toggle()
+    [void](WaitFor 'a visual edit clears the specimen mark' { !$text.GetSelection()[0].GetText(-1) })
+    $blink.Toggle()
 }
 
 function CheckAppearanceTitleBar($settings) {
@@ -355,6 +381,7 @@ Invoke-SmokeFixture -BeforeConnect {
     }
     CheckScope core-local Personal $personal t75
     CheckSettingsLayout $settings
+    CheckSelectionLeavesPreviewAlone $settings $text
     CheckPreviewViewport $settings $text $liveHeight
     CheckPreviewScrollbarParity $settings $text
     if ($CheckFocus) {
