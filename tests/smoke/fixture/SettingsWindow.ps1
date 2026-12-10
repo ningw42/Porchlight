@@ -171,7 +171,8 @@ function SelectedBackdrop($settings) {
 }
 
 function CopyOnSelectionToggle($settings) {
-    (FindId CopyOnSelectionSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
+    $switch = FindId CopyOnSelectionSwitch $settings
+    if ($switch) { $switch.GetCurrentPattern([TogglePattern]::Pattern) }
 }
 
 function SelectScrollbarVisibility($settings, [ValidateSet('Visible','Hidden','Always')]$mode) {

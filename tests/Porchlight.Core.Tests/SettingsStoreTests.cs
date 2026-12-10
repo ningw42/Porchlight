@@ -312,7 +312,8 @@ public class SettingsStoreTests
     {
         using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
-        var bytes = Encoding.UTF8.GetBytes("[appearance]\r\nmode = 'Dark'\r\n[terminal]\r\nfont_size = 18\r\ncopy_on_selection = 'true' # fix me");
+        const string brokenTerminal = "[terminal]\r\nfont_size = 18\r\ncopy_on_selection = 'true' # fix me";
+        var bytes = Encoding.UTF8.GetBytes("[appearance]\r\nmode = 'Dark'\r\n" + brokenTerminal);
         await File.WriteAllBytesAsync(temp.Root.SettingsPath, bytes);
         var warnings = new WarningCollector();
         var store = await SettingsStore.OpenAsync(temp.Root, warnings);
@@ -321,6 +322,12 @@ public class SettingsStoreTests
         StringAssert.Contains(warnings.Snapshot().Single(), "terminal.copy_on_selection");
         await store.FlushAsync();
         CollectionAssert.AreEqual(bytes, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
+
+        store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
+        await store.FlushAsync();
+        var reopened = await SettingsStore.OpenAsync(temp.Root);
+        Assert.IsTrue(reopened.Read(AppearanceSettings.Section).TintApp);
+        StringAssert.Contains(await File.ReadAllTextAsync(temp.Root.SettingsPath), brokenTerminal);
     }
 
     [TestMethod]
@@ -462,16 +469,21 @@ public class SettingsStoreTests
         Assert.IsEmpty(warnings.Snapshot());
         Assert.AreEqual(ColorMode.Dark, store.Read(AppearanceSettings.Section).Mode);
 
-        var originalLength = new FileInfo(temp.Root.SettingsPath).Length;
         store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
         store.Edit(TerminalSettings.Section, s => s with { FontSize = 14m });
 
-        // Both keys grow the document. Poll metadata: opening it without delete sharing can block File.Replace.
+        // The edits may land in separate replacements. Inspect each snapshot without locking out the writer.
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline && new FileInfo(temp.Root.SettingsPath).Length == originalLength)
+        string persisted;
+        do
+        {
+            using var stream = new FileStream(temp.Root.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            persisted = await reader.ReadToEndAsync();
+            if (persisted.Contains("tint_app = true") && persisted.Contains("font_size = 14")) break;
             await Task.Delay(30);
+        } while (DateTime.UtcNow < deadline);
 
-        var persisted = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
         Assert.IsEmpty(warnings.Snapshot(), string.Join("; ", warnings.Snapshot()));
         StringAssert.Contains(persisted, "tint_app = true");
         StringAssert.Contains(persisted, "font_size = 14");

@@ -252,8 +252,9 @@ try {
             $featurePicker = FindId FeaturePicker $settings
             $resetFeatures = FindId ResetFeaturesButton $settings
             $blinkSwitch = FindId CursorBlinkSwitch $settings
+            $copy = CopyOnSelectionToggle $settings
             $sample = FindId TerminalPreviewSample $settings
-            if (!$cursorPicker -or !$fontPicker -or !$resetFonts -or !$sizeBox -or !$ligatureSwitch -or !$featurePicker -or !$resetFeatures -or !$blinkSwitch -or !$sample) { return }
+            if (!$cursorPicker -or !$fontPicker -or !$resetFonts -or !$sizeBox -or !$ligatureSwitch -or !$featurePicker -or !$resetFeatures -or !$blinkSwitch -or !$copy -or !$sample) { return }
             $options = @(SegmentedItems $cursorPicker)
             $options.Count -eq 5 -and
                 (TokensAre $fontPicker 'Cascadia Code','Consolas' -ordered) -and
@@ -264,7 +265,7 @@ try {
                 $resetFeatures.Current.IsEnabled -and
                 $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
                 $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
-                (CopyOnSelectionToggle $settings).Current.ToggleState -eq 'On' -and
+                $copy.Current.ToggleState -eq 'On' -and
                 (SelectedIntenseTextStyle $settings) -ceq 'Bold' -and
                 (TextSpanColor $previewText 'diff') -ceq '#A5ADCB' -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and
@@ -472,6 +473,18 @@ try {
             }
         },
         @{
+            Dir = 'bad-copy-on-selection'
+            Key = 'terminal.copy_on_selection'
+            Line = 'copy_on_selection = "true" # not a boolean'
+            CheckPreview = {
+                param($settings, $preview)
+                [void](WaitFor 'broken [terminal] falls back to Copy on selection Off' {
+                    $copy = CopyOnSelectionToggle $settings
+                    $copy -and $copy.Current.ToggleState -eq 'Off'
+                })
+            }
+        },
+        @{
             Dir = 'bad-scrollbar'
             Key = 'terminal.scrollbar_visibility'
             Line = 'scrollbar_visibility = "visible" # wrong casing'
@@ -500,7 +513,7 @@ try {
         } -Test {
             SelectSpace core-local Personal $personal t75
             $live = WaitForTerminalText PaneHost $root 'Fixture t75'
-            & $badCase.CheckLive $live
+            if ($badCase.CheckLive) { & $badCase.CheckLive $live }
             $settings = OpenSettings
             [void](WaitFor "valid [appearance] Dark still loaded alongside broken $($badCase.Key)" {
                 $picker = FindId ColorModePicker $settings

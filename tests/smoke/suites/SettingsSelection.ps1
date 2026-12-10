@@ -71,7 +71,9 @@ try {
         if (!$state.activeAddress) { CommitTerminal $localWork t74 }
         $first = $state.activeAddress
         CheckMouseSelection $first DELTA $true
+        $pane = (WaitForTerminalText PaneHost $root DELTA).DocumentRange.GetEnclosingElement()
         ToggleCopyOnSelection
+        if (!$pane.Equals((WaitForTerminalText PaneHost $root DELTA).DocumentRange.GetEnclosingElement())) { throw 'Disabling copy on selection replaced the active pane' }
         CheckMouseSelection $first ECHO $false
         CheckCopyShortcuts $first
     }

@@ -412,6 +412,18 @@ public class SettingsCoordinatorTests
     }
 
     [TestMethod]
+    public async Task CopyOnSelectionWorksWithoutSettingsStorage()
+    {
+        var store = await SettingsStore.OpenAsync(null);
+        var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        Assert.IsFalse(coord.CopyOnSelection);
+        Assert.IsFalse(coord.SetCopyOnSelection(false));
+        Assert.IsTrue(coord.SetCopyOnSelection(true));
+        await store.FlushAsync();
+        Assert.IsTrue(coord.CopyOnSelection);
+    }
+
+    [TestMethod]
     public async Task BackdropShortCircuitsUnchangedValidatesEnumAndWorksInMemoryOnlyMode()
     {
         // 1. Default MicaAlt, unchanged Set returns false without creating files or directories, and invalid enum throws.

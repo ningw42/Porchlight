@@ -274,16 +274,17 @@ function CheckSettingsLayout($settings) {
 }
 
 function CheckSelectionLeavesPreviewAlone($settings, $text) {
-    # UIA can mark a range without a pointer or clipboard. A specimen replay erases that selection.
-    $text.DocumentRange.FindText('diff', $false, $false).Select()
-    $mark = $text.GetSelection()[0].GetText(-1)
-    if ($mark.TrimEnd() -cne 'diff') { throw 'Could not mark the native preview specimen' }
     $copy = CopyOnSelectionToggle $settings
     foreach ($expected in 'On','Off') {
+        # UIA can mark a range without a pointer or clipboard. A specimen replay erases that selection.
+        $text.DocumentRange.FindText('diff', $false, $false).Select()
+        $mark = $text.GetSelection()[0].GetText(-1)
+        if ($mark.TrimEnd() -cne 'diff') { throw 'Could not mark the native preview specimen' }
         $copy.Toggle()
         [void](WaitFor "Copy on selection $expected" { $copy.Current.ToggleState -eq $expected })
         if (!$settings.GetCurrentPattern([WindowPattern]::Pattern).WaitForInputIdle(3000)) { throw 'Settings did not go idle after selection toggle' }
         if ($text.GetSelection()[0].GetText(-1) -cne $mark) { throw 'Copy on selection replayed the preview specimen' }
+        if ($expected -eq 'On') { CheckPreviewPointer $settings $text }
     }
     $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
     $blink.Toggle()
@@ -381,9 +382,9 @@ Invoke-SmokeFixture -BeforeConnect {
     }
     CheckScope core-local Personal $personal t75
     CheckSettingsLayout $settings
-    CheckSelectionLeavesPreviewAlone $settings $text
     CheckPreviewViewport $settings $text $liveHeight
     CheckPreviewScrollbarParity $settings $text
+    CheckSelectionLeavesPreviewAlone $settings (WaitForTerminalText TerminalPreviewSample $settings $previewLines)
     if ($CheckFocus) {
         [void](WaitFor 'main window active with Settings open' {
             [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -or [PorchlightChrome]::SetForegroundWindow($hwnd)
