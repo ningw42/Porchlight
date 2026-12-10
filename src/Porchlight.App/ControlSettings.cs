@@ -136,7 +136,7 @@ internal sealed partial class ControlSettings(TerminalOptions options) : IContro
 
     public CopyFormat CopyFormatting { get; } = CopyFormat.None;
 
-    public bool CopyOnSelect { get; } = false;
+    public bool CopyOnSelect { get; } = options.CopyOnSelection;
 
     public DefaultInputScope DefaultInputScope { get; } = DefaultInputScope.Default;
 

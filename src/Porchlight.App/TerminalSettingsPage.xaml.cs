@@ -77,6 +77,7 @@ public sealed partial class TerminalSettingsPage : Page
                 .First(item => ((CursorVisual)item.Content).Shape == Coordinator.CursorShape);
             CursorBlinkSwitch.IsOn = Coordinator.CursorBlinkEnabled;
             ScrollbarVisibilityPicker.SelectedItem = Coordinator.ScrollbarVisibility.ToString();
+            CopyOnSelectionSwitch.IsOn = Coordinator.CopyOnSelection;
         }
         finally { restoring = false; }
         ShowInitialPreview();
@@ -127,6 +128,12 @@ public sealed partial class TerminalSettingsPage : Page
             !TerminalSettings.TryParseScrollbarVisibility(selected, out var visibility))
             return;
         if (Coordinator.SetScrollbarVisibility(visibility))
+            context.SyncTerminalOptions();
+    }
+
+    void CopyOnSelectionToggled(object sender, RoutedEventArgs e)
+    {
+        if (!restoring && context != null && Coordinator.SetCopyOnSelection(CopyOnSelectionSwitch.IsOn))
             context.SyncTerminalOptions();
     }
 

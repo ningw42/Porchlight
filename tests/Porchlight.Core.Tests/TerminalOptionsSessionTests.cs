@@ -40,6 +40,7 @@ public class TerminalOptionsSessionTests
         coord.SetIntenseTextStyle(IntenseTextStyle.All);
         coord.SetScrollbarVisibility(ScrollbarVisibility.Hidden);
         coord.SetCursorShape(CursorShape.Bar);
+        coord.SetCopyOnSelection(true);
 
         var resolved = TerminalOptions.Resolve(coord, BuiltInTerminalSchemes.Latte);
         Assert.AreEqual(coord.ResolvedFont, resolved.Font);
@@ -49,9 +50,11 @@ public class TerminalOptionsSessionTests
         Assert.IsTrue(resolved.BlinkEnabled);
         Assert.AreEqual(ScrollbarVisibility.Hidden, resolved.Scrollbar);
         Assert.AreEqual(IntenseTextStyle.All, resolved.IntenseTextStyle);
+        Assert.IsTrue(resolved.CopyOnSelection);
 
         var defaults = TerminalOptions.Default;
         Assert.AreEqual(IntenseTextStyle.Bright, defaults.IntenseTextStyle);
+        Assert.IsFalse(defaults.CopyOnSelection);
         Assert.AreEqual(ScrollbarVisibility.Visible, defaults.Scrollbar);
         Assert.AreEqual(CursorShape.Vintage, defaults.Cursor);
         Assert.IsNull(defaults.Blink);
@@ -87,6 +90,8 @@ public class TerminalOptionsSessionTests
             s => s with { IntenseTextStyle = IntenseTextStyle.All },
             s => s with { Scrollbar = ScrollbarVisibility.Hidden },
             s => s with { Scrollbar = ScrollbarVisibility.Always },
+            s => s with { CopyOnSelection = true },
+            s => s with { CopyOnSelection = false },
             s => s with { Scrollbar = ScrollbarVisibility.Visible, Font = s.Font with { Size = 18m } }
         ];
         foreach (var edit in edits)
@@ -130,6 +135,7 @@ public class TerminalOptionsSessionTests
             (nameof(original.Cursor), original with { Cursor = CursorShape.Bar }, false),
             (nameof(original.Scrollbar), original with { Scrollbar = ScrollbarVisibility.Hidden }, false),
             (nameof(original.IntenseTextStyle), original with { IntenseTextStyle = IntenseTextStyle.All }, false),
+            (nameof(original.CopyOnSelection), original with { CopyOnSelection = true }, true),
             // Blink is a preference; the specimen renders only the derived BlinkEnabled.
             (nameof(original.Blink), original with { Blink = true }, true),
             (nameof(original.BlinkEnabled), original with { Blink = false }, false)

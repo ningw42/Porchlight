@@ -56,6 +56,7 @@ public sealed record TerminalSettings
     public bool? CursorBlink { get; init; }
     public ScrollbarVisibility ScrollbarVisibility { get; init; } = ScrollbarVisibility.Visible;
     public IntenseTextStyle IntenseTextStyle { get; init; } = IntenseTextStyle.Bright;
+    public bool CopyOnSelection { get; init; }
 
     public static SettingsSection<TerminalSettings> Section { get; } = new("terminal", Decode, Encode);
 
@@ -78,7 +79,8 @@ public sealed record TerminalSettings
         CursorShape == other.CursorShape &&
         CursorBlink == other.CursorBlink &&
         ScrollbarVisibility == other.ScrollbarVisibility &&
-        IntenseTextStyle == other.IntenseTextStyle;
+        IntenseTextStyle == other.IntenseTextStyle &&
+        CopyOnSelection == other.CopyOnSelection;
 
     public override int GetHashCode()
     {
@@ -90,6 +92,7 @@ public sealed record TerminalSettings
         hash.Add(CursorBlink);
         hash.Add(ScrollbarVisibility);
         hash.Add(IntenseTextStyle);
+        hash.Add(CopyOnSelection);
         return hash.ToHashCode();
     }
 
@@ -146,6 +149,12 @@ public sealed record TerminalSettings
             throw new FormatException($"terminal.font_features.{tag} must be an integer in 0..{ushort.MaxValue}.");
     }
 
+    static bool? ReadBoolean(TomlTable table, string key)
+    {
+        if (!table.TryGetValue(key, out var raw)) return null;
+        return raw is bool value ? value : throw new FormatException($"terminal.{key} must be a boolean.");
+    }
+
     static TerminalSettings Decode(TomlTable table)
     {
         ImmutableArray<string>? families = null;
@@ -190,14 +199,6 @@ public sealed record TerminalSettings
             };
         }
 
-        bool? cursorBlink = null;
-        if (table.TryGetValue("cursor_blink", out var rawBlink))
-        {
-            if (rawBlink is not bool b)
-                throw new FormatException("terminal.cursor_blink must be a boolean.");
-            cursorBlink = b;
-        }
-
         var scrollbarVisibility = ScrollbarVisibility.Visible;
         if (table.TryGetValue("scrollbar_visibility", out var rawScrollbar))
         {
@@ -234,9 +235,10 @@ public sealed record TerminalSettings
             FontSize = fontSize,
             FontFeatures = features,
             CursorShape = cursorShape,
-            CursorBlink = cursorBlink,
+            CursorBlink = ReadBoolean(table, "cursor_blink"),
             ScrollbarVisibility = scrollbarVisibility,
-            IntenseTextStyle = intenseTextStyle
+            IntenseTextStyle = intenseTextStyle,
+            CopyOnSelection = ReadBoolean(table, "copy_on_selection") ?? false
         };
     }
 
@@ -272,6 +274,7 @@ public sealed record TerminalSettings
 
         table["scrollbar_visibility"] = value.ScrollbarVisibility.ToString();
         table["intense_text_style"] = encodedIntense;
+        table["copy_on_selection"] = value.CopyOnSelection;
 
         if (value.FontFeatures.Count > 0)
         {
