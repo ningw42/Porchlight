@@ -462,19 +462,17 @@ public class SettingsStoreTests
         Assert.IsEmpty(warnings.Snapshot());
         Assert.AreEqual(ColorMode.Dark, store.Read(AppearanceSettings.Section).Mode);
 
+        var originalLength = new FileInfo(temp.Root.SettingsPath).Length;
         store.Edit(AppearanceSettings.Section, s => s with { TintApp = true });
         store.Edit(TerminalSettings.Section, s => s with { FontSize = 14m });
 
+        // Both keys grow the document. Poll metadata: opening it without delete sharing can block File.Replace.
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            var text = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            if (text.Contains("tint_app = true", StringComparison.Ordinal) && text.Contains("font_size = 14", StringComparison.Ordinal))
-                break;
+        while (DateTime.UtcNow < deadline && new FileInfo(temp.Root.SettingsPath).Length == originalLength)
             await Task.Delay(30);
-        }
 
         var persisted = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
+        Assert.IsEmpty(warnings.Snapshot(), string.Join("; ", warnings.Snapshot()));
         StringAssert.Contains(persisted, "tint_app = true");
         StringAssert.Contains(persisted, "font_size = 14");
     }
