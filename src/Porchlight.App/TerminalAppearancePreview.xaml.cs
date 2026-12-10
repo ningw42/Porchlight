@@ -86,8 +86,7 @@ public sealed partial class TerminalAppearancePreview : UserControl
         }
         try
         {
-            // Unlike a live program, the specimen always has a definite blink mode.
-            session.Apply(appearance with { Blink = appearance.BlinkEnabled });
+            session.Apply(appearance);
         }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
         {
