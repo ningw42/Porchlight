@@ -222,6 +222,9 @@ public class CursorBlinkStreamTests
     [TestMethod]
     [DataRow("\x1b[?25;0002;1l", "\x1bY <")] // VT52 direct cursor address
     [DataRow("\x1b[4*z", "macro could end in an unknown parser mode")]
+    [DataRow("\x1b[4*z", "\x1b\a<not a literal return to ANSI")]
+    [DataRow("\x1b\u2603", "unknown ESC final")]
+    [DataRow("\x1b[12\u2603", "unknown CSI final")]
     public async Task UnknownOrVt52ModeCannotTurnLocalCsiIntoPrintedText(string change, string extra)
     {
         var (stream, calls) = await StartRecording();
@@ -230,6 +233,17 @@ public class CursorBlinkStreamTests
         Assert.IsFalse(string.Concat(calls).Contains(Off, StringComparison.Ordinal));
         stream.Render("<prompt".ToCharArray());
         Assert.AreEqual(change + extra + "\x1b<" + Off + "prompt", string.Concat(calls));
+    }
+
+    [TestMethod]
+    public async Task SplitProgramBlinkResetWinsEvenWhenItAlsoEntersVt52()
+    {
+        var (stream, calls) = await StartRecording();
+        const string prefix = "X\x1b[?2;", suffix = "12l\x1b<prompt";
+        stream.Render(prefix.ToCharArray());
+        await stream.SetCursorBlinkAsync(true);
+        stream.Render(suffix.ToCharArray());
+        CollectionAssert.AreEqual(new[] { prefix, suffix }, calls);
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
