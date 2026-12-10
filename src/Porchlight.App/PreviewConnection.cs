@@ -37,7 +37,7 @@ internal sealed partial class PreviewConnection(DispatcherQueue dispatcher, Acti
             // DEC private mode 12 controls blinking independently of the configured cursor shape.
             int prefixLines = Math.Max(4, Volatile.Read(ref viewportRows));
             var prefix = string.Concat(Enumerable.Repeat("\r\n", prefixLines));
-            var blinkMode = TerminalOutputStream.CursorBlinkMode(CursorBlink);
+            var blinkMode = CursorBlinkStream.CursorBlinkMode(CursorBlink);
             TerminalOutput?.Invoke(("\x1b[H\x1b[2J\x1b[3J\x1b[H" + prefix + Sample + blinkMode).ToCharArray());
             fit(this, (uint)prefixLines);
         });

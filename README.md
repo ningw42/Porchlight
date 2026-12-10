@@ -16,6 +16,6 @@ You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core
 
 ## Credits
 
-- [XamlToolkit.WinUI.Terminal](https://github.com/lgztx96/XamlToolkit.WinUI.Terminal/tree/0.1.0-alpha/TerminalSample.DotNet) — native control and sample-derived host settings ([MIT notice](src/Porchlight.App/Upstream-LICENSE.txt)).
+- [XamlToolkit.WinUI.Terminal](https://github.com/lgztx96/XamlToolkit.WinUI.Terminal/tree/0.3.0-alpha/TerminalSample.DotNet) — native control and sample-derived host settings ([MIT notice](src/Porchlight.App/Upstream-LICENSE.txt)).
 - [Catppuccin Palette v1.8.0](https://github.com/catppuccin/palette/tree/v1.8.0) — terminal palettes ([MIT license](src/Porchlight.Core/Configuration/Catppuccin/LICENSE.txt)).
 - [HerdR’s default program table](https://github.com/herdrdev/herdr-app/blob/v0.1.18/defaults/programs.json) — program names and aliases ([Apache-2.0 license](src/Porchlight.Core/Herdr-LICENSE.txt)).
