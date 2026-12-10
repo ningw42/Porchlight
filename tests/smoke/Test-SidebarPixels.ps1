@@ -1,4 +1,4 @@
-# The SidebarPixels suite supplies a wide, fully painted synthetic terminal. Return it wide.
+# The SidebarPixels suite supplies a wide, fully painted synthetic terminal.
 param($Hwnd, $Frame, $Toggle, $State, [switch]$Instant, $Baseline)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing.Common,System.Windows.Forms
@@ -26,22 +26,22 @@ try {
     $frameMs = 1000.0 / $hz
     # Capture adjacent scanlines in one frame: the blank end of the banner row for the
     # painted pane edge, and the next row for VT markers. Neither needs a right gutter.
-    $text = WaitForTerminalText PaneHost $root "Fixture $($State.activeAddress)"
+    $text = WaitForTerminalText PaneHost $Frame "Fixture $($State.activeAddress)"
     $banner = $text.DocumentRange.FindText('Fixture', $false, $false).GetBoundingRectangles()[0]
     $r = $Frame.Current.BoundingRectangle; $x = [int]$r.Left; $y = [int]$banner.Bottom - 1
     $rect = [Drawing.Rectangle]::new(0, 0, [int]$r.Width, 2)
-    if (!$screen.Bounds.Contains([Drawing.Rectangle]::new($x,$y,$rect.Width,2))) { throw 'Keep the fixture scanlines on one monitor' }
-    $line = [Drawing.Bitmap]::new($rect.Width, 2, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [Drawing.Graphics]::FromImage($line); $pixels = [int[]]::new($rect.Width)
+    if (!$screen.Bounds.Contains([Drawing.Rectangle]::new([Drawing.Point]::new($x,$y), $rect.Size))) { throw 'Keep the fixture scanlines on one monitor' }
+    $scanlines = [Drawing.Bitmap]::new($rect.Width, $rect.Height, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($scanlines); $pixels = [int[]]::new($rect.Width)
     function Sample {
         # Sample only the topmost fixture; never save an image or inspect a user's terminal.
         $g.CopyFromScreen($x, $y, 0, 0, $rect.Size)
-        $bits = $line.LockBits($rect, [Drawing.Imaging.ImageLockMode]::ReadOnly, $line.PixelFormat)
+        $bits = $scanlines.LockBits($rect, [Drawing.Imaging.ImageLockMode]::ReadOnly, $scanlines.PixelFormat)
         try {
             $edgeColor = [Runtime.InteropServices.Marshal]::ReadInt32($bits.Scan0, 4 * ($rect.Width - 1))
             [Runtime.InteropServices.Marshal]::Copy([IntPtr]::Add($bits.Scan0, $bits.Stride), $pixels, 0, $pixels.Length)
         }
-        finally { $line.UnlockBits($bits) }
+        finally { $scanlines.UnlockBits($bits) }
         [pscustomobject]@{
             Left = [array]::IndexOf($pixels, [Drawing.Color]::Cyan.ToArgb()); Body = [array]::IndexOf($pixels, [Drawing.Color]::Magenta.ToArgb())
             Last = [Math]::Max([array]::LastIndexOf($pixels, [Drawing.Color]::Magenta.ToArgb()),
@@ -116,9 +116,18 @@ try {
             if ($delta -gt $frameMs) { throw $report }; Write-Host $report
         }
     }
+    # Negative control: expose the frame at the exact pixel used for the collapse check.
+    ToggleSidebarWithViewer
+    SelectSpace core-local Archive @{}
+    $Toggle.Toggle()
+    [void](WaitFor 'empty workspace distinguishable from the painted pane edge' {
+        if ($Frame.Current.BoundingRectangle -ne $r) { return }
+        $empty = Sample
+        $empty.Body -lt 0 -and $empty.EdgeColor -ne $wide.EdgeColor
+    })
 } finally {
     $State.repaintDelayMs = $null
-    if ($g) { $g.Dispose() }; if ($line) { $line.Dispose() }
+    if ($g) { $g.Dispose() }; if ($scanlines) { $scanlines.Dispose() }
     [void][FixturePixels]::SetWindowPos($Hwnd, [intptr](-2), 0,0,0,0, 0x13)
     [void][FixturePixels]::SetThreadDpiAwarenessContext($oldDpi)
 }

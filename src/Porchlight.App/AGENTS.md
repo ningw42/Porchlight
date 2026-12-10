@@ -17,6 +17,7 @@
 
 # Rendering and privacy
 
+- The live terminal fills the workspace frame. In both the live pane and Settings preview, the first visible cell starts at the terminal control’s top-left edge.
 - `TerminalOptionsState` publishes one UI-thread snapshot to the live pane’s `TerminalOptionsSession` and to `TerminalAppearancePreview`. The preview mounts on first apply and uses `RendersSamePreviewAs` against its last successful render.
 - The preview owns its native control and sample connection, shares the live scrollbar policy, and stays read-only, non-tab-stop, and hit-test-transparent.
 - Give the mounted `TermControl` a fresh, getter-only `ControlSettings` via `UpdateControlSettings` for every control-settings edit. The control owns font, scrollbar, cursor shape, and palette update semantics; keep its connection attached.

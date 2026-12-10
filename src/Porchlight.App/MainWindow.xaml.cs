@@ -229,7 +229,7 @@ public sealed partial class MainWindow : Window
         Sidebar.Visibility = Visibility.Visible;
         // On expansion move column one with the divider, but don't shrink the swap chain until
         // its origin has arrived. Otherwise DWM can show the narrow buffer at the old origin.
-        // Hold only the drawing surface so the padding and scrollbar still fit.
+        // Hold only the drawing surface so the scrollbar still fits.
         // Cleanup uses ClearValue, so don't replace an existing local MinWidth or binding.
         if (open && mountedViewer != null && viewerHost.Surface() is SwapChainPanel { ActualWidth: > 0 } surface &&
             surface.ReadLocalValue(FrameworkElement.MinWidthProperty) == DependencyProperty.UnsetValue)
@@ -243,7 +243,7 @@ public sealed partial class MainWindow : Window
         {
             // Collapse reveals the wide grid from the left. If there is no known drawing
             // surface to hold on expansion, clip the whole host from the right instead.
-            PaneHost.Width = Math.Max(0, Workspace.ActualWidth - WorkspaceFrame.Padding.Left - WorkspaceFrame.Padding.Right);
+            PaneHost.Width = Workspace.ActualWidth;
             PaneHost.HorizontalAlignment = open ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         }
         var slide = new DoubleAnimation { From = from, To = to, Duration = TimeSpan.FromMilliseconds(open ? 220 : 140),
