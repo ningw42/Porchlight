@@ -35,13 +35,11 @@ public sealed partial class MainWindow
         }
     }
 
-    // UI-thread handoff. Revoke the old control immediately, but keep its renderer alive
-    // until its stream is finished. Only the most recent committed choice may open a pane.
+    // Keep the outgoing renderer alive until its stream finishes. Only the latest choice may open a pane.
     void RequestViewer(Target? target)
     {
         if (requested == target) return;
         requested = target;
-        mountedViewer?.Revoke();
         mountedViewer = null; // Stop applying edits to the outgoing control immediately.
         long version = ++revision;
         if (connection != null) _ = connection.CloseAsync();
@@ -141,7 +139,6 @@ public sealed partial class MainWindow
     async Task RemovePane()
     {
         var bridge = connection;
-        mountedViewer?.Revoke();
         mountedViewer = null; connection = null; insidePane = false;
         if (bridge != null) await bridge.CloseAsync();
         // Release any size held on the outgoing surface; mount the next viewer at its settled grid.

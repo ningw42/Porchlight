@@ -32,7 +32,7 @@ public class TerminalAppearanceSessionTests
     }
 
     [TestMethod]
-    public async Task ResolvesSnapshotFromCoordinatorSkipsUnchangedAndStopsAfterRevoke()
+    public async Task ResolvesSnapshotFromCoordinatorAndSkipsUnchangedTerminalSettings()
     {
         var store = await SettingsStore.OpenAsync(null);
         var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
@@ -63,10 +63,6 @@ public class TerminalAppearanceSessionTests
         Assert.IsFalse(session.Apply(resolved with { }));
         Assert.IsTrue(coord.SetBackdrop(WindowBackdrop.None));
         Assert.IsFalse(session.Apply(TerminalAppearance.Resolve(coord, BuiltInTerminalSchemes.Latte)));
-        target.AssertSteps();
-
-        session.Revoke();
-        Assert.IsFalse(session.Apply(resolved with { IntenseTextStyle = IntenseTextStyle.None }));
         target.AssertSteps();
     }
 
@@ -120,16 +116,17 @@ public class TerminalAppearanceSessionTests
     }
 
     [TestMethod]
-    public void FailedMountAndFailedControlEditRetryTheEntireSnapshot()
+    public void LiveSessionRequiresTheMountedSnapshot()
+    {
+        Assert.ThrowsExactly<ArgumentNullException>(() => new TerminalAppearanceSession(new RecordingTarget(), null!));
+    }
+
+    [TestMethod]
+    public void FailedControlEditRetriesTheEntireSnapshot()
     {
         var initial = TerminalAppearance.Default with { Blink = true };
-        var target = new RecordingTarget { FailOn = new Reload(initial) };
-        var session = new TerminalAppearanceSession(target, initial: null);
-        Assert.ThrowsExactly<InvalidOperationException>(() => session.Apply(initial));
-        target.AssertSteps(new Reload(initial));
-        target.FailOn = null;
-        Assert.IsTrue(session.Apply(initial));
-        target.AssertSteps(new Reload(initial));
+        var target = new RecordingTarget();
+        var session = new TerminalAppearanceSession(target, initial);
 
         var next = initial with { Scrollbar = ScrollbarVisibility.Hidden, Blink = false };
         target.FailOn = new Reload(next);

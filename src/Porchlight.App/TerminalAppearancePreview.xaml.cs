@@ -8,57 +8,9 @@ namespace Porchlight.App;
 public sealed partial class TerminalAppearancePreview : UserControl
 {
     internal ulong OwningHwnd { private get; set; }
-    PreviewTarget? target;
-    TerminalAppearanceSession? session;
+    PreviewConnection? output;
+    TerminalAppearance? applied;
     internal event Action<Size>? CellMeasured;
-
-    sealed class PreviewTarget(TerminalAppearancePreview owner) : ITerminalAppearanceTarget
-    {
-        PreviewConnection? output;
-
-        public void ReloadSettings(TerminalAppearance appearance)
-        {
-            PreviewConnection? pendingConnection = null;
-            try
-            {
-                var settings = new ControlSettings(appearance);
-                ToolTipService.SetToolTip(owner.TerminalPreviewSample, settings.FontFace);
-                var connection = output ?? (pendingConnection = new PreviewConnection(owner.DispatcherQueue, FitSample)
-                    { CursorBlink = appearance.BlinkEnabled });
-                PreviewHost.Show(owner.TerminalPreviewSample, owner.OwningHwnd, settings, connection);
-                output = connection;
-                pendingConnection = null;
-                connection.Refresh();
-            }
-            catch
-            {
-                pendingConnection?.Close();
-                throw;
-            }
-        }
-
-        public void SetCursorBlink(bool enabled)
-        {
-            var connection = output ?? throw new InvalidOperationException("Preview is not mounted.");
-            connection.CursorBlink = enabled;
-            connection.Refresh();
-        }
-
-        internal void Close()
-        {
-            if (output == null) return;
-            output.Close();
-            output = null;
-            PreviewHost.Close(owner.TerminalPreviewSample);
-        }
-
-        void FitSample(PreviewConnection source, uint prefixLines)
-        {
-            if (source != output) return;
-            var cell = PreviewHost.Fit(owner.TerminalPreviewSample, prefixLines);
-            owner.CellMeasured?.Invoke(cell);
-        }
-    }
 
     public TerminalAppearancePreview()
     {
@@ -68,25 +20,30 @@ public sealed partial class TerminalAppearancePreview : UserControl
 
     internal void Close()
     {
-        session?.Revoke();
-        session = null;
-        var current = target;
-        target = null;
-        current?.Close();
+        if (output == null) return;
+        output.Close();
+        output = null;
+        applied = null;
+        PreviewHost.Close(TerminalPreviewSample);
     }
 
     internal void ApplyAppearance(TerminalAppearance appearance)
     {
+        if (appearance == applied) return;
         AutomationProperties.SetHelpText(TerminalPreviewSample, appearance.BlinkEnabled
             ? $"Blinking {appearance.Cursor} cursor" : $"{appearance.Cursor} cursor");
-        if (session == null)
-        {
-            target = new PreviewTarget(this);
-            session = new TerminalAppearanceSession(target, initial: null);
-        }
+        PreviewConnection? pendingConnection = null;
         try
         {
-            session.Apply(appearance);
+            var settings = new ControlSettings(appearance);
+            ToolTipService.SetToolTip(TerminalPreviewSample, settings.FontFace);
+            var connection = output ?? (pendingConnection = new PreviewConnection(DispatcherQueue, FitSample));
+            connection.CursorBlink = appearance.BlinkEnabled;
+            PreviewHost.Show(TerminalPreviewSample, OwningHwnd, settings, connection);
+            output = connection;
+            pendingConnection = null;
+            applied = appearance;
+            connection.Refresh();
         }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
         {
@@ -94,5 +51,13 @@ public sealed partial class TerminalAppearancePreview : UserControl
             catch (Exception closeEx) when (TerminalHost.IsNativeFailure(closeEx)) { }
             TerminalPreviewSample.Child = new TextBlock { Text = "Terminal preview unavailable.", Margin = new(12) };
         }
+        finally { pendingConnection?.Close(); }
+    }
+
+    void FitSample(PreviewConnection source, uint prefixLines)
+    {
+        if (source != output) return;
+        var cell = PreviewHost.Fit(TerminalPreviewSample, prefixLines);
+        CellMeasured?.Invoke(cell);
     }
 }

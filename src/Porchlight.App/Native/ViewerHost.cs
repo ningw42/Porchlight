@@ -11,7 +11,6 @@ namespace Porchlight.App;
 // Use the border as the owner. None of these operations creates a managed TermControl wrapper.
 internal sealed class ViewerHost(Border host)
 {
-    readonly Border host = host;
     const string Library = TerminalHost.Library;
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int MountViewerWithClipboardText(nint host, ulong hwnd, nint settings, nint connection, nint copy, nint paste);

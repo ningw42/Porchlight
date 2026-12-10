@@ -6,34 +6,32 @@ public interface ITerminalAppearanceTarget
     void SetCursorBlink(bool enabled);
 }
 
-public sealed class TerminalAppearanceSession(ITerminalAppearanceTarget target, TerminalAppearance? initial)
+public sealed class TerminalAppearanceSession
 {
-    readonly ITerminalAppearanceTarget target = target ?? throw new ArgumentNullException(nameof(target));
-    TerminalAppearance? applied = initial;
-    bool revoked;
+    readonly ITerminalAppearanceTarget target;
+    TerminalAppearance applied;
 
-    public void Revoke() => revoked = true;
+    public TerminalAppearanceSession(ITerminalAppearanceTarget target, TerminalAppearance initial)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(initial);
+        this.target = target;
+        applied = initial;
+    }
 
     public bool Apply(TerminalAppearance next)
     {
         ArgumentNullException.ThrowIfNull(next);
-        if (revoked || next == applied) return false;
+        if (next == applied) return false;
 
-        if (applied is not { } previous)
-        {
-            target.ReloadSettings(next); // Mount includes the initial blink preference.
-            applied = next;
-            return true;
-        }
-
-        var controlEdit = next with { Blink = previous.Blink };
-        bool dispatched = controlEdit != previous;
+        var controlSnapshot = next with { Blink = applied.Blink };
+        bool dispatched = controlSnapshot != applied;
         if (dispatched)
         {
             target.ReloadSettings(next);
             // Commit the control settings before blink: a retry must not reload the pane again.
             // A new scheme requires reapplying even an unchanged explicit blink preference.
-            applied = next.Scheme == previous.Scheme ? controlEdit : controlEdit with { Blink = null };
+            applied = next.Scheme == applied.Scheme ? controlSnapshot : controlSnapshot with { Blink = null };
         }
 
         if (next.Blink is bool blink && blink != applied.Blink)

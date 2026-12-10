@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Microsoft.Terminal.Control;
 using Microsoft.Terminal.Core;
 using Microsoft.UI.Xaml;
@@ -8,11 +7,11 @@ using Windows.UI.Text;
 
 namespace Porchlight.App;
 
-internal sealed partial class ControlSettings(TerminalAppearance initial) : IControlSettings
+internal sealed partial class ControlSettings(TerminalAppearance appearance) : IControlSettings
 {
     internal const uint DefaultCursorHeight = 25;
 
-    readonly (bool Bold, bool Bright) intenseTextStyle = NativeIntenseTextStyle(initial.IntenseTextStyle);
+    readonly (bool Bold, bool Bright) intenseTextStyle = NativeIntenseTextStyle(appearance.IntenseTextStyle);
 
     static Color Native(Rgb c) => new(c.R, c.G, c.B, 255);
 
@@ -42,12 +41,12 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     // ==================== ICoreScheme ====================
 
-    readonly Color[] colorTable = initial.Scheme.Ansi.Select(Native).ToArray();
-    public void GetColorTable(out Color[] table) => table = [.. colorTable];
-    public Color CursorColor { get; } = Native(initial.Scheme.Cursor);
-    public Color DefaultForeground { get; } = Native(initial.Scheme.Foreground);
-    public Color DefaultBackground { get; } = Native(initial.Scheme.Background);
-    public Color SelectionBackground { get; } = Native(initial.Scheme.Selection);
+    readonly Color[] colorTable = appearance.Scheme.Ansi.Select(Native).ToArray();
+    public void GetColorTable(out Color[] table) => table = colorTable;
+    public Color CursorColor { get; } = Native(appearance.Scheme.Cursor);
+    public Color DefaultForeground { get; } = Native(appearance.Scheme.Foreground);
+    public Color DefaultBackground { get; } = Native(appearance.Scheme.Background);
+    public Color SelectionBackground { get; } = Native(appearance.Scheme.Selection);
 
     // ==================== ICoreAppearance ====================
 
@@ -55,7 +54,7 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     public uint CursorHeight { get; } = DefaultCursorHeight;
 
-    public CursorStyle CursorShape { get; } = NativeCursorShape(initial.Cursor);
+    public CursorStyle CursorShape { get; } = NativeCursorShape(appearance.Cursor);
 
     public bool IntenseIsBold => intenseTextStyle.Bold;
 
@@ -129,9 +128,9 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     public TextAntialiasingMode AntialiasingMode { get; } = TextAntialiasingMode.Grayscale;
 
-    public string CellHeight { get; } = initial.Font.CellHeight;
+    public string CellHeight { get; } = appearance.Font.CellHeight;
 
-    public string CellWidth { get; } = initial.Font.CellWidth;
+    public string CellWidth { get; } = appearance.Font.CellWidth;
 
     public string Commandline { get; } = string.Empty;
 
@@ -145,26 +144,23 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     public string DragDropDelimiter { get; } = " ";
 
-    public bool EnableBuiltinGlyphs { get; } = initial.Font.BuiltinGlyphs;
+    public bool EnableBuiltinGlyphs { get; } = appearance.Font.BuiltinGlyphs;
 
-    public bool EnableColorGlyphs { get; } = initial.Font.ColorGlyphs;
+    public bool EnableColorGlyphs { get; } = appearance.Font.ColorGlyphs;
 
     public bool EnableUnfocusedAcrylic { get; } = false;
 
     public bool FocusFollowMouse { get; } = false;
 
-    // WinRT requires writable IMaps. Hand out native copies, not the snapshot itself.
-    readonly ImmutableDictionary<string, float> axes = initial.Font.Axes.ToImmutableDictionary(StringComparer.Ordinal);
-    readonly ImmutableDictionary<string, uint> features = initial.Font.Features.ToImmutableDictionary(StringComparer.Ordinal);
-    public IDictionary<string, float> FontAxes => NativeFeatures.Create(axes);
+    public IDictionary<string, float> FontAxes { get; } = NativeFeatures.Create(appearance.Font.Axes);
 
-    public string FontFace { get; } = FontFamilyList.Format(initial.Font.Families);
+    public string FontFace { get; } = FontFamilyList.Format(appearance.Font.Families);
 
-    public IDictionary<string, float> FontFeatures => NativeFeatures.Create(features);
+    public IDictionary<string, float> FontFeatures { get; } = NativeFeatures.Create(appearance.Font.Features);
 
-    public float FontSize { get; } = (float)initial.Font.Size;
+    public float FontSize { get; } = (float)appearance.Font.Size;
 
-    public FontWeight FontWeight { get; } = new() { Weight = initial.Font.Weight };
+    public FontWeight FontWeight { get; } = new() { Weight = appearance.Font.Weight };
 
     public GraphicsAPI GraphicsAPI { get; } = GraphicsAPI.Automatic;
 
@@ -176,7 +172,7 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     public bool RightClickContextMenu { get; } = false;
 
-    public ScrollbarState ScrollState { get; } = NativeScrollbarState(initial.Scrollbar);
+    public ScrollbarState ScrollState { get; } = NativeScrollbarState(appearance.Scrollbar);
 
     public bool ScrollToChangeOpacity { get; } = true;
 
