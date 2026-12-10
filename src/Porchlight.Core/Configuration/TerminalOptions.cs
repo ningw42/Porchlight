@@ -1,10 +1,10 @@
 namespace Porchlight.Core.Configuration;
 
-/// Renderer appearance snapshot resolved from configuration. Null Blink leaves a newly
+/// Terminal control options resolved from configuration. Null Blink leaves a newly
 /// attached program alone until the user explicitly chooses a blink mode in Settings.
-public sealed record TerminalAppearance
+public sealed record TerminalOptions
 {
-    public static TerminalAppearance Default { get; } = new();
+    public static TerminalOptions Default { get; } = new();
 
     public TerminalFont Font { get; init; } = new();
     public TerminalScheme Scheme { get; init; } = BuiltInTerminalSchemes.Mocha;
@@ -15,7 +15,12 @@ public sealed record TerminalAppearance
 
     public bool BlinkEnabled => Blink ?? true;
 
-    public static TerminalAppearance Resolve(SettingsCoordinator coordinator, TerminalScheme scheme)
+    // Opt in only the options the read-only specimen renders.
+    internal bool RendersSamePreviewAs(TerminalOptions other) =>
+        Font == other.Font && Scheme == other.Scheme && Cursor == other.Cursor &&
+        BlinkEnabled == other.BlinkEnabled && Scrollbar == other.Scrollbar && IntenseTextStyle == other.IntenseTextStyle;
+
+    public static TerminalOptions Resolve(SettingsCoordinator coordinator, TerminalScheme scheme)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(scheme);

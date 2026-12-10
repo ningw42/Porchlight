@@ -4,27 +4,23 @@ using Porchlight.Core.Configuration;
 namespace Porchlight.Core.Tests;
 
 [TestClass]
-public class TerminalAppearanceSessionTests
+public class TerminalOptionsSessionTests
 {
-    abstract record Step;
-    sealed record Reload(TerminalAppearance Appearance) : Step;
-    sealed record Blink(bool Enabled) : Step;
+    static TerminalOptionsStep Reload(TerminalOptions options) => new(TerminalOptionsStepKind.ReloadSettings, options);
+    static TerminalOptionsStep Blink(TerminalOptions options) => new(TerminalOptionsStepKind.SetCursorBlink, options);
 
-    sealed class RecordingTarget : ITerminalAppearanceTarget
+    sealed class RecordingTarget : ITerminalOptionsTarget
     {
-        readonly List<Step> steps = [];
-        public Step? FailOn { get; set; }
+        readonly List<TerminalOptionsStep> steps = [];
+        public TerminalOptionsStep? FailOn { get; set; }
 
-        public void ReloadSettings(TerminalAppearance appearance) => Record(new Reload(appearance));
-        public void SetCursorBlink(bool enabled) => Record(new Blink(enabled));
-
-        void Record(Step step)
+        public void Apply(TerminalOptionsStep step)
         {
             steps.Add(step);
             if (step == FailOn) throw new InvalidOperationException("Renderer unavailable.");
         }
 
-        public void AssertSteps(params Step[] expected)
+        public void AssertSteps(params TerminalOptionsStep[] expected)
         {
             CollectionAssert.AreEqual(expected, steps);
             steps.Clear();
@@ -40,7 +36,7 @@ public class TerminalAppearanceSessionTests
         coord.SetScrollbarVisibility(ScrollbarVisibility.Hidden);
         coord.SetCursorShape(CursorShape.Bar);
 
-        var resolved = TerminalAppearance.Resolve(coord, BuiltInTerminalSchemes.Latte);
+        var resolved = TerminalOptions.Resolve(coord, BuiltInTerminalSchemes.Latte);
         Assert.AreEqual(coord.ResolvedFont, resolved.Font);
         Assert.AreEqual(BuiltInTerminalSchemes.Latte, resolved.Scheme);
         Assert.AreEqual(CursorShape.Bar, resolved.Cursor);
@@ -49,7 +45,7 @@ public class TerminalAppearanceSessionTests
         Assert.AreEqual(ScrollbarVisibility.Hidden, resolved.Scrollbar);
         Assert.AreEqual(IntenseTextStyle.All, resolved.IntenseTextStyle);
 
-        var defaults = TerminalAppearance.Default;
+        var defaults = TerminalOptions.Default;
         Assert.AreEqual(IntenseTextStyle.Bright, defaults.IntenseTextStyle);
         Assert.AreEqual(ScrollbarVisibility.Visible, defaults.Scrollbar);
         Assert.AreEqual(CursorShape.Vintage, defaults.Cursor);
@@ -58,21 +54,28 @@ public class TerminalAppearanceSessionTests
         Assert.IsFalse((defaults with { Blink = false }).BlinkEnabled);
 
         var target = new RecordingTarget();
-        var session = new TerminalAppearanceSession(target, resolved);
+        var session = new TerminalOptionsSession(target, TerminalOptionsDispatchMode.Live, resolved);
 
         Assert.IsFalse(session.Apply(resolved with { }));
         Assert.IsTrue(coord.SetBackdrop(WindowBackdrop.None));
-        Assert.IsFalse(session.Apply(TerminalAppearance.Resolve(coord, BuiltInTerminalSchemes.Latte)));
+        Assert.IsFalse(session.Apply(TerminalOptions.Resolve(coord, BuiltInTerminalSchemes.Latte)));
         target.AssertSteps();
     }
 
     [TestMethod]
-    public void ControlEditsEachReloadOnceWithoutReapplyingUnchangedBlink()
+    [DataRow(TerminalOptionsDispatchMode.Live)]
+    [DataRow(TerminalOptionsDispatchMode.Preview)]
+    public void EachVisualControlEditReloadsOnce(TerminalOptionsDispatchMode mode)
     {
-        var current = TerminalAppearance.Default with { Blink = false };
+        var current = TerminalOptions.Default with { Blink = false };
         var target = new RecordingTarget();
-        var session = new TerminalAppearanceSession(target, current);
-        Func<TerminalAppearance, TerminalAppearance>[] edits = [
+        var session = new TerminalOptionsSession(target, mode, mode == TerminalOptionsDispatchMode.Live ? current : null);
+        if (mode == TerminalOptionsDispatchMode.Preview)
+        {
+            Assert.IsTrue(session.Apply(current));
+            target.AssertSteps(Reload(current));
+        }
+        Func<TerminalOptions, TerminalOptions>[] edits = [
             s => s with { Font = s.Font with { Families = ["Consolas"] } },
             s => s with { Font = s.Font with { Size = 16.5m } },
             s => s with { Font = s.Font with { Features = new() { ["calt"] = 0 } } },
@@ -92,49 +95,75 @@ public class TerminalAppearanceSessionTests
         {
             current = edit(current);
             Assert.IsTrue(session.Apply(current));
-            target.AssertSteps(new Reload(current));
+            target.AssertSteps(Reload(current));
         }
+
+        var scheme = current with { Scheme = BuiltInTerminalSchemes.Latte };
+        Assert.IsTrue(session.Apply(scheme));
+        if (mode == TerminalOptionsDispatchMode.Live) target.AssertSteps(Reload(scheme), Blink(scheme));
+        else target.AssertSteps(Reload(scheme));
     }
 
     [TestMethod]
     public void BlinkOnlyEditsNeverReloadAndAnUnspecifiedPreferenceDoesNotSetBlink()
     {
-        var initial = TerminalAppearance.Default;
+        var initial = TerminalOptions.Default;
         var target = new RecordingTarget();
-        var session = new TerminalAppearanceSession(target, initial);
+        var session = new TerminalOptionsSession(target, TerminalOptionsDispatchMode.Live, initial);
 
         Assert.IsTrue(session.Apply(initial with { Blink = false }));
-        target.AssertSteps(new Blink(false));
+        target.AssertSteps(Blink(initial with { Blink = false }));
         Assert.IsTrue(session.Apply(initial with { Blink = true }));
-        target.AssertSteps(new Blink(true));
+        target.AssertSteps(Blink(initial with { Blink = true }));
         Assert.IsFalse(session.Apply(initial));
         target.AssertSteps();
 
         var scheme = initial with { Scheme = BuiltInTerminalSchemes.Latte };
         Assert.IsTrue(session.Apply(scheme));
-        target.AssertSteps(new Reload(scheme));
+        target.AssertSteps(Reload(scheme));
+    }
+
+    [TestMethod]
+    public void PreviewMountsOnceAndReloadsOnlyWhenTheRenderedBlinkChanges()
+    {
+        var initial = TerminalOptions.Default;
+        var target = new RecordingTarget();
+        var preview = new TerminalOptionsSession(target, TerminalOptionsDispatchMode.Preview);
+
+        Assert.IsTrue(preview.Apply(initial));
+        target.AssertSteps(Reload(initial));
+        Assert.IsFalse(preview.Apply(initial));
+        // Unspecified and explicit on differ for a live program, but paint the same specimen.
+        Assert.IsFalse(preview.Apply(initial with { Blink = true }));
+        target.AssertSteps();
+
+        var steady = initial with { Blink = false };
+        Assert.IsTrue(preview.Apply(steady));
+        target.AssertSteps(Reload(steady));
+        Assert.IsTrue(preview.Apply(initial));
+        target.AssertSteps(Reload(initial));
     }
 
     [TestMethod]
     public void LiveSessionRequiresTheMountedSnapshot()
     {
-        Assert.ThrowsExactly<ArgumentNullException>(() => new TerminalAppearanceSession(new RecordingTarget(), null!));
+        Assert.ThrowsExactly<ArgumentNullException>(() => new TerminalOptionsSession(new RecordingTarget(), TerminalOptionsDispatchMode.Live));
     }
 
     [TestMethod]
     public void FailedControlEditRetriesTheEntireSnapshot()
     {
-        var initial = TerminalAppearance.Default with { Blink = true };
+        var initial = TerminalOptions.Default with { Blink = true };
         var target = new RecordingTarget();
-        var session = new TerminalAppearanceSession(target, initial);
+        var session = new TerminalOptionsSession(target, TerminalOptionsDispatchMode.Live, initial);
 
         var next = initial with { Scrollbar = ScrollbarVisibility.Hidden, Blink = false };
-        target.FailOn = new Reload(next);
+        target.FailOn = Reload(next);
         Assert.ThrowsExactly<InvalidOperationException>(() => session.Apply(next));
-        target.AssertSteps(new Reload(next));
+        target.AssertSteps(Reload(next));
         target.FailOn = null;
         Assert.IsTrue(session.Apply(next));
-        target.AssertSteps(new Reload(next), new Blink(false));
+        target.AssertSteps(Reload(next), Blink(next));
         Assert.IsFalse(session.Apply(next));
         target.AssertSteps();
     }
@@ -144,15 +173,15 @@ public class TerminalAppearanceSessionTests
     [DataRow(true)]  // A scheme change must reapply even the same explicit preference.
     public void FailedBlinkAfterSuccessfulReloadRetriesOnlyBlink(bool changeScheme)
     {
-        var initial = TerminalAppearance.Default with { Blink = true };
+        var initial = TerminalOptions.Default with { Blink = true };
         var next = changeScheme
             ? initial with { Scheme = BuiltInTerminalSchemes.Latte }
             : initial with { Font = initial.Font with { Size = 18m }, Blink = false };
-        var blink = new Blink(next.BlinkEnabled);
+        var blink = Blink(next);
         var target = new RecordingTarget { FailOn = blink };
-        var session = new TerminalAppearanceSession(target, initial);
+        var session = new TerminalOptionsSession(target, TerminalOptionsDispatchMode.Live, initial);
         Assert.ThrowsExactly<InvalidOperationException>(() => session.Apply(next));
-        target.AssertSteps(new Reload(next), blink);
+        target.AssertSteps(Reload(next), blink);
 
         target.FailOn = null;
         Assert.IsTrue(session.Apply(next));

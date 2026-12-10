@@ -23,9 +23,9 @@ internal static class PreviewHost
     internal static void Show(Border host, ulong hwnd, IControlSettings settings, ITerminalConnection connection)
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
+        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
-        Marshal.ThrowExceptionForHR(ShowTerminalPreview(parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr));
+        Marshal.ThrowExceptionForHR(ShowTerminalPreview(parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr));
     }
 
     internal static Windows.Foundation.Size Fit(Border host, uint prefixLines)

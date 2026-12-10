@@ -37,9 +37,9 @@ public sealed partial class MainWindow : Window
         SettingsButton.LosingFocus += (_, _) => paneRevisionBeforeSettingsFocus = null;
         // A physical press on the already-focused button is a new interaction, not that Invoke.
         SettingsButton.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) => paneRevisionBeforeSettingsFocus = null);
-        appearance.Changed += ApplyLiveAppearance;
+        terminalOptions.Changed += ApplyLiveTerminalOptions;
         ConfigureTitleBar();
-        appTheme.Attach(this, SyncAppearance);
+        appTheme.Attach(this, SyncTerminalOptions);
         AppWindow.Resize(new SizeInt32(1440, 960));
         Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); };
         AppWindow.Closing += async (_, e) =>
@@ -91,8 +91,8 @@ public sealed partial class MainWindow : Window
         if (closing) return store;
         var coordinator = new SettingsCoordinator(store, options.Appearance);
         settingsCoordinator = coordinator;
-        AppearancePreferences = new(coordinator, SyncAppearance);
-        SyncAppearance();
+        AppearancePreferences = new(coordinator, SyncTerminalOptions);
+        SyncTerminalOptions();
         Controls();
         return store;
     }
@@ -370,14 +370,14 @@ public sealed partial class MainWindow : Window
         ShowScope(catalog, machine, space, enterSpace: true);
     }
 
-    void SyncAppearance()
+    void SyncTerminalOptions()
     {
         if (settingsCoordinator is not { } coordinator) return;
-        appearance.Apply(TerminalAppearance.Resolve(coordinator, appTheme.Sync(coordinator)));
+        terminalOptions.Apply(TerminalOptions.Resolve(coordinator, appTheme.Sync(coordinator)));
     }
 
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
-        new(settingsCoordinator!, appearance, SyncAppearance, settingsHwnd);
+        new(settingsCoordinator!, terminalOptions, SyncTerminalOptions, settingsHwnd);
 
     void OpenSettings(object sender, RoutedEventArgs e)
     {

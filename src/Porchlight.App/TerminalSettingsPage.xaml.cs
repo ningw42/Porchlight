@@ -18,7 +18,7 @@ public sealed partial class TerminalSettingsPage : Page
     readonly string[] installedFonts;
     SettingsWindow.EditorContext? context;
     SettingsCoordinator Coordinator => context!.Coordinator;
-    TerminalAppearance Current => context!.Appearance.Current;
+    TerminalOptions Current => context!.TerminalOptions.Current;
     bool restoring;
     string? probedFamily;
     CancellationTokenSource? probing;
@@ -47,7 +47,7 @@ public sealed partial class TerminalSettingsPage : Page
         TerminalFontPicker.ItemsSource = families;
         FeaturePicker.ItemsSource = selectedTags;
         families.CollectionChanged += (_, _) => FamiliesChanged();
-        AppearancePreview.Loaded += (_, _) => ShowInitialAppearance();
+        AppearancePreview.Loaded += (_, _) => ShowInitialPreview();
         AppearancePreview.CellMeasured += cell =>
         {
             // The samples and icons use the actual cell, including imported absolute/relative dimensions.
@@ -61,7 +61,7 @@ public sealed partial class TerminalSettingsPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         context = (SettingsWindow.EditorContext)e.Parameter;
-        context.Appearance.Changed += RefreshPreview;
+        context.TerminalOptions.Changed += RefreshPreview;
         AppearancePreview.OwningHwnd = context.Hwnd;
         restoring = true;
         try
@@ -79,36 +79,36 @@ public sealed partial class TerminalSettingsPage : Page
             ScrollbarVisibilityPicker.SelectedItem = Coordinator.ScrollbarVisibility.ToString();
         }
         finally { restoring = false; }
-        ShowInitialAppearance();
+        ShowInitialPreview();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e) => ClosePreview();
 
     internal void ClosePreview()
     {
-        if (context != null) context.Appearance.Changed -= RefreshPreview;
+        if (context != null) context.TerminalOptions.Changed -= RefreshPreview;
         context = null;
         AppearancePreview.Close();
     }
 
-    void ShowInitialAppearance()
+    void ShowInitialPreview()
     {
         if (restoring || context == null || !AppearancePreview.IsLoaded) return;
-        // The live target already has this appearance. Opening Settings is not an edit.
+        // The live target already has these options. Opening Settings is not an edit.
         RefreshPreview(Current);
         UpdateFamilies();
     }
 
-    void RefreshPreview(TerminalAppearance next)
+    void RefreshPreview(TerminalOptions next)
     {
-        if (AppearancePreview.IsLoaded) AppearancePreview.ApplyAppearance(next);
+        if (AppearancePreview.IsLoaded) AppearancePreview.ApplyTerminalOptions(next);
     }
 
     void CursorChanged(object sender, RoutedEventArgs e)
     {
         if (restoring || context == null || CursorShapePicker.SelectedItem is not SegmentedItem { Content: CursorVisual icon }) return;
         Coordinator.SetCursorShape(icon.Shape);
-        context.SyncAppearance();
+        context.SyncTerminalOptions();
     }
 
     void BlinkToggled(object sender, RoutedEventArgs e)
@@ -116,7 +116,7 @@ public sealed partial class TerminalSettingsPage : Page
         if (!restoring && context != null && CursorBlinkSwitch.IsOn != Coordinator.CursorBlinkEnabled)
         {
             Coordinator.SetCursorBlink(CursorBlinkSwitch.IsOn);
-            context.SyncAppearance();
+            context.SyncTerminalOptions();
         }
     }
 
@@ -127,7 +127,7 @@ public sealed partial class TerminalSettingsPage : Page
             !TerminalSettings.TryParseScrollbarVisibility(selected, out var visibility))
             return;
         if (Coordinator.SetScrollbarVisibility(visibility))
-            context.SyncAppearance();
+            context.SyncTerminalOptions();
     }
 
     void IntenseTextStyleChanged(object sender, SelectionChangedEventArgs e)
@@ -136,7 +136,7 @@ public sealed partial class TerminalSettingsPage : Page
             IntenseTextStylePicker.SelectedItem is not SegmentedItem { Tag: IntenseTextStyle style })
             return;
         if (Coordinator.SetIntenseTextStyle(style))
-            context.SyncAppearance();
+            context.SyncTerminalOptions();
     }
 
     void Suggest(string query)
@@ -164,7 +164,7 @@ public sealed partial class TerminalSettingsPage : Page
                 return;
             }
             Coordinator.SetFontSize(next);
-            context.SyncAppearance();
+            context.SyncTerminalOptions();
         }
     }
 
@@ -184,7 +184,7 @@ public sealed partial class TerminalSettingsPage : Page
     {
         if (restoring || context == null) return;
         Coordinator.SetFontFamilies(families);
-        context.SyncAppearance();
+        context.SyncTerminalOptions();
         UpdateFamilies();
     }
 
@@ -337,7 +337,7 @@ public sealed partial class TerminalSettingsPage : Page
     void UpdateFeatures()
     {
         if (context == null) return;
-        context.SyncAppearance();
+        context.SyncTerminalOptions();
         ResetFeaturesButton.IsEnabled = Coordinator.CanResetFeatures;
     }
 
@@ -368,7 +368,7 @@ public sealed partial class TerminalSettingsPage : Page
         finally { restoring = false; }
         if (context == null) return;
         Coordinator.ResetFontFamilies();
-        context.SyncAppearance();
+        context.SyncTerminalOptions();
         UpdateFamilies();
     }
 }

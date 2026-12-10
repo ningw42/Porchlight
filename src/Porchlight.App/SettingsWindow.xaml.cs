@@ -8,7 +8,7 @@ namespace Porchlight.App;
 
 public sealed partial class SettingsWindow : Window
 {
-    internal sealed record EditorContext(SettingsCoordinator Coordinator, TerminalAppearanceState Appearance, Action SyncAppearance, ulong Hwnd);
+    internal sealed record EditorContext(SettingsCoordinator Coordinator, TerminalOptionsState TerminalOptions, Action SyncTerminalOptions, ulong Hwnd);
     readonly MainWindow owner;
 
     internal SettingsWindow(MainWindow owner, AppTheme appTheme)

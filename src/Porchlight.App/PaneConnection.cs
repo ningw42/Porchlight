@@ -22,7 +22,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
     bool releasing;
     int rows = 30, cols = 80;
 
-    internal PaneConnection(CoreSession session, string machineId, string address, TerminalAppearance initial)
+    internal PaneConnection(CoreSession session, string machineId, string address, TerminalOptions initial)
     {
         this.session = session; this.machineId = machineId; this.address = address;
         output = new(Render, initial.Blink);

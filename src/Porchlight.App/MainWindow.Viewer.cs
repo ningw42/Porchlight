@@ -10,8 +10,8 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
-    readonly TerminalAppearanceState appearance = new();
-    TerminalAppearanceSession? mountedViewer;
+    readonly TerminalOptionsState terminalOptions = new();
+    TerminalOptionsSession? mountedViewer;
     Target? requested;
     PaneConnection? connection;
     readonly ViewerHost viewerHost;
@@ -19,7 +19,7 @@ public sealed partial class MainWindow
     long revision;
     Task changingViewer = Task.CompletedTask;
 
-    void ApplyLiveAppearance(TerminalAppearance next)
+    void ApplyLiveTerminalOptions(TerminalOptions next)
     {
         if (closing || mountedViewer is not { } viewer) return;
         const string failure = "Could not apply the appearance to this terminal.";
@@ -84,7 +84,7 @@ public sealed partial class MainWindow
     {
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
-        var initial = appearance.Current;
+        var initial = terminalOptions.Current;
         var bridge = connection = new PaneConnection(gateway, target.MachineId, target.Address, initial);
         bool Current() => version == revision && connection == bridge && !closing;
         void Copy(object _, string text) {
