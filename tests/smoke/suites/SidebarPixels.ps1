@@ -9,5 +9,10 @@ function MeasureSidebarPixels([switch]$Instant, $Baseline) {
         -State $state -Instant:$Instant -Baseline $Baseline
 }
 
-$instantTimings = Invoke-SmokeFixture -Instant -PaintCells -Test { MeasureSidebarPixels -Instant }
-Invoke-SmokeFixture -PaintCells -Test { MeasureSidebarPixels -Baseline $instantTimings }
+# Probe the painted terminal itself, not the native scrollbar indicator at the same edge.
+$settingsFile = New-TemporaryFile
+try {
+    Set-Content -LiteralPath $settingsFile.FullName -Value '[terminal]', 'scrollbar_visibility = "Hidden"'
+    $instantTimings = Invoke-SmokeFixture -SettingsPath $settingsFile.FullName -Instant -PaintCells -Test { MeasureSidebarPixels -Instant }
+    Invoke-SmokeFixture -SettingsPath $settingsFile.FullName -PaintCells -Test { MeasureSidebarPixels -Baseline $instantTimings }
+} finally { Remove-Item -LiteralPath $settingsFile.FullName }

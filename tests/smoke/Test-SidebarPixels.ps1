@@ -1,6 +1,7 @@
 # The SidebarPixels suite supplies a wide, fully painted synthetic terminal.
 param($Hwnd, $Frame, $Toggle, $State, [switch]$Instant, $Baseline)
 $ErrorActionPreference = 'Stop'
+$arm = if ($Instant) { 'Instant' } else { 'Animated' }
 Add-Type -AssemblyName System.Drawing.Common,System.Windows.Forms
 Add-Type @'
 using System;
@@ -33,12 +34,14 @@ try {
     if (!$screen.Bounds.Contains([Drawing.Rectangle]::new([Drawing.Point]::new($x,$y), $rect.Size))) { throw 'Keep the fixture scanlines on one monitor' }
     $scanlines = [Drawing.Bitmap]::new($rect.Width, $rect.Height, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [Drawing.Graphics]::FromImage($scanlines); $pixels = [int[]]::new($rect.Width)
+    # The geometry check allows 1 physical pixel of drift; the outermost pixel can be window chrome.
+    $edgeX = $rect.Width - 2
     function Sample {
         # Sample only the topmost fixture; never save an image or inspect a user's terminal.
         $g.CopyFromScreen($x, $y, 0, 0, $rect.Size)
         $bits = $scanlines.LockBits($rect, [Drawing.Imaging.ImageLockMode]::ReadOnly, $scanlines.PixelFormat)
         try {
-            $edgeColor = [Runtime.InteropServices.Marshal]::ReadInt32($bits.Scan0, 4 * ($rect.Width - 1))
+            $edgeColor = [Runtime.InteropServices.Marshal]::ReadInt32($bits.Scan0, 4 * $edgeX)
             [Runtime.InteropServices.Marshal]::Copy([IntPtr]::Add($bits.Scan0, $bits.Stride), $pixels, 0, $pixels.Length)
         }
         finally { $scanlines.UnlockBits($bits) }
@@ -88,9 +91,12 @@ try {
             $settled = $null; $clock.Restart(); $Toggle.Toggle() # Include dispatch and delivery of the resize in both arms.
             do {
                 $s = Sample; $ms = $clock.Elapsed.TotalMilliseconds
-                if ($s.EdgeColor -ne $wide.EdgeColor) { throw "Collapse exposed a different color at the painted pane edge ($delay ms, trial $i)" }
                 $bounds = $Frame.Current.BoundingRectangle
-                if ([Math]::Abs($bounds.Right - $r.Right) -gt 1) { throw 'Collapse moved the workspace right edge' }
+                if ($s.EdgeColor -ne $wide.EdgeColor) {
+                    throw ('{0} collapse at ({1},{2}): expected #{3:X8}, actual #{4:X8}; right edge moved {5} px, last painted column at {6} ({7} ms repaint, trial {8})' -f
+                        $arm,($x + $edgeX),$y,$wide.EdgeColor,$s.EdgeColor,($bounds.Right - $r.Right),$s.Last,$delay,$i)
+                }
+                if ([Math]::Abs($bounds.Right - $r.Right) -gt 1) { throw "$arm collapse moved the workspace right edge: $r -> $bounds ($delay ms repaint, trial $i)" }
                 if ($bounds.Left -gt $r.Left + 1 -and $bounds.Left -lt $left - 1) { $sawSlide = $true }
                 if ($s.Wide -eq $wide.Wide -and $s.Last -eq $wide.Last) {
                     if ($null -eq $settled) { $settled = $ms }
