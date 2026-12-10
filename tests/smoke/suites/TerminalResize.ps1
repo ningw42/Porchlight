@@ -32,6 +32,17 @@ Invoke-SmokeFixture -Test {
     if (!$state.activeAddress) { CommitTerminal $localWork t74 }
     $address = $state.activeAddress
 
+    # The fixture banner starts in row 1, column 1. Check the rendered cell and the
+    # control bounds separately so either terminal padding or an outer inset is caught.
+    $text = WaitForTerminalText PaneHost $root "Fixture $address"
+    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $pane = $text.DocumentRange.GetEnclosingElement().Current.BoundingRectangle
+    $first = $text.DocumentRange.FindText('F', $false, $false).GetBoundingRectangles()
+    if ($pane -ne $frame -or $first.Count -ne 1 -or [Math]::Abs($first[0].Left - $frame.Left) -gt 1 -or
+        [Math]::Abs($first[0].Top - $frame.Top) -gt 1) {
+        throw "Expected a flush terminal and first cell: workspace $frame, terminal $pane, first cell $first"
+    }
+
     # Capture immutable baseline once the initial layout settles. FakeGateway strictly rejects
     # any unrequested CLOSE, unauthorized reattach, or other-channel DATA for the rest of the run.
     [void](WaitFor 'initial pane dimensions' { $state.rows -gt 0 -and $state.columns -gt 0 })
