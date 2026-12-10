@@ -278,11 +278,11 @@ function CheckSelectionLeavesPreviewAlone($settings, $text) {
     $text.DocumentRange.FindText('diff', $false, $false).Select()
     $mark = $text.GetSelection()[0].GetText(-1)
     if ($mark.TrimEnd() -cne 'diff') { throw 'Could not mark the native preview specimen' }
-    $copy = (FindId CopyOnSelectionSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
+    $copy = CopyOnSelectionToggle $settings
     foreach ($expected in 'On','Off') {
         $copy.Toggle()
         [void](WaitFor "Copy on selection $expected" { $copy.Current.ToggleState -eq $expected })
-        Start-Sleep -Milliseconds 250 # Specimen output is queued on the UI thread after a reload.
+        if (!$settings.GetCurrentPattern([WindowPattern]::Pattern).WaitForInputIdle(3000)) { throw 'Settings did not go idle after selection toggle' }
         if ($text.GetSelection()[0].GetText(-1) -cne $mark) { throw 'Copy on selection replayed the preview specimen' }
     }
     $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)

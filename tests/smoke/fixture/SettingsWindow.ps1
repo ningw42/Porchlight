@@ -170,6 +170,10 @@ function SelectedBackdrop($settings) {
     SelectedSegmentedOption $settings BackdropPicker
 }
 
+function CopyOnSelectionToggle($settings) {
+    (FindId CopyOnSelectionSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
+}
+
 function SelectScrollbarVisibility($settings, [ValidateSet('Visible','Hidden','Always')]$mode) {
     SelectSegmentedOption $settings ScrollbarVisibilityPicker $mode 'scrollbar visibility'
 }

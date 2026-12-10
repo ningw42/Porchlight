@@ -36,20 +36,43 @@ function CheckMouseSelection($address, $word, [bool]$enabled) {
 function ToggleCopyOnSelection {
     $settings = OpenSettings
     SelectSettingsPage $settings Terminal
-    (FindId CopyOnSelectionSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+    (CopyOnSelectionToggle $settings).Toggle()
     CloseSettings $settings
 }
 
-Invoke-SmokeFixture -Test {
-    if (!$state.activeAddress) { CommitTerminal $localWork t74 }
-    $first = $state.activeAddress
-    $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
-    CheckMouseSelection $first ALPHA $false
-    ToggleCopyOnSelection
-    if (!$pane.Equals((WaitForTerminalText PaneHost $root ALPHA).DocumentRange.GetEnclosingElement())) { throw 'Copy on selection replaced the active pane' }
-    CheckMouseSelection $first BRAVO $true
-    SelectSpace core-local Personal $personal t75
-    CheckMouseSelection t75 CHARLIE $true
-    ToggleCopyOnSelection
-    CheckMouseSelection t75 DELTA $false
+function CheckCopyShortcuts($address) {
+    CursorProbe $address "`e[2J`e[H  KEYBOARD  `r`n" '' 'to display the keyboard copy target'
+    foreach ($keys in 'Ctrl+Shift+C','Ctrl+C') {
+        [Windows.Clipboard]::SetText('P')
+        $null = Read-Host "Select KEYBOARD in the fixture, press $keys, then return here and press Enter"
+        if ([Windows.Clipboard]::GetText() -cne 'KEYBOARD') { throw "$keys did not copy the selection" }
+    }
+    [Windows.Clipboard]::SetText('P')
+    $state.expectInputByte = [byte][char]'P'
+    $null = Read-Host 'Press Ctrl+V in the fixture pane, then return here and press Enter'
+    [void](WaitFor 'Ctrl+V pasted the clipboard marker' { $null -eq $state.expectInputByte })
 }
+
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-selection-' + [guid]::NewGuid())
+$settingsPath = Join-Path $scratch settings.toml
+try {
+    Invoke-SmokeFixture -SettingsPath $settingsPath -Test {
+        if (!$state.activeAddress) { CommitTerminal $localWork t74 }
+        $first = $state.activeAddress
+        $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
+        CheckMouseSelection $first ALPHA $false
+        ToggleCopyOnSelection
+        if (!$pane.Equals((WaitForTerminalText PaneHost $root ALPHA).DocumentRange.GetEnclosingElement())) { throw 'Copy on selection replaced the active pane' }
+        CheckMouseSelection $first BRAVO $true
+        SelectSpace core-local Personal $personal t75
+        CheckMouseSelection t75 CHARLIE $true
+    }
+    Invoke-SmokeFixture -SettingsPath $settingsPath -Test {
+        if (!$state.activeAddress) { CommitTerminal $localWork t74 }
+        $first = $state.activeAddress
+        CheckMouseSelection $first DELTA $true
+        ToggleCopyOnSelection
+        CheckMouseSelection $first ECHO $false
+        CheckCopyShortcuts $first
+    }
+} finally { if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force } }

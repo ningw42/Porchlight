@@ -80,7 +80,7 @@ try {
         SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
-        if ((FindId CopyOnSelectionSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -ne 'Off') {
+        if ((CopyOnSelectionToggle $settings).Current.ToggleState -ne 'Off') {
             throw 'Expected omitted copy_on_selection to display Off'
         }
         [void](WaitFor 'initial Bright intense text style on Terminal' { (SelectedIntenseTextStyle $settings) -ceq 'Bright' })
@@ -181,7 +181,7 @@ try {
         $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
         if ($blink.Current.ToggleState -eq 'On') { $blink.Toggle() }
         SelectScrollbarVisibility $settings Hidden
-        (FindId CopyOnSelectionSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+        (CopyOnSelectionToggle $settings).Toggle()
         $closeButton.Invoke()
     }
 
@@ -264,7 +264,7 @@ try {
                 $resetFeatures.Current.IsEnabled -and
                 $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
                 $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
-                (FindId CopyOnSelectionSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'On' -and
+                (CopyOnSelectionToggle $settings).Current.ToggleState -eq 'On' -and
                 (SelectedIntenseTextStyle $settings) -ceq 'Bold' -and
                 (TextSpanColor $previewText 'diff') -ceq '#A5ADCB' -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and

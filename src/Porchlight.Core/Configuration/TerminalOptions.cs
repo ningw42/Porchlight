@@ -12,7 +12,6 @@ public sealed record TerminalOptions
     public bool? Blink { get; init; }
     public ScrollbarVisibility Scrollbar { get; init; } = ScrollbarVisibility.Visible;
     public IntenseTextStyle IntenseTextStyle { get; init; } = IntenseTextStyle.Bright;
-
     public bool CopyOnSelection { get; init; }
 
     public bool BlinkEnabled => Blink ?? true;

@@ -149,6 +149,12 @@ public sealed record TerminalSettings
             throw new FormatException($"terminal.font_features.{tag} must be an integer in 0..{ushort.MaxValue}.");
     }
 
+    static bool? ReadBoolean(TomlTable table, string key)
+    {
+        if (!table.TryGetValue(key, out var raw)) return null;
+        return raw is bool value ? value : throw new FormatException($"terminal.{key} must be a boolean.");
+    }
+
     static TerminalSettings Decode(TomlTable table)
     {
         ImmutableArray<string>? families = null;
@@ -193,14 +199,6 @@ public sealed record TerminalSettings
             };
         }
 
-        bool? cursorBlink = null;
-        if (table.TryGetValue("cursor_blink", out var rawBlink))
-        {
-            if (rawBlink is not bool b)
-                throw new FormatException("terminal.cursor_blink must be a boolean.");
-            cursorBlink = b;
-        }
-
         var scrollbarVisibility = ScrollbarVisibility.Visible;
         if (table.TryGetValue("scrollbar_visibility", out var rawScrollbar))
         {
@@ -211,14 +209,6 @@ public sealed record TerminalSettings
         var intenseTextStyle = table.TryGetValue("intense_text_style", out var rawIntense)
             ? DecodeIntenseTextStyle(rawIntense)
             : IntenseTextStyle.Bright;
-
-        bool copyOnSelection = false;
-        if (table.TryGetValue("copy_on_selection", out var rawCopy))
-        {
-            if (rawCopy is not bool enabled)
-                throw new FormatException("terminal.copy_on_selection must be a boolean.");
-            copyOnSelection = enabled;
-        }
 
         var features = EmptyFeatures;
         if (table.TryGetValue("font_features", out var rawFeatures))
@@ -245,10 +235,10 @@ public sealed record TerminalSettings
             FontSize = fontSize,
             FontFeatures = features,
             CursorShape = cursorShape,
-            CursorBlink = cursorBlink,
+            CursorBlink = ReadBoolean(table, "cursor_blink"),
             ScrollbarVisibility = scrollbarVisibility,
             IntenseTextStyle = intenseTextStyle,
-            CopyOnSelection = copyOnSelection
+            CopyOnSelection = ReadBoolean(table, "copy_on_selection") ?? false
         };
     }
 

@@ -19,7 +19,7 @@ Run the standard set for changes to startup or the shared fixture. Run `-Suite S
 
 ### Live mouse selection and clipboard
 
-Run `-Suite SettingsSelection` in an interactive PowerShell console on a disposable desktop with clipboard sharing disabled. This opt-in suite **replaces the clipboard**. It uses a private fake gateway and waits for you to drag-select and right-click fixture words; it never injects mouse input. Keep the runner and fixture visible side by side. The suite checks clipboard text, selection retention, and paste delivery before and after toggling on the same pane, then on a newly mounted pane. Unattended Settings layout and persistence suites do not need clipboard access.
+Run `-Suite SettingsSelection` in an interactive PowerShell console on a disposable desktop with clipboard sharing disabled. This opt-in suite **replaces the clipboard**. It uses a private fake gateway and waits for you to drag-select and right-click fixture words; it never injects mouse input. Keep the runner and fixture visible side by side. The suite checks clipboard text, selection retention, and paste delivery before and after toggling on the same pane, on a newly mounted pane, and after relaunch. It also checks keyboard copy and paste with the setting off. Unattended Settings layout and persistence suites do not need clipboard access.
 
 ### Manual sidebar scrollbar check
 
