@@ -145,6 +145,26 @@ public class TerminalOptionsSessionTests
     }
 
     [TestMethod]
+    public void PreviewReloadsForPaletteColorsButNotSchemeIdentity()
+    {
+        var initial = TerminalOptions.Default;
+        var target = new RecordingTarget();
+        var preview = new TerminalOptionsSession(target, TerminalOptionsDispatchMode.Preview);
+        preview.Apply(initial);
+        target.AssertSteps(Reload(initial));
+
+        var alias = initial with { Scheme = initial.Scheme with { Name = "Alias", Ansi = initial.Scheme.Ansi.ToArray() } };
+        Assert.IsFalse(preview.Apply(alias));
+        target.AssertSteps();
+
+        var changed = alias.Scheme.Ansi.ToArray();
+        changed[0] = new Rgb(1, 2, 3);
+        var recolored = alias with { Scheme = alias.Scheme with { Ansi = changed } };
+        Assert.IsTrue(preview.Apply(recolored));
+        target.AssertSteps(Reload(recolored));
+    }
+
+    [TestMethod]
     public void LiveSessionRequiresTheMountedSnapshot()
     {
         Assert.ThrowsExactly<ArgumentNullException>(() => new TerminalOptionsSession(new RecordingTarget(), TerminalOptionsDispatchMode.Live));

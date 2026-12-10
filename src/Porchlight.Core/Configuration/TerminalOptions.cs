@@ -17,7 +17,7 @@ public sealed record TerminalOptions
 
     // Opt in only the options the read-only specimen renders.
     internal bool RendersSamePreviewAs(TerminalOptions other) =>
-        Font == other.Font && Scheme == other.Scheme && Cursor == other.Cursor &&
+        Font == other.Font && Scheme.HasSameColorsAs(other.Scheme) && Cursor == other.Cursor &&
         BlinkEnabled == other.BlinkEnabled && Scrollbar == other.Scrollbar && IntenseTextStyle == other.IntenseTextStyle;
 
     public static TerminalOptions Resolve(SettingsCoordinator coordinator, TerminalScheme scheme)
