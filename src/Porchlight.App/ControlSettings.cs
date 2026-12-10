@@ -7,21 +7,11 @@ using Windows.UI.Text;
 
 namespace Porchlight.App;
 
-internal sealed partial class ControlSettings(TerminalAppearance initial) : IControlSettings
+internal sealed partial class ControlSettings(TerminalAppearance appearance) : IControlSettings
 {
     internal const uint DefaultCursorHeight = 25;
 
-    sealed class NativeFont(TerminalAppearance appearance)
-    {
-        internal readonly TerminalFont Font = appearance.Font;
-        internal readonly string Face = FontFamilyList.Format(appearance.Font.Families);
-        internal readonly IDictionary<string, float> Features = NativeFeatures.Create(appearance.Font.Features);
-        internal readonly IDictionary<string, float> Axes = NativeFeatures.Create(appearance.Font.Axes);
-    }
-    NativeFont font = new(initial);
-    readonly (bool Bold, bool Bright) intenseTextStyle = NativeIntenseTextStyle(initial.IntenseTextStyle);
-    internal void SetFont(TerminalAppearance appearance) => font = new(appearance);
-    internal void SetScrollbar(TerminalAppearance appearance) => ScrollState = NativeScrollbarState(appearance.Scrollbar);
+    readonly (bool Bold, bool Bright) intenseTextStyle = NativeIntenseTextStyle(appearance.IntenseTextStyle);
 
     static Color Native(Rgb c) => new(c.R, c.G, c.B, 255);
 
@@ -51,20 +41,20 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     // ==================== ICoreScheme ====================
 
-    readonly Color[] colorTable = initial.Scheme.Ansi.Select(Native).ToArray();
+    readonly Color[] colorTable = appearance.Scheme.Ansi.Select(Native).ToArray();
     public void GetColorTable(out Color[] table) => table = colorTable;
-    public Color CursorColor { get; } = Native(initial.Scheme.Cursor);
-    public Color DefaultForeground { get; } = Native(initial.Scheme.Foreground);
-    public Color DefaultBackground { get; } = Native(initial.Scheme.Background);
-    public Color SelectionBackground { get; } = Native(initial.Scheme.Selection);
+    public Color CursorColor { get; } = Native(appearance.Scheme.Cursor);
+    public Color DefaultForeground { get; } = Native(appearance.Scheme.Foreground);
+    public Color DefaultBackground { get; } = Native(appearance.Scheme.Background);
+    public Color SelectionBackground { get; } = Native(appearance.Scheme.Selection);
 
     // ==================== ICoreAppearance ====================
 
-    public AdjustTextMode AdjustIndistinguishableColors { get; set; } = AdjustTextMode.Automatic;
+    public AdjustTextMode AdjustIndistinguishableColors { get; } = AdjustTextMode.Automatic;
 
-    public uint CursorHeight { get; set; } = DefaultCursorHeight;
+    public uint CursorHeight { get; } = DefaultCursorHeight;
 
-    public CursorStyle CursorShape { get; } = NativeCursorShape(initial.Cursor);
+    public CursorStyle CursorShape { get; } = NativeCursorShape(appearance.Cursor);
 
     public bool IntenseIsBold => intenseTextStyle.Bold;
 
@@ -72,131 +62,131 @@ internal sealed partial class ControlSettings(TerminalAppearance initial) : ICon
 
     // ==================== IControlAppearance ====================
 
-    public string BackgroundImage { get; set; } = string.Empty;
+    public string BackgroundImage { get; } = string.Empty;
 
-    public HorizontalAlignment BackgroundImageHorizontalAlignment { get; set; } = HorizontalAlignment.Center;
+    public HorizontalAlignment BackgroundImageHorizontalAlignment { get; } = HorizontalAlignment.Center;
 
-    public float BackgroundImageOpacity { get; set; } = 1.0f;
+    public float BackgroundImageOpacity { get; } = 1.0f;
 
-    public Stretch BackgroundImageStretchMode { get; set; } = Stretch.UniformToFill;
+    public Stretch BackgroundImageStretchMode { get; } = Stretch.UniformToFill;
 
-    public VerticalAlignment BackgroundImageVerticalAlignment { get; set; } = VerticalAlignment.Center;
+    public VerticalAlignment BackgroundImageVerticalAlignment { get; } = VerticalAlignment.Center;
 
-    public float Opacity { get; set; } = 1.0f;
+    public float Opacity { get; } = 1.0f;
 
-    public string PixelShaderImagePath { get; set; } = string.Empty;
+    public string PixelShaderImagePath { get; } = string.Empty;
 
-    public string PixelShaderPath { get; set; } = string.Empty;
+    public string PixelShaderPath { get; } = string.Empty;
 
-    public bool RetroTerminalEffect { get; set; } = false;
+    public bool RetroTerminalEffect { get; } = false;
 
-    public bool UseAcrylic { get; set; } = false;
+    public bool UseAcrylic { get; } = false;
 
     // ==================== ICoreSettings ====================
 
-    public bool AllowKittyKeyboardMode { get; set; } = true;
+    public bool AllowKittyKeyboardMode { get; } = true;
 
-    public bool AllowVtChecksumReport { get; set; } = false;
+    public bool AllowVtChecksumReport { get; } = false;
 
-    public bool AllowVtClipboardWrite { get; set; } = false;
+    public bool AllowVtClipboardWrite { get; } = false;
 
-    public bool AltGrAliasing { get; set; } = true;
+    public bool AltGrAliasing { get; } = true;
 
-    public string AnswerbackMessage { get; set; } = string.Empty;
+    public string AnswerbackMessage { get; } = string.Empty;
 
-    public bool AutoMarkPrompts { get; set; } = false;
+    public bool AutoMarkPrompts { get; } = false;
 
-    public bool DetectURLs { get; set; } = true;
+    public bool DetectURLs { get; } = true;
 
-    public bool ForceVTInput { get; set; } = false;
+    public bool ForceVTInput { get; } = false;
 
-    public int HistorySize { get; set; } = 2000;
+    public int HistorySize { get; } = 2000;
 
-    public int InitialCols { get; set; } = 80;
+    public int InitialCols { get; } = 80;
 
-    public int InitialRows { get; set; } = 30;
+    public int InitialRows { get; } = 30;
 
-    public bool RainbowSuggestions { get; set; } = true;
+    public bool RainbowSuggestions { get; } = true;
 
-    public bool SnapOnInput { get; set; } = true;
+    public bool SnapOnInput { get; } = true;
 
-    public Color? StartingTabColor { get; set; } = null;
+    public Color? StartingTabColor { get; } = null;
 
-    public string StartingTitle { get; set; } = string.Empty;
+    public string StartingTitle { get; } = string.Empty;
 
-    public bool SuppressApplicationTitle { get; set; } = false;
+    public bool SuppressApplicationTitle { get; } = false;
 
-    public Color? TabColor { get; set; } = null;
+    public Color? TabColor { get; } = null;
 
-    public bool TrimBlockSelection { get; set; } = true;
+    public bool TrimBlockSelection { get; } = true;
 
-    public string WordDelimiters { get; set; } = " ./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}~?│";
+    public string WordDelimiters { get; } = " ./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}~?│";
 
     // ==================== IControlSettings ====================
 
-    public AmbiguousWidth AmbiguousWidth { get; set; } = AmbiguousWidth.Narrow;
+    public AmbiguousWidth AmbiguousWidth { get; } = AmbiguousWidth.Narrow;
 
-    public TextAntialiasingMode AntialiasingMode { get; set; } = TextAntialiasingMode.Grayscale;
+    public TextAntialiasingMode AntialiasingMode { get; } = TextAntialiasingMode.Grayscale;
 
-    public string CellHeight => font.Font.CellHeight;
+    public string CellHeight { get; } = appearance.Font.CellHeight;
 
-    public string CellWidth => font.Font.CellWidth;
+    public string CellWidth { get; } = appearance.Font.CellWidth;
 
-    public string Commandline { get; set; } = string.Empty;
+    public string Commandline { get; } = string.Empty;
 
-    public CopyFormat CopyFormatting { get; set; } = CopyFormat.None;
+    public CopyFormat CopyFormatting { get; } = CopyFormat.None;
 
-    public bool CopyOnSelect { get; set; } = false;
+    public bool CopyOnSelect { get; } = false;
 
-    public DefaultInputScope DefaultInputScope { get; set; } = DefaultInputScope.Default;
+    public DefaultInputScope DefaultInputScope { get; } = DefaultInputScope.Default;
 
-    public bool DisablePartialInvalidation { get; set; } = false;
+    public bool DisablePartialInvalidation { get; } = false;
 
-    public string DragDropDelimiter { get; set; } = " ";
+    public string DragDropDelimiter { get; } = " ";
 
-    public bool EnableBuiltinGlyphs => font.Font.BuiltinGlyphs;
+    public bool EnableBuiltinGlyphs { get; } = appearance.Font.BuiltinGlyphs;
 
-    public bool EnableColorGlyphs => font.Font.ColorGlyphs;
+    public bool EnableColorGlyphs { get; } = appearance.Font.ColorGlyphs;
 
-    public bool EnableUnfocusedAcrylic { get; set; } = false;
+    public bool EnableUnfocusedAcrylic { get; } = false;
 
-    public bool FocusFollowMouse { get; set; } = false;
+    public bool FocusFollowMouse { get; } = false;
 
-    public IDictionary<string, float> FontAxes => font.Axes;
+    public IDictionary<string, float> FontAxes { get; } = NativeFeatures.Create(appearance.Font.Axes);
 
-    public string FontFace => font.Face;
+    public string FontFace { get; } = FontFamilyList.Format(appearance.Font.Families);
 
-    public IDictionary<string, float> FontFeatures => font.Features;
+    public IDictionary<string, float> FontFeatures { get; } = NativeFeatures.Create(appearance.Font.Features);
 
-    public float FontSize => (float)font.Font.Size;
+    public float FontSize { get; } = (float)appearance.Font.Size;
 
-    public FontWeight FontWeight => new() { Weight = font.Font.Weight };
+    public FontWeight FontWeight { get; } = new() { Weight = appearance.Font.Weight };
 
-    public GraphicsAPI GraphicsAPI { get; set; } = GraphicsAPI.Automatic;
+    public GraphicsAPI GraphicsAPI { get; } = GraphicsAPI.Automatic;
 
-    public string Padding { get; set; } = "8, 8, 8, 8";
+    public string Padding { get; } = "8, 8, 8, 8";
 
-    public PathTranslationStyle PathTranslationStyle { get; set; } = PathTranslationStyle.None;
+    public PathTranslationStyle PathTranslationStyle { get; } = PathTranslationStyle.None;
 
-    public bool RepositionCursorWithMouse { get; set; } = false;
+    public bool RepositionCursorWithMouse { get; } = false;
 
-    public bool RightClickContextMenu { get; set; } = false;
+    public bool RightClickContextMenu { get; } = false;
 
-    public ScrollbarState ScrollState { get; set; } = NativeScrollbarState(initial.Scrollbar);
+    public ScrollbarState ScrollState { get; } = NativeScrollbarState(appearance.Scrollbar);
 
-    public bool ScrollToChangeOpacity { get; set; } = true;
+    public bool ScrollToChangeOpacity { get; } = true;
 
-    public bool ScrollToZoom { get; set; } = true;
+    public bool ScrollToZoom { get; } = true;
 
-    public Guid SessionId { get; set; } = Guid.NewGuid();
+    public Guid SessionId { get; } = Guid.NewGuid();
 
-    public bool ShowMarks { get; set; } = false;
+    public bool ShowMarks { get; } = false;
 
-    public bool SoftwareRendering { get; set; } = false;
+    public bool SoftwareRendering { get; } = false;
 
-    public string StartingDirectory { get; set; } = string.Empty;
+    public string StartingDirectory { get; } = string.Empty;
 
-    public TextMeasurement TextMeasurement { get; set; } = TextMeasurement.Graphemes;
+    public TextMeasurement TextMeasurement { get; } = TextMeasurement.Graphemes;
 
-    public bool UseBackgroundImageForWindow { get; set; } = false;
+    public bool UseBackgroundImageForWindow { get; } = false;
 }
