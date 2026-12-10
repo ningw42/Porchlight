@@ -15,10 +15,13 @@ public sealed record TerminalOptions
 
     public bool BlinkEnabled => Blink ?? true;
 
-    // Opt in only the options the read-only specimen renders.
-    internal bool RendersSamePreviewAs(TerminalOptions other) =>
-        Font == other.Font && Scheme.HasSameColorsAs(other.Scheme) && Cursor == other.Cursor &&
-        BlinkEnabled == other.BlinkEnabled && Scrollbar == other.Scrollbar && IntenseTextStyle == other.IntenseTextStyle;
+    /// Compares only the options rendered by the read-only preview.
+    public bool RendersSamePreviewAs(TerminalOptions other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Font == other.Font && Scheme.HasSameColorsAs(other.Scheme) && Cursor == other.Cursor &&
+            BlinkEnabled == other.BlinkEnabled && Scrollbar == other.Scrollbar && IntenseTextStyle == other.IntenseTextStyle;
+    }
 
     public static TerminalOptions Resolve(SettingsCoordinator coordinator, TerminalScheme scheme)
     {

@@ -17,7 +17,8 @@
 
 # Rendering and privacy
 
-- `TerminalOptionsState` publishes one UI-thread snapshot to the live pane (`Live`) and `TerminalAppearancePreview` (`Preview`). The preview has its own native control and sample connection, shares the live scrollbar policy, and stays read-only, non-tab-stop, and hit-test-transparent.
+- `TerminalOptionsState` publishes one UI-thread snapshot to the live pane’s `TerminalOptionsSession` and to `TerminalAppearancePreview`. The preview mounts on first apply and uses `RendersSamePreviewAs` against its last successful render.
+- The preview owns its native control and sample connection, shares the live scrollbar policy, and stays read-only, non-tab-stop, and hit-test-transparent.
 - Give the mounted `TermControl` a fresh, getter-only `ControlSettings` via `UpdateControlSettings` for every control-settings edit. The control owns font, scrollbar, cursor shape, and palette update semantics; keep its connection attached.
 - Cursor blink is renderer-local: deliver live changes at a safe VT boundary, never to the program. The preview paints the effective blink mode as part of its specimen reload.
 - Keep window sizing under user control: program resize requests leave the window and terminal grid unchanged. User-driven pane resizes update the attached terminal, and size queries report the actual grid.

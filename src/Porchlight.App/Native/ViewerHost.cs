@@ -27,15 +27,8 @@ internal sealed class ViewerHost(Border host)
 
     sealed class LiveTarget(ViewerHost owner, PaneConnection connection) : ITerminalOptionsTarget
     {
-        public void Apply(TerminalOptionsStep step)
-        {
-            switch (step.Kind)
-            {
-                case TerminalOptionsStepKind.ReloadSettings: owner.ApplySettings(new ControlSettings(step.Options)); break;
-                case TerminalOptionsStepKind.SetCursorBlink: connection.SetCursorBlink(step.Options.BlinkEnabled); break;
-                default: throw new ArgumentOutOfRangeException(nameof(step));
-            }
-        }
+        public void ReloadSettings(TerminalOptions options) => owner.ApplySettings(new ControlSettings(options));
+        public void SetCursorBlink(bool enabled) => connection.SetCursorBlink(enabled);
     }
 
     internal TerminalOptionsSession Mount(ulong hwnd, TerminalOptions initial, PaneConnection connection,
@@ -49,7 +42,7 @@ internal sealed class ViewerHost(Border host)
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
         Marshal.ThrowExceptionForHR(MountViewerWithClipboardText(
             parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
-        return new TerminalOptionsSession(new LiveTarget(this, connection), TerminalOptionsDispatchMode.Live, initial);
+        return new TerminalOptionsSession(new LiveTarget(this, connection), initial);
     }
 
     void ApplySettings(IControlSettings settings)
