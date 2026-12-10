@@ -56,6 +56,7 @@ public sealed record TerminalSettings
     public bool? CursorBlink { get; init; }
     public ScrollbarVisibility ScrollbarVisibility { get; init; } = ScrollbarVisibility.Visible;
     public IntenseTextStyle IntenseTextStyle { get; init; } = IntenseTextStyle.Bright;
+    public bool CopyOnSelection { get; init; }
 
     public static SettingsSection<TerminalSettings> Section { get; } = new("terminal", Decode, Encode);
 
@@ -78,7 +79,8 @@ public sealed record TerminalSettings
         CursorShape == other.CursorShape &&
         CursorBlink == other.CursorBlink &&
         ScrollbarVisibility == other.ScrollbarVisibility &&
-        IntenseTextStyle == other.IntenseTextStyle;
+        IntenseTextStyle == other.IntenseTextStyle &&
+        CopyOnSelection == other.CopyOnSelection;
 
     public override int GetHashCode()
     {
@@ -90,6 +92,7 @@ public sealed record TerminalSettings
         hash.Add(CursorBlink);
         hash.Add(ScrollbarVisibility);
         hash.Add(IntenseTextStyle);
+        hash.Add(CopyOnSelection);
         return hash.ToHashCode();
     }
 
@@ -209,6 +212,14 @@ public sealed record TerminalSettings
             ? DecodeIntenseTextStyle(rawIntense)
             : IntenseTextStyle.Bright;
 
+        bool copyOnSelection = false;
+        if (table.TryGetValue("copy_on_selection", out var rawCopy))
+        {
+            if (rawCopy is not bool enabled)
+                throw new FormatException("terminal.copy_on_selection must be a boolean.");
+            copyOnSelection = enabled;
+        }
+
         var features = EmptyFeatures;
         if (table.TryGetValue("font_features", out var rawFeatures))
         {
@@ -236,7 +247,8 @@ public sealed record TerminalSettings
             CursorShape = cursorShape,
             CursorBlink = cursorBlink,
             ScrollbarVisibility = scrollbarVisibility,
-            IntenseTextStyle = intenseTextStyle
+            IntenseTextStyle = intenseTextStyle,
+            CopyOnSelection = copyOnSelection
         };
     }
 
@@ -272,6 +284,7 @@ public sealed record TerminalSettings
 
         table["scrollbar_visibility"] = value.ScrollbarVisibility.ToString();
         table["intense_text_style"] = encodedIntense;
+        table["copy_on_selection"] = value.CopyOnSelection;
 
         if (value.FontFeatures.Count > 0)
         {

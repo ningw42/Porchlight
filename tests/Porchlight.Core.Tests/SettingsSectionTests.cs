@@ -188,6 +188,29 @@ public class SettingsSectionTests
     }
 
     [TestMethod]
+    public void CopyOnSelectionDefaultsOffAndRoundTripsAsABoolean()
+    {
+        var section = TerminalSettings.Section;
+        Assert.IsFalse(section.Decode(ParseTable("")).CopyOnSelection);
+        foreach (bool enabled in new[] { true, false })
+        {
+            var settings = section.Decode(ParseTable(enabled ? "copy_on_selection = true" : "copy_on_selection = false"));
+            Assert.AreEqual(enabled, settings.CopyOnSelection);
+            Assert.AreEqual(enabled, section.Encode(settings)["copy_on_selection"]);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("\"true\"")]
+    [DataRow("1")]
+    public void CopyOnSelectionRequiresATomlBoolean(string raw)
+    {
+        var ex = Assert.ThrowsExactly<FormatException>(() =>
+            TerminalSettings.Section.Decode(ParseTable($"copy_on_selection = {raw}")));
+        StringAssert.Contains(ex.Message, "terminal.copy_on_selection");
+    }
+
+    [TestMethod]
     public void TerminalSectionRejectsInvalidFamiliesSizesShapesBlinkAndFeatures()
     {
         foreach (var bad in new[] {
@@ -300,6 +323,10 @@ public class SettingsSectionTests
         var differentIntense = a with { IntenseTextStyle = IntenseTextStyle.Bold };
         Assert.AreNotEqual(a, differentIntense);
         Assert.AreNotEqual(a.GetHashCode(), differentIntense.GetHashCode());
+
+        var copyOnSelection = a with { CopyOnSelection = true };
+        Assert.AreNotEqual(a, copyOnSelection);
+        Assert.AreNotEqual(a.GetHashCode(), copyOnSelection.GetHashCode());
 
         // Order matters for FontFamilies.
         var reordered = a with { FontFamilies = ["Segoe UI Emoji", "Cascadia Code"] };

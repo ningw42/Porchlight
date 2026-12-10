@@ -378,6 +378,40 @@ public class SettingsCoordinatorTests
     }
 
     [TestMethod]
+    public async Task CopyOnSelectionPersistsOnlyDeliberateChanges()
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        var path = temp.Root.SettingsPath;
+        await File.WriteAllTextAsync(path, "[terminal]\nfuture = 42 # keep me\n");
+        var store = await SettingsStore.OpenAsync(temp.Root);
+        var coord = new SettingsCoordinator(store, new LaunchAppearanceOverrides { Families = ["Consolas"], Ss01 = 1 });
+        Assert.IsFalse(coord.CopyOnSelection);
+        Assert.IsFalse(coord.SetCopyOnSelection(false));
+        coord.SetFontSize(16m);
+        await store.FlushAsync();
+        Assert.IsFalse((await File.ReadAllTextAsync(path)).Contains("copy_on_selection"));
+
+        foreach (bool enabled in new[] { true, false })
+        {
+            Assert.IsTrue(coord.SetCopyOnSelection(enabled));
+            await store.FlushAsync();
+            var saved = await File.ReadAllTextAsync(path);
+            StringAssert.Contains(saved, enabled ? "copy_on_selection = true" : "copy_on_selection = false");
+            StringAssert.Contains(saved, "future = 42 # keep me");
+            Assert.IsFalse(saved.Contains("font_families"));
+            Assert.IsFalse(saved.Contains("ss01"));
+            var reopened = await SettingsStore.OpenAsync(temp.Root);
+            var restored = new SettingsCoordinator(reopened, LaunchAppearanceOverrides.None);
+            Assert.AreEqual(enabled, restored.CopyOnSelection);
+            File.SetLastWriteTimeUtc(path, DateTime.UnixEpoch);
+            Assert.IsFalse(restored.SetCopyOnSelection(enabled));
+            await reopened.FlushAsync();
+            Assert.AreEqual(DateTime.UnixEpoch, File.GetLastWriteTimeUtc(path));
+        }
+    }
+
+    [TestMethod]
     public async Task BackdropShortCircuitsUnchangedValidatesEnumAndWorksInMemoryOnlyMode()
     {
         // 1. Default MicaAlt, unchanged Set returns false without creating files or directories, and invalid enum throws.

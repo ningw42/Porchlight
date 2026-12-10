@@ -308,6 +308,22 @@ public class SettingsStoreTests
     }
 
     [TestMethod]
+    public async Task InvalidCopyOnSelectionIsolatesTerminalAndPreservesFileBytes()
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        var bytes = Encoding.UTF8.GetBytes("[appearance]\r\nmode = 'Dark'\r\n[terminal]\r\nfont_size = 18\r\ncopy_on_selection = 'true' # fix me");
+        await File.WriteAllBytesAsync(temp.Root.SettingsPath, bytes);
+        var warnings = new WarningCollector();
+        var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+        Assert.AreEqual(TerminalSettings.Section.Defaults, store.Read(TerminalSettings.Section));
+        Assert.AreEqual(ColorMode.Dark, store.Read(AppearanceSettings.Section).Mode);
+        StringAssert.Contains(warnings.Snapshot().Single(), "terminal.copy_on_selection");
+        await store.FlushAsync();
+        CollectionAssert.AreEqual(bytes, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
+    }
+
+    [TestMethod]
     public async Task CustomSectionMalformedDataLookupExceptionIsIsolatedWithoutSwallowingCancellation()
     {
         var strictKeySection = new SettingsSection<string>(

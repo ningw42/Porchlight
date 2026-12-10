@@ -93,6 +93,12 @@
           <x:String>Always</x:String>
         </local:AccessibleSegmented>
       </controls:SettingsCard>
+
+      <TextBlock x:Name="SelectionHeading" Text="Selection" Margin="0,24,0,8" Style="{ThemeResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+      <controls:SettingsCard Header="Copy on selection">
+        <ToggleSwitch x:Name="CopyOnSelectionSwitch" AutomationProperties.Name="Copy on selection"
+                      Toggled="CopyOnSelectionToggled" MinWidth="0" OnContent="" OffContent="" />
+      </controls:SettingsCard>
     </StackPanel>
   </ScrollViewer>
 </Page>

@@ -166,6 +166,7 @@ public sealed class SettingsCoordinator
     public bool CursorBlinkEnabled => CursorBlink ?? true;
     public ScrollbarVisibility ScrollbarVisibility => store.Read(TerminalSettings.Section).ScrollbarVisibility;
     public IntenseTextStyle IntenseTextStyle => store.Read(TerminalSettings.Section).IntenseTextStyle;
+    public bool CopyOnSelection => store.Read(TerminalSettings.Section).CopyOnSelection;
 
     public void SetColorMode(ColorMode mode) =>
         store.Edit(AppearanceSettings.Section, s => s with { Mode = mode });
@@ -281,6 +282,13 @@ public sealed class SettingsCoordinator
             throw new ArgumentOutOfRangeException(nameof(value), value, "Unsupported intense text style.");
         if (value == IntenseTextStyle) return false;
         store.Edit(TerminalSettings.Section, s => s with { IntenseTextStyle = value });
+        return true;
+    }
+
+    public bool SetCopyOnSelection(bool enabled)
+    {
+        if (enabled == CopyOnSelection) return false;
+        store.Edit(TerminalSettings.Section, s => s with { CopyOnSelection = enabled });
         return true;
     }
 
