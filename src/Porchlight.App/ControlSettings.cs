@@ -7,11 +7,11 @@ using Windows.UI.Text;
 
 namespace Porchlight.App;
 
-internal sealed partial class ControlSettings(TerminalAppearance appearance) : IControlSettings
+internal sealed partial class ControlSettings(TerminalOptions options) : IControlSettings
 {
     internal const uint DefaultCursorHeight = 25;
 
-    readonly (bool Bold, bool Bright) intenseTextStyle = NativeIntenseTextStyle(appearance.IntenseTextStyle);
+    readonly (bool Bold, bool Bright) intenseTextStyle = NativeIntenseTextStyle(options.IntenseTextStyle);
 
     static Color Native(Rgb c) => new(c.R, c.G, c.B, 255);
 
@@ -41,12 +41,12 @@ internal sealed partial class ControlSettings(TerminalAppearance appearance) : I
 
     // ==================== ICoreScheme ====================
 
-    readonly Color[] colorTable = appearance.Scheme.Ansi.Select(Native).ToArray();
+    readonly Color[] colorTable = options.Scheme.Ansi.Select(Native).ToArray();
     public void GetColorTable(out Color[] table) => table = colorTable;
-    public Color CursorColor { get; } = Native(appearance.Scheme.Cursor);
-    public Color DefaultForeground { get; } = Native(appearance.Scheme.Foreground);
-    public Color DefaultBackground { get; } = Native(appearance.Scheme.Background);
-    public Color SelectionBackground { get; } = Native(appearance.Scheme.Selection);
+    public Color CursorColor { get; } = Native(options.Scheme.Cursor);
+    public Color DefaultForeground { get; } = Native(options.Scheme.Foreground);
+    public Color DefaultBackground { get; } = Native(options.Scheme.Background);
+    public Color SelectionBackground { get; } = Native(options.Scheme.Selection);
 
     // ==================== ICoreAppearance ====================
 
@@ -54,7 +54,7 @@ internal sealed partial class ControlSettings(TerminalAppearance appearance) : I
 
     public uint CursorHeight { get; } = DefaultCursorHeight;
 
-    public CursorStyle CursorShape { get; } = NativeCursorShape(appearance.Cursor);
+    public CursorStyle CursorShape { get; } = NativeCursorShape(options.Cursor);
 
     public bool IntenseIsBold => intenseTextStyle.Bold;
 
@@ -128,9 +128,9 @@ internal sealed partial class ControlSettings(TerminalAppearance appearance) : I
 
     public TextAntialiasingMode AntialiasingMode { get; } = TextAntialiasingMode.Grayscale;
 
-    public string CellHeight { get; } = appearance.Font.CellHeight;
+    public string CellHeight { get; } = options.Font.CellHeight;
 
-    public string CellWidth { get; } = appearance.Font.CellWidth;
+    public string CellWidth { get; } = options.Font.CellWidth;
 
     public string Commandline { get; } = string.Empty;
 
@@ -144,23 +144,23 @@ internal sealed partial class ControlSettings(TerminalAppearance appearance) : I
 
     public string DragDropDelimiter { get; } = " ";
 
-    public bool EnableBuiltinGlyphs { get; } = appearance.Font.BuiltinGlyphs;
+    public bool EnableBuiltinGlyphs { get; } = options.Font.BuiltinGlyphs;
 
-    public bool EnableColorGlyphs { get; } = appearance.Font.ColorGlyphs;
+    public bool EnableColorGlyphs { get; } = options.Font.ColorGlyphs;
 
     public bool EnableUnfocusedAcrylic { get; } = false;
 
     public bool FocusFollowMouse { get; } = false;
 
-    public IDictionary<string, float> FontAxes { get; } = NativeFeatures.Create(appearance.Font.Axes);
+    public IDictionary<string, float> FontAxes { get; } = NativeFeatures.Create(options.Font.Axes);
 
-    public string FontFace { get; } = FontFamilyList.Format(appearance.Font.Families);
+    public string FontFace { get; } = FontFamilyList.Format(options.Font.Families);
 
-    public IDictionary<string, float> FontFeatures { get; } = NativeFeatures.Create(appearance.Font.Features);
+    public IDictionary<string, float> FontFeatures { get; } = NativeFeatures.Create(options.Font.Features);
 
-    public float FontSize { get; } = (float)appearance.Font.Size;
+    public float FontSize { get; } = (float)options.Font.Size;
 
-    public FontWeight FontWeight { get; } = new() { Weight = appearance.Font.Weight };
+    public FontWeight FontWeight { get; } = new() { Weight = options.Font.Weight };
 
     public GraphicsAPI GraphicsAPI { get; } = GraphicsAPI.Automatic;
 
@@ -172,7 +172,7 @@ internal sealed partial class ControlSettings(TerminalAppearance appearance) : I
 
     public bool RightClickContextMenu { get; } = false;
 
-    public ScrollbarState ScrollState { get; } = NativeScrollbarState(appearance.Scrollbar);
+    public ScrollbarState ScrollState { get; } = NativeScrollbarState(options.Scrollbar);
 
     public bool ScrollToChangeOpacity { get; } = true;
 

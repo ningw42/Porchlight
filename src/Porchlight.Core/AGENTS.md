@@ -36,4 +36,8 @@
 - `SettingsCoordinator` resolves each field in strict order: built-in defaults → persisted `SettingsStore` → explicit CLI launch overrides → deliberate in-window edits. Never reconstruct persisted intent from resolved renderer state.
 - Use the official Catppuccin Palette ANSI slots for built-in schemes. Keep their persisted ASCII names stable and use imported Windows Terminal colors verbatim, even when a scheme name matches a built-in.
 - Keep WinRT renderer types out of `Porchlight.Core`: use `decimal` for font sizes, `uint` in `0..65535` for OpenType features, ordered string arrays for font families, `CursorShape` for cursors, `ScrollbarVisibility` for scrollbar visibility, `IntenseTextStyle` for SGR 1 intense text rendering, and `WindowBackdrop` for window backdrops.
-- `TerminalAppearanceSession` starts with the snapshot already mounted on a live pane and reloads it for any control-settings edit. Only an explicit blink change or a scheme change with an explicit blink preference calls `SetCursorBlink`. Commit each successful step so retries skip already-applied work; equal snapshots do nothing.
+
+# Terminal options
+
+- `TerminalOptionsSession` starts with a live pane’s mounted snapshot. Call `ReloadSettings` for control-setting edits; call `SetCursorBlink` only for an explicit blink change or to restore an explicit preference after a scheme change. Retries skip successful calls.
+- `TerminalOptions.RendersSamePreviewAs` compares rendered values, including effective blink and palette colors, not behavioral options. Classify each new option in the preview comparison tests.

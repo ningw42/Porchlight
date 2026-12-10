@@ -9,7 +9,7 @@ public sealed partial class TerminalAppearancePreview : UserControl
 {
     internal ulong OwningHwnd { private get; set; }
     PreviewConnection? output;
-    TerminalAppearance? applied;
+    TerminalOptions? applied;
     internal event Action<Size>? CellMeasured;
 
     public TerminalAppearancePreview()
@@ -20,29 +20,29 @@ public sealed partial class TerminalAppearancePreview : UserControl
 
     internal void Close()
     {
+        applied = null;
         if (output == null) return;
         output.Close();
         output = null;
-        applied = null;
         PreviewHost.Close(TerminalPreviewSample);
     }
 
-    internal void ApplyAppearance(TerminalAppearance appearance)
+    internal void ApplyTerminalOptions(TerminalOptions options)
     {
-        if (appearance == applied) return;
-        AutomationProperties.SetHelpText(TerminalPreviewSample, appearance.BlinkEnabled
-            ? $"Blinking {appearance.Cursor} cursor" : $"{appearance.Cursor} cursor");
+        if (applied is not null && options.RendersSamePreviewAs(applied)) return;
         PreviewConnection? pendingConnection = null;
         try
         {
-            var settings = new ControlSettings(appearance);
+            AutomationProperties.SetHelpText(TerminalPreviewSample, options.BlinkEnabled
+                ? $"Blinking {options.Cursor} cursor" : $"{options.Cursor} cursor");
+            var settings = new ControlSettings(options);
             ToolTipService.SetToolTip(TerminalPreviewSample, settings.FontFace);
             var connection = output ?? (pendingConnection = new PreviewConnection(DispatcherQueue, FitSample));
-            connection.CursorBlink = appearance.BlinkEnabled;
+            connection.CursorBlink = options.BlinkEnabled;
             PreviewHost.Show(TerminalPreviewSample, OwningHwnd, settings, connection);
             output = connection;
             pendingConnection = null;
-            applied = appearance;
+            applied = options;
             connection.Refresh();
         }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))

@@ -13,6 +13,11 @@ public sealed record TerminalScheme(string Name, Rgb Foreground, Rgb Background,
     static readonly string[] Slots = ["black", "red", "green", "yellow", "blue", "purple", "cyan", "white",
         "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightPurple", "brightCyan", "brightWhite"];
 
+    internal bool HasSameColorsAs(TerminalScheme other) =>
+        ReferenceEquals(this, other) ||
+        (Foreground == other.Foreground && Background == other.Background && Cursor == other.Cursor &&
+         Selection == other.Selection && Ansi.SequenceEqual(other.Ansi));
+
     internal static TerminalScheme FromJson(JsonElement scheme)
     {
         var name = scheme.GetProperty("name").GetString() ?? throw new FormatException("Missing scheme name.");

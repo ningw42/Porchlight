@@ -25,31 +25,31 @@ internal sealed class ViewerHost(Border host)
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int CloseViewer(nint host);
 
-    sealed class LiveTarget(ViewerHost owner, PaneConnection connection) : ITerminalAppearanceTarget
+    sealed class LiveTarget(ViewerHost owner, PaneConnection connection) : ITerminalOptionsTarget
     {
-        public void ReloadSettings(TerminalAppearance appearance) => owner.ApplySettings(new ControlSettings(appearance));
+        public void ReloadSettings(TerminalOptions options) => owner.ApplySettings(new ControlSettings(options));
         public void SetCursorBlink(bool enabled) => connection.SetCursorBlink(enabled);
     }
 
-    internal TerminalAppearanceSession Mount(ulong hwnd, TerminalAppearance initial, PaneConnection connection,
+    internal TerminalOptionsSession Mount(ulong hwnd, TerminalOptions initial, PaneConnection connection,
         TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste)
     {
         var settings = new ControlSettings(initial);
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
+        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
         using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(copy);
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
         Marshal.ThrowExceptionForHR(MountViewerWithClipboardText(
-            parent.ThisPtr, hwnd, appearance.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
-        return new TerminalAppearanceSession(new LiveTarget(this, connection), initial);
+            parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
+        return new TerminalOptionsSession(new LiveTarget(this, connection), initial);
     }
 
     void ApplySettings(IControlSettings settings)
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        using var appearance = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
-        Marshal.ThrowExceptionForHR(ApplyViewerSettings(parent.ThisPtr, appearance.ThisPtr));
+        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
+        Marshal.ThrowExceptionForHR(ApplyViewerSettings(parent.ThisPtr, nativeSettings.ThisPtr));
     }
 
     internal void Focus()

@@ -1,17 +1,17 @@
 namespace Porchlight.Core.Configuration;
 
-public interface ITerminalAppearanceTarget
+public interface ITerminalOptionsTarget
 {
-    void ReloadSettings(TerminalAppearance appearance);
+    void ReloadSettings(TerminalOptions options);
     void SetCursorBlink(bool enabled);
 }
 
-public sealed class TerminalAppearanceSession
+public sealed class TerminalOptionsSession
 {
-    readonly ITerminalAppearanceTarget target;
-    TerminalAppearance applied;
+    readonly ITerminalOptionsTarget target;
+    TerminalOptions applied;
 
-    public TerminalAppearanceSession(ITerminalAppearanceTarget target, TerminalAppearance initial)
+    public TerminalOptionsSession(ITerminalOptionsTarget target, TerminalOptions initial)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(initial);
@@ -19,7 +19,7 @@ public sealed class TerminalAppearanceSession
         applied = initial;
     }
 
-    public bool Apply(TerminalAppearance next)
+    public bool Apply(TerminalOptions next)
     {
         ArgumentNullException.ThrowIfNull(next);
         if (next == applied) return false;
