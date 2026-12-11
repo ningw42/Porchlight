@@ -187,14 +187,12 @@ function WaitForMainWindowTheme([ValidateSet('Light','Dark')]$expected, [string]
                 $btnEl = FindId SettingsButton
                 $browserEl = FindId MachineBrowser
                 $frameEl = FindId WorkspaceFrame
-                $paneEl = FindId PaneHost
                 $toggleEl = FindId SidebarToggle
                 $closeEl = FindId Close
                 if (!$btnEl -or !$browserEl -or !$frameEl -or !$toggleEl -or !$closeEl) { return }
                 $btn = $btnEl.Current.BoundingRectangle
                 $browser = $browserEl.Current.BoundingRectangle
                 $frame = $frameEl.Current.BoundingRectangle
-                $pane = if ($paneEl) { $paneEl.Current.BoundingRectangle } else { [Windows.Rect]::Empty }
                 $toggleRect = $toggleEl.Current.BoundingRectangle
                 $closeRect = $closeEl.Current.BoundingRectangle
                 if ($btn.IsEmpty -or $browser.IsEmpty -or $frame.IsEmpty -or $toggleRect.IsEmpty -or $closeRect.IsEmpty) { return }
@@ -209,10 +207,11 @@ function WaitForMainWindowTheme([ValidateSet('Light','Dark')]$expected, [string]
                 $sy = [int][Math]::Floor($btn.Top + ($btn.Height - $sh) / 2)
                 $sidebar = MeasureThemeRegion $hwnd (NewScreenRect $sx $sy $sw $sh)
 
-                $pad = if (!$pane.IsEmpty -and ($pane.Top - $frame.Top) -ge 3) { [int][Math]::Floor($pane.Top - $frame.Top) } else { [Math]::Max(3, [int][Math]::Round(4 * $scale)) }
-                $ww = [int][Math]::Floor([Math]::Min(64 * $scale, $frame.Width * 0.50))
-                $wx = [int][Math]::Floor($frame.Left + ($frame.Width - $ww) / 2)
-                $workspace = MeasureThemeRegion $hwnd (NewScreenRect $wx ([int][Math]::Floor($frame.Top) + 1) $ww ([Math]::Max(2, $pad - 2)))
+                # Once mounted, the terminal covers the frame and uses its own color scheme.
+                $mounted = $frameEl.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
+                $workspace = if (!$mounted) {
+                    MeasureThemeRegion $hwnd (NewScreenRect ($frame.Left + $frame.Width / 2) ($frame.Top + $frame.Height / 2) 8 8)
+                }
 
                 $tInset = [Math]::Max(2, [int][Math]::Round(2 * $scale))
                 $sidebarToggle = MeasureThemeRegion $hwnd (NewScreenRect `
@@ -238,7 +237,7 @@ function WaitForMainWindowTheme([ValidateSet('Light','Dark')]$expected, [string]
                 }
                 (Test-SurfacePolarity $titleBarDrag $expected) -and
                     (Test-SurfacePolarity $sidebar $expected) -and
-                    (Test-SurfacePolarity $workspace $expected) -and
+                    ($mounted -or (Test-SurfacePolarity $workspace $expected)) -and
                     (Test-SurfacePolarity $sidebarToggle $expected -requireGlyphContrast) -and
                     (Test-SurfacePolarity $closeButton $expected -requireGlyphContrast)
             })

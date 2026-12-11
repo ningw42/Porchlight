@@ -164,7 +164,7 @@ internal sealed partial class ControlSettings(TerminalOptions options) : IContro
 
     public GraphicsAPI GraphicsAPI { get; } = GraphicsAPI.Automatic;
 
-    public string Padding { get; } = "8, 8, 8, 8";
+    public string Padding { get; } = "0";
 
     public PathTranslationStyle PathTranslationStyle { get; } = PathTranslationStyle.None;
 

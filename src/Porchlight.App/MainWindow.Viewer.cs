@@ -142,7 +142,7 @@ public sealed partial class MainWindow
         mountedViewer = null; connection = null; insidePane = false;
         if (bridge != null) await bridge.CloseAsync();
         // Release any size held on the outgoing surface; mount the next viewer at its settled grid.
-        if (sidebarAnimation != null) UpdateSidebar(animate: false);
+        if (sidebarAnimation != null || heldSurface != null) UpdateSidebar();
         if (bridge != null) viewerHost.Close();
     }
 

@@ -369,6 +369,15 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckAppearanceLayout $settings
     SelectSettingsPage $settings Terminal
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+    # The specimen can have blank rows above it. Measure the first visible cell, inside the preview border.
+    [void](WaitFor 'first visible preview cell flush with TermControl' {
+        $pane = $text.DocumentRange.GetEnclosingElement().Current.BoundingRectangle
+        $cell = $text.GetVisibleRanges()[0]
+        if (!$cell -or $pane.IsEmpty) { return }
+        $cell.ExpandToEnclosingUnit('Character')
+        $rect = $cell.GetBoundingRectangles()
+        $rect.Count -eq 1 -and [Math]::Abs($rect[0].Left - $pane.Left) -le 1 -and [Math]::Abs($rect[0].Top - $pane.Top) -le 1
+    })
     CheckPreviewPointer $settings $text
     if ($CheckFocus) {
         CheckCategoryFocus $settings TerminalCategory

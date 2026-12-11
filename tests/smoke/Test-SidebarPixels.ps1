@@ -1,6 +1,7 @@
-# The SidebarPixels suite supplies a wide, fully painted synthetic terminal. Return it wide.
+# The SidebarPixels suite supplies a wide, fully painted synthetic terminal.
 param($Hwnd, $Frame, $Toggle, $State, [switch]$Instant, $Baseline)
 $ErrorActionPreference = 'Stop'
+$arm = if ($Instant) { 'Instant' } else { 'Animated' }
 Add-Type -AssemblyName System.Drawing.Common,System.Windows.Forms
 Add-Type @'
 using System;
@@ -24,35 +25,39 @@ try {
     $screen = [Windows.Forms.Screen]::FromHandle($Hwnd); $hz = [FixturePixels]::RefreshHz($screen.DeviceName)
     if ($hz -le 1) { throw 'Cannot measure a one-frame budget without the fixture display refresh rate' }
     $frameMs = 1000.0 / $hz
-    $r = $Frame.Current.BoundingRectangle; $x = [int]$r.Left; $y = [int]($r.Top + $r.Height / 2)
-    $rect = [Drawing.Rectangle]::new(0, 0, [int]$r.Width, 1)
-    if (!$screen.Bounds.Contains([Drawing.Rectangle]::new($x,$y,$rect.Width,1))) { throw 'Keep the fixture scanline on one monitor' }
-    $line = [Drawing.Bitmap]::new($rect.Width, 1, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [Drawing.Graphics]::FromImage($line); $pixels = [int[]]::new($rect.Width)
+    # Capture adjacent scanlines in one frame: the blank end of the banner row for the
+    # painted pane edge, and the next row for VT markers. Neither needs a right gutter.
+    $text = WaitForTerminalText PaneHost $Frame "Fixture $($State.activeAddress)"
+    $banner = $text.DocumentRange.FindText('Fixture', $false, $false).GetBoundingRectangles()[0]
+    $r = $Frame.Current.BoundingRectangle; $x = [int]$r.Left; $y = [int]$banner.Bottom - 1
+    $rect = [Drawing.Rectangle]::new(0, 0, [int]$r.Width, 2)
+    if (!$screen.Bounds.Contains([Drawing.Rectangle]::new([Drawing.Point]::new($x,$y), $rect.Size))) { throw 'Keep the fixture scanlines on one monitor' }
+    $scanlines = [Drawing.Bitmap]::new($rect.Width, $rect.Height, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [Drawing.Graphics]::FromImage($scanlines); $pixels = [int[]]::new($rect.Width)
+    # The geometry check allows 1 physical pixel of drift; the outermost pixel can be window chrome.
+    $edgeX = $rect.Width - 2
     function Sample {
-        # One scanline of the topmost fixture only; never save an image or inspect a user's terminal.
+        # Sample only the topmost fixture; never save an image or inspect a user's terminal.
         $g.CopyFromScreen($x, $y, 0, 0, $rect.Size)
-        $bits = $line.LockBits($rect, [Drawing.Imaging.ImageLockMode]::ReadOnly, $line.PixelFormat)
-        try { [Runtime.InteropServices.Marshal]::Copy($bits.Scan0, $pixels, 0, $pixels.Length) }
-        finally { $line.UnlockBits($bits) }
+        $bits = $scanlines.LockBits($rect, [Drawing.Imaging.ImageLockMode]::ReadOnly, $scanlines.PixelFormat)
+        try {
+            $edgeColor = [Runtime.InteropServices.Marshal]::ReadInt32($bits.Scan0, 4 * $edgeX)
+            [Runtime.InteropServices.Marshal]::Copy([IntPtr]::Add($bits.Scan0, $bits.Stride), $pixels, 0, $pixels.Length)
+        }
+        finally { $scanlines.UnlockBits($bits) }
         [pscustomobject]@{
             Left = [array]::IndexOf($pixels, [Drawing.Color]::Cyan.ToArgb()); Body = [array]::IndexOf($pixels, [Drawing.Color]::Magenta.ToArgb())
             Last = [Math]::Max([array]::LastIndexOf($pixels, [Drawing.Color]::Magenta.ToArgb()),
                 [Math]::Max([array]::LastIndexOf($pixels, [Drawing.Color]::Yellow.ToArgb()), [array]::LastIndexOf($pixels, [Drawing.Color]::Lime.ToArgb())))
             Wide = [array]::IndexOf($pixels, [Drawing.Color]::Yellow.ToArgb()); Narrow = [array]::IndexOf($pixels, [Drawing.Color]::Lime.ToArgb())
-            Edge = [array]::LastIndexOf($pixels, $edgeColor)
+            EdgeColor = $edgeColor
         }
     }
-    # Calibrate the painted edge in the right padding, independently of the right-aligned VT marker.
-    $edgeColor = 0; $clock = [Diagnostics.Stopwatch]::StartNew()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     do { $wide = Sample } while (($wide.Left -lt 0 -or $wide.Wide -lt 0) -and $clock.ElapsedMilliseconds -lt 1000)
     if ($wide.Left -lt 0 -or $wide.Body -le $wide.Left -or $wide.Wide -le $wide.Body -or $wide.Last -le $wide.Wide) {
         throw 'Fixture colors are not visible before the sidebar pixel check'
     }
-    $edge = [int](FindId PaneHost).Current.BoundingRectangle.Right - $x - 1
-    if ($edge -le $wide.Last -or $edge -ge $pixels.Length) { throw 'Pane edge is outside the sampled right padding' }
-    $edgeColor = $pixels[$edge]
-    if ([array]::LastIndexOf($pixels,$edgeColor) -ne $edge) { throw 'Cannot distinguish the pane edge from its frame' }
     $wideCols = $State.columns; $cellWidth = ($wide.Body - $wide.Left) / 2
     if ([Math]::Abs(($wide.Last - $wide.Wide + 1) - 3 * $cellWidth) -gt 1) { throw 'Wide repaint marker is not at the trailing columns' }
 
@@ -86,9 +91,12 @@ try {
             $settled = $null; $clock.Restart(); $Toggle.Toggle() # Include dispatch and delivery of the resize in both arms.
             do {
                 $s = Sample; $ms = $clock.Elapsed.TotalMilliseconds
-                if ([Math]::Abs($s.Edge - $edge) -gt 1) { throw "Collapse moved the painted pane edge from $edge to $($s.Edge) ($delay ms, trial $i)" }
                 $bounds = $Frame.Current.BoundingRectangle
-                if ([Math]::Abs($bounds.Right - $r.Right) -gt 1) { throw 'Collapse moved the workspace right edge' }
+                if ($s.EdgeColor -ne $wide.EdgeColor) {
+                    throw ('{0} collapse at ({1},{2}): expected #{3:X8}, actual #{4:X8}; right edge moved {5} px, last painted column at {6} ({7} ms repaint, trial {8})' -f
+                        $arm,($x + $edgeX),$y,$wide.EdgeColor,$s.EdgeColor,($bounds.Right - $r.Right),$s.Last,$delay,$i)
+                }
+                if ([Math]::Abs($bounds.Right - $r.Right) -gt 1) { throw "$arm collapse moved the workspace right edge: $r -> $bounds ($delay ms repaint, trial $i)" }
                 if ($bounds.Left -gt $r.Left + 1 -and $bounds.Left -lt $left - 1) { $sawSlide = $true }
                 if ($s.Wide -eq $wide.Wide -and $s.Last -eq $wide.Last) {
                     if ($null -eq $settled) { $settled = $ms }
@@ -114,9 +122,18 @@ try {
             if ($delta -gt $frameMs) { throw $report }; Write-Host $report
         }
     }
+    # Negative control: expose the frame at the exact pixel used for the collapse check.
+    ToggleSidebarWithViewer
+    SelectSpace core-local Archive @{}
+    $Toggle.Toggle()
+    [void](WaitFor 'empty workspace distinguishable from the painted pane edge' {
+        if ($Frame.Current.BoundingRectangle -ne $r) { return }
+        $empty = Sample
+        $empty.Body -lt 0 -and $empty.EdgeColor -ne $wide.EdgeColor
+    })
 } finally {
     $State.repaintDelayMs = $null
-    if ($g) { $g.Dispose() }; if ($line) { $line.Dispose() }
+    if ($g) { $g.Dispose() }; if ($scanlines) { $scanlines.Dispose() }
     [void][FixturePixels]::SetWindowPos($Hwnd, [intptr](-2), 0,0,0,0, 0x13)
     [void][FixturePixels]::SetThreadDpiAwarenessContext($oldDpi)
 }

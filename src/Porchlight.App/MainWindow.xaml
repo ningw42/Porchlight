@@ -144,7 +144,7 @@
       </Grid>
 
       <Border x:Name="WorkspaceFrame" Grid.Column="1" AutomationProperties.Name="Terminal workspace"
-              Padding="4" Background="{ThemeResource TabViewItemHeaderBackgroundSelected}">
+              Background="{ThemeResource TabViewItemHeaderBackgroundSelected}">
         <!-- Keep the rounded clip on the viewport: PaneHost can be wider during a sidebar slide. -->
         <Border CornerRadius="4">
           <Border x:Name="PaneHost" GotFocus="PaneGotFocus" LostFocus="PaneLostFocus" />

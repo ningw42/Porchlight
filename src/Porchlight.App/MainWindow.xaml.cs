@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Porchlight.Core;
 using Porchlight.Core.Configuration;
@@ -187,23 +188,39 @@ public sealed partial class MainWindow : Window
 
     readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
     Storyboard? sidebarAnimation;
-    SwapChainPanel? expandingSurface;
+    SwapChainPanel? heldSurface;
+    enum InstantCollapse { None, SubmitResize, Reveal }
+    InstantCollapse instantCollapse;
+
+    bool HoldDrawingSurface(double extraWidth)
+    {
+        if (mountedViewer == null || viewerHost.Surface() is not SwapChainPanel { ActualWidth: > 0 } surface ||
+            surface.ReadLocalValue(FrameworkElement.MinWidthProperty) != DependencyProperty.UnsetValue) return false;
+        heldSurface = surface;
+        surface.MinWidth = surface.ActualWidth + extraWidth;
+        return true;
+    }
 
     void LayoutSizeChanged(object sender, SizeChangedEventArgs e)
     {
         Sidebar.Width = Math.Min(280, e.NewSize.Width / 2);
         if (e.NewSize.Width < 800 && (e.PreviousSize.Width == 0 || e.PreviousSize.Width >= 800))
             SidebarToggle.IsChecked = false;
-        UpdateSidebar(animate: false);
+        UpdateSidebar();
     }
 
     void SidebarToggled(object sender, RoutedEventArgs e)
     {
-        if (SidebarSlot?.IsLoaded == true) UpdateSidebar(animate: !options.NoSidebarAnimation);
+        if (SidebarSlot?.IsLoaded == true) UpdateSidebar(toggled: true);
     }
 
-    void UpdateSidebar(bool animate)
+    void UpdateSidebar(bool toggled = false)
     {
+        if (instantCollapse != InstantCollapse.None)
+        {
+            CompositionTarget.Rendering -= FinishInstantCollapse;
+            instantCollapse = InstantCollapse.None;
+        }
         bool open = SidebarToggle.IsChecked == true;
         double from = SidebarSlot.ActualWidth, to = open ? Sidebar.Width : 0;
         if (sidebarAnimation is { } previous)
@@ -212,13 +229,23 @@ public sealed partial class MainWindow : Window
             previous.Stop();
             sidebarAnimation = null;
         }
-        if (expandingSurface is { } held)
+        if (heldSurface is { } held)
         {
             held.ClearValue(FrameworkElement.MinWidthProperty);
-            expandingSurface = null;
+            heldSurface = null;
+        }
+        bool slideEnabled = toggled && !options.NoSidebarAnimation && uiSettings.AnimationsEnabled;
+        if (toggled && !open && from > 0 && !slideEnabled && HoldDrawingSurface(from))
+        {
+            // Resize at the old origin before revealing the new one. Moving them together can
+            // present the old, narrow swap chain at the left edge, exposing the window backdrop.
+            PaneHost.Width = PaneHost.ActualWidth;
+            instantCollapse = InstantCollapse.SubmitResize;
+            CompositionTarget.Rendering += FinishInstantCollapse;
+            return;
         }
         SidebarSlot.Width = to;
-        if (!animate || from == to || !uiSettings.AnimationsEnabled)
+        if (!slideEnabled || from == to)
         {
             Sidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             PaneHost.Width = double.NaN;
@@ -229,13 +256,9 @@ public sealed partial class MainWindow : Window
         Sidebar.Visibility = Visibility.Visible;
         // On expansion move column one with the divider, but don't shrink the swap chain until
         // its origin has arrived. Otherwise DWM can show the narrow buffer at the old origin.
-        // Hold only the drawing surface so the padding and scrollbar still fit.
-        // Cleanup uses ClearValue, so don't replace an existing local MinWidth or binding.
-        if (open && mountedViewer != null && viewerHost.Surface() is SwapChainPanel { ActualWidth: > 0 } surface &&
-            surface.ReadLocalValue(FrameworkElement.MinWidthProperty) == DependencyProperty.UnsetValue)
+        // Hold only the drawing surface so the scrollbar still fits.
+        if (open && HoldDrawingSurface(0))
         {
-            expandingSurface = surface;
-            surface.MinWidth = surface.ActualWidth;
             PaneHost.Width = double.NaN;
             PaneHost.HorizontalAlignment = HorizontalAlignment.Stretch;
         }
@@ -256,9 +279,15 @@ public sealed partial class MainWindow : Window
         animation.Begin();
     }
 
+    void FinishInstantCollapse(object? sender, object e)
+    {
+        if (instantCollapse == InstantCollapse.SubmitResize) instantCollapse = InstantCollapse.Reveal;
+        else if (instantCollapse == InstantCollapse.Reveal) UpdateSidebar();
+    }
+
     void SidebarAnimationCompleted(object? sender, object e)
     {
-        if (sender is Storyboard finished && finished == sidebarAnimation) UpdateSidebar(animate: false);
+        if (sender is Storyboard finished && finished == sidebarAnimation) UpdateSidebar();
     }
 
     void RefreshList(CoreSession s, bool initial = false, bool useAvailableLayout = false)
