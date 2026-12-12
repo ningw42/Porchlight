@@ -153,7 +153,6 @@ public class AgentSessionTests
     {
         using var p = new Peer(); var clock = new FakeTimeProvider();
         const string address = "studio/t1";
-        static object Route(string state) => new { id = "stable", name = "studio", state };
         await using var s = await Connect(p, [Terminal(address, "working")], clock, [Route("unreachable")]);
         async Task Availability(string state)
         {
@@ -216,7 +215,6 @@ public class AgentSessionTests
     public async Task ReconnectingAViewedRemoteDoesNotUndoAnotherClientsMarkUnread()
     {
         using var p = new Peer(); const string address = "studio/t1";
-        static object Route(string state) => new { id = "stable", name = "studio", state };
         await using var s = await Connect(p, [Terminal(address, "idle", turn: 8, labels: Seen("7"))],
             machines: [Route("connected")], actions: true);
         s.Watch(new("stable", address)); int id = await Label(p, "stable/t1", "8");
@@ -234,7 +232,32 @@ public class AgentSessionTests
         await Send(p, Status(1, "idle"), Turn(2, 1)); Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
         await Send(p, Line("missed", new { seq = 4, terminals = new[] { Terminal("t1", "idle", turn: 1) } }));
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
-        Assert.IsTrue(s.DrainNotifications().All(c => c.Notification == null));
+        Assert.IsEmpty(s.DrainNotifications()); // Leave the already-delivered notification active.
+        await Send(p, Line("missed", new { seq = 5, terminals = new[] { Terminal("t1", "idle", turn: 1, labels: Seen("1")) } }));
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsNull(s.DrainNotifications().Single().Notification);
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task ResyncPreservesAnOutstandingPromptUntilSeenOrResolved(bool markedSeen)
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working", turn: 1)]);
+        await Send(p, Status(1, "blocked", "question"), Turn(2, 2, "blocked"));
+        Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
+        await Send(p, Line("missed", new { seq = 3, terminals = new[] { Terminal("t1", "error", kind: "question", turn: 2) } }));
+        Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+        await Send(p, Line("missed", new { seq = 4, terminals = new[] {
+            Terminal("t1", markedSeen ? "blocked" : "working", turn: 2, labels: markedSeen ? Seen("2") : null) } }));
+        Assert.AreEqual(markedSeen ? AgentStatus.NeedsInput : AgentStatus.Working, s.Agents.Single().Status);
+        Assert.IsNull(s.DrainNotifications().Single().Notification);
+    }
+
+    [TestMethod]
+    public async Task ResyncToAnotherUnreadTurnWithdrawsTheOldCompletionWithoutCreatingANewOne()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working", labels: Seen("0"))]);
+        await Send(p, Status(1, "idle"), Turn(2, 1)); Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
+        await Send(p, Line("missed", new { seq = 4, terminals = new[] { Terminal("t1", "done", turn: 2, labels: Seen("0")) } }));
+        Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); Assert.IsNull(s.DrainNotifications().Single().Notification);
     }
 
     [TestMethod]
@@ -243,6 +266,31 @@ public class AgentSessionTests
         using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working", turn: 7, labels: Seen("8"))]);
         await Send(p, Status(1, "idle"), Turn(2, 8));
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task FallbackFinishUsesLocalUnreadnessUntilTheGatewayNumbersTheTurn(bool timeout)
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await Connect(p, [Terminal("t1", "working", turn: 1, labels: Seen("1"))], clock, actions: true);
+        await Send(p, Status(1, "idle"));
+        if (timeout) clock.Advance(TimeSpan.FromMilliseconds(250)); else await Send(p, Event(2, "title", new { title = "New" }));
+        Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
+        Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
+        s.Watch(new("peer", "t1")); s.Watch(null); await p.Fence(); // no write for an invented turn 2
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsNull(s.DrainNotifications().Single().Notification);
+        var turn = Turn(3, 2); await p.Write(9, 0, turn);
+        int id = await Label(p, "t1", "2"); await p.Credit(9, turn.Length); await p.Reply(id, new { });
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod]
+    public async Task SeenPromptResolutionRetractsInsteadOfNotifyingDone()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "idle", turn: 1, labels: Seen("1"))]);
+        await Send(p, Status(1, "error")); Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
+        await Send(p, Status(2, "idle")); Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+        Assert.IsNull(s.DrainNotifications().Single().Notification);
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
@@ -270,6 +318,28 @@ public class AgentSessionTests
         s.Watch(target); Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); s.Watch(null);
         await Send(p, Event(1, "labels", new { labels = Seen(7) })); // not a decimal string: use local read history
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); await p.Fence();
+    }
+
+    [TestMethod]
+    public async Task RefusingAWriteAfterStatusClearsDoesNotPublishANonAgent()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "idle", turn: 8, labels: Seen("7"))], actions: true);
+        s.Watch(new("peer", "t1")); int id = await Label(p, "t1", "8"); s.Watch(null);
+        await Send(p, Status(1, null)); int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
+        await p.Refuse(id); await p.Fence(); Assert.AreEqual(0, changes); Assert.IsEmpty(s.Agents);
+        await Send(p, Status(2, "idle")); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task SettlingAnUnwatchedPromptDoesNotPublishItTwice(bool timeout)
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await Connect(p, [Terminal("t1", "working")], clock);
+        await Send(p, Status(1, "blocked")); Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
+        int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
+        if (!timeout) await Send(p, Event(2, "title", new { title = "✳ Public tab" }));
+        clock.Advance(TimeSpan.FromMilliseconds(250));
+        Assert.AreEqual(0, changes); Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
     }
 
     [TestMethod]
@@ -312,8 +382,8 @@ public class AgentSessionTests
         int id = await Label(p, "t1", "1"); await p.Credit(9, turn.Length);
         await p.Reply(id, new { }); await p.Fence();
         Assert.IsEmpty(s.DrainNotifications());
-        await Send(p, Status(3, "idle")); // prompt was resolved while unwatched
-        Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
+        await Send(p, Status(3, "idle")); // resolved while unwatched, but the reported turn has already been seen
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
     }
 
     [TestMethod]
@@ -348,6 +418,7 @@ public class AgentSessionTests
         Assert.IsTrue(changes.All(change => change.Notification == null));
     }
 
+    static object Route(string state) => new { id = "stable", name = "studio", state };
     static object Seen(object value) => new Dictionary<string, object> { ["herdr.seen"] = value };
     static byte[] Turn(int seq, ulong turn, string state = "idle") => Event(seq, "turn", new { turn, state });
 
@@ -381,6 +452,72 @@ public class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task MalformedEventPayloadsDoNotEraseReportsOrDisconnect()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working")]);
+        int seq = 0;
+        foreach (var type in new[] { "status", "turn", "labels" })
+            await Send(p, Line("event", new { seq = ++seq, type, terminal = "t1" }), Event(++seq, type, null), Event(++seq, type, 42));
+        Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+        await Send(p, Status(++seq, "blocked"));
+        Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
+    }
+
+    [TestMethod]
+    public async Task LiveStatusWithoutTimestampOrAppUsesTheRunningProgram()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working", ms: 14),
+            new { address = "t2", state = "live", argv = new[] { "pwsh.exe" } }]);
+        var report = new { status = new { state = "blocked" } };
+        await Send(p, Event(1, "status", report), Event(2, "status", report, "t2"));
+        CollectionAssert.AreEqual(new[] { "Git Changes", "pwsh" }, s.Agents.Select(a => a.App).ToArray());
+        Assert.IsTrue(s.Agents.All(a => a.StatusMs == null));
+    }
+
+    [TestMethod]
+    public async Task ConcurrentReadersAndWatchersDoNotWaitForLabelConfirmation()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working")], actions: true);
+        await Send(p, Status(1, "idle"), Turn(2, 1));
+        var target = new TerminalRef("peer", "t1");
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
+        var workers = Enumerable.Range(0, 8).Select(async i => {
+            await ready.Task.ConfigureAwait(false);
+            for (int n = 0; n < 128; n++)
+                if (i % 2 == 0) s.Watch(target);
+                else
+                {
+                    var row = s.Agents.Single(); Assert.AreSame(s.Directory.Terminals.Single(), row.Terminal);
+                    Assert.IsTrue(s.DrainNotifications().All(c => c.Target == target));
+                }
+        }).ToArray();
+        ready.SetResult(); await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(4));
+        int id = await Label(p, "t1", "1"); await p.Fence(); // exactly one write; still no reply
+        Assert.AreEqual(0, changes); Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+        await p.Reply(id, new { });
+    }
+
+    [TestMethod]
+    public async Task CyclicParentReportsStayReachableOnceWithoutNotifying()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working", parent: "t1"), Terminal("t2", "working", parent: "t3"),
+            Terminal("t3", "working", parent: "peer/t2"), Terminal("t4", "working", parent: "t3")]);
+        await Send(p, Status(1, "blocked"), Status(2, "blocked", terminal: "t2"));
+        var visited = new HashSet<string>();
+        void Visit(Agent agent)
+        {
+            Assert.IsTrue(visited.Add(agent.Target.Address), "Each agent must be reachable exactly once.");
+            if (agent.Target.Address == "t3") Assert.IsTrue(agent.SubAgents.Any(a => a.Target.Address == "t4"));
+            foreach (var child in agent.SubAgents) Visit(child);
+        }
+        foreach (var root in s.Agents) Visit(root);
+        CollectionAssert.AreEquivalent(new[] { "t1", "t2", "t3", "t4" }, visited.ToArray());
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod]
     public async Task RosterOrdersAttentionByAgeAndNestsOnlyUnderTheSameMachine()
     {
         using var peer = new Peer();
@@ -390,7 +527,7 @@ public class AgentSessionTests
             Terminal("studio/t1", "idle"), Terminal("studio/t2", "working", parent: "t1"),
             Terminal("studio/t3", "blocked", parent: "studio/t1"), Terminal("studio/t4", "working", parent: "t9")],
             machines: [new { id = "remote", name = "studio", state = "connected" }]);
-        CollectionAssert.AreEqual(new[] { "t5", "t4", "t3", "t7", "t6", "t1", "t2", "studio/t4", "studio/t1" },
+        CollectionAssert.AreEqual(new[] { "t5", "t3", "t4", "t7", "t6", "t1", "t2", "studio/t4", "studio/t1" },
             s.Agents.Select(a => a.Target.Address).ToArray());
         Assert.AreEqual("t8", s.Agents.Single(a => a.Target.Address == "t1").SubAgents.Single().Target.Address);
         CollectionAssert.AreEqual(new[] { "studio/t3", "studio/t2" }, s.Agents[^1].SubAgents.Select(a => a.Target.Address).ToArray());

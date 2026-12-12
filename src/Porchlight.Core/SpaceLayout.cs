@@ -107,6 +107,8 @@ internal sealed class SpaceLayout
         Property(obj, key) is { ValueKind: JsonValueKind.Array } items ? items.EnumerateArray() : [];
     static string? StringValue(JsonElement obj, string key) =>
         Property(obj, key) is { ValueKind: JsonValueKind.String } field ? field.GetString() : null;
+    internal static ulong? Number(JsonElement obj, string key) =>
+        Property(obj, key) is { ValueKind: JsonValueKind.Number } field && field.TryGetUInt64(out var n) ? n : null;
     internal static string? Text(JsonElement obj, string key) => StringValue(obj, key) is { } s &&
         !string.IsNullOrWhiteSpace(s) && !s.Any(char.IsControl) ? s : null;
 }
