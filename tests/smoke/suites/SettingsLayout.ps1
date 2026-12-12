@@ -2,6 +2,20 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
+function SegmentedRowIs($picker, [string[]]$expected) {
+    if (!$picker -or $picker.Current.IsOffscreen) { return $false }
+    $items = @(SegmentedItems $picker)
+    if ($items.Count -ne $expected.Count -or ($items.Current.Name -join ',') -cne ($expected -join ',')) { return $false }
+    $previous = $null
+    foreach ($item in $items) {
+        $rect = $item.Current.BoundingRectangle
+        if ($item.Current.IsOffscreen -or $rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { return $false }
+        if ($previous -and ($rect.Left -lt $previous.Right - 1 -or [Math]::Abs($rect.Top - $previous.Top) -gt 1)) { return $false }
+        $previous = $rect
+    }
+    return $true
+}
+
 function CheckCategoryFocus($settings, $categoryId) {
     [void](WaitFor "$categoryId focused with no suggestion list open" {
         (FindId $categoryId $settings).Current.HasKeyboardFocus -and !(VisibleSuggestions $settings)
@@ -115,18 +129,17 @@ function CheckPreviewViewport($settings, $text, $launchHeight) {
             $caret.ExpandToEnclosingUnit('Character')
             $end = $caret.GetBoundingRectangles()
             if ($end.Count -eq 1 -and $last.GetBoundingRectangles().Count) {
-                [pscustomobject]@{ Height = $h; Span = $end[0].Bottom - $first[0].Top }
+                [pscustomobject]@{ FrameTop = $bounds.Top; Height = $h; Span = $end[0].Bottom - $first[0].Top }
             }
         }
         if ($pt -eq 32) { $mediumHeight = $cell.Height }
         if ($pt -eq 100) { $capHeight = $cell.Height }
         # Native UIA caches a clipped origin. Use only its row span; anchor it to the XAML host at
         # page offset zero. A tall specimen is fine if ordinary outer scrolling can reveal its end.
-        $start = $frame.Current.BoundingRectangle.Top
         [void](WaitFor "last preview row reachable on the Settings page at $width DIPs / $pt pt" {
             $view = $page.Current.BoundingRectangle
             $travel = $view.Height * (100 / $scroll.Current.VerticalViewSize - 1)
-            $y = $start + $cell.Span - $cell.Height / 2 - $travel * $scroll.Current.VerticalScrollPercent / 100
+            $y = $cell.FrameTop + $cell.Span - $cell.Height / 2 - $travel * $scroll.Current.VerticalScrollPercent / 100
             $shown = [Windows.Rect]::Intersect($view, $frame.Current.BoundingRectangle)
             if ($y -ge $shown.Top -and $y -lt $shown.Bottom) { return $true }
             if ($travel -gt 0) { $scroll.SetScrollPercent(-1, [Math]::Min(100, 100 * ($cell.Span - $cell.Height) / $travel)) }
@@ -238,29 +251,39 @@ function CheckSettingsLayout($settings) {
             return
         }
         if ($intensePicker.Current.Name -cne 'Intense text style') { return }
-        $items = @(SegmentedItems $intensePicker)
-        if (($items.Current.Name -join ',') -cne 'None,Bold,Bright,Both') { return }
+        if (!(SegmentedRowIs $intensePicker 'None','Bold','Bright','Both')) { return }
         if ((SelectedIntenseTextStyle $settings) -cne 'Bright') { return }
         $featuresCard.Current.BoundingRectangle.Bottom -lt $intensePicker.Current.BoundingRectangle.Top -and
             $intensePicker.Current.BoundingRectangle.Bottom -lt $cursorHeading.Current.BoundingRectangle.Top
     })
 
-    # Verify the Scrolling section below Cursor with accessible Level 2 heading and Visible/Hidden/Always choices.
+    [void](WaitFor 'horizontal cursor shapes above the Scrolling section' {
+        $cursorPicker = FindId CursorShapePicker $settings
+        $scrolling = FindId ScrollingHeading $settings
+        if (!$cursorPicker -or !$scrolling) { return }
+        if ($cursorPicker.Current.IsOffscreen -or $scrolling.Current.IsOffscreen) {
+            if ($scroll.Current.VerticallyScrollable -and $scroll.Current.VerticalScrollPercent -lt 100) {
+                $scroll.Scroll('NoAmount', 'SmallIncrement')
+            }
+            return
+        }
+        (SegmentedRowIs $cursorPicker 'Vintage','Bar','Underscore','FilledBox','EmptyBox') -and
+            $cursorPicker.Current.BoundingRectangle.Bottom -lt $scrolling.Current.BoundingRectangle.Top
+    })
+
+    # Verify the Scrolling section's accessible Level 2 heading and Visible/Hidden/Always choices.
     [void](WaitFor 'Scrolling section below Cursor with Scrollbar visibility segmented control' {
         if ($scroll.Current.VerticallyScrollable -and $scroll.Current.VerticalScrollPercent -lt 100) {
             $scroll.SetScrollPercent(-1, 100); return
         }
         $scrolling = FindId ScrollingHeading $settings
         $picker = FindId ScrollbarVisibilityPicker $settings
-        $cursorPicker = FindId CursorShapePicker $settings
-        if (!$scrolling -or !$picker -or !$cursorPicker -or $scrolling.Current.IsOffscreen -or $picker.Current.IsOffscreen) { return }
+        if (!$scrolling -or !$picker -or $scrolling.Current.IsOffscreen) { return }
         if ($scrolling.Current.Name -cne 'Scrolling' -or $scrolling.GetCurrentPropertyValue([AutomationElement]::HeadingLevelProperty) -ne 'Level2') { return }
         if ($picker.Current.Name -cne 'Scrollbar visibility') { return }
-        $items = @(SegmentedItems $picker)
-        if (($items.Current.Name -join ',') -cne 'Visible,Hidden,Always') { return }
+        if (!(SegmentedRowIs $picker 'Visible','Hidden','Always')) { return }
         if ((SelectedScrollbarVisibility $settings) -cne 'Visible') { return }
-        $cursorPicker.Current.BoundingRectangle.Bottom -lt $scrolling.Current.BoundingRectangle.Top -and
-            $scrolling.Current.BoundingRectangle.Bottom -lt $picker.Current.BoundingRectangle.Top
+        $scrolling.Current.BoundingRectangle.Bottom -lt $picker.Current.BoundingRectangle.Top
     })
     $selection = FindId SelectionHeading $settings
     $copy = FindId CopyOnSelectionSwitch $settings
@@ -311,7 +334,7 @@ function CheckAppearanceLayout($settings) {
     $scale = [PorchlightChrome]::GetDpiForWindow($settingsHwnd) / 96.0
     foreach ($width in 550,1150) {
         [PorchlightChrome]::Resize($settingsHwnd, $width * $scale, $original.Height)
-        [void](WaitFor "Appearance Color mode and Backdrop visible at $width DIPs" {
+        [void](WaitFor "horizontal Color mode and Backdrop rows at $width DIPs" {
             $window = $settings.Current.BoundingRectangle
             if ([Math]::Abs($window.Width / $scale - $width) -gt 16) { return }
             $nav = FindId Categories $settings
@@ -325,8 +348,8 @@ function CheckAppearanceLayout($settings) {
             if ($row.IsEmpty -or $mr.IsEmpty -or $br.IsEmpty -or $modePicker.Current.IsOffscreen -or $backdropPicker.Current.IsOffscreen) { return }
             if ($mr.Left -lt $row.Right -or $mr.Right -gt $window.Right -or $br.Left -lt $row.Right -or $br.Right -gt $window.Right) { return }
             if ($backdropPicker.Current.Name -cne 'Backdrop') { return }
-            $items = @(SegmentedItems $backdropPicker)
-            ($items.Current.Name -join ',') -ceq 'Mica,Mica Alt,Acrylic,None' -and
+            (SegmentedRowIs $modePicker 'System','Light','Dark') -and
+                (SegmentedRowIs $backdropPicker 'Mica','Mica Alt','Acrylic','None') -and
                 (SelectedBackdrop $settings) -ceq 'Mica Alt' -and
                 $mr.Bottom -lt $br.Top
         })

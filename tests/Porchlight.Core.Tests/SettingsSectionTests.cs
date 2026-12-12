@@ -9,7 +9,7 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class SettingsSectionTests
 {
-    static TomlTable ParseTable(string toml) => Toml.ToModel(toml);
+    static TomlTable ParseTable(string toml) => TomlSerializer.Deserialize<TomlTable>(toml)!;
 
     [TestMethod]
     public void AppearanceSectionDecodesDefaultsValidValuesAndRejectsInvalidOnes()
@@ -167,11 +167,11 @@ public class SettingsSectionTests
 
         // Whole font sizes serialize as TOML integers (14, not 14.0); fractional sizes serialize cleanly (12.3, 13.5).
         var wholeDoc = new TomlTable { ["terminal"] = TerminalSettings.Section.Encode(defaults with { FontSize = 14.0m }) };
-        StringAssert.Contains(Toml.FromModel(wholeDoc), "font_size = 14");
-        Assert.IsFalse(Toml.FromModel(wholeDoc).Contains("14.0", StringComparison.Ordinal));
+        StringAssert.Contains(TomlSerializer.Serialize(wholeDoc), "font_size = 14");
+        Assert.IsFalse(TomlSerializer.Serialize(wholeDoc).Contains("14.0", StringComparison.Ordinal));
 
         var fractionalDoc = new TomlTable { ["terminal"] = TerminalSettings.Section.Encode(defaults with { FontSize = 12.3m }) };
-        var fractionalToml = Toml.FromModel(fractionalDoc);
+        var fractionalToml = TomlSerializer.Serialize(fractionalDoc);
         StringAssert.Contains(fractionalToml, "font_size = 12.3");
         Assert.IsFalse(fractionalToml.Contains("12.3000", StringComparison.Ordinal));
 

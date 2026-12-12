@@ -149,10 +149,8 @@ internal sealed class AppTheme
         _ => (ElementTheme.Default, TitleBarTheme.UseDefaultAppMode)
     };
 
-    // Theme- and High-Contrast-aware solid backdrop bound directly to the window's
-    // ICompositionSupportsSystemBackdrop layer (same composition slot as MicaBackdrop
-    // and DesktopAcrylicBackdrop, avoiding managed SystemBackdrop subclass instability
-    // across runtime backdrop swaps in Windows App SDK 1.8).
+    // Use the same composition slot as Mica and Acrylic so switching to None paints
+    // a solid color behind the window content that follows the theme and High Contrast.
     sealed class SolidBackdrop : IDisposable
     {
         // WinUI 3 SolidBackgroundFillColorBase values (#F3F3F3 Light, #202020 Dark).

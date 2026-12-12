@@ -65,19 +65,19 @@
         </StackPanel>
       </controls:SettingsCard>
       <controls:SettingsCard Header="Intense text style">
-        <local:AccessibleSegmented x:Name="IntenseTextStylePicker" AutomationProperties.Name="Intense text style"
-                                   SelectionMode="Single" SelectionChanged="IntenseTextStyleChanged">
+        <controls:Segmented x:Name="IntenseTextStylePicker" AutomationProperties.Name="Intense text style"
+                            SelectionMode="Single" SelectionChanged="IntenseTextStyleChanged">
           <controls:SegmentedItem x:Name="IntenseStyleNone" Content="None" />
           <controls:SegmentedItem x:Name="IntenseStyleBold" Content="Bold" />
           <controls:SegmentedItem x:Name="IntenseStyleBright" Content="Bright" />
           <controls:SegmentedItem x:Name="IntenseStyleAll" Content="Both" />
-        </local:AccessibleSegmented>
+        </controls:Segmented>
       </controls:SettingsCard>
 
       <TextBlock Text="Cursor" Margin="0,24,0,8" Style="{ThemeResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
       <controls:SettingsCard Header="Shape">
-        <local:AccessibleSegmented x:Name="CursorShapePicker" AutomationProperties.Name="Cursor shape"
-                                   SelectionMode="Single" SelectionChanged="CursorChanged" />
+        <controls:Segmented x:Name="CursorShapePicker" AutomationProperties.Name="Cursor shape"
+                            SelectionMode="Single" SelectionChanged="CursorChanged" />
       </controls:SettingsCard>
       <controls:SettingsCard Header="Blink">
         <ToggleSwitch x:Name="CursorBlinkSwitch" AutomationProperties.Name="Cursor blink" IsOn="True"
@@ -86,12 +86,12 @@
 
       <TextBlock x:Name="ScrollingHeading" Text="Scrolling" Margin="0,24,0,8" Style="{ThemeResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
       <controls:SettingsCard Header="Scrollbar visibility">
-        <local:AccessibleSegmented x:Name="ScrollbarVisibilityPicker" AutomationProperties.Name="Scrollbar visibility"
-                                   SelectionMode="Single" SelectionChanged="ScrollbarVisibilityChanged">
+        <controls:Segmented x:Name="ScrollbarVisibilityPicker" AutomationProperties.Name="Scrollbar visibility"
+                            SelectionMode="Single" SelectionChanged="ScrollbarVisibilityChanged">
           <x:String>Visible</x:String>
           <x:String>Hidden</x:String>
           <x:String>Always</x:String>
-        </local:AccessibleSegmented>
+        </controls:Segmented>
       </controls:SettingsCard>
 
       <TextBlock x:Name="SelectionHeading" Text="Selection" Margin="0,24,0,8" Style="{ThemeResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />

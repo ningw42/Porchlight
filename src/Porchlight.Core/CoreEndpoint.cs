@@ -1,4 +1,6 @@
 using Tomlyn;
+using Tomlyn.Model;
+using Tomlyn.Parsing;
 
 namespace Porchlight.Core;
 
@@ -74,10 +76,13 @@ internal sealed record CoreEndpoint
 
         if (text != null)
         {
-            var parsed = Toml.Parse(text);
-            if (parsed.HasErrors) throw new CoreException(InvalidConfigMessage);
-            if (parsed.ToModel().TryGetValue("socket", out var value))
-                return new(value as string ?? throw new CoreException(InvalidConfigSocketTypeMessage), isExplicit: false);
+            try
+            {
+                SyntaxParser.ParseStrict(text); // Deserializing a TomlTable alone accepts duplicate keys.
+                if (TomlSerializer.Deserialize<TomlTable>(text)!.TryGetValue("socket", out var value))
+                    return new(value as string ?? throw new CoreException(InvalidConfigSocketTypeMessage), isExplicit: false);
+            }
+            catch (TomlException) { throw new CoreException(InvalidConfigMessage); }
         }
 
         string user = new((ReadEnv("USERNAME") ?? "").Where(char.IsAsciiLetterOrDigit).ToArray());

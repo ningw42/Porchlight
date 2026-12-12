@@ -263,7 +263,7 @@ public sealed record TerminalSettings
         if (value.FontSize is decimal size)
         {
             ValidateFontSize(size);
-            // Tomlyn does not serialize C# decimal as a TOML scalar; emit whole numbers as long and fractions as double.
+            // Tomlyn preserves decimal scale. Write whole sizes as integers (14) and fractions without trailing zeros (12.3).
             table["font_size"] = decimal.Truncate(size) == size ? (object)(long)size : (double)size;
         }
 

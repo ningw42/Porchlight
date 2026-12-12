@@ -1,5 +1,6 @@
 using Tomlyn;
 using Tomlyn.Model;
+using Tomlyn.Parsing;
 using Tomlyn.Syntax;
 
 namespace Porchlight.Core.Configuration;
@@ -813,13 +814,13 @@ internal static class TomlDocumentPatcher
         string text;
         try
         {
-            text = Toml.FromModel(wrapper);
+            text = TomlSerializer.Serialize(wrapper);
         }
         catch (Exception ex) when (ex is TomlException or InvalidOperationException or ArgumentException)
         {
             throw new NotSupportedException($"Unsupported TOML value type '{value.GetType().Name}'.", ex);
         }
-        var parsed = Toml.Parse(text);
+        var parsed = SyntaxParser.Parse(text);
         if (parsed.HasErrors || parsed.KeyValues.ChildrenCount != 1 || parsed.KeyValues.GetChild(0) is not { Value: { } syntax } kv)
             throw new NotSupportedException($"Unsupported TOML scalar value type '{value.GetType().Name}'.");
         kv.Value = null;
