@@ -219,17 +219,18 @@ public class SettingsStoreTests
     }
 
     [TestMethod]
-    public async Task MalformedOrInvalidUtf8FileBlocksWritesAndPreservesOriginalBytes()
+    [DataRow("[appearance\nmode = \"Dark\"\n")]
+    [DataRow("[appearance]\nmode = 'Dark'\n[plugin]\ncount = 1\ncount = 2\n", DisplayName = "Duplicate TOML keys block writes and preserve the original bytes")]
+    public async Task InvalidTomlBlocksWritesAndPreservesOriginalBytes(string toml)
     {
         using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
-        byte[] original = Encoding.UTF8.GetBytes("[appearance\nmode = \"Dark\"\n");
+        byte[] original = Encoding.UTF8.GetBytes(toml);
         await File.WriteAllBytesAsync(temp.Root.SettingsPath, original);
 
         var warnings = new WarningCollector();
         var store = await SettingsStore.OpenAsync(temp.Root, warnings);
-        Assert.IsNotEmpty(warnings.Snapshot());
-        StringAssert.Contains(warnings.Snapshot()[0], temp.Root.SettingsPath);
+        StringAssert.Contains(warnings.Snapshot().Single(), $"Could not parse settings in '{temp.Root.SettingsPath}'");
         Assert.AreEqual(AppearanceSettings.Section.Defaults, store.Read(AppearanceSettings.Section));
 
         // Clean flush with no edits succeeds and leaves file untouched.
@@ -241,8 +242,11 @@ public class SettingsStoreTests
         Assert.AreEqual(ColorMode.Light, store.Read(AppearanceSettings.Section).Mode);
         await Assert.ThrowsExactlyAsync<IOException>(() => store.FlushAsync());
         CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
+    }
 
-        // Invalid UTF-8 bytes also latch writes blocked and remain intact.
+    [TestMethod]
+    public async Task InvalidUtf8BlocksWritesAndPreservesOriginalBytes()
+    {
         using var utf8Temp = new TempSettingsDirectory();
         Directory.CreateDirectory(utf8Temp.Path);
         byte[] invalidUtf8 = [0xFF, 0xFE, 0x00, 0x80];

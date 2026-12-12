@@ -29,6 +29,7 @@
 
 # Settings and gateway lifecycle
 
+- Use Toolkit `Segmented` directly for Settings pickers. Its built-in peer exposes selection, and its horizontal layout binds to an ancestor of that exact type; subclasses stack items vertically.
 - Keep Settings modeless and unowned. When invoked from a focused pane, preserve input to that mounted pane on normal window activation; respect later focus changes and keyboard navigation. Closing Settings must not raise the main window.
 - Keep launch-argument and settings-storage validation synchronous before starting `LoadSettingsAsync` and `CoreConnector.ConnectAsync` independently.
 - Marshal `CoreConnector`'s `onStarting` callback (`"Starting HerdR…"`) onto the UI thread via `DispatcherQueue.TryEnqueue`, ignoring late callbacks once the connect attempt settles or the window begins closing (never marshal `SynchronizationContext` inside `Porchlight.Core`). Clear `Status` before calling `RefreshList` so real initial selection notices are preserved.
