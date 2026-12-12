@@ -68,7 +68,7 @@ public sealed partial class CoreSession
         var result = ActionResult(reply);
         if (request.Write)
         {
-            if (result is { } ack && Version(ack) is { } next && next == slot.Version + 1)
+            if (result is { } ack && SpaceLayout.Number(ack, "version") is { } next && next == slot.Version + 1)
                 slot.Version = next; // The in-memory document can already include more tabs.
             else if (reply.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data) &&
                 SpaceLayout.Text(data, "kind") == "conflict")
@@ -82,7 +82,7 @@ public sealed partial class CoreSession
             slot.NeedsSave = false;
             if (supportsLayoutWrites)
             {
-                var version = Version(read);
+                var version = SpaceLayout.Number(read, "version");
                 slot.Document = version.HasValue ? LayoutDocument.Open(value) : null;
                 slot.Version = version.GetValueOrDefault();
                 slot.Blocked = slot.Document == null;
@@ -97,9 +97,6 @@ public sealed partial class CoreSession
         PublishCatalog();
     }
 
-    static ulong? Version(JsonElement result) => result.ValueKind == JsonValueKind.Object &&
-        result.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetUInt64(out var n) ? n : null;
-
     static void BlockWrites(LayoutSlot slot)
     {
         slot.Blocked = true;
@@ -113,7 +110,7 @@ public sealed partial class CoreSession
         CatalogChanged?.Invoke();
     }
 
-    void UpdateCatalog()
+    void UpdateCatalog(CatalogEvent change = default)
     {
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warning = slots.Values.FirstOrDefault(s => s.Blocked) is { } blocked ? $"{blocked.Machine.DisplayName}: tab order can't be saved." : null;
@@ -129,7 +126,12 @@ public sealed partial class CoreSession
             }
             PumpDocument(slot);
         }
-        Volatile.Write(ref directory, changed ? Project() : next);
+        if (changed) next = Project();
+        lock (gate)
+        {
+            directory = next;
+            ledger.Publish(next, change);
+        }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
     }
 }

@@ -7,6 +7,7 @@ namespace Porchlight.Core;
 public sealed record HerdMachine(string Id, string Name, string State, bool IsLocal)
 {
     public bool Available => State == "connected";
+    internal string AddressOf(string localId) => IsLocal ? localId : $"{Name}/{localId}";
     internal string? RouteAlias => IsLocal ? null : Name;
     public string DisplayName => IsLocal ? "Local" : Name;
     public override string ToString() => DisplayName;

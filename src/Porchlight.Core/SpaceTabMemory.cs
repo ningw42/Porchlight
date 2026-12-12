@@ -15,7 +15,7 @@ public sealed class SpaceTabMemory
         if (lastTab.TryGetValue(key, out var id))
         {
             // A remote alias may have changed; resolve the ID on its owning core's current route.
-            var address = machine.IsLocal ? id : $"{machine.Name}/{id}";
+            var address = machine.AddressOf(id);
             if (liveTabs.Any(t => t.Address == address)) return address;
         }
         var first = liveTabs[0].Address;
