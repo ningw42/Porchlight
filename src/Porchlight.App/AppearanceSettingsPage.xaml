@@ -1,26 +1,25 @@
 <Page x:Class="Porchlight.App.AppearanceSettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:controls="using:CommunityToolkit.WinUI.Controls"
-    xmlns:local="using:Porchlight.App">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:controls="using:CommunityToolkit.WinUI.Controls">
   <ScrollViewer MaxWidth="840" VerticalScrollBarVisibility="Auto">
     <StackPanel Padding="24">
       <TextBlock x:Name="AppearancePageHeading" Text="Appearance" Margin="0,0,0,16" Style="{ThemeResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
       <controls:SettingsCard Header="Color mode">
-        <local:AccessibleSegmented x:Name="ColorModePicker" AutomationProperties.Name="Color mode" SelectionMode="Single"
-                                   SelectedItem="{x:Bind Preferences.Mode, Mode=TwoWay}">
+        <controls:Segmented x:Name="ColorModePicker" AutomationProperties.Name="Color mode" SelectionMode="Single"
+                            SelectedItem="{x:Bind Preferences.Mode, Mode=TwoWay}">
           <x:String>System</x:String>
           <x:String>Light</x:String>
           <x:String>Dark</x:String>
-        </local:AccessibleSegmented>
+        </controls:Segmented>
       </controls:SettingsCard>
       <controls:SettingsCard Header="Backdrop">
-        <local:AccessibleSegmented x:Name="BackdropPicker" AutomationProperties.Name="Backdrop" SelectionMode="Single"
-                                   SelectedItem="{x:Bind Preferences.Backdrop, Mode=TwoWay}">
+        <controls:Segmented x:Name="BackdropPicker" AutomationProperties.Name="Backdrop" SelectionMode="Single"
+                            SelectedItem="{x:Bind Preferences.Backdrop, Mode=TwoWay}">
           <x:String>Mica</x:String>
           <x:String>Mica Alt</x:String>
           <x:String>Acrylic</x:String>
           <x:String>None</x:String>
-        </local:AccessibleSegmented>
+        </controls:Segmented>
       </controls:SettingsCard>
       <controls:SettingsCard Header="Light color scheme">
         <ComboBox x:Name="LightSchemePicker" AutomationProperties.Name="Light color scheme" MinWidth="168"
