@@ -1,6 +1,7 @@
 using System.Text;
 using Tomlyn;
 using Tomlyn.Model;
+using Tomlyn.Parsing;
 using Tomlyn.Syntax;
 
 namespace Porchlight.Core.Configuration;
@@ -357,13 +358,13 @@ public sealed class SettingsStore
 
         try
         {
-            var parsed = Toml.Parse(text, root.SettingsPath);
+            var parsed = SyntaxParser.Parse(text, root.SettingsPath);
             if (parsed.HasErrors)
             {
                 var detail = parsed.Diagnostics.FirstOrDefault()?.ToString() ?? "Invalid TOML syntax.";
                 return LoadResult.Blocked(root, "parse", detail);
             }
-            return new LoadResult(parsed, parsed.ToModel(), null, null);
+            return new LoadResult(parsed, TomlSerializer.Deserialize<TomlTable>(text)!, null, null);
         }
         catch (TomlException ex)
         {

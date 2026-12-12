@@ -33,6 +33,9 @@ public class EndpointTests
         var badToml = Assert.ThrowsExactly<CoreException>(() => Resolve("[[invalid"));
         StringAssert.Contains(badToml.Message, "Invalid HerdR config.toml");
 
+        var duplicateKey = Assert.ThrowsExactly<CoreException>(() => Resolve("a = 1\na = 2"));
+        Assert.AreEqual(CoreEndpoint.InvalidConfigMessage, duplicateKey.Message);
+
         var badSocketType = Assert.ThrowsExactly<CoreException>(() => Resolve("socket = 123"));
         StringAssert.Contains(badSocketType.Message, "config.socket");
 

@@ -3,6 +3,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
 using Tomlyn;
 using Tomlyn.Model;
+using Tomlyn.Parsing;
 
 namespace Porchlight.Core.Tests;
 
@@ -188,9 +189,8 @@ public class SettingsStoreTests
             StringAssert.Contains(saved, "# end");
             Assert.IsFalse(saved.Contains("# end[appearance]", StringComparison.Ordinal));
 
-            var parsed = Toml.Parse(saved);
-            Assert.IsFalse(parsed.HasErrors, saved);
-            var model = parsed.ToModel();
+            Assert.IsFalse(SyntaxParser.Parse(saved).HasErrors, saved);
+            var model = TomlSerializer.Deserialize<TomlTable>(saved)!;
             Assert.IsFalse((bool)((TomlTable)model["plugin"])["tint_app"]);
 
             var reopened = await SettingsStore.OpenAsync(temp.Root);
@@ -577,7 +577,7 @@ public class SettingsStoreTests
         await store.FlushAsync();
 
         var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-        Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+        Assert.IsFalse(SyntaxParser.Parse(saved).HasErrors, saved);
         StringAssert.Contains(saved, "# keep mode note");
         StringAssert.Contains(saved, "# comment before next section");
         Assert.IsFalse(saved.Contains("font_families", StringComparison.Ordinal));
@@ -610,7 +610,7 @@ public class SettingsStoreTests
             await store.FlushAsync();
 
             var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+            Assert.IsFalse(SyntaxParser.Parse(saved).HasErrors, saved);
             StringAssert.Contains(saved, "future_knob = true");
             Assert.IsFalse(saved.Contains("font_features", StringComparison.Ordinal));
 
@@ -637,7 +637,7 @@ public class SettingsStoreTests
             await store.FlushAsync();
 
             var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+            Assert.IsFalse(SyntaxParser.Parse(saved).HasErrors, saved);
             StringAssert.Contains(saved, "future_knob = true");
 
             var reopenWarnings = new WarningCollector();
@@ -667,7 +667,7 @@ public class SettingsStoreTests
             await store.FlushAsync();
 
             var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+            Assert.IsFalse(SyntaxParser.Parse(saved).HasErrors, saved);
             StringAssert.Contains(saved, "# my regular font");
             StringAssert.Contains(saved, "# fallback");
 
@@ -680,7 +680,7 @@ public class SettingsStoreTests
             await reopenedStore.FlushAsync();
 
             var reorderedSaved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            Assert.IsFalse(Toml.Parse(reorderedSaved).HasErrors, reorderedSaved);
+            Assert.IsFalse(SyntaxParser.Parse(reorderedSaved).HasErrors, reorderedSaved);
             StringAssert.Contains(reorderedSaved, "# my regular font");
             StringAssert.Contains(reorderedSaved, "# fallback");
 
@@ -775,7 +775,7 @@ public class SettingsStoreTests
         await store.FlushAsync();
 
         var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-        Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+        Assert.IsFalse(SyntaxParser.Parse(saved).HasErrors, saved);
 
         var reopened = await SettingsStore.OpenAsync(temp.Root);
         Assert.AreEqual(expected, reopened.Read(richSection));
@@ -826,7 +826,7 @@ public class SettingsStoreTests
             await store.FlushAsync();
 
             var saved = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            Assert.IsFalse(Toml.Parse(saved).HasErrors, saved);
+            Assert.IsFalse(SyntaxParser.Parse(saved).HasErrors, saved);
             StringAssert.Contains(saved, "unknown = true # keep parent unknown");
             StringAssert.Contains(saved, "# rule note");
             StringAssert.Contains(saved, "extra = 99");
@@ -846,7 +846,7 @@ public class SettingsStoreTests
             await store1.FlushAsync();
 
             var saved1 = await File.ReadAllTextAsync(temp.Root.SettingsPath, Encoding.UTF8);
-            Assert.IsFalse(Toml.Parse(saved1).HasErrors, saved1);
+            Assert.IsFalse(SyntaxParser.Parse(saved1).HasErrors, saved1);
             StringAssert.Contains(saved1, "[[plugin.rules]]");
 
             var store2 = await SettingsStore.OpenAsync(temp.Root);
