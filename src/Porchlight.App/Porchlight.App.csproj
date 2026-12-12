@@ -2,6 +2,8 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <!-- XamlToolkit.WinUI.Terminal requires this Windows SDK .NET projection. -->
+    <WindowsSdkPackageVersion>10.0.26100.86</WindowsSdkPackageVersion>
     <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
     <Platforms>ARM64;x64</Platforms>
     <RuntimeIdentifier>win-$(Platform.ToLowerInvariant())</RuntimeIdentifier>
@@ -20,13 +22,13 @@
     <NativeHelperSource Include="Native/NativeFeatures.cpp;Native/PreviewHost.cpp;Native/ViewerHost.cpp" />
     <NativeHelperHeader Include="Native/*.h" />
     <ProjectReference Include="../Porchlight.Core/Porchlight.Core.csproj" />
-    <PackageReference Include="CommunityToolkit.WinUI.Controls.Segmented" Version="8.3.261203" />
-    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.3.261203" />
-    <PackageReference Include="CommunityToolkit.WinUI.Controls.TokenizingTextBox" Version="8.3.261203" />
-    <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
-    <PackageReference Include="XamlToolkit.WinUI.Terminal" Version="0.3.0-alpha" GeneratePathProperty="true" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
-    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.Segmented" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.TokenizingTextBox" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" />
+    <PackageReference Include="XamlToolkit.WinUI.Terminal" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
   </ItemGroup>
   <Target Name="BuildNativeHelpers" BeforeTargets="CopyFilesToOutputDirectory"
           Inputs="@(NativeHelperSource);@(NativeHelperHeader);Native/build.cmd;$(ProjectAssetsFile);$(MSBuildProjectFullPath)" Outputs="$(TargetDir)Porchlight.NativeFeatures.dll">
