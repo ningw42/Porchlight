@@ -190,23 +190,25 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (closing || finished || stop.IsCancellationRequested) throw new CoreException("Connection closed. Reconnect and select again.");
     }
 
-    string TerminalRoute(string address, string expectedMachineId)
+    // Called under gate. A refreshed machine list may already have retired a still-visible alias.
+    string? TerminalRoute(string address, string expectedMachineId)
     {
-        var current = Directory;
-        var target = current.Terminals.FirstOrDefault(t => t.Address == address)
-            ?? throw new CoreException("That program or machine is no longer available. Select a live terminal.");
-        var alias = target.MachineAlias;
-        var machine = current.Machines.SingleOrDefault(m => m.Available && m.RouteAlias == alias);
-        if (machine == null || machine.Id != expectedMachineId) throw new CoreException("The selected machine changed. Select a terminal on the intended machine.");
+        if (!directory.Terminals.Any(t => t.Address == address)) return null;
+        var alias = LiveTerminal.AliasOf(address);
+        var machine = machines.SingleOrDefault(m => m.Available && m.RouteAlias == alias);
+        if (machine == null || machine.Id != expectedMachineId) return null;
         // Pin the outbound route even if a later refresh reassigns this alias.
         return machine.IsLocal ? address : machine.Id + address[address.IndexOf('/')..];
     }
 
+    string RequireTerminalRoute(string address, string expectedMachineId) => TerminalRoute(address, expectedMachineId) ??
+        throw new CoreException("That program or machine is no longer available. Select a live terminal on the intended machine.");
+
     int? SendSeen(TerminalRef target, ulong turn)
     {
-        if (!supportsLabel || closing || finished || stop.IsCancellationRequested) return null;
+        if (!supportsLabel || closing || finished || stop.IsCancellationRequested || TerminalRoute(target.Address, target.MachineId) is not { } route) return null;
         int id = NextActionId();
-        Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.label", new { terminal = TerminalRoute(target.Address, target.MachineId),
+        Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.label", new { terminal = route,
             labels = new Dictionary<string, string> { ["herdr.seen"] = turn.ToString(System.Globalization.CultureInfo.InvariantCulture) } })));
         return id;
     }
@@ -233,7 +235,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             CheckConnected();
             if (!SupportsKill) throw new CoreException("This core does not support terminal.kill.");
-            reply = SendMutation("terminal.kill", new { terminal = TerminalRoute(address, expectedMachineId) });
+            reply = SendMutation("terminal.kill", new { terminal = RequireTerminalRoute(address, expectedMachineId) });
         }
         try
         {
@@ -252,7 +254,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             CheckConnected();
             if (active != null) throw new CoreException("Detach the current viewer before attaching another pane.");
-            string route = TerminalRoute(address, expectedMachineId);
+            string route = RequireTerminalRoute(address, expectedMachineId);
             int id = NextActionId();
             active = new(this, id, address, expectedMachineId, consume);
             ArmDeadline(active, detach: false);
@@ -352,6 +354,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     void DisposePipe()
     {
+        catalog.ClearPartialLine(); // An invalid or interrupted event must not outlive the reader.
         try { reader.Dispose(); } // BufferedStream owns and closes the pipe (even when Flush fails).
         catch (IOException) { }
         catch (ObjectDisposedException) { }
@@ -369,7 +372,10 @@ public sealed partial class CoreSession : IAsyncDisposable
                 int id = reply.GetProperty("id").GetInt32();
                 switch (id)
                 {
-                    case >= 3 when (id & 1) != 0: if (AcceptAction(id, reply)) CatalogChanged?.Invoke(); break;
+                    case >= 3 when (id & 1) != 0:
+                        bool catalogChanged = AcceptAction(id, reply);
+                        if (catalogChanged) CatalogChanged?.Invoke();
+                        break;
                     case MachineListId: AcceptMachines(reply); break;
                     case >= 6 when id < nextMetadataId:
                         if (checkoutNames.Receive(id, reply)) PublishCatalog();
@@ -413,7 +419,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     bool ObserveCatalog(CatalogEvent change, bool changed)
     {
-        if (changed) { UpdateCatalog(change); return true; }
+        if (changed || change.Kind == CatalogEventKind.Replacement) { UpdateCatalog(change); return true; }
         lock (gate) return ledger.ObserveUnchanged(change);
     }
 

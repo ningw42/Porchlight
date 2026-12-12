@@ -190,6 +190,133 @@ public class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task RestartOwnsItsSeenWatermarkEvenWhileThePreviousWriteIsInFlight()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "idle", turn: 8, labels: Seen("0"))], actions: true);
+        s.Watch(new("peer", "t1")); int previous = await Label(p, "t1", "8");
+        await Send(p, Event(1, "restarted", Terminal("t1", "done", turn: 1, labels: Seen("0"))));
+        await p.Refuse(previous); int current = await Label(p, "t1", "1");
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+        await p.Reply(current, new { }); await p.Fence();
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task IncompleteAndMalformedReportsCannotEscapeInDisconnectDetails(bool incomplete)
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working")]);
+        byte[] prefix = "{\"method\":\"event\",\"params\":{\"data\":{\"status\":{\"msg\":\"private message\",\"title\":\"private title\""u8.ToArray();
+        await p.Write(9, 0, prefix); await p.Credit(9, prefix.Length);
+        if (incomplete) p.Dispose(); else await p.Write(9, 0, "INVALID\n"u8.ToArray());
+        var end = await s.Completion.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.AreEqual(EndKind.Disconnected, end.Kind); Assert.DoesNotContain("private", end.Message);
+        Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod]
+    public async Task ReconnectingAViewedRemoteDoesNotUndoAnotherClientsMarkUnread()
+    {
+        using var p = new Peer(); const string address = "studio/t1";
+        static object Route(string state) => new { id = "stable", name = "studio", state };
+        await using var s = await Connect(p, [Terminal(address, "idle", turn: 8, labels: Seen("7"))],
+            machines: [Route("connected")], actions: true);
+        s.Watch(new("stable", address)); int id = await Label(p, "stable/t1", "8");
+        await p.Reply(id, new { }); await Send(p, Event(1, "labels", new { labels = Seen("8") }, address));
+        s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("unreachable") } });
+        await Send(p, Event(2, "labels", new { labels = Seen("7") }, address));
+        s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("connected") } });
+        await p.Fence(); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod]
+    public async Task AnUnseenFinishStaysUnreadAcrossAnUnchangedSnapshot()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working")]);
+        await Send(p, Status(1, "idle"), Turn(2, 1)); Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
+        await Send(p, Line("missed", new { seq = 4, terminals = new[] { Terminal("t1", "idle", turn: 1) } }));
+        Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
+        Assert.IsTrue(s.DrainNotifications().All(c => c.Notification == null));
+    }
+
+    [TestMethod]
+    public async Task ASharedWatermarkAlreadyCoveringTheNumberedFinishSuppressesDone()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working", turn: 7, labels: Seen("8"))]);
+        await Send(p, Status(1, "idle"), Turn(2, 8));
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task ADelayedTurnAfterFallbackStillBelongsToTheWatchedFinish(bool timeout)
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await Connect(p, [Terminal("t1", "working", labels: Seen("0"))], clock, actions: true);
+        s.Watch(new("peer", "t1")); await Send(p, Status(1, "idle")); s.Watch(null);
+        if (timeout) clock.Advance(TimeSpan.FromMilliseconds(250));
+        else await Send(p, Event(2, "title", new { title = "New tab" }));
+        var turn = Turn(3, 1); await p.Write(9, 0, turn);
+        int id = await Label(p, "t1", "1"); await p.Credit(9, turn.Length);
+        await p.Reply(id, new { }); await p.Fence();
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod]
+    public async Task AnOlderCoreUsesTheSharedValueWhenAvailableAndLocalReadStateOtherwise()
+    {
+        using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "idle", turn: 8, labels: Seen("7"))]);
+        var target = new TerminalRef("peer", "t1");
+        Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
+        s.Watch(target); Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+        s.Watch(null); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); // no shared write was possible
+        s.Watch(target); Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); s.Watch(null);
+        await Send(p, Event(1, "labels", new { labels = Seen(7) })); // not a decimal string: use local read history
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); await p.Fence();
+    }
+
+    [TestMethod]
+    public async Task EarlierLabelEchoDoesNotUndoANewerWatchedTurn()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working")], actions: true);
+        s.Watch(new("peer", "t1")); int first = await Label(p, "t1", "0");
+        await Send(p, Status(1, "idle"), Turn(2, 1));
+        await Send(p, Event(3, "labels", new { labels = Seen("0") }));
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
+        await p.Reply(first, new { }); int second = await Label(p, "t1", "1");
+        await Send(p, Event(4, "labels", new { labels = Seen("1") })); await p.Reply(second, new { }); await p.Fence();
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+    }
+
+    [TestMethod]
+    public async Task ResyncPreservesAnObservedTurnStillQueuedBehindAnEarlierWrite()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working")], actions: true);
+        s.Watch(new("peer", "t1")); int first = await Label(p, "t1", "0");
+        await Send(p, Turn(1, 1, "working")); s.Watch(null);
+        await Send(p, Line("missed", new { seq = 5, terminals = new[] { Terminal("t1", "idle", turn: 1) } }));
+        await p.Reply(first, new { });
+        int next = await Label(p, "t1", "1"); await p.Reply(next, new { }); await p.Fence();
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod]
+    public async Task WatchingWorkingToBlockedAcknowledgesItsTurnWithoutDelayingThePrompt()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working", labels: Seen("0"))], actions: true);
+        s.Watch(new("peer", "t1"));
+        await Send(p, Status(1, "blocked", "question"));
+        Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status);
+        s.Watch(null);
+        var turn = Turn(2, 1, "blocked"); await p.Write(9, 0, turn);
+        int id = await Label(p, "t1", "1"); await p.Credit(9, turn.Length);
+        await p.Reply(id, new { }); await p.Fence();
+        Assert.IsEmpty(s.DrainNotifications());
+        await Send(p, Status(3, "idle")); // prompt was resolved while unwatched
+        Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
+    }
+
+    [TestMethod]
     public async Task WatchingTheEndPersistsTheFollowingTurnEvenAfterLookingAway()
     {
         using var p = new Peer();
@@ -257,7 +384,7 @@ public class AgentSessionTests
     public async Task RosterOrdersAttentionByAgeAndNestsOnlyUnderTheSameMachine()
     {
         using var peer = new Peer();
-        await using var s = await Connect(peer, [Terminal("t1", "working", ms: 8), Terminal("t2", "working", ms: 1),
+        await using var s = await Connect(peer, [Terminal("t1", "working", ms: 8), Terminal("t2", "working", ms: 1), Terminal("t8", "working", parent: "test/t1"),
             Terminal("t3", "blocked", ms: 22), Terminal("t4", "error"), Terminal("t5", "error", ms: 11),
             Terminal("t6", "done", turn: 1, ms: 33, labels: Seen("0")), Terminal("t7", "idle", turn: 1, ms: 11, labels: Seen("0")),
             Terminal("studio/t1", "idle"), Terminal("studio/t2", "working", parent: "t1"),
@@ -265,6 +392,7 @@ public class AgentSessionTests
             machines: [new { id = "remote", name = "studio", state = "connected" }]);
         CollectionAssert.AreEqual(new[] { "t5", "t4", "t3", "t7", "t6", "t1", "t2", "studio/t4", "studio/t1" },
             s.Agents.Select(a => a.Target.Address).ToArray());
+        Assert.AreEqual("t8", s.Agents.Single(a => a.Target.Address == "t1").SubAgents.Single().Target.Address);
         CollectionAssert.AreEqual(new[] { "studio/t3", "studio/t2" }, s.Agents[^1].SubAgents.Select(a => a.Target.Address).ToArray());
     }
 

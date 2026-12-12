@@ -29,7 +29,8 @@ public sealed record LiveTerminal(string Address, string? Name)
 }
 
 // Single reader. Derive names and allowlist structured status at ingestion, never retain command lines or report text.
-internal readonly record struct CatalogEvent(string Type, string? Address);
+internal enum CatalogEventKind { Other, Resync, Replacement, Status, Labels, Turn }
+internal readonly record struct CatalogEvent(CatalogEventKind Kind, string? Address);
 
 internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? programNames = null)
 {
@@ -47,8 +48,9 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         ProgramName Launch, ProgramName? Foreground, ProgramName? Agent, string? TitleCandidate)
     {
         public string? Folder => ForegroundFolder ?? LaunchFolder;
+        ProgramName Program => Agent ?? Foreground ?? Launch;
         public LiveTerminal Describe(TerminalSpace space, string? stored) => Terminal with {
-            Space = space, Folder = Folder, Program = (Agent ?? Foreground ?? Launch).Name, Title = TabTitles.Format(Terminal.Address, stored, Agent ?? Foreground ?? Launch, Agent != null, TitleCandidate)
+            Space = space, Folder = Folder, Program = Program.Name, Title = TabTitles.Format(Terminal.Address, stored, Program, Agent != null, TitleCandidate)
         };
     }
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);
@@ -192,13 +194,21 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
             partial.Write(segment);
             if (newline < 0) break;
             var line = partial.GetBuffer().AsMemory(0, (int)partial.Length);
-            var message = Wire.Parse(line);
-            line.Span.Clear(); // Do not retain processed OSC text in the reusable line buffer.
-            partial.SetLength(0);
-            changed |= Apply(message, observed);
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                changed |= Apply(doc.RootElement, observed);
+            }
+            finally { ClearPartialLine(); }
             bytes = bytes[(newline + 1)..];
         }
         return changed;
+    }
+
+    public void ClearPartialLine()
+    {
+        partial.GetBuffer().AsSpan(0, (int)partial.Length).Clear();
+        partial.SetLength(0);
     }
 
     bool Apply(JsonElement msg, Func<CatalogEvent, bool, bool>? observed)
@@ -208,7 +218,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         {
             case "missed":
                 if (p.GetProperty("seq").GetUInt64() < seq) return false;
-                Snapshot(p); DocumentsMissed?.Invoke(); return observed?.Invoke(new("missed", null), true) ?? true;
+                Snapshot(p); DocumentsMissed?.Invoke(); return observed?.Invoke(new(CatalogEventKind.Resync, null), true) ?? true;
             case "event":
                 ulong next = p.GetProperty("seq").GetUInt64();
                 if (next <= seq) return false;
@@ -224,15 +234,18 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
                     return false;
                 }
                 if (!p.TryGetProperty("terminal", out var terminal) || terminal.GetString() is not { } address || !LiveTerminal.IsAddress(address)) return false;
-                bool changed = type switch {
-                    "labels" => Relabel(address, p.GetProperty("data")),
-                    "foreground" or "status" or "title" or "turn" => Observe(type, address, p.GetProperty("data")),
-                    "created" or "restarted" when p.GetProperty("data").GetProperty("address").GetString() == address => Update(p.GetProperty("data")),
-                    "removed" or "finished" or "lost" => live.Remove(address),
-                    _ => false
+                p.TryGetProperty("data", out var data);
+                (CatalogEventKind kind, bool changed) = type switch {
+                    "labels" => (CatalogEventKind.Labels, Relabel(address, data)),
+                    "status" => (CatalogEventKind.Status, Observe(type, address, data)),
+                    "turn" => (CatalogEventKind.Turn, Observe(type, address, data)),
+                    "foreground" or "title" => (CatalogEventKind.Other, Observe(type, address, data)),
+                    "created" or "restarted" when SpaceLayout.Text(data, "address") == address => (CatalogEventKind.Replacement, Update(data)),
+                    "removed" or "finished" or "lost" => (CatalogEventKind.Other, live.Remove(address)),
+                    _ => (CatalogEventKind.Other, false)
                 };
                 if (changed) TerminalChanged?.Invoke(LiveTerminal.AliasOf(address));
-                return observed?.Invoke(new(type ?? "", address), changed) ?? changed;
+                return observed?.Invoke(new(kind, address), changed) ?? changed;
             default: return false; // heartbeat or additive protocol extension
         }
     }
