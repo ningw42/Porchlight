@@ -113,7 +113,7 @@ public sealed partial class CoreSession
         CatalogChanged?.Invoke();
     }
 
-    void UpdateCatalog()
+    void UpdateCatalog(CatalogEvent change = default)
     {
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warning = slots.Values.FirstOrDefault(s => s.Blocked) is { } blocked ? $"{blocked.Machine.DisplayName}: tab order can't be saved." : null;
@@ -129,7 +129,12 @@ public sealed partial class CoreSession
             }
             PumpDocument(slot);
         }
-        Volatile.Write(ref directory, changed ? Project() : next);
+        if (changed) next = Project();
+        lock (gate)
+        {
+            directory = next;
+            ledger.Publish(next, change);
+        }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
     }
 }

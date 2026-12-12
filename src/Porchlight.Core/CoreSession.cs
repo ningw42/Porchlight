@@ -31,7 +31,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     MachineDirectory directory = new([], []);
     readonly TimeProvider time;
     ITimer? machinePoll;
-    bool refreshingMachines, supportsDocuments, supportsCheckout;
+    bool refreshingMachines, supportsDocuments, supportsCheckout, supportsLabel;
     // Odd IDs are unique user actions, allocated under gate.
     // Even IDs >= 6 remain reader-owned metadata requests.
     int nextActionId = 3, nextMetadataId = 6;
@@ -43,11 +43,15 @@ public sealed partial class CoreSession : IAsyncDisposable
     int NextMetadataId() { int id = nextMetadataId; nextMetadataId = checked(id + 2); return id; }
     public bool SupportsMachineList { get; private set; }
     public bool SupportsKill { get; private set; }
-    public MachineDirectory Directory => Volatile.Read(ref directory);
+    public MachineDirectory Directory { get { lock (gate) return directory; } }
     public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
+    readonly AgentLedger ledger;
+    public IReadOnlyList<Agent> Agents { get { lock (gate) return ledger.Agents(directory); } }
+    public void Watch(TerminalRef? watched) { lock (gate) if (!closing && !finished) ledger.Watch(watched); }
+    public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
     public CoreIdentity Identity { get; private set; } = null!;
     public Task<SessionEnd> Completion => ended.Task;
-    public event Action? CatalogChanged; // on the reader; marshal to UI, then read Terminals
+    public event Action? CatalogChanged; // Reader or turn-settle timer; marshal to UI, then read the projections.
 
     CoreSession(Stream pipe, TimeProvider time)
     {
@@ -55,6 +59,10 @@ public sealed partial class CoreSession : IAsyncDisposable
         reader = new BufferedStream(pipe, 16384);
         this.time = time;
         checkoutNames = new(time);
+        ledger = new(settle => time.CreateTimer(_ => {
+            lock (gate) if (closing || finished || !settle()) return;
+            CatalogChanged?.Invoke();
+        }, null, TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan), SendSeen);
     }
 
     internal static async Task<CoreSession> FromConnectedPipeAsync(Stream pipe, CancellationToken token = default, TimeProvider? time = null)
@@ -73,7 +81,11 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
         catch (Exception e)
         {
-            if (session != null) { session.DisposePipe(); session.stop.Dispose(); }
+            if (session != null)
+            {
+                lock (session.gate) { session.finished = true; session.ledger.Close(); }
+                session.DisposePipe(); session.stop.Dispose();
+            }
             else pipe.Dispose();
             token.ThrowIfCancellationRequested();
             throw e switch {
@@ -99,6 +111,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         helloAuto = Wire.Contains(h,"features","automatic_input");
         SupportsMachineList = Wire.Contains(h, "methods", "machine.list");
         SupportsKill = Wire.Contains(h, "methods", "terminal.kill");
+        supportsLabel = Wire.Contains(h, "methods", "terminal.label");
         SupportsCreate = Wire.Contains(h, "methods", "terminal.run");
         supportsDocuments = Wire.Contains(h, "methods", "doc.get");
         supportsLayoutWrites = supportsDocuments && Wire.Contains(h, "methods", "doc.set");
@@ -125,10 +138,12 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (f.Kind != Kind.Data) throw new InvalidDataException();
         var sub = Wire.Result(f.Bytes, 2, "events.subscribe");
         events = Wire.Channel(sub); catalog.Snapshot(sub);
+        if (supportsDocuments) RefreshDocuments(); // Queued until negotiation ends; covers snapshot and early events.
+        UpdateCatalog(); // Establish the subscription baseline before replaying early live events.
         foreach (var e in early)
         {
             if (e.Channel != events) throw new InvalidDataException();
-            catalog.Consume(e.Bytes);
+            catalog.Consume(e.Bytes, ObserveCatalog);
             if (e.Bytes.Length != 0) await Wire.WriteAsync(pipe, Wire.Credit(e), ct).ConfigureAwait(false);
         }
         if (supportsCheckout) catalog.TerminalChanged += checkoutNames.MarkRouteChanged;
@@ -139,9 +154,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 if (machine != null) RequestDocument(machine);
             };
             catalog.DocumentsMissed += RefreshDocuments;
-            RefreshDocuments(); // covers the snapshot and any early events; no reply needed to connect
         }
-        PublishCatalog();
         lock (gate) ScheduleMachinePoll();
     }
 
@@ -183,10 +196,19 @@ public sealed partial class CoreSession : IAsyncDisposable
         var target = current.Terminals.FirstOrDefault(t => t.Address == address)
             ?? throw new CoreException("That program or machine is no longer available. Select a live terminal.");
         var alias = target.MachineAlias;
-        var machine = machines.SingleOrDefault(m => m.Available && m.RouteAlias == alias);
+        var machine = current.Machines.SingleOrDefault(m => m.Available && m.RouteAlias == alias);
         if (machine == null || machine.Id != expectedMachineId) throw new CoreException("The selected machine changed. Select a terminal on the intended machine.");
         // Pin the outbound route even if a later refresh reassigns this alias.
         return machine.IsLocal ? address : machine.Id + address[address.IndexOf('/')..];
+    }
+
+    int? SendSeen(TerminalRef target, ulong turn)
+    {
+        if (!supportsLabel || closing || finished || stop.IsCancellationRequested) return null;
+        int id = NextActionId();
+        Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.label", new { terminal = TerminalRoute(target.Address, target.MachineId),
+            labels = new Dictionary<string, string> { ["herdr.seen"] = turn.ToString(System.Globalization.CultureInfo.InvariantCulture) } })));
+        return id;
     }
 
     // Caller holds gate through route validation and enqueue. The reader retires the slot only
@@ -320,9 +342,12 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             control.Clear();
             if (active != null) FinishAttachment(active, end);
+            directory = new([], []);
+            ledger.Close();
             stop.Dispose();
-            ended.TrySetResult(end);
         }
+        try { if (end.Kind == EndKind.Disconnected) CatalogChanged?.Invoke(); }
+        finally { ended.TrySetResult(end); }
     }
 
     void DisposePipe()
@@ -344,7 +369,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 int id = reply.GetProperty("id").GetInt32();
                 switch (id)
                 {
-                    case >= 3 when (id & 1) != 0: AcceptAction(id, reply); break;
+                    case >= 3 when (id & 1) != 0: if (AcceptAction(id, reply)) CatalogChanged?.Invoke(); break;
                     case MachineListId: AcceptMachines(reply); break;
                     case >= 6 when id < nextMetadataId:
                         if (checkoutNames.Receive(id, reply)) PublishCatalog();
@@ -356,7 +381,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes)) PublishCatalog();
+                if (catalog.Consume(f.Bytes, ObserveCatalog)) CatalogChanged?.Invoke();
                 lock (gate) if (!closing && f.Bytes.Length != 0) Enqueue(Wire.Credit(f));
                 continue;
             }
@@ -384,6 +409,12 @@ public sealed partial class CoreSession : IAsyncDisposable
             lease.Decode(f.Bytes, flush: false); // synchronous consumption, never under gate
             lock (gate) if (!lease.Detaching && !finished && f.Bytes.Length != 0) Queue(lease.Writes, Wire.Credit(f));
         }
+    }
+
+    bool ObserveCatalog(CatalogEvent change, bool changed)
+    {
+        if (changed) { UpdateCatalog(change); return true; }
+        lock (gate) return ledger.ObserveUnchanged(change);
     }
 
     void AcceptMachines(JsonElement reply)
@@ -423,22 +454,23 @@ public sealed partial class CoreSession : IAsyncDisposable
         return null;
     }
 
-    void AcceptAction(int id, JsonElement reply)
+    bool AcceptAction(int id, JsonElement reply)
     {
         lock (gate)
         {
             var response = ActionResult(reply);
+            if (ledger.AcceptSeen(id, response != null, out var changed)) return changed;
             if (mutations.Remove(id, out var call))
             {
                 call.Reply.SetResult(reply);
-                return;
+                return false;
             }
             if (active is not { Channel: 0 } lease || lease.RequestId != id) throw new InvalidDataException("Unexpected action reply.");
             if (closing || stop.IsCancellationRequested) throw new OperationCanceledException();
             if (response is not { } result)
             {
                 FinishAttachment(lease, new(EndKind.Detached, "Core refused the attachment. Select a live program."));
-                return;
+                return false;
             }
             var ch = Wire.Channel(result);
             string address = lease.Address;
@@ -449,6 +481,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             lease.Accept(ch, helloAuto && Wire.Flag(result, "automatic_input"));
             if (lease.Detaching) Queue(lease.Writes, new(ch, Kind.Close, [])); // still on its original detach deadline
             else { ClearDeadline(); writable.Writer.TryWrite(true); }
+            return false;
         }
     }
 

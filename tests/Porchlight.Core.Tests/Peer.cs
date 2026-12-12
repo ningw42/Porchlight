@@ -33,7 +33,7 @@ sealed class Peer : IDisposable
         var msg = JsonDocument.Parse(line.ToArray()).RootElement;
         Assert.AreEqual("hello", msg.GetProperty("method").GetString()); Assert.IsTrue(msg.GetProperty("params").GetProperty("framed").GetBoolean());
     }
-    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false, bool save = false)
+    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false, bool save = false, bool label = false)
     {
         await ReadHelloRequestAsync();
         var methods = new List<string> { "events.subscribe", "terminal.attach" };
@@ -43,6 +43,7 @@ sealed class Peer : IDisposable
         if (exec) methods.Add("machine.exec");
         if (kill) methods.Add("terminal.kill");
         if (run) methods.Add("terminal.run");
+        if (label) methods.Add("terminal.label");
         await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc="2.0", id=1, result=new { core=new { id="peer", name="test" },
             version="test", generation, framed=true, methods, features=auto ? new[]{"automatic_input"} : [] } }), deadline.Token);
         await pipe.WriteAsync("\n"u8.ToArray(), deadline.Token);

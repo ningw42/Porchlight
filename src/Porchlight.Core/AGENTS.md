@@ -28,6 +28,12 @@
 - Show one tab per live terminal using HerdR’s [tab naming](https://github.com/herdrdev/herdr-app/blob/v0.1.18/defaults/mods/tabs/main.js#L14-L28) rules.
 - For checkout names, run only the fixed Git lookup on the terminal’s machine. Pass the working directory as an argument without a shell; use the reported folder if lookup is unavailable.
 
+# Reporting agents
+
+- Publish the agent roster against the same directory as the space tree. Only structured OSC status fields belong in the catalog; report messages and report titles never enter session state.
+- Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
+- Watching is local and synchronous. Pin shared seen-label writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
+
 # Settings persistence
 
 - `StorageRoot` holds normalized absolute paths without doing I/O; `null` explicitly means memory-only mode. Package identity probes (`GetCurrentPackageFullName`) select packaged `LocalState` (`122`) or unpackaged `%LOCALAPPDATA%\Porchlight` (`15700`) and fail closed on unexpected errors.

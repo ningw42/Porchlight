@@ -6,6 +6,8 @@ public sealed record LiveTerminal(string Address, string? Name)
 {
     internal string? Folder { get; init; }
     internal string? TabId { get; init; }
+    internal AgentReport Report { get; init; } = new();
+    internal string Program { get; init; } = "";
     public TerminalSpace Space { get; init; } = TerminalSpace.Unassigned;
     public string Title { get; init; } = Name ?? Address;
     // The compact header is just Title. Details/automation also disambiguate identical captions.
@@ -26,7 +28,9 @@ public sealed record LiveTerminal(string Address, string? Name)
         id.AsSpan(2).IndexOfAnyExcept(IdAlphabet) < 0;
 }
 
-// Single reader. Derive names at ingestion; never retain command lines or agent reports.
+// Single reader. Derive names and allowlist structured status at ingestion, never retain command lines or report text.
+internal readonly record struct CatalogEvent(string Type, string? Address);
+
 internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? programNames = null)
 {
     readonly string home = viewerHome ?? ViewerHome();
@@ -44,7 +48,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
     {
         public string? Folder => ForegroundFolder ?? LaunchFolder;
         public LiveTerminal Describe(TerminalSpace space, string? stored) => Terminal with {
-            Space = space, Folder = Folder, Title = TabTitles.Format(Terminal.Address, stored, Agent ?? Foreground ?? Launch, Agent != null, TitleCandidate)
+            Space = space, Folder = Folder, Program = (Agent ?? Foreground ?? Launch).Name, Title = TabTitles.Format(Terminal.Address, stored, Agent ?? Foreground ?? Launch, Agent != null, TitleCandidate)
         };
     }
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);
@@ -109,7 +113,8 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
             return live.Remove(id!);
         t.TryGetProperty("labels", out var labels);
         var (space, tabId) = ReadLabels(labels);
-        var item = new LiveTerminal(id!, SpaceLayout.Text(t, "name")) { Space = space, TabId = tabId };
+        var item = new LiveTerminal(id!, SpaceLayout.Text(t, "name")) { Space = space, TabId = tabId,
+            Report = ReadStatus(t, new(Turn: Number(t, "turn") ?? 0, Parent: SpaceLayout.Text(t, "parent"), Seen: Seen(labels))) };
         t.TryGetProperty("foreground", out var fg);
         var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? previous?.GetValueOrDefault(id!, seq) ?? seq;
         var entry = new Entry(item, firstSeen, Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg),
@@ -122,6 +127,25 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
     static string? Folder(JsonElement record) => record.ValueKind == JsonValueKind.Object &&
         record.TryGetProperty("cwd", out var cwd) && cwd.ValueKind == JsonValueKind.String ? cwd.GetString() : null;
 
+    static ulong? Number(JsonElement data, string key) => data.TryGetProperty(key, out var value) &&
+        value.ValueKind == JsonValueKind.Number && value.TryGetUInt64(out var n) ? n : null;
+
+    static ulong? Seen(JsonElement labels) => ulong.TryParse(SpaceLayout.Text(labels, "herdr.seen"),
+        System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    static AgentReport ReadStatus(JsonElement data, AgentReport prior)
+    {
+        data.TryGetProperty("status", out var status);
+        AgentStatus? state = SpaceLayout.Text(status, "state") switch {
+            "blocked" or "error" => AgentStatus.NeedsInput, "working" => AgentStatus.Working,
+            "done" or "idle" => AgentStatus.Idle, _ => null // Done is a non-busy turn that hasn't been seen.
+        };
+        return prior with { State = state, StatusMs = Number(data, "status_ms"),
+            Kind = state != AgentStatus.NeedsInput ? null : SpaceLayout.Text(status, "kind") switch {
+                "permission" => InputRequest.Permission, "question" => InputRequest.Question, "auth" => InputRequest.Auth, _ => null
+            } };
+    }
+
     ProgramName? Agent(JsonElement data) => data.ValueKind == JsonValueKind.Object && data.TryGetProperty("status", out var status) &&
         SpaceLayout.Text(status, "app") is { } app ? programs.Agent(app) : null;
 
@@ -130,14 +154,16 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         if (!live.TryGetValue(address, out var prior)) return false;
         var updated = type switch {
             "foreground" => prior with { ForegroundFolder = Folder(data), Foreground = programs.FromArgv(data) },
-            "status" => prior with { Agent = Agent(data) },
+            "status" => prior with { Agent = Agent(data), Terminal = prior.Terminal with { Report = ReadStatus(data, prior.Terminal.Report) } },
+            "turn" when Number(data, "turn") is { } turn => prior with {
+                Terminal = prior.Terminal with { Report = prior.Terminal.Report with { Turn = turn } } },
             "title" => prior with { TitleCandidate = TabTitles.Candidate(SpaceLayout.Text(data, "title")) },
             _ => prior
         };
         if (updated == prior) return false;
         live[address] = updated;
         // Keep hidden observations for later (e.g. the agent clears its status); don't redraw for them.
-        return updated.Folder != prior.Folder || updated.Agent != prior.Agent ||
+        return updated.Terminal != prior.Terminal || updated.Folder != prior.Folder || updated.Agent != prior.Agent ||
             (updated.Agent == null ? updated.Foreground != prior.Foreground : updated.TitleCandidate != prior.TitleCandidate);
     }
 
@@ -149,12 +175,13 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         if (!live.TryGetValue(address, out var prior) || !data.TryGetProperty("labels", out var labels) ||
             labels.ValueKind != JsonValueKind.Object) return false;
         var (space, tabId) = ReadLabels(labels); // The event replaces the entire label map.
-        if (prior.Terminal.Space == space && prior.Terminal.TabId == tabId) return false;
-        live[address] = prior with { Terminal = prior.Terminal with { Space = space, TabId = tabId } };
+        var terminal = prior.Terminal with { Space = space, TabId = tabId, Report = prior.Terminal.Report with { Seen = Seen(labels) } };
+        if (terminal == prior.Terminal) return false;
+        live[address] = prior with { Terminal = terminal };
         return true;
     }
 
-    public bool Consume(ReadOnlySpan<byte> bytes)
+    public bool Consume(ReadOnlySpan<byte> bytes, Func<CatalogEvent, bool, bool>? observed = null)
     {
         bool changed = false;
         while (!bytes.IsEmpty)
@@ -164,21 +191,24 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
             if (partial.Length + segment.Length > Wire.MaxFrame) throw new InvalidDataException("Oversized event line.");
             partial.Write(segment);
             if (newline < 0) break;
-            changed |= Apply(Wire.Parse(partial.GetBuffer().AsMemory(0, (int)partial.Length)));
+            var line = partial.GetBuffer().AsMemory(0, (int)partial.Length);
+            var message = Wire.Parse(line);
+            line.Span.Clear(); // Do not retain processed OSC text in the reusable line buffer.
             partial.SetLength(0);
+            changed |= Apply(message, observed);
             bytes = bytes[(newline + 1)..];
         }
         return changed;
     }
 
-    bool Apply(JsonElement msg)
+    bool Apply(JsonElement msg, Func<CatalogEvent, bool, bool>? observed)
     {
         var p = msg.GetProperty("params");
         switch (msg.GetProperty("method").GetString())
         {
             case "missed":
                 if (p.GetProperty("seq").GetUInt64() < seq) return false;
-                Snapshot(p); DocumentsMissed?.Invoke(); return true;
+                Snapshot(p); DocumentsMissed?.Invoke(); return observed?.Invoke(new("missed", null), true) ?? true;
             case "event":
                 ulong next = p.GetProperty("seq").GetUInt64();
                 if (next <= seq) return false;
@@ -196,13 +226,13 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
                 if (!p.TryGetProperty("terminal", out var terminal) || terminal.GetString() is not { } address || !LiveTerminal.IsAddress(address)) return false;
                 bool changed = type switch {
                     "labels" => Relabel(address, p.GetProperty("data")),
-                    "foreground" or "status" or "title" => Observe(type, address, p.GetProperty("data")),
+                    "foreground" or "status" or "title" or "turn" => Observe(type, address, p.GetProperty("data")),
                     "created" or "restarted" when p.GetProperty("data").GetProperty("address").GetString() == address => Update(p.GetProperty("data")),
                     "removed" or "finished" or "lost" => live.Remove(address),
                     _ => false
                 };
                 if (changed) TerminalChanged?.Invoke(LiveTerminal.AliasOf(address));
-                return changed;
+                return observed?.Invoke(new(type ?? "", address), changed) ?? changed;
             default: return false; // heartbeat or additive protocol extension
         }
     }
