@@ -5,7 +5,7 @@ using namespace System.Windows.Automation
 Add-Type -AssemblyName PresentationCore
 
 # Only the operator sends pointer input. UIA range.Select() does not exercise native mouse release.
-if ([Console]::IsInputRedirected -or (Read-Host 'This check replaces the clipboard. In a disposable desktop, type YES to continue') -cne 'YES') {
+if ([Console]::IsInputRedirected -or (Read-Host 'This check replaces the clipboard. On a disposable desktop with clipboard sharing and history disabled, type YES to continue') -cne 'YES') {
     throw 'SettingsSelection requires an attended desktop with a disposable clipboard'
 }
 
@@ -40,6 +40,58 @@ function ToggleCopyOnSelection {
     CloseSettings $settings
 }
 
+function ToggleOsc52Permission {
+    $settings = OpenSettings
+    SelectSettingsPage $settings Terminal
+    (Osc52ClipboardWriteToggle $settings).Toggle()
+    CloseSettings $settings
+}
+
+function CheckOsc52($address, $pane, [bool]$enabled, [switch]$Unfocused) {
+    $current = (WaitForTerminalText PaneHost $root @()).DocumentRange.GetEnclosingElement()
+    if (!$pane.Equals($current)) { throw 'Changing clipboard permission replaced the native pane' }
+    if ([PorchlightChrome]::GetForegroundWindow() -ne $hwnd -and ![PorchlightChrome]::SetForegroundWindow($hwnd)) {
+        Write-Host 'Click the fixture title bar once and leave it active. Do not return here or press Enter yet.'
+    }
+    [void](WaitFor 'fixture to be in the foreground for clipboard probes' { [PorchlightChrome]::GetForegroundWindow() -eq $hwnd })
+    if ($Unfocused) { (FindId SidebarToggle $root).SetFocus() } else { $pane.SetFocus() }
+    $focusAddress = if (!$Unfocused) { $address }
+
+    $sentinel = 'P'
+    $lastWrite = 'Fixture λ'
+    $writes = foreach ($word in 'first write', $lastWrite) {
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($word))
+        "`e]52;c;$encoded`a"
+    }
+    $wantWrite = $enabled -and !$Unfocused
+    foreach ($probe in @(
+        @{ Vt = $writes -join ''; Writes = $wantWrite; Name = 'OSC 52 writes' },
+        @{ Vt = "`e]52;c;?`a"; Writes = $false; Name = 'OSC 52 query' }
+    )) {
+        [Windows.Clipboard]::SetText($sentinel) # Never inspect or save the pre-test clipboard.
+        [void](WaitFor "fixture focus before $($probe.Name)" {
+            [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -and $state.activeAddress -ceq $address -and
+                $state.focusedAddress -ceq $focusAddress -and $pane.Current.HasKeyboardFocus -eq (!$Unfocused)
+        })
+        # Only the trailing status request may reply. The peer rejects extra DATA without logging it.
+        CursorProbe $address "$($probe.Vt)`e[5n" "`e[0n" "to render $($probe.Name) and reply only to the status request"
+        if ($probe.Writes) {
+            [void](WaitFor 'last OSC 52 write reached the clipboard' { [Windows.Clipboard]::GetText() -ceq $lastWrite })
+            if ([Windows.Clipboard]::ContainsData([Windows.DataFormats]::Html) -or [Windows.Clipboard]::ContainsData([Windows.DataFormats]::Rtf)) {
+                throw 'Expected plain text from OSC 52'
+            }
+        }
+        # Render credit precedes a posted UI-thread writer. Don't pass on the initial sentinel or a transient write.
+        $expected = if ($probe.Writes) { $lastWrite } else { $sentinel }
+        if (!$root.GetCurrentPattern([WindowPattern]::Pattern).WaitForInputIdle(3000)) { throw 'Viewer did not go idle after clipboard probe' }
+        $settle = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ([Windows.Clipboard]::GetText() -cne $expected) { throw "Unexpected clipboard change after $($probe.Name) (enabled=$enabled, unfocused=$Unfocused)" }
+            Start-Sleep -Milliseconds 50
+        } while ($settle.ElapsedMilliseconds -lt 500)
+    }
+}
+
 function CheckCopyShortcuts($address) {
     CursorProbe $address "`e[2J`e[H  KEYBOARD  `r`n" '' 'to display the keyboard copy target'
     foreach ($keys in 'Ctrl+Shift+C','Ctrl+C') {
@@ -60,21 +112,33 @@ try {
         if (!$state.activeAddress) { CommitTerminal $localWork t74 }
         $first = $state.activeAddress
         $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
+        CheckOsc52 $first $pane $false # Omitted permission.
         CheckMouseSelection $first ALPHA $false
+        ToggleOsc52Permission
+        CheckOsc52 $first $pane $true
+        CheckOsc52 $first $pane $true -Unfocused
+        CheckCopyShortcuts $first # Selection copying is off, so drag alone cannot satisfy the shortcut checks.
+        ToggleOsc52Permission
+        CheckOsc52 $first $pane $false
         ToggleCopyOnSelection
-        if (!$pane.Equals((WaitForTerminalText PaneHost $root ALPHA).DocumentRange.GetEnclosingElement())) { throw 'Copy on selection replaced the active pane' }
+        if (!$pane.Equals((WaitForTerminalText PaneHost $root KEYBOARD).DocumentRange.GetEnclosingElement())) { throw 'Copy on selection replaced the active pane' }
         CheckMouseSelection $first BRAVO $true
+        ToggleOsc52Permission # Leave both switches on for the new mount and relaunch.
         SelectSpace core-local Personal $personal t75
+        $newPane = (WaitForTerminalText PaneHost $root 'Fixture t75').DocumentRange.GetEnclosingElement()
+        CheckOsc52 t75 $newPane $true
         CheckMouseSelection t75 CHARLIE $true
     }
     Invoke-SmokeFixture -SettingsPath $settingsPath -Test {
         if (!$state.activeAddress) { CommitTerminal $localWork t74 }
         $first = $state.activeAddress
+        $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
+        CheckOsc52 $first $pane $true
         CheckMouseSelection $first DELTA $true
-        $pane = (WaitForTerminalText PaneHost $root DELTA).DocumentRange.GetEnclosingElement()
         ToggleCopyOnSelection
         if (!$pane.Equals((WaitForTerminalText PaneHost $root DELTA).DocumentRange.GetEnclosingElement())) { throw 'Disabling copy on selection replaced the active pane' }
         CheckMouseSelection $first ECHO $false
+        ToggleOsc52Permission
         CheckCopyShortcuts $first
     }
 } finally { if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force } }

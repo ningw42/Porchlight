@@ -42,6 +42,13 @@ function Invoke-OfflineSettingsSession(
     }
 }
 
+function CheckFlatClipboardPermission($toml, $value) {
+    $terminal = $toml -csplit '(?m)(?=^\[)' | Where-Object { $_.StartsWith('[terminal]') }
+    if ($toml.Contains('[terminal.clipboard]') -or ($terminal -split '\r?\n') -cnotcontains "allow_osc52_clipboard_write = $value") {
+        throw "Expected flat [terminal] allow_osc52_clipboard_write = $value"
+    }
+}
+
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-settings-' + [guid]::NewGuid().ToString('N'))
 try {
     # 0. Absent explicit --pipe shows a visible, non-empty gateway Status without ever invoking
@@ -80,8 +87,8 @@ try {
         SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
-        if ((CopyOnSelectionToggle $settings).Current.ToggleState -ne 'Off') {
-            throw 'Expected omitted copy_on_selection to display Off'
+        if ((CopyOnSelectionToggle $settings).Current.ToggleState -ne 'Off' -or (Osc52ClipboardWriteToggle $settings).Current.ToggleState -ne 'Off') {
+            throw 'Expected both omitted clipboard switches to display Off'
         }
         [void](WaitFor 'initial Bright intense text style on Terminal' { (SelectedIntenseTextStyle $settings) -ceq 'Bright' })
         SelectIntenseTextStyle $settings Bright
@@ -182,6 +189,7 @@ try {
         if ($blink.Current.ToggleState -eq 'On') { $blink.Toggle() }
         SelectScrollbarVisibility $settings Hidden
         (CopyOnSelectionToggle $settings).Toggle()
+        (Osc52ClipboardWriteToggle $settings).Toggle()
         $closeButton.Invoke()
     }
 
@@ -209,6 +217,7 @@ try {
     )) {
         if (!$saved.Contains($expected)) { throw "Missing '$expected' in persisted settings.toml:`n$saved" }
     }
+    CheckFlatClipboardPermission $saved true
     if ($saved.Contains('[terminal.scrolling]')) { throw "Unexpected nested [terminal.scrolling] table in settings.toml:`n$saved" }
     if ($saved.Contains('12.3000')) { throw "Unexpected floating-point drift in settings.toml:`n$saved" }
 
@@ -265,14 +274,28 @@ try {
                 $resetFeatures.Current.IsEnabled -and
                 $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
                 $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
-                $copy.Current.ToggleState -eq 'On' -and
+                $copy.Current.ToggleState -eq 'On' -and (Osc52ClipboardWriteToggle $settings).Current.ToggleState -eq 'On' -and
                 (SelectedIntenseTextStyle $settings) -ceq 'Bold' -and
                 (TextSpanColor $previewText 'diff') -ceq '#A5ADCB' -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and
                 $sample.Current.HelpText -ceq 'Underscore cursor'
         })
-        CloseSettings $settings
+        (Osc52ClipboardWriteToggle $settings).Toggle() # Fixture closes MainWindow next, with Settings still open.
     }
+    $revoked = Get-Content -LiteralPath $roundTripFile -Raw
+    CheckFlatClipboardPermission $revoked false
+    # Restoring explicit false alongside Copy on selection On must not rewrite the file on navigation or close.
+    [IO.File]::SetLastWriteTimeUtc($roundTripFile, [DateTime]::UnixEpoch)
+    Invoke-OfflineSettingsSession -SettingsPath $roundTripFile -EditAndClose {
+        $settings = OpenSettings
+        SelectSettingsPage $settings Terminal
+        if ((Osc52ClipboardWriteToggle $settings).Current.ToggleState -ne 'Off' -or (CopyOnSelectionToggle $settings).Current.ToggleState -ne 'On') {
+            throw 'Disabling clipboard permission did not persist independently of Copy on selection'
+        }
+        CloseSettings $settings
+        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
+    }
+    if ([IO.File]::GetLastWriteTimeUtc($roundTripFile) -ne [DateTime]::UnixEpoch) { throw 'Browsing changed the persisted clipboard settings' }
 
     # 1c. Final offline intense text style edit (Both -> "all") flushed by immediate MainWindow close restores Both in picker, preview, and first live pane.
     $intenseCloseFile = Join-Path $scratch 'intense-close\settings.toml'
@@ -482,6 +505,17 @@ try {
                     $copy = CopyOnSelectionToggle $settings
                     $copy -and $copy.Current.ToggleState -eq 'Off'
                 })
+            }
+        },
+        @{
+            Dir = 'bad-osc52'
+            Key = 'terminal.allow_osc52_clipboard_write'
+            Line = "copy_on_selection = true`n" + 'allow_osc52_clipboard_write = "true" # not a boolean'
+            CheckPreview = {
+                param($settings, $preview)
+                if ((Osc52ClipboardWriteToggle $settings).Current.ToggleState -ne 'Off' -or (CopyOnSelectionToggle $settings).Current.ToggleState -ne 'Off') {
+                    throw 'Invalid clipboard permission should reset all of [terminal], including valid Copy on selection'
+                }
             }
         },
         @{

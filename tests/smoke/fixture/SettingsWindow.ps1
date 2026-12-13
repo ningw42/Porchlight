@@ -175,6 +175,11 @@ function CopyOnSelectionToggle($settings) {
     if ($switch) { $switch.GetCurrentPattern([TogglePattern]::Pattern) }
 }
 
+function Osc52ClipboardWriteToggle($settings) {
+    $switch = FindId AllowOsc52ClipboardWriteSwitch $settings
+    if ($switch) { $switch.GetCurrentPattern([TogglePattern]::Pattern) }
+}
+
 function SelectScrollbarVisibility($settings, [ValidateSet('Visible','Hidden','Always')]$mode) {
     SelectSegmentedOption $settings ScrollbarVisibilityPicker $mode 'scrollbar visibility'
 }

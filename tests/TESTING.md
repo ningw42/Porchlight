@@ -17,9 +17,17 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 
 Run the standard set for changes to startup or the shared fixture. Run `-Suite SettingsFocus` on a foreground desktop to verify the first keystroke after closing Settings. It is also included in `-Suite Settings -CheckFocus`. For the other Settings checks, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. `SettingsColors` and `SettingsPersistence` pixel luminance assertions require standard (non-High-Contrast) Windows theming, and backdrop translucency/Mica contrast checks also require Windows Transparency Effects (plus Windows 11 for Mica vs Mica Alt); when those OS gates are off, pixel assertions skip cleanly while all UIA assertions still run. Qualify the extended title bars on Windows 11 with title-bar customization support; these suites do not qualify the native-caption fallback. Use `Agents` for Spaces/Agents switcher alignment (row edges, label centers, and attention badge), the agent roster, exact jumps, and shared seen labels; add `-CheckFocus` to verify typing across mode switches and seen updates on window reactivation. Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for flush workspace and first-cell bounds, program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
 
-### Live mouse selection and clipboard
+### Live selection, copy/paste, and OSC 52 writes
 
-Run `-Suite SettingsSelection` in an interactive PowerShell console on a disposable desktop with clipboard sharing disabled. This opt-in suite **replaces the clipboard**. It uses a private fake gateway and waits for you to drag-select and right-click fixture words; it never injects mouse input. Keep the runner and fixture visible side by side. The suite checks clipboard text, selection retention, and paste delivery before and after toggling on the same pane, on a newly mounted pane, and after relaunch. It also checks keyboard copy and paste with the setting off. Unattended Settings layout and persistence suites do not need clipboard access.
+`SettingsLayout` and `SettingsPersistence` are clipboard-free: they check the Clipboard card and switch, independence from Copy on selection, preview non-replay, and how the permission is saved and restored. To test actual clipboard delivery, use a **disposable Windows desktop with clipboard history, sync, and VM/remote clipboard sharing disabled**. The opt-in suite overwrites the clipboard; it does not save, print, or restore its previous contents.
+
+```powershell
+.\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite SettingsSelection
+```
+
+Run from an interactive PowerShell console with the runner and fixture visible side by side. Type `YES` at the consent prompt. Drag-select, right-click, or press the indicated shortcuts only in the fixture pane, then return to the console and press Enter. If asked to activate the fixture, click its title bar and leave it active without pressing Enter. Otherwise let the suite move focus; it does not inject desktop input.
+
+The private fake gateway sends OSC 52 writes while permission goes off → on → off on the same native pane, checks that the enabled but unfocused pane cannot write, and repeats enabled writes on a new pane and after restart. Each query (`?`) is followed by a terminal status request: only the known status reply is accepted. The mouse and keyboard checks verify ordinary selection, right-click, Ctrl+C, Ctrl+Shift+C, and Ctrl+V with OSC 52 both off and on.
 
 ### Manual sidebar scrollbar check
 
