@@ -47,7 +47,7 @@ Invoke-SmokeFixture -Test {
 
 # Browse has a selected space but no viewed terminal, even when --select names a reporting agent.
 $Startup = 'Browse'
-Invoke-SmokeFixture -BeforeConnect {
+Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.supportsLabel = $true
     $state.extraTargets = @{
         t75 = @{ address='t75'; state='live'; title='π - ScopeJobs'; status=@{app='pi'; state='idle'}; labels=@{'herdr.space'='sp2'} }
@@ -74,11 +74,15 @@ Invoke-SmokeFixture -BeforeConnect {
         $rows[2].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or
         $rows[3].Current.Name -cne 'Needs input: Question, worker, Codex, studio · Work') { throw "Wrong agent descriptions: $($rows.Current.Name)" }
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    $view = $roster.Current.BoundingRectangle
-    foreach ($row in $rows) {
-        $bounds = $row.Current.BoundingRectangle
-        if ([Math]::Abs($view.Right - $bounds.Right - 16 * $scale) -gt 1 -or
-            $bounds.Left -lt $view.Left + 16 * $scale - 1) { throw "Agent row outside sidebar insets: $bounds in $view" }
+    # UIA exposes the clipped viewport while the newly visible sidebar is being arranged.
+    $view = WaitFor 'settled agent rows with 16-DIP sidebar insets' {
+        $viewport = $roster.Current.BoundingRectangle
+        foreach ($row in $rows) {
+            $bounds = $row.Current.BoundingRectangle
+            if ($bounds.IsEmpty -or [Math]::Abs($viewport.Right - $bounds.Right - 16 * $scale) -gt 1 -or
+                $bounds.Left -lt $viewport.Left + 16 * $scale - 1) { return }
+        }
+        $viewport
     }
     if ($rows[3].Current.BoundingRectangle.Left -le $rows[2].Current.BoundingRectangle.Left) { throw 'Child row is not indented' }
     $mode = (FindId SidebarMode).Current.BoundingRectangle
