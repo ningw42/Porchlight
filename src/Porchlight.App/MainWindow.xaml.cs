@@ -12,6 +12,7 @@ public sealed partial class MainWindow : Window
 {
     readonly CancellationTokenSource lifetime = new();
     readonly CoreConnector connector = new();
+    readonly NotificationCenter notifications;
     readonly SpaceTabMemory spaceTabs = new();
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
@@ -33,6 +34,10 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
+        notifications = new([new InAppNotificationChannel(NoticeHost, PaneHost)]);
+        notifications.Activated += JumpTo;
+        WorkspaceFrame.SizeChanged += (_, e) =>
+            NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
         // UI Automation can focus a segment before selecting it even with pointer focus disabled.
         long? typingRevision = null;
         SidebarMode.GettingFocus += (_, e) => typingRevision = e.FocusState == FocusState.Keyboard ? null : FocusedPaneRevision();
@@ -57,7 +62,9 @@ public sealed partial class MainWindow : Window
             if (mayClose) return;
             e.Cancel = true;
             if (closing) return;
-            closing = true; settingsWindow?.Close(); Controls(); lifetime.Cancel();
+            closing = true;
+            var stopNotifications = notifications.DisposeAsync();
+            settingsWindow?.Close(); Controls(); lifetime.Cancel();
             RequestViewer(null);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var stop = session?.DisposeAsync().AsTask();
@@ -65,6 +72,7 @@ public sealed partial class MainWindow : Window
             if (connecting != null) await connecting;
             await changingViewer;
             if (stop != null) await stop;
+            await stopNotifications;
             var flushError = await flush;
             if (flushError != null) await NotifySettingsSaveFailureAsync(flushError);
             mayClose = true; Close();
@@ -154,6 +162,7 @@ public sealed partial class MainWindow : Window
     }
     void ShowStatus(string message = "")
     {
+        WorkspaceStatusHost.Visibility = Visibility.Collapsed;
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -220,7 +229,9 @@ public sealed partial class MainWindow : Window
 
     void SidebarToggled(object sender, RoutedEventArgs e)
     {
-        if (SidebarSlot?.IsLoaded == true) UpdateSidebar(toggled: true);
+        if (SidebarSlot?.IsLoaded != true) return;
+        if (SidebarToggle.IsChecked == true) WorkspaceStatusHost.Visibility = Visibility.Collapsed;
+        UpdateSidebar(toggled: true);
     }
 
     void UpdateSidebar(bool toggled = false)
@@ -476,6 +487,7 @@ public sealed partial class MainWindow : Window
         if (session != s || closing) return;
         SelectTerminal(null);
         session = null; startupPending = false;
+        notifications.Clear();
         ShowScope(new([], []), null, null);
         ShowStatus(end.Message);
     }

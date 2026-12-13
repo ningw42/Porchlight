@@ -20,6 +20,7 @@
 
 # Rendering and privacy
 
+- Foreground notices overlay the workspace independently of pane layout and keyboard focus. Bind clicks to the displayed notice’s terminal; a queued click must not navigate to its replacement.
 - The live terminal fills the workspace frame. In both the live pane and Settings preview, the first visible cell starts at the terminal control’s top-left edge.
 - `TermControl`’s `SwapChainPanel` (`DXGI_SCALING_NONE`) resizes asynchronously without a present-complete fence, so moving its origin and resizing it in one XAML commit can flash the window backdrop for a frame. `MainWindow.UpdateSidebar` works around this in one place (holding `SwapChainPanel.MinWidth` on animated expand, right-clipping `PaneHost` on animated collapse, and staging non-animated collapse by one `CompositionTarget.Rendering` frame — a timing workaround, not a true sync barrier). Keep it confined to `UpdateSidebar` unless another layout container moves and resizes a live `TermControl`, in which case extract it to `ViewerHost` (or remove it if upstream adds a resize-present fence).
 - `TerminalOptionsState` publishes one UI-thread snapshot to the live pane’s `TerminalOptionsSession` and to `TerminalAppearancePreview`. The preview mounts on first apply and uses `RendersSamePreviewAs` against its last successful render.

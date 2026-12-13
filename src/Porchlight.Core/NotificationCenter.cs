@@ -26,12 +26,13 @@ public sealed class NotificationCenter : IAsyncDisposable
 
     void EnqueueIfLive(Action change)
     {
-        if (disposal == null) EnqueueAndDrain(change);
+        if (disposal != null) return;
+        changes.Enqueue(change);
+        Drain();
     }
 
-    void EnqueueAndDrain(Action change)
+    void Drain()
     {
-        changes.Enqueue(change);
         if (draining) return;
         draining = true;
         List<Exception>? failures = null;
@@ -48,7 +49,9 @@ public sealed class NotificationCenter : IAsyncDisposable
         if (failures != null) throw new AggregateException(failures);
     }
 
-    public void Notify(AgentNotification notification) => EnqueueIfLive(() =>
+    public void Notify(AgentNotification notification) => EnqueueIfLive(() => Show(notification));
+
+    void Show(AgentNotification notification)
     {
         if (windowActive && watched == notification.Target) return;
         var scope = windowActive ? ChannelScope.Foreground : ChannelScope.Background;
@@ -60,7 +63,7 @@ public sealed class NotificationCenter : IAsyncDisposable
             if (channel.Scope == scope || channel.Scope == ChannelScope.Always) channel.Show(notification);
             else if (replacing && channel.Scope == previous.Scope) channel.Withdraw(notification.Target);
         }
-    });
+    }
 
     public void Clear() => EnqueueIfLive(() =>
     {
@@ -84,7 +87,8 @@ public sealed class NotificationCenter : IAsyncDisposable
             var cleanup = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
             disposal = cleanup.Task.Unwrap();
             changes.Clear();
-            EnqueueAndDrain(() => cleanup.SetResult(DisposeChannels()));
+            changes.Enqueue(() => cleanup.SetResult(DisposeChannels()));
+            Drain();
         }
         return new(disposal);
     }
@@ -110,7 +114,18 @@ public sealed class NotificationCenter : IAsyncDisposable
         Activated?.Invoke(target);
     });
 
-    public void SetPresence(bool windowActive, TerminalRef? watched) => EnqueueIfLive(() =>
+    public void SetPresence(bool windowActive, TerminalRef? watched, IReadOnlyList<NotificationChange>? pending = null)
+    {
+        if (disposal != null) return;
+        // Queue the complete drain before calling any channel: a failed delivery cannot drop later edges.
+        changes.Enqueue(() => UpdatePresence(windowActive, watched, pending));
+        if (pending != null)
+            foreach (var change in pending)
+                changes.Enqueue(change.Notification is { } notice ? () => Show(notice) : () => Withdraw(change.Target));
+        Drain();
+    }
+
+    void UpdatePresence(bool windowActive, TerminalRef? watched, IReadOnlyList<NotificationChange>? pending)
     {
         bool returning = !this.windowActive && windowActive;
         this.windowActive = windowActive;
@@ -118,8 +133,11 @@ public sealed class NotificationCenter : IAsyncDisposable
         if (windowActive && watched != null) Withdraw(watched);
         if (!returning) return;
 
+        // The reader can resolve or replace an alert before its UI callback. Don't announce the stale version.
+        var superseded = pending is { Count: > 0 } ? pending.Select(c => c.Target).ToHashSet() : null;
         foreach (var (notice, _) in unresolvedByTarget.Values.Where(entry => entry.Scope == ChannelScope.Background).ToArray())
         {
+            if (superseded?.Contains(notice.Target) == true) continue;
             unresolvedByTarget[notice.Target] = (notice, ChannelScope.Foreground);
             foreach (var channel in channels)
             {
@@ -127,5 +145,5 @@ public sealed class NotificationCenter : IAsyncDisposable
                 if (channel.Scope == ChannelScope.Foreground) channel.Show(notice);
             }
         }
-    });
+    }
 }

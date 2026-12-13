@@ -33,6 +33,7 @@
 
 - Publish the agent roster against the same directory as the space tree. Only structured OSC status fields belong in the catalog; report messages and report titles never enter session state.
 - Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
+- Drain coalesced notices oldest first by their latest notification edge, so a burst between UI updates preserves display priority.
 - Watching is local and synchronous. Pin shared seen-label writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
 
 # Notification routing
@@ -40,6 +41,7 @@
 - Route on the window’s owner thread. Channels marshal user actions back to that thread; programmatic withdrawal is not a dismissal. Only activation requests navigation, and the center never writes seen labels.
 - Finish the current delivery before applying nested callbacks in arrival order. A failed delivery must not strand later callbacks or shutdown.
 - Once shutdown is requested, discard pending routing changes and ignore new ones. All disposal callers share one completion for channel cleanup.
+- Queue each presence change together with its drained catalog batch before delivering either. On return, skip promotion for notices that batch replaces or retracts.
 - Preserve foreground notices on deactivation. On return, suppress the watched target before promoting unresolved background notices; `Always` channels already have them.
 
 # Settings persistence

@@ -55,6 +55,15 @@ public class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task CoalescedNoticesDrainInOrderOfTheirLatestEdge()
+    {
+        using var peer = new Peer();
+        await using var s = await Connect(peer, [Terminal("t1", "idle"), Terminal("t2", "idle")], new FakeTimeProvider());
+        await Send(peer, Status(1, "blocked"), Status(2, "blocked", terminal: "t2"), Status(3, "working"), Status(4, "blocked"));
+        CollectionAssert.AreEqual(new[] { "t2", "t1" }, s.DrainNotifications().Select(c => c.Notification!.Target.Address).ToArray());
+    }
+
+    [TestMethod]
     public async Task WatchCancelsOnlyItsTargetAndRemembersWatchingAcrossTurnSettle()
     {
         using var peer = new Peer(); var clock = new FakeTimeProvider();

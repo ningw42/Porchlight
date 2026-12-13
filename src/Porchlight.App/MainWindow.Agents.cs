@@ -20,6 +20,12 @@ public sealed partial class MainWindow
         BadgeSlot.Margin = new(gap, 0, -Math.Max(gap, trailingSpace - gap), 0);
     }
 
+    void DismissStaleFeedback(object sender, RoutedEventArgs e)
+    {
+        if (viewerNotice == StaleAgentNotice) viewerNotice = null;
+        ShowStatus();
+    }
+
     void JumpTo(TerminalRef target)
     {
         if (closing) return;
@@ -28,6 +34,7 @@ public sealed partial class MainWindow
             catalog.StartupSpace(machine, target.Address) is not { } space)
         {
             ShowStatus(viewerNotice = StaleAgentNotice);
+            if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
             return;
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();
@@ -40,7 +47,9 @@ public sealed partial class MainWindow
 
     void SyncWatchAndSidebar(MachineDirectory? directoryToShow = null)
     {
-        session?.Watch(active && !closing && connection?.Completion.IsCompleted == false ? viewed : null);
+        var watched = active && !closing && connection?.Completion.IsCompleted == false ? viewed : null;
+        session?.Watch(watched);
+        if (!closing) notifications.SetPresence(active, watched, session?.DrainNotifications());
         var agents = session?.Agents ?? [];
         // Core publishes new immutable directories. If a reader update overtook this repaint,
         // its queued refresh will render both views; never mix a newer roster with the old tree.

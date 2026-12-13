@@ -123,6 +123,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $targets.Remove('core-studio/t76')
                 WriteEvent @{ type='removed'; terminal='studio/t76' }
             }
+            'agent-event' { WriteEvent $state.agentEvent }
             'agent-resumed' {
                 WriteEvent @{ type='status'; terminal='t77'; data=@{status=@{app='codex'; state='working'}} }
             }
