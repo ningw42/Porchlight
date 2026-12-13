@@ -9,6 +9,7 @@ public class TerminalHyperlinkTests
     [DataRow("file:///C:/", @"C:\")]
     [DataRow("file:///C:/tools/editor.exe", @"C:\tools\editor.exe")]
     [DataRow("file://wsl$/Ubuntu", @"\\wsl$\Ubuntu")]
+    [DataRow("file:///C:/.../name.%20/test.txt", @"C:\...\name. \test.txt")]
     [DataRow("FiLe://LOCALHOST/d:/one/../two%20words/%E6%B0%B4%23.txt?q=no#no", @"d:\two words\水#.txt")]
     [DataRow("file://wsl.localhost/Debian/home/a+b#fragment?ignored", @"\\wsl.localhost\Debian\home\a+b")]
     [DataRow("file://WSL$/Ubuntu/a%2520b", @"\\wsl$\Ubuntu\a%20b")]

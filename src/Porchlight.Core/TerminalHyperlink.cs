@@ -42,7 +42,7 @@ public sealed class TerminalHyperlink
             {
                 if (parts.Length < 3 || volume.Length != 2 || !char.IsAsciiLetter(volume[0]) || volume[1] != ':') return null;
             }
-            else if (!ValidName(volume)) return null;
+            else if (!ValidName(volume) || volume.TrimEnd('.', ' ').Length == 0) return null;
 
             // Normalize lexically: GetFullPath can probe the filesystem to expand short names.
             // Dot segments can remove a name, but never the drive or distro that owns the path.
@@ -63,7 +63,7 @@ public sealed class TerminalHyperlink
         catch (ArgumentException) { return null; } // Strict UTF-8/UTF-16 decoding failed.
     }
 
-    static bool ValidName(string name) => name.Length != 0 && name[^1] is not (' ' or '.') &&
+    static bool ValidName(string name) => name.Length != 0 &&
         name.IndexOfAny(['/', '\\', ':', '<', '>', '"', '|', '?', '*']) < 0 && !name.Any(char.IsControl);
 
     // Win32 resolves these drive names as devices even with an extension; they aren't files or folders.
