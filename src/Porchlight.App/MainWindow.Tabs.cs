@@ -22,7 +22,7 @@ public sealed partial class MainWindow
 
     // Keep the native tab (and keyboard focus) when only the foreground title changes.
     // Neither a display name nor a position in the strip identifies a terminal.
-    void ShowTerminalTabs(HerdMachine? machine, IReadOnlyList<LiveTerminal> terminals)
+    void ShowTerminalTabs(Machine? machine, IReadOnlyList<LiveTerminal> terminals)
     {
         if (session == null) previousStrip = [];
         var existing = shownTabs.ToDictionary(tab => (TerminalRef)tab.Tag);
@@ -94,7 +94,7 @@ public sealed partial class MainWindow
         if (selectedMachine != null && selectedSpace != null) _ = CreateShell(selectedMachine, selectedSpace);
     }
 
-    async Task CreateShell(HerdMachine machine, TerminalSpace? space)
+    async Task CreateShell(Machine machine, TerminalSpace? space)
     {
         if (closing || creating || !machine.Available || session is not { SupportsCreate: true } gateway) return;
         creating = true;

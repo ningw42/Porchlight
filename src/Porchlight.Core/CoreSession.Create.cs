@@ -8,7 +8,7 @@ public sealed partial class CoreSession
     Task<LiveTerminal>? creation;
 
     // Bound the whole create, not just its RPC: after an ack the placement may still be unknown.
-    public Task<LiveTerminal> CreateShellAsync(HerdMachine machine, TerminalSpace? space, string? sourceAddress = null)
+    public Task<LiveTerminal> CreateShellAsync(Machine machine, TerminalSpace? space, string? sourceAddress = null)
     {
         lock (gate)
         {
@@ -18,7 +18,7 @@ public sealed partial class CoreSession
     }
 
     // No target space means a new space; Unassigned is an existing, intentionally unlabelled scope.
-    async Task<LiveTerminal> CreateShell(HerdMachine machine, TerminalSpace? space, string? sourceAddress)
+    async Task<LiveTerminal> CreateShell(Machine machine, TerminalSpace? space, string? sourceAddress)
     {
         var snapshot = Directory;
         if (!SupportsCreate) throw new CoreException("This core does not support terminal.run.");
@@ -50,7 +50,7 @@ public sealed partial class CoreSession
         return await ConfirmPlacement(machine, address!, id).ConfigureAwait(false);
     }
 
-    async Task<LiveTerminal> ConfirmPlacement(HerdMachine machine, string address, string? spaceId)
+    async Task<LiveTerminal> ConfirmPlacement(Machine machine, string address, string? spaceId)
     {
         var ready = new TaskCompletionSource<LiveTerminal>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Check()
@@ -82,7 +82,7 @@ public sealed partial class CoreSession
         error.TryGetProperty("data", out var data) && SpaceLayout.Text(data, "kind") == "spawn_failed" &&
         error.GetProperty("message").GetString() is { Length: > 0 } message && !message.Contains("the holder did not answer", StringComparison.Ordinal);
 
-    async Task<JsonElement> RunShell(HerdMachine machine, TerminalSpace? space, object args)
+    async Task<JsonElement> RunShell(Machine machine, TerminalSpace? space, object args)
     {
         Task<JsonElement> reply;
         lock (gate)

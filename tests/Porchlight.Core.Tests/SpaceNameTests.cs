@@ -38,7 +38,7 @@ public class SpaceNameTests
     [DataRow("/repo\nmain\n", 0, true, null)]
     public void OnlyCompleteTwoLineGitSuccessSuppliesACheckout(string output, int code, bool truncated, string? expected)
     {
-        var machine = new HerdMachine("core", "local", "connected", true);
+        var machine = new Machine("core", "local", "connected", true);
         var probes = new CheckoutNames(TimeProvider.System);
         probes.Lookup(machine, "/repo/sub");
         probes.FinishProjection(() => 17, _ => { });
@@ -67,8 +67,8 @@ public class SpaceNameTests
           {"spaces":[{"id":"s","folder":"/fallback/saved","tabs":[{"root":{"id":"pane","type":"block","content":{"terminal":"t1"}}}]},
                      {"id":"empty","folder":"C:\\Users\\me"}]}
           """u8.ToArray()));
-        var local = new HerdMachine("a", "localhost", "connected", true);
-        var remote = new HerdMachine("b", "studio", "connected", false);
+        var local = new Machine("a", "localhost", "connected", true);
+        var remote = new Machine("b", "studio", "connected", false);
         var directory = catalog.Directory([local, remote], new Dictionary<string,SpaceLayout> { ["a"] = layout, ["b"] = layout });
         var localSpaces = directory.SpacesFor(local);
         Assert.AreEqual(2, localSpaces.Count);
@@ -87,7 +87,7 @@ public class SpaceNameTests
             {"state":"live","address":"t1","cwd":"/moved","labels":{"herdr.space":"team","herdr.tab":"old"}},
             {"state":"live","address":"t2","cwd":"/repo/src","labels":{"herdr.space":"team"}}]}
           """u8.ToArray()));
-        var local = new HerdMachine("a", "host", "connected", true);
+        var local = new Machine("a", "host", "connected", true);
         var layouts = new Dictionary<string, SpaceLayout> { [local.Id] = SpaceLayout.Read(Wire.Parse("""
           {"spaces":[{"id":"other","name":"Moved","tabs":[{"root":{"type":"block","content":{"terminal":"t1"}}}]}]}
           """u8.ToArray())) };
@@ -118,8 +118,8 @@ public class SpaceNameTests
         var layout = SpaceLayout.Read(Wire.Parse("""
           {"spaces":[{"id":"s","folder":"C:\\Users\\me","tabs":[{"root":{"type":"block","content":{"terminal":"t1z"}}}]}]}
           """u8.ToArray()));
-        var local = new HerdMachine("local", "host", "connected", true);
-        var remote = new HerdMachine("other", "studio", "connected", false);
+        var local = new Machine("local", "host", "connected", true);
+        var remote = new Machine("other", "studio", "connected", false);
         var directory = catalog.Directory([local, remote], new Dictionary<string,SpaceLayout> { [local.Id] = layout, [remote.Id] = layout });
         var space = directory.SpacesFor(local).Single();
         Assert.AreEqual("Eureka", space.DisplayName);

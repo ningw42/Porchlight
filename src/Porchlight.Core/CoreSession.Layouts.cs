@@ -5,9 +5,9 @@ namespace Porchlight.Core;
 public sealed partial class CoreSession
 {
     // Reader-owned after negotiation. Only one get OR set is outstanding per machine.
-    sealed class LayoutSlot(HerdMachine machine)
+    sealed class LayoutSlot(Machine machine)
     {
-        public readonly HerdMachine Machine = machine;
+        public readonly Machine Machine = machine;
         public SpaceLayout? Projection;
         public LayoutDocument? Document;
         public ulong Version;
@@ -24,14 +24,14 @@ public sealed partial class CoreSession
             if (machine.Available) RequestDocument(machine);
     }
 
-    void RequestDocument(HerdMachine machine)
+    void RequestDocument(Machine machine)
     {
         if (!slots.TryGetValue(machine.Id, out var slot)) slots.Add(machine.Id, slot = new(machine));
         slot.ReadRequested = true;
         PumpDocument(slot);
     }
 
-    void RetireLayout(HerdMachine machine)
+    void RetireLayout(Machine machine)
     {
         if (slots.Remove(machine.Id, out var slot)) documentRequests.Remove(slot.RequestId);
     }

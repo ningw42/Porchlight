@@ -5,10 +5,10 @@ public sealed class SpaceTabMemory
 {
     readonly Dictionary<(string CoreId, string? SpaceId), string> lastTab = new();
 
-    public void Remember(HerdMachine machine, TerminalSpace space, string address) =>
+    public void Remember(Machine machine, TerminalSpace space, string address) =>
         lastTab[(machine.Id, space.Id)] = address[(address.IndexOf('/') + 1)..];
 
-    public string? Enter(HerdMachine machine, TerminalSpace space, IReadOnlyList<LiveTerminal> liveTabs)
+    public string? Enter(Machine machine, TerminalSpace space, IReadOnlyList<LiveTerminal> liveTabs)
     {
         var key = (machine.Id, space.Id);
         if (liveTabs.Count == 0) { lastTab.Remove(key); return null; }

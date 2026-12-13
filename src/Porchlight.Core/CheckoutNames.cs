@@ -8,7 +8,7 @@ namespace Porchlight.Core;
 // never a shell line, in its normal working directory (not inside the checkout).
 internal sealed class CheckoutNames(TimeProvider time)
 {
-    sealed record Location(HerdMachine Machine, string Folder);
+    sealed record Location(Machine Machine, string Folder);
     sealed class Probe { public string? Top; public bool NeedsRead = true; public long Checked; }
     readonly Dictionary<Location, Probe> cache = [];
     readonly Dictionary<int, Probe> inFlight = [];
@@ -22,7 +22,7 @@ internal sealed class CheckoutNames(TimeProvider time)
                 probe.NeedsRead = true;
     }
 
-    public string? Lookup(HerdMachine machine, string folder)
+    public string? Lookup(Machine machine, string folder)
     {
         if (!MachineDirectory.IsMachineFolder(folder)) return null;
         var key = new Location(machine, folder);

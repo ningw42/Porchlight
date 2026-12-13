@@ -4,7 +4,7 @@ namespace Porchlight.Core;
 
 // Keep just picker metadata. SSH targets, via commands, error detail and login data
 // belong to the gateway; Porchlight never dials a machine itself.
-public sealed record HerdMachine(string Id, string Name, string State, bool IsLocal)
+public sealed record Machine(string Id, string Name, string State, bool IsLocal)
 {
     public bool Available => State == "connected";
     internal string AddressOf(string localId) => IsLocal ? localId : $"{Name}/{localId}";
@@ -21,17 +21,17 @@ public sealed record TerminalSpace(string? Id, string DisplayName)
     public override string ToString() => DisplayName;
 }
 
-public sealed class MachineDirectory(IReadOnlyList<HerdMachine> machines, IReadOnlyList<LiveTerminal> terminals)
+public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyList<LiveTerminal> terminals)
 {
-    public IReadOnlyList<HerdMachine> Machines { get; } = machines;
+    public IReadOnlyList<Machine> Machines { get; } = machines;
     public IReadOnlyList<LiveTerminal> Terminals { get; } = terminals;
     public string? LayoutWarning { get; internal init; }
     internal bool ExpectsLayouts { get; init; }
     internal IReadOnlyDictionary<string, TerminalSpace[]> LayoutSpaces { get; init; } = new Dictionary<string, TerminalSpace[]>();
     readonly ILookup<string?, LiveTerminal> byMachine = terminals.ToLookup(t => t.MachineAlias, StringComparer.Ordinal);
-    internal IEnumerable<LiveTerminal> On(HerdMachine machine) => machine.Available ? byMachine[machine.RouteAlias] : [];
+    internal IEnumerable<LiveTerminal> On(Machine machine) => machine.Available ? byMachine[machine.RouteAlias] : [];
 
-    public IReadOnlyList<TerminalSpace> SpacesFor(HerdMachine machine)
+    public IReadOnlyList<TerminalSpace> SpacesFor(Machine machine)
     {
         if (!machine.Available) return [];
         var saved = LayoutSpaces.GetValueOrDefault(machine.Id) ?? [];
@@ -40,9 +40,9 @@ public sealed class MachineDirectory(IReadOnlyList<HerdMachine> machines, IReadO
             .OrderBy(s => s.Id == null).ThenBy(s => s.Id, StringComparer.Ordinal);
         return [.. saved, .. unsaved];
     }
-    public bool AwaitingLayout(HerdMachine machine) => machine.Available && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
+    public bool AwaitingLayout(Machine machine) => machine.Available && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
 
-    public TerminalSpace? StartupSpace(HerdMachine machine, string? address)
+    public TerminalSpace? StartupSpace(Machine machine, string? address)
     {
         var live = On(machine);
         if (address != null) return live.FirstOrDefault(t => t.Address == address)?.Space;
@@ -51,12 +51,12 @@ public sealed class MachineDirectory(IReadOnlyList<HerdMachine> machines, IReadO
         return spaces.FirstOrDefault(s => occupied.Contains(s.Id)) ?? spaces.FirstOrDefault();
     }
 
-    public IReadOnlyList<LiveTerminal> TerminalsIn(HerdMachine machine, TerminalSpace space) =>
+    public IReadOnlyList<LiveTerminal> TerminalsIn(Machine machine, TerminalSpace space) =>
         On(machine).Where(t => t.Space.Id == space.Id).ToArray();
 
-    internal static IReadOnlyList<HerdMachine> ReadMachines(CoreIdentity gateway, JsonElement? listing)
+    internal static IReadOnlyList<Machine> ReadMachines(CoreIdentity gateway, JsonElement? listing)
     {
-        var machines = new List<HerdMachine> { new(gateway.Id, gateway.Name, "connected", true) };
+        var machines = new List<Machine> { new(gateway.Id, gateway.Name, "connected", true) };
         if (listing is { } result)
         {
             // The gateway matches the local ID/name first, then the first remote with this ID OR alias.

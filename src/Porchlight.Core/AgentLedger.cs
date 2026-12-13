@@ -3,10 +3,10 @@ namespace Porchlight.Core;
 // All access under the session gate. Project the exact terminal and machine objects in the published directory.
 internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<TerminalRef, ulong, int?> sendSeen)
 {
-    sealed class Entry(TerminalRef target, HerdMachine machine, LiveTerminal terminal)
+    sealed class Entry(TerminalRef target, Machine machine, LiveTerminal terminal)
     {
         public readonly TerminalRef Target = target;
-        public HerdMachine Machine = machine;
+        public Machine Machine = machine;
         public LiveTerminal Terminal = terminal;
         public AgentReport Report => Terminal.Report;
         public NotificationKind? Alert;

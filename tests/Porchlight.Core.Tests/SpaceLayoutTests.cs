@@ -6,8 +6,8 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class SpaceLayoutTests
 {
-    static readonly HerdMachine Local = new("core-a", "actual-hostname", "connected", true);
-    static readonly HerdMachine Remote = new("core-b", "studio", "connected", false);
+    static readonly Machine Local = new("core-a", "actual-hostname", "connected", true);
+    static readonly Machine Remote = new("core-b", "studio", "connected", false);
     static object Terminal(string address, string? label = null) => new { address, state = "live", labels = new Dictionary<string, string?> { ["herdr.space"] = label } };
 
     [TestMethod]

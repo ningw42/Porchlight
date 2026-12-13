@@ -60,8 +60,8 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
     public event Action<string?>? DocumentChanged;
     public event Action? DocumentsMissed;
 
-    public MachineDirectory Directory(IReadOnlyList<HerdMachine> machines, IReadOnlyDictionary<string, SpaceLayout>? layouts = null,
-        Func<HerdMachine, string, string?>? checkoutTop = null, string? layoutWarning = null)
+    public MachineDirectory Directory(IReadOnlyList<Machine> machines, IReadOnlyDictionary<string, SpaceLayout>? layouts = null,
+        Func<Machine, string, string?>? checkoutTop = null, string? layoutWarning = null)
     {
         var visible = new List<LiveTerminal>();
         var layoutSpaces = new Dictionary<string, TerminalSpace[]>();
@@ -91,7 +91,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         return new(machines, visible.AsReadOnly()) { LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null, LayoutWarning = layoutWarning };
     }
 
-    string? PaneFolder(HerdMachine machine, string address)
+    string? PaneFolder(Machine machine, string address)
     {
         // Join a document only to its owning machine. Some gateways have already qualified the address.
         if (LiveTerminal.IsLocal(address)) address = machine.AddressOf(address);

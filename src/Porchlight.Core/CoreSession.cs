@@ -27,7 +27,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     string? fault;
     bool helloAuto, closing, finished;
     const int MachineListId = 4;
-    IReadOnlyList<HerdMachine> machines = [];
+    IReadOnlyList<Machine> machines = [];
     MachineDirectory directory = new([], []);
     readonly TimeProvider time;
     ITimer? machinePoll;
