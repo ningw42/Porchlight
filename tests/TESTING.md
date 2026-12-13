@@ -21,7 +21,7 @@ Run the standard set for changes to startup or the shared fixture. Run `-Suite S
 
 - `Agents` checks switcher alignment, the attention badge, the roster, exact jumps, and shared seen labels. A completion behind Settings must stay unread until the main window regains focus.
 - `AgentNotices` checks card priority, collapsed-sidebar visibility, dismissal, exact and stale jumps, and withdrawal when a slow attachment becomes ready behind Settings.
-- `BackgroundNotifications` checks cards while Settings is active, recorded alerts for rendered and other terminals while minimized, and toast withdrawal on restore without raising the main window. It clicks the same card that was present in the background.
+- `BackgroundNotifications` checks cards while Settings is active, recorded alerts for rendered and other terminals while minimized, and toast withdrawal on restore without raising the main window. A delayed tab creation under Settings reveals the previous pane’s still-unread alert. The suite then clicks the same prompt card that was present in the background.
 
 Add `-CheckFocus` to verify terminal focus and typing. Actual Windows toast clicks and screen-reader announcements are [manual checks](#manual-windows-notification-activation).
 

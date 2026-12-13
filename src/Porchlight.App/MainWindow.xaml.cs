@@ -12,6 +12,7 @@ public sealed partial class MainWindow : Window
 {
     readonly CancellationTokenSource lifetime = new();
     readonly CoreConnector connector = new();
+    readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
     readonly SpaceTabMemory spaceTabs = new();
     readonly List<string> settingsWarnings = [];
@@ -34,6 +35,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
+        inApp = new(NoticeHost, PaneHost);
         WorkspaceFrame.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
         // UI Automation can focus a segment before selecting it even with pointer focus disabled.
@@ -56,6 +58,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new SizeInt32(1440, 960));
         Activated += (_, e) =>
         {
+            if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveActivationClick();
             mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
             SendFocus();
             ActivationChanged(mainActive);
@@ -94,7 +97,7 @@ public sealed partial class MainWindow : Window
             storageRoot = SettingsHost.Resolve(options);
             IBackgroundNotificationChannel? background = options.NoNotifications ? null : options.NotificationLog is { } path
                 ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
-            notifications = new(new InAppNotificationChannel(NoticeHost, PaneHost), background);
+            notifications = new(inApp, background);
             notifications.Activated += ActivateNotification;
             SyncNotifications();
         }

@@ -15,6 +15,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     Task? pending;
     AppNotificationManager? manager;
     volatile bool closing;
+    bool removalFailed; // OS-command queue only.
 
     public event Action<TerminalRef>? Activated;
 
@@ -82,8 +83,13 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     async Task Remove(TerminalRef? target)
     {
         if (manager == null) return;
-        var action = target == null ? manager.RemoveByGroupAsync(instance) : manager.RemoveByTagAndGroupAsync(Tag(target), instance);
-        await action.AsTask().WaitAsync(removalTimeout);
+        try
+        {
+            var action = target == null ? manager.RemoveByGroupAsync(instance) : manager.RemoveByTagAndGroupAsync(Tag(target), instance);
+            await action.AsTask().WaitAsync(removalTimeout);
+            if (target == null) removalFailed = false;
+        }
+        catch { removalFailed = true; throw; }
     }
 
     public async ValueTask DisposeAsync()
@@ -91,14 +97,15 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
         closing = true;
         if (pending == null) return;
         // The center has already queued removal of any active toasts. Unregister after those commands.
-        var cleanup = Queue(() =>
+        var cleanup = Queue(async () =>
         {
-            if (manager != null)
+            if (manager == null) return;
+            try { if (removalFailed) await Remove(null); }
+            finally
             {
                 try { manager.NotificationInvoked -= OnInvoked; }
                 finally { manager.Unregister(); }
             }
-            return Task.CompletedTask;
         });
         // Even a wedged synchronous COM call must not keep the window open.
         try { await cleanup.WaitAsync(removalTimeout + removalTimeout); }

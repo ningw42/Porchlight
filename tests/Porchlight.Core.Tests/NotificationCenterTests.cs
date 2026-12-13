@@ -39,6 +39,7 @@ public class NotificationCenterTests
     {
         var prompt = Done with { Kind = NotificationKind.NeedsInput };
         center.SetPresence(true, null, [Arrival(Done)]);
+        center.SetPresence(false, null);
         center.SetPresence(false, null, [Arrival(Remote), Arrival(prompt)]);
         center.SetPresence(true, null);
         center.SetPresence(false, null);
@@ -49,6 +50,17 @@ public class NotificationCenterTests
         CollectionAssert.AreEqual(new[] { Remote, prompt }, toasts.Shown);
         Assert.IsEmpty(toasts.Withdrawals);
         Assert.AreEqual(1, toasts.Clears);
+    }
+
+    [TestMethod]
+    public void AnArrivalAlreadyWaitingWhenActivationOvertakesTheCatalogRefreshStaysSilent()
+    {
+        center.SetPresence(false, null);
+        center.SetPresence(true, null, [Arrival(Done)]);
+        Assert.AreEqual((Done, false), card.Shown.Single());
+        Assert.IsEmpty(toasts.Visible);
+        center.SetPresence(true, null, [Arrival(Remote)]);
+        Assert.AreEqual((Remote, true), card.Shown.Last());
     }
 
     [TestMethod]
@@ -137,6 +149,7 @@ public class NotificationCenterTests
         card.OnShow = notice =>
         {
             if (notice != Done) return;
+            center.SetPresence(true, null);
             center.SetPresence(true, null, [Arrival(Remote)]);
             card.Dismiss(Done.Target);
         };
@@ -248,7 +261,13 @@ public class NotificationCenterTests
         public event Action<TerminalRef>? Dismissed;
         public void Dismiss(TerminalRef target) => Dismissed?.Invoke(target);
         public List<(AgentNotification, bool)> Shown { get; } = [];
-        public void Show(AgentNotification n, bool announce) { Shown.Add((n, announce)); Visible.Add(n.Target); OnShow?.Invoke(n); }
+        TerminalRef? viewed;
+        public void SetViewed(TerminalRef? target) { viewed = target; if (target != null) Visible.Remove(target); }
+        public void Show(AgentNotification n, bool announce)
+        {
+            if (n.Target == viewed) { Assert.IsFalse(announce); return; }
+            Shown.Add((n, announce)); Visible.Add(n.Target); OnShow?.Invoke(n);
+        }
     }
 
     sealed class Toasts : Channel, IBackgroundNotificationChannel

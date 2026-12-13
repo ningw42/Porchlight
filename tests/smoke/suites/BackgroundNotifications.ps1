@@ -20,11 +20,16 @@ $log = Join-Path $scratch 'nested\alerts.jsonl'
 try {
     Invoke-SmokeFixture -NotificationLog ([IO.Path]::GetRelativePath([Environment]::CurrentDirectory, $log)) -Instant -BeforeConnect {
         ActivateFixtureWindow
+        $state.supportsRun = $true
     } -Test {
         SendAgentEvent status t74 @{status=@{app='codex'; state='blocked'}}
         [void](WaitFor 'watched prompt in the roster badge' { (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' })
         if ((FindId ActivateNotice) -or (Get-Content -LiteralPath $log)) { throw 'Notified for the watched terminal' }
 
+        # Hold the reply so a new pane can become ready later without any input to the main window.
+        $state.expectRun = @{ route='t82'; address='t82'; space='sp1' }
+        (FindId AddButton (FindId TerminalTabs)).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+        [void](WaitFor 'pending tab creation' { $state.runSpace -ceq 'sp1' })
         $settings = OpenSettings -WaitForActivation
         $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
         SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
@@ -61,6 +66,12 @@ try {
         [void](WaitFor 'restoring the main window clears toasts without taking focus from Settings' {
             $window.Current.WindowVisualState -ne 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd -and
                 (Read-NotificationLog | Where-Object action -CEQ 'withdraw_all')
+        })
+        # The rendered terminal's Done is still unread: restoring under Settings did not watch it.
+        # Completing the pending tab creation now reveals that alert without displacing newer prompts.
+        $state.catalogEdit.SetResult('confirm-create')
+        [void](WaitFor 'unseen rendered alert joins the stack when its pane is left behind Settings' {
+            (PaneMatches t82 't82 · fixture shell') -and (FindId NoticeOverflow).Current.Name -ceq '+2 more' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd
         })
         $window.SetWindowVisualState('Maximized')
         ActivateFixtureWindow

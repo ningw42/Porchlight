@@ -10,6 +10,7 @@ public sealed class NotificationCenter : IAsyncDisposable
     readonly HashSet<TerminalRef> backgroundTargets = [];
     readonly Queue<Action> deliveries = [];
     TerminalRef? viewed;
+    bool? foreground;
     bool draining;
     Task? disposal;
 
@@ -28,16 +29,24 @@ public sealed class NotificationCenter : IAsyncDisposable
     public void SetPresence(bool appForeground, TerminalRef? viewed, IReadOnlyList<NotificationChange>? batch = null)
     {
         if (disposal != null) return;
+        // If activation overtook a queued catalog refresh, update the card silently. A subsequent
+        // foreground arrival can announce; only delivery while away needs an OS mirror.
+        bool announce = appForeground && foreground != false;
+        foreground = appForeground;
         if (appForeground) deliveries.Enqueue(ClearBackground);
-        if (this.viewed != viewed && viewed != null) QueueWithdrawal(viewed);
-        this.viewed = viewed;
+        if (this.viewed != viewed)
+        {
+            this.viewed = viewed;
+            deliveries.Enqueue(() => inApp.SetViewed(viewed));
+            if (viewed != null) QueueBackgroundWithdrawal(viewed);
+        }
 
         // Queue the entire catalog drain before calling out. Nested actions follow it in order.
         if (batch != null)
             foreach (var change in batch)
             {
                 if (change.Notification is not { } notice) { QueueWithdrawal(change.Target); continue; }
-                if (notice.Target != viewed) deliveries.Enqueue(() => inApp.Show(notice, announce: appForeground));
+                deliveries.Enqueue(() => inApp.Show(notice, announce: announce && notice.Target != viewed));
                 if (!appForeground && background != null) deliveries.Enqueue(() =>
                 {
                     // A channel may post the toast before it reports a delivery failure.
@@ -51,6 +60,11 @@ public sealed class NotificationCenter : IAsyncDisposable
     void QueueWithdrawal(TerminalRef target)
     {
         deliveries.Enqueue(() => inApp.Withdraw(target));
+        QueueBackgroundWithdrawal(target);
+    }
+
+    void QueueBackgroundWithdrawal(TerminalRef target)
+    {
         if (background != null) deliveries.Enqueue(() =>
         {
             if (!backgroundTargets.Contains(target)) return;

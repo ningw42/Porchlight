@@ -1,3 +1,4 @@
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -20,6 +21,23 @@ public sealed partial class AgentNoticeCard : Grid
         AutomationProperties.SetName(ActivateNotice, text.AccessibleName);
         ActivateNotice.Click += (_, _) => activate();
         DismissNotice.Click += (_, _) => dismiss();
+    }
+
+    internal void AfterActivationPress(Action finished)
+    {
+        // Pointer activation precedes the routed press. Let input reach the button first.
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            var button = ActivateNotice.IsPressed ? ActivateNotice : DismissNotice.IsPressed ? DismissNotice : null;
+            if (button == null) { finished(); return; }
+            long token = 0;
+            token = button.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) =>
+            {
+                if (button.IsPressed) return;
+                button.UnregisterPropertyChangedCallback(Button.IsPressedProperty, token);
+                DispatcherQueue.TryEnqueue(finished.Invoke); // Click completes in the release dispatch.
+            });
+        });
     }
 
     internal void SetOverflow(int count)
