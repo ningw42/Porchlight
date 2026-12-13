@@ -34,6 +34,11 @@
 - Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
 - Watching is local and synchronous. Pin shared seen-label writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
 
+# Notification routing
+
+- Route on the window’s owner thread. Channels marshal user actions back to that thread; programmatic withdrawal is not a dismissal. Only activation requests navigation, and the center never writes seen labels.
+- Preserve foreground notices on deactivation. On return, suppress the watched target before promoting unresolved background notices; `Always` channels already have them.
+
 # Settings persistence
 
 - `StorageRoot` holds normalized absolute paths without doing I/O; `null` explicitly means memory-only mode. Package identity probes (`GetCurrentPackageFullName`) select packaged `LocalState` (`122`) or unpackaged `%LOCALAPPDATA%\Porchlight` (`15700`) and fail closed on unexpected errors.
