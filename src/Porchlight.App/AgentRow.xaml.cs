@@ -24,10 +24,13 @@ public sealed partial class AgentRow : Button
             ? agent.RequestedInput is { } input ? $"Needs input: {input}" : "Needs input"
             : agent.Status.ToString();
         StatusIcon.Glyph = agent.Status switch {
-            AgentStatus.NeedsInput => "", AgentStatus.Done => "", AgentStatus.Working => "", _ => ""
+            AgentStatus.NeedsInput => "\uE7BA", AgentStatus.Done => "\uE73E", AgentStatus.Working => "\uE916", _ => "\uEA3A"
         };
         TitleText.Text = title;
-        StatusText.Text = title == agent.App ? status : $"{status} · {agent.App}";
+        AppText.Text = title == agent.App ? "" : agent.App;
+        PromptText.Text = status;
+        PromptText.Visibility = agent.Status == AgentStatus.NeedsInput ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(StatusIcon, status);
         ContextText.Text = $"{agent.Machine.DisplayName} · {agent.Terminal.Space.DisplayName}";
         CurrentMark.Visibility = current ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetItemStatus(this, current ? "Current terminal" : "");

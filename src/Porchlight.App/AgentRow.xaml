@@ -5,11 +5,12 @@
   <Grid ColumnDefinitions="3,*" ColumnSpacing="6">
     <Border x:Name="CurrentMark" Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="2" Visibility="Collapsed" />
     <StackPanel Grid.Column="1">
-      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
         <FontIcon x:Name="StatusIcon" FontSize="14" />
         <TextBlock x:Name="TitleText" Grid.Column="1" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <TextBlock x:Name="AppText" Grid.Column="2" MaxWidth="84" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
       </Grid>
-      <TextBlock x:Name="StatusText" Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+      <TextBlock x:Name="PromptText" Style="{ThemeResource CaptionTextBlockStyle}" />
       <TextBlock x:Name="ContextText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
     </StackPanel>
   </Grid>

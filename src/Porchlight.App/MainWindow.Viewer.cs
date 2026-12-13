@@ -41,7 +41,7 @@ public sealed partial class MainWindow
         if (requested == target) return;
         requested = target;
         viewed = null;
-        RefreshSidebar();
+        SyncWatchAndSidebar();
         mountedViewer = null; // Stop applying edits to the outgoing control immediately.
         long version = ++revision;
         if (connection != null) _ = connection.CloseAsync();
@@ -112,7 +112,7 @@ public sealed partial class MainWindow
             if (await bridge.Ready && !bridge.Completion.IsCompleted && Current())
             {
                 viewed = target;
-                RefreshSidebar();
+                SyncWatchAndSidebar();
                 AutomationProperties.SetName(PaneHost, TerminalTabs.SelectedItem is TabViewItem tab ? AutomationProperties.GetName(tab) : label);
                 ShowStatus();
                 // Hand focus from the space or tab to its terminal unless the user moved elsewhere while switching.

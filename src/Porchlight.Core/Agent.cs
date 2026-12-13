@@ -7,7 +7,7 @@ public sealed record Agent(TerminalRef Target, HerdMachine Machine, LiveTerminal
     InputRequest? RequestedInput, ulong? StatusMs, IReadOnlyList<Agent> SubAgents)
 {
     // An orphan is a roster root, but still does not request attention independently.
-    public bool IsSubAgent => Terminal.Report.Parent != null;
+    public bool NeedsAttention => Terminal.Report.Parent == null && Status is AgentStatus.NeedsInput or AgentStatus.Done;
 }
 public enum NotificationKind { NeedsInput, Done }
 public sealed record AgentNotification(TerminalRef Target, NotificationKind Kind, InputRequest? RequestedInput, string App,

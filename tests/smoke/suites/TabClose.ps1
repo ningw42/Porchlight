@@ -97,10 +97,12 @@ Invoke-SmokeFixture -BeforeConnect {
         (SidebarStatus) -like 'Could not confirm closing studio/t77.*' -and (PaneMatches core-studio/t77 $label) -and
             (TabsMatch $remoteWork.Values $label)
     })
-    # Refocusing this same agent is not a selection change. Its confirmed close must still follow.
+    # Refocusing is not a selection change: preserve the close feedback as well as the pending follow.
+    $retryNotice = SidebarStatus
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
     (Pattern 'AgentRow-core-studio-studio/t77' ([InvokePattern]::Pattern)).Invoke()
-    [void](WaitFor 'refocused agent cleared the retry notice' { StatusHidden })
+    if ($CheckFocus) { CheckTerminalFocus core-studio/t77 }
+    if ((SidebarStatus) -cne $retryNotice) { throw 'Refocusing an agent discarded its close feedback' }
     (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
     $remoteWork.Remove('core-studio/t77')
     AuthorizeAttach core-studio/t78

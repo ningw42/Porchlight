@@ -61,6 +61,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'two top-level agents need attention while browsing Spaces' { (FindId AgentsMode).Current.Name -ceq 'Agents, 2 need attention' })
     (Pattern MachineGroup-core-studio ([ExpandCollapsePattern]::Pattern)).Collapse()
     SelectMode AgentsMode
+    $agentsMode = Pattern AgentsMode ([SelectionItemPattern]::Pattern)
     $roster = FindId AgentRoster
     $parentId = 'AgentRow-core-studio-studio/t76'; $childId = 'AgentRow-core-studio-studio/t85'
     $order = 'AgentRow-core-local-t77','AgentRow-core-local-t78',$parentId,$childId,'AgentRow-core-local-t76','AgentRow-core-local-t75'
@@ -113,7 +114,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'exact remote pane, read state and pinned seen write' {
         $row = FindId $parentId
-        (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) -and !$state.expectSeen -and
+        $agentsMode.Current.IsSelected -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) -and !$state.expectSeen -and
             $row.Current.Name -ceq 'Idle, remote sibling, Pi, studio · Work' -and $row.Current.ItemStatus -ceq 'Current terminal' -and
             (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(VisibleBadge)
     })
@@ -132,7 +133,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern $childId ([InvokePattern]::Pattern)).Invoke()
     $remoteWork['core-studio/t85'] = 'studio/t85 · worker'
     [void](WaitFor 'exact child remains highlighted in Agents' {
-        (PaneMatches core-studio/t85 $remoteWork['core-studio/t85']) -and !$state.expectSeen -and (FindId $childId).Current.ItemStatus -ceq 'Current terminal'
+        $agentsMode.Current.IsSelected -and (PaneMatches core-studio/t85 $remoteWork['core-studio/t85']) -and !$state.expectSeen -and (FindId $childId).Current.ItemStatus -ceq 'Current terminal'
     })
     if ($CheckFocus) {
         CheckTerminalFocus core-studio/t85
@@ -151,6 +152,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (FindId SettingsButton).SetFocus()
     (Pattern $childId ([InvokePattern]::Pattern)).Invoke() # No second attach or seen write authorized.
     if ($CheckFocus) { CheckTerminalFocus core-studio/t85 }
+    if (!$agentsMode.Current.IsSelected) { throw 'Refocusing the mounted agent left Agents mode' }
     SelectMode SpacesMode
     CheckScope core-studio Work $remoteWork core-studio/t85
     if ((Pattern MachineGroup-core-studio ([ExpandCollapsePattern]::Pattern)).Current.ExpandCollapseState -ne 'Expanded') { throw 'Jump did not expand the machine' }
@@ -164,9 +166,14 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'stale-target notice without replacing the pane' {
         (FindId Status).Current.Name -ceq 'That terminal is no longer available.' -and (PaneMatches core-studio/t85 $remoteWork['core-studio/t85'])
     })
+    (Pattern $childId ([InvokePattern]::Pattern)).Invoke()
+    [void](WaitFor 'refocusing the live child clears the stale-target notice' { StatusHidden })
+    SelectMode SpacesMode
     $state.catalogEdit.SetResult('disconnect')
+    [void](WaitFor 'disconnected machine browser is disabled' { !(FindId MachineBrowser).Current.IsEnabled })
+    SelectMode AgentsMode
     [void](WaitFor 'disconnected roster is empty and disabled' {
-        (FindId AgentEmpty).Current.Name -ceq 'No active agents' -and !(FindId SidebarMode).Current.IsEnabled -and
+        (FindId AgentEmpty).Current.Name -ceq 'No active agents' -and
             !(FindId AgentRoster).Current.IsEnabled -and !(FindId $childId) -and !(VisibleBadge)
     })
 }

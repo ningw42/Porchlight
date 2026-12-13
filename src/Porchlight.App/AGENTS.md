@@ -6,6 +6,7 @@
 
 - Machine groups own their reveal height so adjacent cards keep their 6 DIP spacing throughout expand and collapse. At rest an expanded group follows the space list’s natural height.
 - Sidebar mode is independent of terminal selection and focus. Both browser viewports reserve the same inset for an expanded scrollbar.
+- Render the machine tree and roster from the same directory revision. If a reader update overtakes a repaint, let its queued catalog refresh publish both views together.
 
 # Selection and lifetime
 

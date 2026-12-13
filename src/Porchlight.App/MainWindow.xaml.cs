@@ -51,7 +51,7 @@ public sealed partial class MainWindow : Window
         ConfigureTitleBar();
         appTheme.Attach(this, SyncTerminalOptions);
         AppWindow.Resize(new SizeInt32(1440, 960));
-        Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); RefreshSidebar(); };
+        Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); SyncWatchAndSidebar(); };
         AppWindow.Closing += async (_, e) =>
         {
             if (mayClose) return;
@@ -366,7 +366,7 @@ public sealed partial class MainWindow : Window
             }
             else FollowClosedTab(catalog, items);
             ShowTerminalTabs(machine, items);
-            RefreshSidebar(catalog);
+            SyncWatchAndSidebar(catalog);
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
@@ -444,9 +444,11 @@ public sealed partial class MainWindow : Window
 
     void ChooseTab(HerdMachine machine, TerminalSpace space, TerminalRef target)
     {
-        ++selectionIntent; startupPending = false; viewerNotice = null;
+        ++selectionIntent; startupPending = false;
         spaceTabs.Remember(machine, space, target.Address);
-        if (requested != target) SelectTerminal(target);
+        if (requested == target) return;
+        viewerNotice = null;
+        SelectTerminal(target);
     }
 
     void SelectionStatus()
@@ -459,7 +461,8 @@ public sealed partial class MainWindow : Window
     {
         if (TerminalTabs == null || SettingsButton == null) return;
         SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
-        SidebarMode.IsEnabled = MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && session != null;
+        SidebarMode.IsEnabled = !closing;
+        MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && session != null;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selectedMachine is { Available: true };
         bool canCreate = !closing && !creating && session?.SupportsCreate == true;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())

@@ -6,8 +6,9 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
+    const string StaleAgentNotice = "That terminal is no longer available.";
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
-    TerminalRef? viewed, highlighted;
+    TerminalRef? viewed, shownViewed;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
 
@@ -18,31 +19,32 @@ public sealed partial class MainWindow
             catalog.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available) is not { } machine ||
             catalog.StartupSpace(machine, target.Address) is not { } space)
         {
-            ShowStatus(viewerNotice = "That terminal is no longer available.");
+            ShowStatus(viewerNotice = StaleAgentNotice);
             return;
         }
-        ShowStatus();
+        if (Status.Text == StaleAgentNotice) ShowStatus();
+        if (viewerNotice == StaleAgentNotice) viewerNotice = null;
         ChooseTab(machine, space, target);
         ExpandMachine(machine);
         ShowScope(catalog, machine, space);
         if (viewed == target) RestorePaneFocus(revision);
     }
 
-    void RefreshSidebar(MachineDirectory? scope = null)
+    void SyncWatchAndSidebar(MachineDirectory? directoryToShow = null)
     {
         session?.Watch(active && !closing && connection?.Completion.IsCompleted == false ? viewed : null);
         var agents = session?.Agents ?? [];
         // Core publishes new immutable directories. If a reader update overtook this repaint,
         // its queued refresh will render both views; never mix a newer roster with the old tree.
-        if (session != null && session.Directory != (scope ?? shownDirectory)) return;
-        if (scope != null)
+        if (session != null && session.Directory != (directoryToShow ?? shownDirectory)) return;
+        if (directoryToShow != null)
         {
-            shownDirectory = scope;
-            ShowMachineGroups(scope);
+            shownDirectory = directoryToShow;
+            ShowMachineGroups(directoryToShow);
         }
-        if (shownAgents == agents && highlighted == viewed) return;
-        shownAgents = agents; highlighted = viewed;
-        int count = agents.Count(a => !a.IsSubAgent && a.Status is AgentStatus.NeedsInput or AgentStatus.Done);
+        if (shownAgents == agents && shownViewed == viewed) return;
+        shownAgents = agents; shownViewed = viewed;
+        int count = agents.Count(a => a.NeedsAttention);
         AttentionBadge.Value = count;
         AttentionBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(AgentsMode, count switch {
