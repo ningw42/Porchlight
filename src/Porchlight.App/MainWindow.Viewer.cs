@@ -12,7 +12,7 @@ public sealed partial class MainWindow
 {
     readonly TerminalOptionsState terminalOptions = new();
     TerminalOptionsSession? mountedViewer;
-    Target? requested;
+    TerminalRef? requested;
     PaneConnection? connection;
     readonly ViewerHost viewerHost;
     bool insidePane;
@@ -36,10 +36,12 @@ public sealed partial class MainWindow
     }
 
     // Keep the outgoing renderer alive until its stream finishes. Only the latest choice may open a pane.
-    void RequestViewer(Target? target)
+    void RequestViewer(TerminalRef? target)
     {
         if (requested == target) return;
         requested = target;
+        viewed = null;
+        SyncWatchAndSidebar();
         mountedViewer = null; // Stop applying edits to the outgoing control immediately.
         long version = ++revision;
         if (connection != null) _ = connection.CloseAsync();
@@ -48,7 +50,7 @@ public sealed partial class MainWindow
         changingViewer = ChangeViewer(changingViewer, version, session, target);
     }
 
-    async Task ChangeViewer(Task previous, long version, CoreSession? gateway, Target? target)
+    async Task ChangeViewer(Task previous, long version, CoreSession? gateway, TerminalRef? target)
     {
         await Task.Yield(); // let selection and its focus change settle before replacing native content
         try
@@ -80,7 +82,7 @@ public sealed partial class MainWindow
         }
     }
 
-    void MountPane(CoreSession gateway, Target target, string label, long version, object? selectionFocus)
+    void MountPane(CoreSession gateway, TerminalRef target, string label, long version, object? selectionFocus)
     {
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
@@ -107,15 +109,18 @@ public sealed partial class MainWindow
 
         async Task WatchPane()
         {
-            if (await bridge.Ready && Current())
+            if (await bridge.Ready && !bridge.Completion.IsCompleted && Current())
             {
+                viewed = target;
+                SyncWatchAndSidebar();
                 AutomationProperties.SetName(PaneHost, TerminalTabs.SelectedItem is TabViewItem tab ? AutomationProperties.GetName(tab) : label);
                 ShowStatus();
                 // Hand focus from the space or tab to its terminal unless the user moved elsewhere while switching.
                 try
                 {
                     var focused = viewerHost.FocusMarker();
-                    if (active && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem))
+                    if (active && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem ||
+                        focused is AgentRow row && row.Target == target))
                         viewerHost.Focus();
                 }
                 catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { ShowStatus("Could not focus the terminal."); }

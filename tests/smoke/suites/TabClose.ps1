@@ -28,7 +28,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
     $state.extraTargets = @{
         'core-studio/t75' = @{ address='studio/t75'; name='remote third'; state='live'; labels=@{'herdr.space'='sp1'} }
-        'core-studio/t77' = @{ address='studio/t77'; name='remote fourth'; state='live'; labels=@{'herdr.space'='sp1'} }
+        'core-studio/t77' = @{ address='studio/t77'; name='remote fourth'; state='live'; status=@{state='working'; app='pi'}; labels=@{'herdr.space'='sp1'} }
         'core-studio/t78' = @{ address='studio/t78'; name='remote fifth'; state='live'; labels=@{'herdr.space'='sp1'} }
     }
 } -Test {
@@ -97,6 +97,13 @@ Invoke-SmokeFixture -BeforeConnect {
         (SidebarStatus) -like 'Could not confirm closing studio/t77.*' -and (PaneMatches core-studio/t77 $label) -and
             (TabsMatch $remoteWork.Values $label)
     })
+    # Refocusing is not a selection change: preserve the close feedback as well as the pending follow.
+    $retryNotice = SidebarStatus
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    (Pattern 'AgentRow-core-studio-studio/t77' ([InvokePattern]::Pattern)).Invoke()
+    if ($CheckFocus) { CheckTerminalFocus core-studio/t77 }
+    if ((SidebarStatus) -cne $retryNotice) { throw 'Refocusing an agent discarded its close feedback' }
+    (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
     $remoteWork.Remove('core-studio/t77')
     AuthorizeAttach core-studio/t78
     Send close-finished

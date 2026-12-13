@@ -1,0 +1,88 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Porchlight.Core;
+
+namespace Porchlight.App;
+
+public sealed partial class MainWindow
+{
+    const string StaleAgentNotice = "That terminal is no longer available.";
+    // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
+    TerminalRef? viewed, shownViewed;
+    MachineDirectory? shownDirectory;
+    IReadOnlyList<Agent>? shownAgents;
+
+    void JumpTo(TerminalRef target)
+    {
+        if (closing) return;
+        if (session?.Directory is not { } catalog ||
+            catalog.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available) is not { } machine ||
+            catalog.StartupSpace(machine, target.Address) is not { } space)
+        {
+            ShowStatus(viewerNotice = StaleAgentNotice);
+            return;
+        }
+        if (Status.Text == StaleAgentNotice) ShowStatus();
+        if (viewerNotice == StaleAgentNotice) viewerNotice = null;
+        ChooseTab(machine, space, target);
+        ExpandMachine(machine);
+        ShowScope(catalog, machine, space);
+        if (viewed == target) RestorePaneFocus(revision);
+    }
+
+    void SyncWatchAndSidebar(MachineDirectory? directoryToShow = null)
+    {
+        session?.Watch(active && !closing && connection?.Completion.IsCompleted == false ? viewed : null);
+        var agents = session?.Agents ?? [];
+        // Core publishes new immutable directories. If a reader update overtook this repaint,
+        // its queued refresh will render both views; never mix a newer roster with the old tree.
+        if (session != null && session.Directory != (directoryToShow ?? shownDirectory)) return;
+        if (directoryToShow != null)
+        {
+            shownDirectory = directoryToShow;
+            ShowMachineGroups(directoryToShow);
+        }
+        if (shownAgents == agents && shownViewed == viewed) return;
+        shownAgents = agents; shownViewed = viewed;
+        int count = agents.Count(a => a.NeedsAttention);
+        AttentionBadge.Value = count;
+        AttentionBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(AgentsMode, count switch {
+            0 => "Agents", 1 => "Agents, 1 needs attention", _ => $"Agents, {count} need attention"
+        });
+        AgentEmpty.Visibility = agents.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowAgentRows(agents);
+    }
+
+    void ShowAgentRows(IReadOnlyList<Agent> agents)
+    {
+        var rows = AgentRows.Children;
+        var existing = rows.Cast<AgentRow>().ToDictionary(row => row.Target);
+        int index = 0;
+        var pending = new Stack<(Agent Agent, int Depth)>();
+        void Push(IReadOnlyList<Agent> siblings, int depth)
+        {
+            for (int i = siblings.Count - 1; i >= 0; --i) pending.Push((siblings[i], depth));
+        }
+        Push(agents, 0);
+        while (pending.TryPop(out var next))
+        {
+            var target = next.Agent.Target;
+            if (!existing.TryGetValue(target, out var row))
+            {
+                row = new AgentRow(target);
+                row.Click += (_, _) => JumpTo(target);
+                rows.Insert(index, row);
+            }
+            else if (rows[index] != row)
+            {
+                rows.Remove(row);
+                rows.Insert(index, row);
+            }
+            row.Display(next.Agent, next.Depth, target == viewed);
+            index++;
+            Push(next.Agent.SubAgents, next.Depth + 1);
+        }
+        while (rows.Count > index) rows.RemoveAt(rows.Count - 1);
+    }
+}

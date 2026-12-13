@@ -5,9 +5,12 @@
 # Sidebar layout
 
 - Machine groups own their reveal height so adjacent cards keep their 6 DIP spacing throughout expand and collapse. At rest an expanded group follows the space list’s natural height.
+- Sidebar mode is independent of terminal selection and focus. Both browser viewports reserve the same inset for an expanded scrollbar.
+- Render the machine tree and roster from the same directory revision. If a reader update overtakes a repaint, let its queued catalog refresh publish both views together.
 
 # Selection and lifetime
 
+- Agent jumps validate the exact machine ID and address before changing selection. Watch only a ready pane in the active window; keyboard focus within the window does not determine seen state.
 - Remember the selected tab per machine and space for this window only. Catalog updates may refresh tabs but switch viewers only to finish a confirmed close.
 - A create click selects only the shell confirmed by both the launch reply and its catalog placement. An unanswered launch stays pending. After acknowledgment, wait up to 30 seconds for a live placement, then release the controls without retrying or selecting a late tab. Later navigation or disconnect revokes the selection intent.
 - Closing the window detaches. Closing a tab targets that terminal, selected or not; remove the tab only when the catalog confirms it is gone.
@@ -29,7 +32,7 @@
 
 # Settings and gateway lifecycle
 
-- Use Toolkit `Segmented` directly for Settings pickers. Its built-in peer exposes selection, and its horizontal layout binds to an ancestor of that exact type; subclasses stack items vertically.
+- Use Toolkit `Segmented` directly for segmented pickers. Its built-in peer exposes selection, and its horizontal layout binds to an ancestor of that exact type; subclasses stack items vertically.
 - Keep Settings modeless and unowned. When invoked from a focused pane, preserve input to that mounted pane on normal window activation; respect later focus changes and keyboard navigation. Closing Settings must not raise the main window.
 - Keep launch-argument and settings-storage validation synchronous before starting `LoadSettingsAsync` and `CoreConnector.ConnectAsync` independently.
 - Marshal `CoreConnector`'s `onStarting` callback (`"Starting HerdR…"`) onto the UI thread via `DispatcherQueue.TryEnqueue`, ignoring late callbacks once the connect attempt settles or the window begins closing (never marshal `SynchronizationContext` inside `Porchlight.Core`). Clear `Status` before calling `RefreshList` so real initial selection notices are preserved.

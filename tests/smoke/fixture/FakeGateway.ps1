@@ -74,6 +74,7 @@ $hello = $utf8.GetString($line.ToArray()) | ConvertFrom-Json
 if ($hello.method -cne 'hello' -or !$hello.params.framed) { throw 'Expected framed hello' }
 $methods = @('machine.list','events.subscribe','terminal.attach','terminal.kill','doc.get','machine.exec')
 if ($state.supportsRun) { $methods += 'terminal.run' }
+if ($state.supportsLabel) { $methods += 'terminal.label' }
 $writer.Write([byte[]](Reply $hello.id @{ core=@{ id='core-local'; name='fixture-hostname' }; version='smoke'; generation=1
     framed=$true; methods=$methods; features=@() }))
 $writer.Write([byte]10)
@@ -100,6 +101,31 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $run = $null
             }
             { $_ -like 'close-*' } { SendClose $_.Substring(6) }
+            'grant-attach' {
+                WriteFrame 0 0 $heldAttachReply
+                $heldAttachReply = $null
+                WriteFrame $active 0 ($utf8.GetBytes("Fixture $($state.activeAddress)`r`n"))
+            }
+            'disconnect' {
+                $state.disconnected = $true
+                $pipe.Disconnect()
+                return
+            }
+            'release-seen' {
+                WriteFrame 0 0 $heldSeenReply
+                $heldSeenReply = $null
+            }
+            'background-turn' {
+                foreach ($phase in 'working','idle') { WriteEvent @{ type='status'; terminal='studio/t76'; data=@{status=@{app='pi'; state=$phase}} } }
+                WriteEvent @{ type='turn'; terminal='studio/t76'; data=@{turn=8} }
+            }
+            'agent-vanished' {
+                $targets.Remove('core-studio/t76')
+                WriteEvent @{ type='removed'; terminal='studio/t76' }
+            }
+            'agent-resumed' {
+                WriteEvent @{ type='status'; terminal='t77'; data=@{status=@{app='codex'; state='working'}} }
+            }
             'unassign-t76' {
                 # Its space came from labels alone, so this moves the tab to Unassigned.
                 $targets.t76.labels = @{}
@@ -231,6 +257,11 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             $active = $nextChannel++; $state.activeAddress = $address; $state.nextTerminal = $null
             $state.columns = $request.params.cols; $state.rows = $request.params.rows
             $result = @{ channel=$active; terminal=$targets[$address] }
+            if ($state.holdAttach) {
+                $heldAttachReply = Reply $request.id $result
+                $state.holdAttach = $false
+                continue messages
+            }
         }
         'terminal.run' {
             if (!$state.supportsRun -or !$state.expectRun -or $run) { throw 'Unexpected or duplicate terminal.run' }
@@ -255,6 +286,16 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             } else { PublishCreated $run.route $createdTerminal }
             $state.runSpace = $space
             continue messages # The suite releases the other half after observing the intermediate UI.
+        }
+        'terminal.label' {
+            $seen = $state.expectSeen; $p = $request.params
+            if (!$seen -or $p.terminal -cne $seen.route -or $p.labels.'herdr.seen' -cne $seen.turn) { throw "Unexpected seen label: $($p.terminal) / $($p.labels.'herdr.seen')" }
+            $state.expectSeen = $null
+            $result = @{}
+            if ($seen.hold) {
+                $heldSeenReply = Reply $request.id $result
+                continue messages # The test checks the local roster before releasing the reply.
+            }
         }
         'terminal.kill' {
             # One shot, exact route. Send the listed signals now; the suite releases the rest.
