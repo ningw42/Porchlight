@@ -78,6 +78,7 @@ public sealed partial class TerminalSettingsPage : Page
             CursorBlinkSwitch.IsOn = Coordinator.CursorBlinkEnabled;
             ScrollbarVisibilityPicker.SelectedItem = Coordinator.ScrollbarVisibility.ToString();
             CopyOnSelectionSwitch.IsOn = Coordinator.CopyOnSelection;
+            AllowOsc52ClipboardWriteSwitch.IsOn = Coordinator.AllowOsc52ClipboardWrite;
         }
         finally { restoring = false; }
         ShowInitialPreview();
@@ -134,6 +135,12 @@ public sealed partial class TerminalSettingsPage : Page
     void CopyOnSelectionToggled(object sender, RoutedEventArgs e)
     {
         if (!restoring && context != null && Coordinator.SetCopyOnSelection(CopyOnSelectionSwitch.IsOn))
+            context.SyncTerminalOptions();
+    }
+
+    void AllowOsc52ClipboardWriteToggled(object sender, RoutedEventArgs e)
+    {
+        if (!restoring && context != null && Coordinator.SetAllowOsc52ClipboardWrite(AllowOsc52ClipboardWriteSwitch.IsOn))
             context.SyncTerminalOptions();
     }
 

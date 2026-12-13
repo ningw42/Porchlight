@@ -99,6 +99,12 @@
         <ToggleSwitch x:Name="CopyOnSelectionSwitch" AutomationProperties.Name="Copy on selection"
                       Toggled="CopyOnSelectionToggled" MinWidth="0" OnContent="" OffContent="" />
       </controls:SettingsCard>
+
+      <TextBlock x:Name="ClipboardHeading" Text="Clipboard" Margin="0,24,0,8" Style="{ThemeResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+      <controls:SettingsCard Header="Allow terminal programs to write to the clipboard">
+        <ToggleSwitch x:Name="AllowOsc52ClipboardWriteSwitch" AutomationProperties.Name="Allow terminal programs to write to the clipboard"
+                      Toggled="AllowOsc52ClipboardWriteToggled" MinWidth="0" OnContent="" OffContent="" />
+      </controls:SettingsCard>
     </StackPanel>
   </ScrollViewer>
 </Page>

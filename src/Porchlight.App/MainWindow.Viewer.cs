@@ -89,10 +89,17 @@ public sealed partial class MainWindow
         var initial = terminalOptions.Current;
         var bridge = connection = new PaneConnection(gateway, target.MachineId, target.Address, initial);
         bool Current() => version == revision && connection == bridge && !closing;
-        void Copy(object _, string text) {
+        var dispatcher = DispatcherQueue;
+        var copies = new PaneClipboardWrites(drain => dispatcher.TryEnqueue(drain.Invoke), text =>
+        {
             if (!Current()) return;
             try { var data = new DataPackage(); data.SetText(text); Clipboard.SetContent(data); }
-            catch { ShowStatus("Clipboard unavailable."); }
+            catch { if (Current()) ShowStatus("Clipboard unavailable."); }
+        });
+        void Copy(object _, string text) {
+            // Copy gestures arrive on the UI thread; VT writes arrive under the renderer's output lock.
+            if (dispatcher.HasThreadAccess) copies.WriteNow(text);
+            else copies.Post(text);
         }
         async void Paste(object sender, TypedEventHandler<object, string> pasteText) {
             if (!Current()) return;

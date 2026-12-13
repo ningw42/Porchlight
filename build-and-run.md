@@ -56,6 +56,8 @@ If a connection fails, check the selected core or remote route in HerdR, then re
 
 Reattaching shows the program’s current screen, not a transcript. Ctrl+C copies selected text; with no selection it goes to the program. To copy plain text as soon as you release a mouse selection, turn on **Settings → Terminal → Copy on selection**. The text stays selected, and right-click pastes. With the switch off (the default), right-click copies an active selection instead.
 
+To let an editor copy without a selection, enable **Settings → Terminal → Clipboard → Allow terminal programs to write to the clipboard**. This is off by default: when enabled, any program in the focused pane, including a remote program, can replace your Windows clipboard via OSC 52. It cannot read the clipboard this way.
+
 ## Terminal appearance and settings
 
 Use **Settings → Appearance** for colors and **Settings → Terminal** for fonts and cursor. Edits apply to the live pane without clearing it and are saved automatically to `settings.toml` (`%LOCALAPPDATA%\Porchlight\settings.toml` for unpackaged builds, or `LocalState\settings.toml` for packaged MSIX builds). Use `--settings=<path>` for an alternate or portable file, or `--no-settings` for a clean memory-only run.
