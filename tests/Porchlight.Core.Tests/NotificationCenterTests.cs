@@ -163,6 +163,22 @@ public class NotificationCenterTests
     }
 
     [TestMethod]
+    public async Task AFailedWithdrawalRemainsEligibleForReturnAndShutdownCleanup()
+    {
+        center.SetPresence(false, null, [Arrival(Done)]);
+        toasts.OnWithdraw = () => throw new InvalidOperationException("toast busy");
+        Assert.ThrowsExactly<InvalidOperationException>(() => card.Dismiss(Done.Target));
+        Assert.IsEmpty(card.Visible);
+        Assert.ThrowsExactly<InvalidOperationException>(() => center.SetPresence(true, null));
+        Assert.AreEqual(Done.Target, toasts.Visible.Single());
+
+        toasts.OnWithdraw = null;
+        await center.DisposeAsync();
+        Assert.IsEmpty(toasts.Visible);
+        Assert.AreEqual(1, toasts.Disposals);
+    }
+
+    [TestMethod]
     public async Task ReentrantShutdownDiscardsQueuedWorkAndSharesOneCompletionEvenAfterAFailure()
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -217,9 +233,10 @@ public class NotificationCenterTests
         public HashSet<TerminalRef> Visible { get; } = [];
         public List<TerminalRef> Withdrawals { get; } = [];
         public Action<AgentNotification>? OnShow { get; set; }
-        public void Withdraw(TerminalRef target) { Withdrawals.Add(target); Visible.Remove(target); }
+        public Action? OnWithdraw { get; set; }
+        public void Withdraw(TerminalRef target) { OnWithdraw?.Invoke(); Withdrawals.Add(target); Visible.Remove(target); }
         public int Clears { get; private set; }
-        public void WithdrawAll() { Clears++; Visible.Clear(); }
+        public void WithdrawAll() { OnWithdraw?.Invoke(); Clears++; Visible.Clear(); }
         public int Disposals { get; private set; }
         public Action? OnDispose { get; set; }
         public Task Cleanup { get; set; } = Task.CompletedTask;

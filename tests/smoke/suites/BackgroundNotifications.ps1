@@ -21,28 +21,23 @@ try {
     Invoke-SmokeFixture -NotificationLog ([IO.Path]::GetRelativePath([Environment]::CurrentDirectory, $log)) -Instant -BeforeConnect {
         ActivateFixtureWindow
     } -Test {
-        $state.agentEvent = @{ type='status'; terminal='t74'; data=@{status=@{app='codex'; state='blocked'}} }
-        $state.catalogEdit.SetResult('agent-event')
+        SendAgentEvent status t74 @{status=@{app='codex'; state='blocked'}}
         [void](WaitFor 'watched prompt in the roster badge' { (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' })
         if ((FindId ActivateNotice) -or (Get-Content -LiteralPath $log)) { throw 'Notified for the watched terminal' }
 
-        $settings = OpenSettings
+        $settings = OpenSettings -WaitForActivation
         $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
-        [void](WaitFor 'Settings in front of the visible main window' { [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
-        $state.agentEvent = @{ type='status'; terminal='t77'; data=@{status=@{app='codex'; state='blocked'}} }
-        $state.catalogEdit.SetResult('agent-event')
+        SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
         [void](WaitFor 'other terminal card while Settings is active' { (FindId NoticeTitle).Current.Name -ceq 'loose first' })
         if (Read-NotificationLog) { throw 'Settings was treated as background' }
 
         $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
         $window.SetWindowVisualState('Minimized')
         [void](WaitFor 'main window minimized with Settings still active' { $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
-        $state.agentEvent = @{ type='status'; terminal='t74'; data=@{status=@{app='codex'; state='idle'}} }
-        $state.catalogEdit.SetResult('agent-event')
+        SendAgentEvent status t74 @{status=@{app='codex'; state='idle'}}
         [void](WaitFor 'toast for the rendered terminal' { Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq 't74' -and $_.kind -ceq 'Done' } })
         if ((FindId NoticeTitle).Current.Name -cne 'loose first' -or (FindId NoticeOverflow)) { throw 'Rendered terminal appeared in the card stack' }
-        $state.agentEvent = @{ type='status'; terminal='t75'; data=@{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}} }
-        $state.catalogEdit.SetResult('agent-event')
+        SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}}
         $entry = WaitFor 'flushed background prompt' { Read-NotificationLog | Where-Object address -CEQ 't75' }
         if ($entry.action -cne 'show' -or $entry.machineId -cne 'core-local' -or $entry.address -cne 't75' -or $entry.kind -cne 'NeedsInput' -or
             $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {

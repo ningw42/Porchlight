@@ -155,8 +155,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckSwitcherLayout (FindId $parentId) 0 $scale
     $state.catalogEdit.SetResult('release-seen')
     if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
-    $settings = OpenSettings
-    [void](WaitFor 'Settings active instead of the rendered terminal' { [PorchlightChrome]::GetForegroundWindow() -eq [IntPtr]$settings.Current.NativeWindowHandle })
+    $settings = OpenSettings -WaitForActivation
     $state.catalogEdit.SetResult('background-turn')
     [void](WaitFor 'rendered completion stays unread under Settings without a card' {
         (FindId $parentId).Current.Name -clike 'Done,*' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and !(FindId ActivateNotice)

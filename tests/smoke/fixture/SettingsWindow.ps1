@@ -18,11 +18,11 @@ function FindSettings {
         $windows[0]
     }
 }
-function OpenSettings {
+function OpenSettings([switch]$WaitForActivation) {
     (WaitFor 'enabled main window Settings button' { SettingsButton }).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     $settings = WaitFor 'fixture Settings window' { FindSettings }
     if ($settings.GetCurrentPattern([WindowPattern]::Pattern).Current.IsModal -or !$root.Current.IsEnabled) { throw 'Settings blocked the main window' }
-    if ($CheckFocus) {
+    if ($CheckFocus -or $WaitForActivation) {
         [void](WaitFor 'active Settings window' { [PorchlightChrome]::GetForegroundWindow() -eq [IntPtr]$settings.Current.NativeWindowHandle })
     }
     $settings

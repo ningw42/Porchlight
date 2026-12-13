@@ -2,11 +2,6 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
-function SendAgentEvent($type, $address, $data) {
-    $state.agentEvent = @{ type=$type; terminal=$address; data=$data }
-    $state.catalogEdit.SetResult('agent-event')
-}
-
 function WaitNotice($eyebrow, $title, $context, [int]$more = 0) {
     [void](WaitFor "$eyebrow, $title ($more more)" {
         $button = FindId ActivateNotice
@@ -87,9 +82,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     AuthorizeAttach core-studio/t74
     (Find-TerminalItem (FindId TerminalTabs) $viewer.Id $remoteWork['core-studio/t74']).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     [void](WaitFor 'alerting tab selected but not yet attached' { $state.activeAddress -ceq 'core-studio/t74' })
-    $settings = OpenSettings
+    $settings = OpenSettings -WaitForActivation
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
-    [void](WaitFor 'Settings active before attach completes' { [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
     WaitNotice 'Pi · Needs input' 'remote twin' 'studio · Work'
     $state.catalogEdit.SetResult('grant-attach')
     [void](WaitFor 'ready tab withdraws its card without taking focus or marking it seen' {

@@ -13,6 +13,7 @@ public sealed class NotificationCenter : IAsyncDisposable
     bool draining;
     Task? disposal;
 
+    /// <summary>The flag identifies a click from the background channel, regardless of current foreground state.</summary>
     public event Action<TerminalRef, bool>? Activated;
 
     public NotificationCenter(IInAppNotificationChannel inApp, IBackgroundNotificationChannel? background = null)
@@ -52,15 +53,17 @@ public sealed class NotificationCenter : IAsyncDisposable
         deliveries.Enqueue(() => inApp.Withdraw(target));
         if (background != null) deliveries.Enqueue(() =>
         {
-            if (backgroundTargets.Remove(target)) background.Withdraw(target);
+            if (!backgroundTargets.Contains(target)) return;
+            background.Withdraw(target);
+            backgroundTargets.Remove(target);
         });
     }
 
     void ClearBackground()
     {
         if (backgroundTargets.Count == 0) return;
-        backgroundTargets.Clear();
         background!.WithdrawAll();
+        backgroundTargets.Clear();
     }
 
     public void Clear()

@@ -63,6 +63,10 @@ function WaitFor($description, [scriptblock]$condition) {
     $status = if ($root) { (FindId Status).Current.Name }
     throw "Timed out waiting for $description (Status: $status)"
 }
+function SendAgentEvent($type, $address, $data) {
+    $state.agentEvent = @{ type=$type; terminal=$address; data=$data }
+    $state.catalogEdit.SetResult('agent-event')
+}
 function ActivateFixtureWindow {
     [void](WaitFor 'foreground fixture window' {
         [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -or [PorchlightChrome]::SetForegroundWindow($hwnd)
