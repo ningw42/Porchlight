@@ -65,6 +65,10 @@ public class TerminalHyperlinkTests
     }
 
     [TestMethod]
+    public void RefuseFilePathWithAnUnpairedSurrogate() =>
+        Assert.IsNull(TerminalHyperlink.Resolve("file:///C:/a\uD800", true));
+
+    [TestMethod]
     public void MissingFileIsSilentAndExistingFilesAndFoldersReachTheShell()
     {
         var dir = Directory.CreateTempSubdirectory();
@@ -93,6 +97,13 @@ public class TerminalHyperlinkTests
             throw new System.ComponentModel.Win32Exception();
         });
         Assert.IsTrue(attempted);
+    }
+
+    [TestMethod]
+    public void UnexpectedLauncherDefectsAreNotShellFailures()
+    {
+        var link = TerminalHyperlink.Resolve("https://example.test/", true)!;
+        Assert.ThrowsExactly<InvalidOperationException>(() => link.Open(_ => throw new InvalidOperationException()));
     }
 
     [TestMethod]
