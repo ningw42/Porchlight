@@ -21,10 +21,14 @@ function CheckSwitcherLayout([AutomationElement]$row, [int]$count, [double]$scal
     $spaces = FindId SpacesMode; $agents = FindId AgentsMode
     $spacesBounds = $spaces.Current.BoundingRectangle; $agentsBounds = $agents.Current.BoundingRectangle
     $gap = $agentsBounds.Left - $spacesBounds.Right
+    # WinUI rounds the 1-DIP gap to physical pixels; UIA edge quantization can shift it by one more pixel.
+    $minGap = [Math]::Max(0, [Math]::Floor($scale) - 1)
+    $maxGap = [Math]::Ceiling($scale) + 1
     if ($rowBounds.IsEmpty -or [Math]::Abs($switcher.Left - $rowBounds.Left) -gt 1 -or [Math]::Abs($switcher.Right - $rowBounds.Right) -gt 1 -or
         [Math]::Abs($spacesBounds.Left - $switcher.Left) -gt 1 -or [Math]::Abs($agentsBounds.Right - $switcher.Right) -gt 1 -or
-        $spacesBounds.Top -ne $agentsBounds.Top -or [Math]::Abs($spacesBounds.Width - $agentsBounds.Width) -gt 1 -or [Math]::Abs($gap - $scale) -gt 1) {
-        throw "Expected two equal segments across row $rowBounds; got $spacesBounds and $agentsBounds"
+        $spacesBounds.Top -ne $agentsBounds.Top -or [Math]::Abs($spacesBounds.Width - $agentsBounds.Width) -gt 1 -or
+        $gap -lt $minGap -or $gap -gt $maxGap) {
+        throw "Expected two equal segments across row $rowBounds (switcher $switcher); got $spacesBounds and $agentsBounds with gap $gap px (expected [$minGap..$maxGap] px at scale $scale)"
     }
     foreach ($item in $spaces, $agents) {
         $text = $item.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text))
