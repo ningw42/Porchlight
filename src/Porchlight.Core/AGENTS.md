@@ -13,6 +13,7 @@
 
 - The gateway session owns the catalog. Each attachment owns its decoder and bounded queue of ordered writes.
 - Credit original bytes only after the decoder and renderer accept them, not on pipe read.
+- Coalesce pending program clipboard writes per pane. Check authorization at UI delivery; an explicit user copy supersedes earlier queued text.
 - `CursorBlinkStream` forwards each decoded chunk synchronously. Only renderer-local cursor blink edits wait for a safe VT boundary, including across chunk boundaries; explicit program cursor choices take precedence.
 - Distinguish detach, transport loss, and confirmed program exit.
 - The control cannot identify input origin. Only writes nested in the same attachment’s synchronous output callback qualify as automatic input, and only if both the handshake and attach reply advertise support. Send all other writes as ordinary input.

@@ -1,7 +1,7 @@
 namespace Porchlight.Core;
 
 /// One pane's pending clipboard text. Only the UI thread calls WriteNow or runs a posted callback.
-public sealed class PaneClipboardWrites(Func<Action, bool> tryEnqueue, Action<string> writeIfCurrent)
+public sealed class PaneClipboardWrites(Func<Action, bool> tryEnqueue, Func<bool> allowProgramWrite, Action<string> writeIfCurrent)
 {
     readonly Lock gate = new();
     string? pending;
@@ -33,6 +33,6 @@ public sealed class PaneClipboardWrites(Func<Action, bool> tryEnqueue, Action<st
             pending = null;
             queued = false;
         }
-        if (text != null) writeIfCurrent(text);
+        if (text != null && allowProgramWrite()) writeIfCurrent(text);
     }
 }

@@ -90,12 +90,13 @@ public sealed partial class MainWindow
         var bridge = connection = new PaneConnection(gateway, target.MachineId, target.Address, initial);
         bool Current() => version == revision && connection == bridge && !closing;
         var dispatcher = DispatcherQueue;
-        var copies = new PaneClipboardWrites(drain => dispatcher.TryEnqueue(drain.Invoke), text =>
-        {
+        var copies = new PaneClipboardWrites(drain => dispatcher.TryEnqueue(drain.Invoke),
+            () => active && insidePane && terminalOptions.Current.AllowOsc52ClipboardWrite, WriteClipboardIfCurrent);
+        void WriteClipboardIfCurrent(string text) {
             if (!Current()) return;
             try { var data = new DataPackage(); data.SetText(text); Clipboard.SetContent(data); }
             catch { if (Current()) ShowStatus("Clipboard unavailable."); }
-        });
+        }
         void Copy(object _, string text) {
             // Copy gestures arrive on the UI thread; VT writes arrive under the renderer's output lock.
             if (dispatcher.HasThreadAccess) copies.WriteNow(text);

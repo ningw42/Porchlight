@@ -5,12 +5,32 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class PaneClipboardWritesTests
 {
+    sealed class UiQueue : Queue<Action>
+    {
+        public bool TryEnqueue(Action action) { Enqueue(action); return true; }
+    }
+
+    [TestMethod]
+    public void RevokingPermissionOrFocusBeforeDeliveryDropsOnlyTheProgramWrite()
+    {
+        var ui = new UiQueue();
+        var copied = new List<string>();
+        bool allowed = true;
+        var writes = new PaneClipboardWrites(ui.TryEnqueue, () => allowed, copied.Add);
+
+        writes.Post("program");
+        allowed = false;
+        ui.Dequeue()();
+        writes.WriteNow("user");
+        CollectionAssert.AreEqual(new[] { "user" }, copied);
+    }
+
     [TestMethod]
     public void UserCopyWinsImmediatelyAndOnlyNewerPostsCanReplaceIt()
     {
-        var ui = new Queue<Action>();
+        var ui = new UiQueue();
         var copied = new List<string>();
-        var writes = new PaneClipboardWrites(action => { ui.Enqueue(action); return true; }, copied.Add);
+        var writes = new PaneClipboardWrites(ui.TryEnqueue, () => true, copied.Add);
 
         writes.Post("stale");
         writes.WriteNow("user");
@@ -29,10 +49,10 @@ public class PaneClipboardWritesTests
     [TestMethod]
     public async Task ReaderCanPostWhileTheUiIsWritingToTheClipboard()
     {
-        var ui = new Queue<Action>();
+        var ui = new UiQueue();
         var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseClipboard = new ManualResetEventSlim();
-        var writes = new PaneClipboardWrites(action => { ui.Enqueue(action); return true; }, _ =>
+        var writes = new PaneClipboardWrites(ui.TryEnqueue, () => true, _ =>
         {
             writing.SetResult();
             releaseClipboard.Wait();
@@ -51,9 +71,9 @@ public class PaneClipboardWritesTests
     [TestMethod]
     public void BurstQueuesOneUiCallbackAndCopiesOnlyTheLastText()
     {
-        var ui = new Queue<Action>();
+        var ui = new UiQueue();
         var copied = new List<string>();
-        var writes = new PaneClipboardWrites(action => { ui.Enqueue(action); return true; }, copied.Add);
+        var writes = new PaneClipboardWrites(ui.TryEnqueue, () => true, copied.Add);
 
         writes.Post("first");
         writes.Post("second");
