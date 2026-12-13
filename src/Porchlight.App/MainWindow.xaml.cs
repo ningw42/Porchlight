@@ -388,9 +388,9 @@ public sealed partial class MainWindow : Window
                 // Startup, a sidebar switch or a new shell hands off the viewer; a catalog repaint
                 // does only to finish a confirmed close.
                 SelectTerminal(machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } address
-                    ? new(machine.Id, address) : null);
+                    ? new(machine.Id, address) : null, space?.Id);
             }
-            else FollowClosedTab(catalog, items);
+            else FollowExitedTab(catalog, items);
             ShowTerminalTabs(machine, items);
             SyncWatchAndSidebar(catalog);
         }
@@ -484,7 +484,7 @@ public sealed partial class MainWindow : Window
         spaceTabs.Remember(machine, space, target.Address);
         if (requested == target) return;
         viewerNotice = null;
-        SelectTerminal(target);
+        SelectTerminal(target, space.Id);
     }
 
     void SelectionStatus()
