@@ -24,27 +24,37 @@ public sealed class SelectedTabExit
         latest = shown = new(spaceId);
     }
 
-    // Only the catalog writer publishes placement changes. A move and removal can arrive in one
-    // frame, before the next UI repaint. Retain the last live placement through removal; even a
-    // move away and back gets a fresh identity. All other state belongs to the window thread.
-    internal void ObservePlacement(MachineDirectory catalog)
+    (Machine? Owner, TerminalSpace? LiveSpace) Locate(MachineDirectory catalog)
     {
         var owner = catalog.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
+        return (owner, owner == null ? null : catalog.StartupSpace(owner, target.Address));
+    }
+
+    // A move and removal can arrive in one frame. Retain the last live placement through removal;
+    // even a move away and back gets a fresh identity.
+    internal void ObservePlacement(MachineDirectory catalog)
+    {
+        var (owner, space) = Locate(catalog);
         if (owner == null) latest = null;
-        else if (catalog.StartupSpace(owner, target.Address) is { } space && (latest is not { } last || last.SpaceId != space.Id))
+        else if (space != null && (latest is not { } last || last.SpaceId != space.Id))
             latest = new(space.Id);
     }
 
     public bool CreatingShell
     {
         get;
-        set { field = value; if (value && Pending) follow = false; }
+        set { field = value; SuppressFollowForCreation(); }
+    }
+
+    void SuppressFollowForCreation()
+    {
+        if (CreatingShell && Pending) follow = false;
     }
 
     public void BeginKill()
     {
         killPending = true;
-        if (CreatingShell) follow = false;
+        SuppressFollowForCreation();
     }
     public void KillAccepted() => killAccepted = true;
     public void KillRefused()
@@ -53,12 +63,10 @@ public sealed class SelectedTabExit
         if (!Pending) follow = true;
     }
 
-    public void Cancel() => done = true;
-
     public void StreamEnded(EndKind kind, bool paneFocused)
     {
-        if (CreatingShell) follow = false;
         streamExited = kind == EndKind.Exited;
+        SuppressFollowForCreation();
         this.paneFocused = paneFocused;
         if (!streamExited && !killAccepted) done = true;
     }
@@ -68,15 +76,16 @@ public sealed class SelectedTabExit
     {
         if (done) return null;
         var placement = latest;
-        var owner = catalog.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
-        if (owner != null && catalog.StartupSpace(owner, target.Address) is { } liveSpace)
+        var (owner, liveSpace) = Locate(catalog);
+        if (liveSpace != null)
         {
-            if (!Pending && placement != null && placement.SpaceId == liveSpace.Id) shown = placement;
-            else if (shown.SpaceId != liveSpace.Id) follow = false;
+            if (Pending && (shown.SpaceId != liveSpace.Id || placement != shown)) follow = false;
+            if (placement != null && placement.SpaceId == liveSpace.Id) shown = placement;
             return null;
         }
         slot ??= outgoing.ToList().IndexOf(target);
-        if (CreatingShell || owner == null || !ReferenceEquals(placement, shown)) follow = false;
+        SuppressFollowForCreation();
+        if (owner == null || placement != shown) follow = false;
         if (!streamExited && !killAccepted) return null;
         done = true;
         if (!follow || owner == null || slot < 0) return TabHandoff.Revoke;

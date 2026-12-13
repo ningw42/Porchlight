@@ -80,13 +80,13 @@ public sealed partial class MainWindow
             try { await RemovePane(); }
             catch (Exception cleanup) { System.Diagnostics.Debug.WriteLine(cleanup); } // Report the original error; unblock later handoffs.
             if (version != revision || closing) return;
-            selectedExit?.Cancel();
+            TrackSelection(null);
             requested = null;
             ClearTerminalSelection(ex is CoreException ? ex.Message : "Could not host the terminal. Check the native helper and Windows App Runtime, then select a terminal again.");
         }
     }
 
-    void MountPane(CoreSession gateway, TerminalRef target, bool isLocal, string label, long version, HandoffFocus focus, object? selectionFocus)
+    void MountPane(CoreSession gateway, TerminalRef target, bool isLocal, string label, long version, HandoffFocus focus, object? expectedFocus)
     {
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
@@ -138,8 +138,8 @@ public sealed partial class MainWindow
                 {
                     var focused = viewerHost.FocusMarker();
                     if (mainActive && (focus switch {
-                        HandoffFocus.FromPane => focused == selectionFocus,
-                        HandoffFocus.FromSelection => focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem ||
+                        HandoffFocus.FromPane => focused == expectedFocus,
+                        HandoffFocus.FromSelection => focused == expectedFocus || focused is null || focused == TerminalTabs.SelectedItem ||
                             focused is AgentRow row && row.Target == target,
                         _ => false
                     }))
@@ -162,7 +162,7 @@ public sealed partial class MainWindow
     {
         var end = await retiring.Completion;
         if (end.Kind == EndKind.Exited && version == revision && intent == selectionIntent &&
-            !closing && session != null && requested == null && !creating)
+            !closing && session != null && createIntent != intent)
             ShowStatus(viewerNotice = end.Message);
     }
 
@@ -189,28 +189,10 @@ public sealed partial class MainWindow
         if (bridge != null) await bridge.CloseAsync();
         // Release any size held on the outgoing surface; mount the next viewer at its settled grid.
         if (sidebarAnimation != null || heldSurface != null) UpdateSidebar();
-        if (bridge != null)
-        {
-            // Focus can change between stream completion and teardown. Only inherit the automatic
-            // fallback if the outgoing pane still owned focus at the moment it was unparented.
-            bool hadFocus = ReferenceEquals(SafeFocusMarker(), PaneHost);
-            viewerHost.Close();
-            releasedPaneFocus = hadFocus ? SafeFocusMarker() : new object();
-        }
+        if (bridge != null) releasedPaneFocus = viewerHost.CloseAndCaptureFocus();
     }
 
-    object? SafeFocusMarker()
-    {
-        try { return viewerHost.FocusMarker(); }
-        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); return new object(); }
-    }
-
-    long? FocusedPaneRevision()
-    {
-        if (closing || mountedViewer == null) return null;
-        try { return viewerHost.HasKeyboardFocus() ? revision : null; }
-        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); return null; }
-    }
+    long? FocusedPaneRevision() => !closing && mountedViewer != null && viewerHost.HasKeyboardFocus() ? revision : null;
 
     void RestorePaneFocus(long? capturedRevision)
     {

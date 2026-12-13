@@ -16,14 +16,6 @@ function CloseTab($terminals, $route, [string[]]$Now = @('finished','stream','ac
     $glyph.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor "terminal.kill for $route" { !$state.expectedClose })
 }
-# Release held fixture work in order: close signals (close-accept, ...) or catalog edits.
-function Send([string[]]$edits) {
-    foreach ($edit in $edits) {
-        $pending = $state.catalogEdit; $pending.SetResult($edit)
-        [void](WaitFor "fixture took $edit" { $state.catalogEdit -ne $pending })
-    }
-}
-
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
     $state.extraTargets = @{
@@ -51,7 +43,7 @@ Invoke-SmokeFixture -BeforeConnect {
         (PaneMatches core-studio/t75 $label) -and (TabsMatch $remoteWork.Values '')
     })
     AuthorizeAttach core-studio/t76
-    Send close-accept
+    SendCatalogEdit close-accept
     CheckScope core-studio Work $remoteWork core-studio/t76 # [t74 t76 t77 t78]
 
     # A new-shell click after × supersedes the follow even while its launch is pending: the confirmed
@@ -62,11 +54,11 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'terminal.run for studio/t80' { $state.runSpace })
     $remoteWork['core-studio/t80'] = 'studio/t80 · fixture shell'; $remoteWork.Remove('core-studio/t76')
     $state.expectDetach = $true
-    Send close-finished,close-accept
+    SendCatalogEdit close-finished,close-accept
     [void](WaitFor 'confirmed close before the launch commits only releases its viewer' {
         (PaneMatches $null '') -and (TabsMatch $remoteWork.Values '')
     })
-    Send confirm-create
+    SendCatalogEdit confirm-create
     CheckScope core-studio Work $remoteWork core-studio/t80 # [t74 t77 t78 t80]
 
     # Unanswered past the 10 s feedback deadline, then accepted before removal. Acceptance alone
@@ -77,13 +69,13 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'feedback while the kill is unanswered' {
         (SidebarStatus) -ceq 'Still waiting to close studio/t80. Check the machine in HerdR.' -and (PaneMatches core-studio/t80 $label)
     })
-    Send close-accept
+    SendCatalogEdit close-accept
     [void](WaitFor 'late acceptance clears the notice and keeps the viewer' {
         (StatusHidden) -and (PaneMatches core-studio/t80 $label) -and (TabsMatch $remoteWork.Values $label)
     })
     $remoteWork.Remove('core-studio/t80')
     AuthorizeAttach core-studio/t78 # The core's CLOSE is still held: the handoff detaches t80 itself.
-    Send close-finished
+    SendCatalogEdit close-finished
     CheckScope core-studio Work $remoteWork core-studio/t78 # [t74 t77 t78]
 
     # Accepted while still live, then a refused retry: the accepted close still follows once removed.
@@ -105,7 +97,7 @@ Invoke-SmokeFixture -BeforeConnect {
     (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
     $remoteWork.Remove('core-studio/t77')
     AuthorizeAttach core-studio/t78
-    Send close-finished
+    SendCatalogEdit close-finished
     CheckScope core-studio Work $remoteWork core-studio/t78 # [t74 t78]
 
     # Closing a background tab leaves the selected viewer attached (no CLOSE or attach is authorized).
@@ -125,8 +117,8 @@ Invoke-SmokeFixture -BeforeConnect {
     CloseTab $unassigned t77 -Now finished
     $label = $unassigned.t77; $unassigned.Remove('t77')
     [void](WaitFor 'removed tab keeps its viewer until the core answers' { (TabsMatch $unassigned.Values '') -and (PaneMatches t77 $label) })
-    $state.exitRoute = 't77'; $state.streamEnd = @{reason='holder_lost'}
-    Send close-refuse,stream-end
+    SendCatalogEdit close-refuse
+    SendCatalogEdit stream-end t77 @{reason='holder_lost'}
     [void](WaitFor 'refused close followed by stream loss leaves an empty pane' {
         (PaneMatches $null '') -and (TabsMatch $unassigned.Values '') -and (SidebarStatus) -ceq 'Terminal stream lost; no program exit confirmed.'
     })
@@ -140,10 +132,10 @@ Invoke-SmokeFixture -BeforeConnect {
     $localWork.t79 = 't79 · fixture shell'
     CheckScope core-local Work $localWork t74 # [t74 t76 t79]; the launch still awaits its reply.
     CloseTab $localWork t74 -Now @()
-    Send confirm-create
+    SendCatalogEdit confirm-create
     CheckScope core-local Work $localWork t79
     $localWork.Remove('t74')
-    Send close-finished,close-accept
+    SendCatalogEdit close-finished,close-accept
     # The unnamed saved space was named for t74's checkout; now its saved folder (home) names it.
     CheckScope core-local '~' $localWork t79 # [t76 t79]
 
@@ -151,11 +143,11 @@ Invoke-SmokeFixture -BeforeConnect {
     # but the confirmed close only revokes it. Unassigned's t78 never takes over.
     CommitTerminal $localWork t76
     CloseTab $localWork t76 -Now @()
-    Send unassign-t76
+    SendCatalogEdit unassign-t76
     $unassigned.t76 = $localWork.t76; $localWork.Remove('t76')
     CheckScope core-local Unassigned $unassigned t76 # [t76 t78]
     $state.expectDetach = $true
-    Send close-finished,close-accept
+    SendCatalogEdit close-finished,close-accept
     $unassigned.Remove('t76')
     CheckScope core-local Unassigned $unassigned $null
 
@@ -163,10 +155,9 @@ Invoke-SmokeFixture -BeforeConnect {
     # though this terminal is still catalogued. Removal of the last tab must keep that notice.
     SelectSpace core-local Personal $personal t75
     CloseTab $personal t75 -Now @()
-    $state.exitRoute = 't75'; $state.streamEnd = @{reason='holder_lost'}
-    Send stream-end
+    SendCatalogEdit stream-end t75 @{reason='holder_lost'}
     [void](WaitFor 'disconnect before kill reply' { (PaneMatches $null '') -and (TabsMatch $personal.Values '') })
-    Send close-refuse,close-finished
+    SendCatalogEdit close-refuse,close-finished
     [void](WaitFor 'late refusal did not replace disconnect notice' {
         (TabsMatch @() '') -and (SidebarStatus) -ceq 'Terminal stream lost; no program exit confirmed.'
     })

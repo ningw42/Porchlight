@@ -94,6 +94,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     # A test command can arrive on an idle pipe. Keep the same outstanding read and a single writer.
     while ([Threading.Tasks.Task]::WhenAny($state.catalogEdit.Task, $read).GetAwaiter().GetResult() -ne $read) {
         $edit = $state.catalogEdit.Task.Result
+        $exitSignal = $state.exitSignal; $state.exitSignal = $null
         $state.catalogEdit = [Threading.Tasks.TaskCompletionSource[string]]::new()
         switch ($edit) {
             { $_ -in 'confirm-create','confirm-after-navigation' } {
@@ -154,11 +155,11 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $targets.t74.foreground = @{argv=@('C:\tools\lazygit.exe'); cwd='C:\fixture\Work\src'}
                 WriteEvent @{ type='foreground'; terminal='t74'; data=$targets.t74.foreground }
             }
-            'stream-end' { EndStream $state.exitRoute $state.streamEnd }
+            'stream-end' { EndStream $exitSignal.route $exitSignal.end }
             'finish-terminal' {
-                $record = $targets[$state.exitRoute]
-                if (!$record) { throw "No live fixture terminal: $($state.exitRoute)" }
-                $targets.Remove($state.exitRoute)
+                $record = $targets[$exitSignal.route]
+                if (!$record) { throw "No live fixture terminal: $($exitSignal.route)" }
+                $targets.Remove($exitSignal.route)
                 WriteEvent @{ type='finished'; terminal=$record.address }
             }
             'exit-t75' {

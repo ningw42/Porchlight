@@ -49,11 +49,10 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(selected));
     }
 
-    void FollowExitedTab(MachineDirectory catalog, IReadOnlyList<LiveTerminal> items)
+    void FollowExitedTab(MachineDirectory catalog)
     {
         if (selectedExit?.Reconcile(catalog, shownTabs.Select(tab => (TerminalRef)tab.Tag)) is not { } handoff) return;
-        if (handoff.Neighbor is { } next && selectedMachine is { } machine && machine.Id == next.MachineId &&
-            selectedSpace is { } space && items.Any(t => t.Address == next.Address))
+        if (handoff.Neighbor is { } next && selectedMachine is { } machine && selectedSpace is { } space)
         {
             viewerNotice = null;
             spaceTabs.Remember(machine, space, next.Address);
@@ -67,13 +66,17 @@ public sealed partial class MainWindow
         }
     }
 
+    void TrackSelection(SelectedTabExit? next)
+    {
+        selectedExit = next;
+        session?.TrackSelection(next);
+    }
+
     // Explicit navigation starts a new selection lifetime. A stream end only releases the viewer;
     // its selection can still hand off when the catalog catches up.
     void SelectTerminal(TerminalRef? target, string? spaceId = null, HandoffFocus focus = HandoffFocus.FromSelection)
     {
-        selectedExit?.Cancel();
-        selectedExit = target == null ? null : new(target, spaceId) { CreatingShell = creating };
-        session?.TrackSelection(selectedExit);
+        TrackSelection(target == null ? null : new(target, spaceId));
         RequestViewer(target, focus);
     }
 
@@ -86,10 +89,11 @@ public sealed partial class MainWindow
 
     async Task CreateShell(Machine machine, TerminalSpace? space)
     {
-        if (closing || creating || !machine.Available || session is not { SupportsCreate: true } gateway) return;
-        creating = true;
-        if (selectedExit != null) selectedExit.CreatingShell = true;
+        if (closing || createIntent.HasValue || !machine.Available || session is not { SupportsCreate: true } gateway) return;
         var intent = ++selectionIntent;
+        createIntent = intent;
+        var origin = selectedExit;
+        if (origin != null) origin.CreatingShell = true;
         startupPending = false;
         Controls();
         try
@@ -120,8 +124,8 @@ public sealed partial class MainWindow
         }
         finally
         {
-            creating = false;
-            if (selectedExit != null) selectedExit.CreatingShell = false;
+            createIntent = null;
+            if (origin != null) origin.CreatingShell = false;
             if (!closing) Controls();
         }
     }

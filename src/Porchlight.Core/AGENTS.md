@@ -26,6 +26,7 @@
 
 # Spaces and tabs
 
+- Under the session gate, `CoreSession.TrackSelection` installs or clears the window’s `SelectedTabExit`. Each catalog revision publishes its last live placement there before repaint; only that volatile placement crosses threads. All handoff decisions belong to the window thread.
 - Project the catalog without attaching. Space IDs are machine-local. Saved membership wins over labels; use the first saved placement of each address, preferring machine-local keys over qualified keys.
 - Seed each machine’s tab order from its loaded `herdr-app` document. Within saved tabs show ordinary blocks depth first, then floats. Append unplaced labelled terminals at startup and new arrivals at the right edge; `Unassigned` is never a saved space.
 - Save new positions immediately, with one versioned document request per machine. On conflict, read the accepted layout and append live terminals still missing from it. Close without waiting for layout writes; reconnect adopts any positions not saved.

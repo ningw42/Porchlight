@@ -11,12 +11,6 @@ function CheckFirstKeystroke($address) {
         $null -eq $state.expectInputByte -and $state.activeAddress -ceq $address -and $state.focusedAddress -ceq $address
     })
 }
-function FocusFixturePane($address) {
-    $text = WaitForTerminalText PaneHost $root @("Fixture $address")
-    $text.DocumentRange.GetEnclosingElement().SetFocus()
-    CheckTerminalFocus $address
-    [void](WaitFor "focus-in on $address" { $state.focusedAddress -ceq $address })
-}
 function OpenFromPane($address) {
     FocusFixturePane $address
     $settings = OpenSettings

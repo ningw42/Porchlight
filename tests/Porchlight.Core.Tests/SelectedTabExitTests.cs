@@ -96,6 +96,21 @@ public class SelectedTabExitTests
     }
 
     [TestMethod]
+    [DataRow("t2", "t3", true, HandoffFocus.FromPane)]
+    [DataRow("t2", "t3", false, HandoffFocus.None)]
+    [DataRow("t3", "t2", true, HandoffFocus.FromPane)]
+    [DataRow("t3", "t2", false, HandoffFocus.None)]
+    public void StreamFirstHandsOffAtRemoval(string departing, string neighbor, bool focused, HandoffFocus expectedFocus)
+    {
+        var exit = new SelectedTabExit(Tab(departing), Work.Id);
+        var strip = new[] { Tab("t1"), Tab("t2"), Tab("t3") };
+        exit.StreamEnded(EndKind.Exited, paneFocused: focused);
+        Assert.IsNull(exit.Reconcile(Catalog("t1", "t2", "t3"), strip));
+        var remaining = Catalog(strip.Where(tab => tab.Address != departing).Select(tab => tab.Address).ToArray());
+        Assert.AreEqual(new TabHandoff(Tab(neighbor), expectedFocus), exit.Reconcile(remaining, strip));
+    }
+
+    [TestMethod]
     public void StreamFirstWaitsForRemovalAndNeverLeavesTheSpace()
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
@@ -118,6 +133,39 @@ public class SelectedTabExitTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void RefusedKillAfterAMoveLeavesTheNewSpaceEligibleForTheNextExit(bool retry)
+    {
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        var moved = new MachineDirectory([Host], [new("t1", null), new("t3", null), .. Catalog("t2").Terminals]);
+        exit.BeginKill();
+        exit.ObservePlacement(moved);
+        Assert.IsNull(exit.Reconcile(moved, [Tab("t1"), Tab("t2")])); // Refusal handler refreshes the strip first.
+        exit.KillRefused();
+        if (retry) { exit.BeginKill(); exit.KillAccepted(); }
+        else exit.StreamEnded(EndKind.Exited, paneFocused: false);
+        var removed = new MachineDirectory([Host], moved.Terminals.Skip(1).ToArray());
+        exit.ObservePlacement(removed); // No intervening live repaint.
+        Assert.AreEqual(new TabHandoff(Tab("t3"), retry ? HandoffFocus.FromSelection : HandoffFocus.None),
+            exit.Reconcile(removed, [Tab("t1"), Tab("t3")]));
+    }
+
+    [TestMethod]
+    public void OvertakenLiveRepaintDoesNotDisableALaterExitInTheSettledSpace()
+    {
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        var moving = new MachineDirectory([Host], [new("t1", null)]);
+        var settled = Catalog("t1", "t2");
+        exit.ObservePlacement(moving);
+        exit.ObservePlacement(settled);
+        Assert.IsNull(exit.Reconcile(moving, [Tab("t1")])); // UI is one revision behind.
+        Assert.IsNull(exit.Reconcile(settled, [Tab("t1")]));
+        exit.StreamEnded(EndKind.Exited, paneFocused: false);
+        Assert.AreEqual(new TabHandoff(Tab("t2")), exit.Reconcile(Catalog("t2"), [Tab("t1"), Tab("t2")]));
+    }
+
+    [TestMethod]
     public void MoveAndRemovalInOneRepaintCannotFollowFromTheStaleStrip()
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
@@ -127,18 +175,6 @@ public class SelectedTabExitTests
         exit.ObservePlacement(removed); // No UI reconciliation between the two directory revisions.
         exit.KillAccepted();
         Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(removed, [Tab("t1"), Tab("t2")]));
-    }
-
-    [TestMethod]
-    public void NavigationOrGatewayCancellationIgnoresLateRepliesAndStreamCompletion()
-    {
-        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        exit.BeginKill();
-        Assert.IsNull(exit.Reconcile(Catalog("t2"), [Tab("t1"), Tab("t2")]));
-        exit.Cancel();
-        exit.KillAccepted();
-        exit.StreamEnded(EndKind.Exited, paneFocused: true);
-        Assert.IsNull(exit.Reconcile(Catalog("t2"), []));
     }
 
     [TestMethod]
