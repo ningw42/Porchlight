@@ -9,8 +9,8 @@ param(
     [switch]$CheckFocus,
     [switch]$CheckSidebarPixels,
     [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsFocus','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence','SettingsSelection',
-        'Sidebar','Spaces','Agents','AgentNotices','BackgroundNotifications','TabClose','TerminalResize','Hyperlinks','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
-    [string[]]$Suite = @('Settings','Sidebar','Spaces','Agents','AgentNotices','BackgroundNotifications','TabClose','TerminalResize')
+        'Sidebar','Spaces','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','Hyperlinks','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
+    [string[]]$Suite = @('Settings','Sidebar','Spaces','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize')
 )
 $ErrorActionPreference = 'Stop'
 if ($MeasureSwitchTabs -and ($CheckSidebarPixels -or $PSBoundParameters.ContainsKey('Suite'))) {

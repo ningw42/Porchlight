@@ -21,6 +21,11 @@ function WriteEvent($e) {
     $event = @{ method='event'; params=$e } | ConvertTo-Json -Depth 8 -Compress
     WriteFrame $eventChannel 0 ($utf8.GetBytes("$event`n"))
 }
+function EndStream($route, $end) {
+    if (!$active -or $state.activeAddress -cne $route -or $holdingClose) { throw "No attached stream for $route" }
+    WriteFrame $active 2 ($utf8.GetBytes(($end | ConvertTo-Json -Compress)))
+    $script:active = 0; $state.activeAddress = $null
+}
 # One signal for the authorized terminal.kill; the suite chooses their order.
 function SendClose($step) {
     if (!$kill) { throw "No terminal.kill for close step '$step'" }
@@ -29,8 +34,7 @@ function SendClose($step) {
         'stream' {
             # Only if the viewer still holds the killed program's stream.
             if ($kill.channel -and $kill.channel -eq $active -and !$holdingClose) {
-                WriteFrame $active 2 ($utf8.GetBytes('{"reason":"killed"}'))
-                $script:active = 0; $state.activeAddress = $null
+                EndStream $kill.route @{reason='killed'}
             }
         }
         'accept' { WriteFrame 0 0 (Reply $kill.id @{ address=$kill.address; state='finished'; reason='killed' }) }
@@ -149,6 +153,13 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 WriteEvent @{ type='created'; terminal='t73'; data=$targets.t73 }
                 $targets.t74.foreground = @{argv=@('C:\tools\lazygit.exe'); cwd='C:\fixture\Work\src'}
                 WriteEvent @{ type='foreground'; terminal='t74'; data=$targets.t74.foreground }
+            }
+            'stream-end' { EndStream $state.exitRoute $state.streamEnd }
+            'finish-terminal' {
+                $record = $targets[$state.exitRoute]
+                if (!$record) { throw "No live fixture terminal: $($state.exitRoute)" }
+                $targets.Remove($state.exitRoute)
+                WriteEvent @{ type='finished'; terminal=$record.address }
             }
             'exit-t75' {
                 if (!$active -or $state.activeAddress -cne 't75') { throw 'Expected the attached t75 to exit' }

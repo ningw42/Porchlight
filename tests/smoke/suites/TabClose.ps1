@@ -43,13 +43,12 @@ Invoke-SmokeFixture -BeforeConnect {
             (PaneMatches core-studio/t74 $remoteWork['core-studio/t74']) -and (TabsMatch $remoteWork.Values $remoteWork['core-studio/t74'])
     })
 
-    # Removal, then acceptance: the stream's own end blanks the pane, and only the accepted kill
-    # hands it to the tab that slid into the slot (t76, not the first tab or the left one).
+    # Removal alone does not release the viewer. Acceptance hands it to the tab now in its slot.
     CommitTerminal $remoteWork core-studio/t75
-    CloseTab $remoteWork core-studio/t75 -Now finished,stream
-    $remoteWork.Remove('core-studio/t75')
-    [void](WaitFor 'removed tab without an accepted kill leaves the pane empty' {
-        (PaneMatches $null '') -and (TabsMatch $remoteWork.Values '') -and (SidebarStatus) -ceq 'Program killed.'
+    CloseTab $remoteWork core-studio/t75 -Now finished
+    $label = $remoteWork['core-studio/t75']; $remoteWork.Remove('core-studio/t75')
+    [void](WaitFor 'removal alone keeps the viewer without selecting a neighbor' {
+        (PaneMatches core-studio/t75 $label) -and (TabsMatch $remoteWork.Values '')
     })
     AuthorizeAttach core-studio/t76
     Send close-accept
@@ -126,9 +125,10 @@ Invoke-SmokeFixture -BeforeConnect {
     CloseTab $unassigned t77 -Now finished
     $label = $unassigned.t77; $unassigned.Remove('t77')
     [void](WaitFor 'removed tab keeps its viewer until the core answers' { (TabsMatch $unassigned.Values '') -and (PaneMatches t77 $label) })
-    Send close-refuse,close-stream
-    [void](WaitFor 'refused close ends with an empty pane' {
-        (PaneMatches $null '') -and (TabsMatch $unassigned.Values '') -and (SidebarStatus) -ceq 'Program killed.'
+    $state.exitRoute = 't77'; $state.streamEnd = @{reason='holder_lost'}
+    Send close-refuse,stream-end
+    [void](WaitFor 'refused close followed by stream loss leaves an empty pane' {
+        (PaneMatches $null '') -and (TabsMatch $unassigned.Values '') -and (SidebarStatus) -ceq 'Terminal stream lost; no program exit confirmed.'
     })
 
     # A new shell committed before the closed tab's removal keeps the viewer; t76 never takes over.

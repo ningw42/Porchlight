@@ -14,6 +14,7 @@ $python = (Get-Command python.exe -CommandType Application | Select-Object -Firs
 $prefix = '\\.\pipe\'
 if (!$Pipe.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $Pipe.Substring($prefix.Length) -notmatch '^[^/:\\]+$') { throw 'Supply the exact existing local core pipe.' }
 $nonce = [Guid]::NewGuid().ToString('N'); $name = 'pl-smoke-' + $nonce.Substring(0,16)
+$spaceId = "sp$nonce" # Exit must never hand off to another user's terminal in Unassigned.
 $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $Pipe.Substring($prefix.Length), 'InOut','Asynchronous,CurrentUserOnly','Identification')
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 . "$PSScriptRoot/Find-TerminalItem.ps1"
@@ -36,7 +37,7 @@ function Call($method,$data) {
 }
 function Owned {
     $r = Call terminal.get @{terminal=$id}
-    if ($r.address -cne $id -or $r.name -cne $name -or $r.labels.'porchlight-smoke' -cne $nonce -or $r.created_ms -ne $created) { throw 'Ownership check failed; refusing to act.' }
+    if ($r.address -cne $id -or $r.name -cne $name -or $r.labels.'porchlight-smoke' -cne $nonce -or $r.labels.'herdr.space' -cne $spaceId -or $r.created_ms -ne $created) { throw 'Ownership check failed; refusing to act.' }
     $r
 }
 function Await($description,[scriptblock]$condition) {
@@ -86,8 +87,8 @@ try {
     $existing = @((Call terminal.list @{}).terminals)
     if ($name -in $existing.name) { throw 'Name collision.' }
     "Core $($hello.core.name) $($hello.version) [$($hello.core.id)] at $Pipe; listed metadata only."
-    $record = Call terminal.run @{name=$name;argv=@($python,'-B',$program,$nonce);labels=@{'porchlight-smoke'=$nonce};no_parent=$true;no_notify=$true;wait=$false;keep=$false}
-    if ($record.address -cnotmatch '\At[1-9][0-9bcdfghjkmnpqrstvwxyz]*\z' -or $record.address -in $existing.address -or $record.name -cne $name -or $record.labels.'porchlight-smoke' -cne $nonce) { throw 'Unexpected new-terminal identity.' }
+    $record = Call terminal.run @{name=$name;argv=@($python,'-B',$program,$nonce);labels=@{'porchlight-smoke'=$nonce; 'herdr.space'=$spaceId};no_parent=$true;no_notify=$true;wait=$false;keep=$false}
+    if ($record.address -cnotmatch '\At[1-9][0-9bcdfghjkmnpqrstvwxyz]*\z' -or $record.address -in $existing.address -or $record.name -cne $name -or $record.labels.'porchlight-smoke' -cne $nonce -or $record.labels.'herdr.space' -cne $spaceId) { throw 'Unexpected new-terminal identity.' }
     $id=$record.address; $created=$record.created_ms; "Created $id ($name)."
     $aid = [Windows.Automation.AutomationElement]::AutomationIdProperty
     foreach ($pass in 1,2) {
