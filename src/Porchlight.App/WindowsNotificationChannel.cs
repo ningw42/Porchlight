@@ -7,7 +7,7 @@ using Porchlight.Core;
 
 namespace Porchlight.App;
 
-internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : INotificationChannel
+internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : IBackgroundNotificationChannel
 {
     static readonly TimeSpan removalTimeout = TimeSpan.FromSeconds(2);
     readonly string instance = Guid.NewGuid().ToString("N");
@@ -16,9 +16,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     AppNotificationManager? manager;
     volatile bool closing;
 
-    public ChannelScope Scope => ChannelScope.Background;
     public event Action<TerminalRef>? Activated;
-    public event Action<TerminalRef>? Dismissed { add { } remove { } } // Action Center provides no dismissal callback.
 
     Task Queue(Func<Task> command)
     {
@@ -78,7 +76,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
 
     void QueueRemoval(TerminalRef? target)
     {
-        if (pending != null) Queue(() => closing ? Task.CompletedTask : Remove(target));
+        if (pending != null) Queue(() => Remove(target));
     }
 
     async Task Remove(TerminalRef? target)
@@ -92,15 +90,15 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     {
         closing = true;
         if (pending == null) return;
-        var cleanup = Queue(async () =>
+        // The center has already queued removal of any active toasts. Unregister after those commands.
+        var cleanup = Queue(() =>
         {
-            if (manager == null) return;
-            try { await Remove(null); }
-            finally
+            if (manager != null)
             {
                 try { manager.NotificationInvoked -= OnInvoked; }
                 finally { manager.Unregister(); }
             }
+            return Task.CompletedTask;
         });
         // Even a wedged synchronous COM call must not keep the window open.
         try { await cleanup.WaitAsync(removalTimeout + removalTimeout); }

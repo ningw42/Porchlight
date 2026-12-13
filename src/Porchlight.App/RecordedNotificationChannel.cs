@@ -3,7 +3,7 @@ using Porchlight.Core;
 
 namespace Porchlight.App;
 
-internal sealed class RecordedNotificationChannel : INotificationChannel
+internal sealed class RecordedNotificationChannel : IBackgroundNotificationChannel
 {
     readonly StreamWriter log;
 
@@ -13,9 +13,7 @@ internal sealed class RecordedNotificationChannel : INotificationChannel
         log = new(path, append: true) { AutoFlush = true };
     }
 
-    public ChannelScope Scope => ChannelScope.Background;
     public event Action<TerminalRef>? Activated { add { } remove { } }
-    public event Action<TerminalRef>? Dismissed { add { } remove { } }
 
     void Append(string line)
     {

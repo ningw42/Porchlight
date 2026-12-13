@@ -10,7 +10,7 @@
 
 # Selection and lifetime
 
-- Agent jumps validate the exact machine ID and address before changing selection. Watch only a ready pane in the active window; keyboard focus within the window does not determine seen state.
+- Agent jumps validate the exact machine ID and address before changing selection. Watch only a ready pane in the active main window; neither Settings activation nor keyboard focus within the main window determines seen state.
 - Remember the selected tab per machine and space for this window only. Catalog updates may refresh tabs but switch viewers only to finish a confirmed close.
 - A create click selects only the shell confirmed by both the launch reply and its catalog placement. An unanswered launch stays pending. After acknowledgment, wait up to 30 seconds for a live placement, then release the controls without retrying or selecting a late tab. Later navigation or disconnect revokes the selection intent.
 - Closing the window detaches. Closing a tab targets that terminal, selected or not; remove the tab only when the catalog confirms it is gone.
@@ -21,7 +21,8 @@
 # Rendering and privacy
 
 - Keep terminal titles in-process. Windows notifications and diagnostic recordings carry only structured routing and display fields; register with Windows only on first background delivery.
-- Foreground notices overlay the workspace independently of pane layout and keyboard focus. Bind clicks to the displayed notice’s terminal; a queued click must not navigate to its replacement.
+- The main window and Settings share notification foreground while the main window is not minimized. Let activation handoffs settle before routing background arrivals; pane focus and clipboard authorization follow main-window activation only.
+- In-app notices stay live over the workspace independently of pane layout and keyboard focus. Bind clicks to the displayed notice’s terminal; a queued click must not navigate to its replacement.
 - The live terminal fills the workspace frame. In both the live pane and Settings preview, the first visible cell starts at the terminal control’s top-left edge.
 - `TermControl`’s `SwapChainPanel` (`DXGI_SCALING_NONE`) resizes asynchronously without a present-complete fence, so moving its origin and resizing it in one XAML commit can flash the window backdrop for a frame. `MainWindow.UpdateSidebar` works around this in one place (holding `SwapChainPanel.MinWidth` on animated expand, right-clipping `PaneHost` on animated collapse, and staging non-animated collapse by one `CompositionTarget.Rendering` frame — a timing workaround, not a true sync barrier). Keep it confined to `UpdateSidebar` unless another layout container moves and resizes a live `TermControl`, in which case extract it to `ViewerHost` (or remove it if upstream adds a resize-present fence).
 - `TerminalOptionsState` publishes one UI-thread snapshot to the live pane’s `TerminalOptionsSession` and to `TerminalAppearancePreview`. The preview mounts on first apply and uses `RendersSamePreviewAs` against its last successful render.

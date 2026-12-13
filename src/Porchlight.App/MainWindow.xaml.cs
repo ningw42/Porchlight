@@ -26,7 +26,7 @@ public sealed partial class MainWindow : Window
     TerminalSpace? selectedSpace;
     Task<SettingsStore>? loadingSettings;
     Task? connecting;
-    bool closing, mayClose, active, updatingSelection, startupPending, creating;
+    bool closing, mayClose, updatingSelection, startupPending, creating;
     long selectionIntent;
     string? viewerNotice;
 
@@ -54,7 +54,13 @@ public sealed partial class MainWindow : Window
         ConfigureTitleBar();
         appTheme.Attach(this, SyncTerminalOptions);
         AppWindow.Resize(new SizeInt32(1440, 960));
-        Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); SyncWatchAndSidebar(); };
+        Activated += (_, e) =>
+        {
+            mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
+            SendFocus();
+            ActivationChanged(mainActive);
+        };
+        AppWindow.Changed += (_, _) => { if (settingsActive) SyncNotifications(); };
         AppWindow.Closing += async (_, e) =>
         {
             if (mayClose) return;
@@ -86,15 +92,11 @@ public sealed partial class MainWindow : Window
         {
             options = LaunchOptions.Parse(args);
             storageRoot = SettingsHost.Resolve(options);
-            List<INotificationChannel> channels = [new InAppNotificationChannel(NoticeHost, PaneHost)];
-            if (!options.NoNotifications)
-            {
-                channels.Add(options.NotificationLog is { } path
-                    ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue));
-            }
-            notifications = new(channels);
+            IBackgroundNotificationChannel? background = options.NoNotifications ? null : options.NotificationLog is { } path
+                ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
+            notifications = new(new InAppNotificationChannel(NoticeHost, PaneHost), background);
             notifications.Activated += ActivateNotification;
-            notifications.SetPresence(active, null);
+            SyncNotifications();
         }
         catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -451,7 +453,17 @@ public sealed partial class MainWindow : Window
         if (settingsWindow == null)
         {
             settingsWindow = new SettingsWindow(this, appTheme);
-            settingsWindow.Closed += (_, _) => settingsWindow = null;
+            settingsWindow.Activated += (_, e) =>
+            {
+                settingsActive = e.WindowActivationState != WindowActivationState.Deactivated;
+                ActivationChanged(settingsActive);
+            };
+            settingsWindow.Closed += (_, _) =>
+            {
+                settingsWindow = null;
+                settingsActive = false;
+                ActivationChanged(false);
+            };
         }
         settingsWindow.Activate();
     }

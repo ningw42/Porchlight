@@ -154,15 +154,17 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     })
     CheckSwitcherLayout (FindId $parentId) 0 $scale
     $state.catalogEdit.SetResult('release-seen')
-    if ($CheckFocus) {
-        CheckTerminalFocus core-studio/t76
-        $settings = OpenSettings # Same pane, but its window is now inactive.
-        $state.catalogEdit.SetResult('background-turn')
-        [void](WaitFor 'background completion stays unread' { (FindId $parentId).Current.Name -clike 'Done,*' })
-        $state.expectSeen = @{ route='core-studio/t76'; turn='8' }
-        CloseSettings $settings
-        [void](WaitFor 'reactivation marks the mounted turn seen' { !$state.expectSeen -and (FindId $parentId).Current.Name -clike 'Idle,*' })
-    }
+    if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
+    $settings = OpenSettings
+    [void](WaitFor 'Settings active instead of the rendered terminal' { [PorchlightChrome]::GetForegroundWindow() -eq [IntPtr]$settings.Current.NativeWindowHandle })
+    $state.catalogEdit.SetResult('background-turn')
+    [void](WaitFor 'rendered completion stays unread under Settings without a card' {
+        (FindId $parentId).Current.Name -clike 'Done,*' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and !(FindId ActivateNotice)
+    })
+    $state.expectSeen = @{ route='core-studio/t76'; turn='8' }
+    ActivateFixtureWindow
+    [void](WaitFor 'only main window activation marks the mounted turn seen' { !$state.expectSeen -and (FindId $parentId).Current.Name -clike 'Idle,*' })
+    CloseSettings $settings
     $state.expectSeen = @{ route='core-studio/t85'; turn='0' }
     AuthorizeAttach core-studio/t85
     (Pattern $childId ([InvokePattern]::Pattern)).Invoke()

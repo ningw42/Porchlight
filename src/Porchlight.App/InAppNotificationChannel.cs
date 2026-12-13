@@ -5,20 +5,20 @@ using Porchlight.Core;
 
 namespace Porchlight.App;
 
-internal sealed class InAppNotificationChannel(Border host, UIElement shadowReceiver) : INotificationChannel
+internal sealed class InAppNotificationChannel(Border host, UIElement shadowReceiver) : IInAppNotificationChannel
 {
     readonly ThemeShadow shadow = new() { Receivers = { shadowReceiver } };
     readonly List<AgentNotification> newestFirst = [];
 
-    public ChannelScope Scope => ChannelScope.Foreground;
     public event Action<TerminalRef>? Activated;
     public event Action<TerminalRef>? Dismissed;
 
-    public void Show(AgentNotification notice)
+    public void Show(AgentNotification notice, bool announce)
     {
         newestFirst.RemoveAll(n => n.Target == notice.Target);
         newestFirst.Insert(0, notice);
-        Render().Announce(notice);
+        var card = Render();
+        if (announce) card.Announce(notice);
     }
 
     public void Withdraw(TerminalRef target)
