@@ -10,9 +10,9 @@ public sealed partial class MainWindow
     TabViewItem[] shownTabs = [], previousStrip = [];
     // The attached tab whose × was clicked, in the space it was closed from. Any selection
     // change cancels it (see SelectTerminal); its own stream ending does not. A retry reuses it.
-    sealed class ClosingTab(Target target, string? spaceId, long intent)
+    sealed class ClosingTab(TerminalRef target, string? spaceId, long intent)
     {
-        public readonly Target Target = target;
+        public readonly TerminalRef Target = target;
         public readonly string? SpaceId = spaceId;
         // A create click after × advances selectionIntent before its shell commits: then only revoke.
         public readonly long Intent = intent;
@@ -26,14 +26,14 @@ public sealed partial class MainWindow
     void ShowTerminalTabs(HerdMachine? machine, IReadOnlyList<LiveTerminal> terminals)
     {
         if (session == null) previousStrip = [];
-        var existing = shownTabs.ToDictionary(tab => (Target)tab.Tag);
-        foreach (var tab in previousStrip) existing.TryAdd((Target)tab.Tag, tab);
+        var existing = shownTabs.ToDictionary(tab => (TerminalRef)tab.Tag);
+        foreach (var tab in previousStrip) existing.TryAdd((TerminalRef)tab.Tag, tab);
         var next = new TabViewItem[terminals.Count];
         TabViewItem? selected = null;
         for (int i = 0; i < terminals.Count; ++i)
         {
             var terminal = terminals[i];
-            var target = new Target(machine!.Id, terminal.Address);
+            var target = new TerminalRef(machine!.Id, terminal.Address);
             if (!existing.TryGetValue(target, out var tab))
             {
                 tab = new TabViewItem { Tag = target, IsClosable = session?.SupportsKill == true, MaxWidth = 240 };
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
 
     // Every selection change, by the user or on their behalf, cancels a pending close. Stream ends
     // and failed mounts call RequestViewer directly: they release a viewer but select nothing.
-    void SelectTerminal(Target? target)
+    void SelectTerminal(TerminalRef? target)
     {
         closingSelected = null;
         RequestViewer(target);
@@ -139,7 +139,7 @@ public sealed partial class MainWindow
     {
         // The close glyph may belong to an unselected tab. Do not select it or detach a viewer.
         var tab = e.Tab;
-        if (updatingSelection || closing || !tab.IsClosable || !shownTabs.Contains(tab) || tab.Tag is not Target target ||
+        if (updatingSelection || closing || !tab.IsClosable || !shownTabs.Contains(tab) || tab.Tag is not TerminalRef target ||
             session is not { SupportsKill: true } gateway || selectedMachine?.Id != target.MachineId || selectedSpace is not { } space) return;
         tab.IsClosable = false;
         // Only a close of this attached tab can be pending here; any other selection would have cancelled it.

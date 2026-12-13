@@ -1,13 +1,13 @@
 <Window x:Class="Porchlight.App.MainWindow" Title="Porchlight"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:primitives="using:Microsoft.UI.Xaml.Controls.Primitives" xmlns:local="using:Porchlight.App">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:controls="using:CommunityToolkit.WinUI.Controls" xmlns:primitives="using:Microsoft.UI.Xaml.Controls.Primitives" xmlns:local="using:Porchlight.App">
   <Grid SizeChanged="LayoutSizeChanged" RowDefinitions="Auto,*">
     <Grid x:Name="AppTitleBar" ColumnDefinitions="Auto,*,Auto" AutomationProperties.Name="Window title bar">
       <Grid MinWidth="{x:Bind SidebarSlot.Width, Mode=OneWay}" ColumnDefinitions="Auto,*">
         <ToggleButton x:Name="SidebarToggle" IsChecked="True" Checked="SidebarToggled" Unchecked="SidebarToggled" Width="28" Height="28" Margin="4,8,4,0" Padding="0" HorizontalAlignment="Left" VerticalAlignment="Top"
                       HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="{ThemeResource TabViewButtonBackground}"
                       BorderThickness="{ThemeResource TabViewButtonBorderThickness}" BorderBrush="{ThemeResource TabViewButtonBorderBrush}"
-                      AutomationProperties.Name="Machine and space sidebar" ToolTipService.ToolTip="Show or hide the sidebar">
+                      AutomationProperties.Name="Spaces and agents sidebar" ToolTipService.ToolTip="Show or hide the sidebar">
           <ToggleButton.Resources>
             <ResourceDictionary>
               <ResourceDictionary.ThemeDictionaries>
@@ -127,11 +127,31 @@
       <Grid x:Name="SidebarSlot" Width="0">
         <Grid x:Name="Sidebar" HorizontalAlignment="Right" Background="{ThemeResource LayerFillColorDefaultBrush}"
               BorderBrush="{ThemeResource SystemControlForegroundTransparentBrush}" BorderThickness="0,0,1,0"
-              Padding="0,12" RowDefinitions="*,Auto" RowSpacing="12">
-          <ScrollViewer x:Name="MachineBrowser" AutomationProperties.Name="Machines" Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              Padding="0,12" RowDefinitions="Auto,*,Auto" RowSpacing="8">
+          <controls:Segmented x:Name="SidebarMode" AutomationProperties.Name="Sidebar view" Margin="16,0" HorizontalAlignment="Left"
+                              SelectionMode="Single" SelectedIndex="0" AllowFocusOnInteraction="False">
+            <controls:SegmentedItem x:Name="SpacesMode" Content="Spaces" AllowFocusOnInteraction="False" />
+            <controls:SegmentedItem x:Name="AgentsMode" AutomationProperties.Name="Agents" AllowFocusOnInteraction="False">
+              <!-- Segmented measures both items at the wider item's width. Bound even a many-digit count. -->
+              <Viewbox MaxWidth="96" StretchDirection="DownOnly">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock Text="Agents" VerticalAlignment="Center" />
+                  <InfoBadge x:Name="AttentionBadge" Visibility="Collapsed" />
+                </StackPanel>
+              </Viewbox>
+            </controls:SegmentedItem>
+          </controls:Segmented>
+          <ScrollViewer x:Name="MachineBrowser" Grid.Row="1" Visibility="{x:Bind SpacesMode.IsSelected, Mode=OneWay}" AutomationProperties.Name="Machines" Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="MachineGroups" Spacing="6" />
           </ScrollViewer>
-          <StackPanel Grid.Row="1" Margin="16,0" Spacing="8">
+          <ScrollViewer x:Name="AgentRoster" Grid.Row="1" AutomationProperties.Name="Active agents" Visibility="{x:Bind AgentsMode.IsSelected, Mode=OneWay}"
+                        Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="2">
+              <TextBlock x:Name="AgentEmpty" Text="No active agents" />
+              <StackPanel x:Name="AgentRows" Spacing="2" />
+            </StackPanel>
+          </ScrollViewer>
+          <StackPanel Grid.Row="2" Margin="16,0" Spacing="8">
             <TextBlock x:Name="SettingsStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="LayoutStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />

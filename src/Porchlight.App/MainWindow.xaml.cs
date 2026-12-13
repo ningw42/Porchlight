@@ -10,7 +10,6 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow : Window
 {
-    sealed record Target(string MachineId, string Address);
     readonly CancellationTokenSource lifetime = new();
     readonly CoreConnector connector = new();
     readonly SpaceTabMemory spaceTabs = new();
@@ -34,6 +33,11 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
+        // UI Automation can focus a segment before selecting it even with pointer focus disabled.
+        long? typingRevision = null;
+        SidebarMode.GettingFocus += (_, e) => typingRevision = e.FocusState == FocusState.Keyboard ? null : FocusedPaneRevision();
+        SidebarMode.SelectionChanged += (_, _) => RestorePaneFocus(typingRevision);
+        SidebarMode.LostFocus += (_, _) => typingRevision = null;
         SettingsButton.AutomationFocusRequested += () => paneRevisionBeforeSettingsFocus = FocusedPaneRevision();
         SettingsButton.LosingFocus += (_, _) => paneRevisionBeforeSettingsFocus = null;
         // A physical press on the already-focused button is a new interaction, not that Invoke.
@@ -42,7 +46,7 @@ public sealed partial class MainWindow : Window
         ConfigureTitleBar();
         appTheme.Attach(this, SyncTerminalOptions);
         AppWindow.Resize(new SizeInt32(1440, 960));
-        Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); };
+        Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); UpdateAgents(); };
         AppWindow.Closing += async (_, e) =>
         {
             if (mayClose) return;
@@ -358,6 +362,7 @@ public sealed partial class MainWindow : Window
             }
             else FollowClosedTab(catalog, items);
             ShowTerminalTabs(machine, items);
+            UpdateAgents();
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
@@ -426,7 +431,7 @@ public sealed partial class MainWindow : Window
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
         if (updatingSelection || closing || session == null || selectedMachine is not { Available: true } machine ||
-            selectedSpace is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: Target target } || target.MachineId != machine.Id) return;
+            selectedSpace is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: TerminalRef target } || target.MachineId != machine.Id) return;
         ++selectionIntent; startupPending = false; viewerNotice = null;
         spaceTabs.Remember(machine, space, target.Address);
         SelectTerminal(target);
@@ -442,7 +447,7 @@ public sealed partial class MainWindow : Window
     {
         if (TerminalTabs == null || SettingsButton == null) return;
         SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
-        MachineBrowser.IsEnabled = !closing && session != null;
+        SidebarMode.IsEnabled = MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && session != null;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selectedMachine is { Available: true };
         bool canCreate = !closing && !creating && session?.SupportsCreate == true;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
@@ -454,6 +459,7 @@ public sealed partial class MainWindow : Window
     {
         var end = await s.Completion;
         if (session != s || closing) return;
+        s.Watch(null);
         session = null; startupPending = false;
         SelectTerminal(null);
         ShowScope(new([], []), null, null);

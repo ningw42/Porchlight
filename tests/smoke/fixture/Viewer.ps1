@@ -55,7 +55,7 @@ function WaitForTerminalText($hostId, $within, [string[]]$expected) {
 function WaitFor($description, [scriptblock]$condition) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if ($peer.State -in 'Failed','Stopped','Completed') { Receive-Job $peer; throw 'Fixture stopped unexpectedly' }
+        if ($peer.State -in 'Failed','Stopped' -or ($peer.State -eq 'Completed' -and !$state.disconnected)) { Receive-Job $peer; throw 'Fixture stopped unexpectedly' }
         if ($viewer.HasExited) { throw "Viewer exited ($($viewer.ExitCode)) waiting for $description" }
         $v = & $condition; if ($v) { return $v }
         Start-Sleep -Milliseconds 80
