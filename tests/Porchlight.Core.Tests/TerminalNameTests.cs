@@ -6,7 +6,7 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class TerminalNameTests
 {
-    static readonly HerdMachine Local = new("local", "home", "connected", true), Remote = new("remote", "studio", "connected", false);
+    static readonly Machine Local = new("local", "home", "connected", true), Remote = new("remote", "studio", "connected", false);
     static SpaceLayout NamedTab(string? name) => SpaceLayout.Read(JsonSerializer.SerializeToElement(new { spaces = new[] {
         new { id = "sp1", tabs = new[] { new { name, root = new { type = "row", children = new[] {
             new { type = "block", content = new { terminal = "t1" } }, new { type = "block", content = new { terminal = "t2" } } } } } } }

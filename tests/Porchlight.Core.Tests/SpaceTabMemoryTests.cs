@@ -5,8 +5,8 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class SpaceTabMemoryTests
 {
-    static readonly HerdMachine Local = new("core-a", "host", "connected", true);
-    static readonly HerdMachine Remote = new("core-b", "studio", "connected", false);
+    static readonly Machine Local = new("core-a", "host", "connected", true);
+    static readonly Machine Remote = new("core-b", "studio", "connected", false);
     static readonly TerminalSpace Work = new("sp1", "Work");
     static LiveTerminal[] Tabs(params string[] addresses) => addresses.Select(a => new LiveTerminal(a, null)).ToArray();
 

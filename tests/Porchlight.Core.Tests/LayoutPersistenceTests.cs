@@ -82,7 +82,7 @@ public class LayoutPersistenceTests
         }
     }
 
-    static void AssertShown(CoreSession session, HerdMachine machine, params string[] expected) => CollectionAssert.AreEqual(expected,
+    static void AssertShown(CoreSession session, Machine machine, params string[] expected) => CollectionAssert.AreEqual(expected,
         session.Directory.TerminalsIn(machine, new(Work, "Work")).Select(t => t.Title).ToArray());
 
     static async Task<int> Created(Peer p, int seq, string address, object terminal)

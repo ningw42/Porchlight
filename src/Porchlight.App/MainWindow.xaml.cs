@@ -22,7 +22,7 @@ public sealed partial class MainWindow : Window
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     long? paneRevisionBeforeSettingsFocus;
-    HerdMachine? selectedMachine;
+    Machine? selectedMachine;
     TerminalSpace? selectedSpace;
     Task<SettingsStore>? loadingSettings;
     Task? connecting;
@@ -367,7 +367,7 @@ public sealed partial class MainWindow : Window
         if (session == s && startupPending) RefreshList(s, useAvailableLayout: true);
     }
 
-    void ShowScope(MachineDirectory catalog, HerdMachine? machine, TerminalSpace? space, bool enterSpace = false)
+    void ShowScope(MachineDirectory catalog, Machine? machine, TerminalSpace? space, bool enterSpace = false)
     {
         updatingSelection = true;
         try
@@ -416,7 +416,7 @@ public sealed partial class MainWindow : Window
         while (rows.Count > machines.Count) rows.RemoveAt(rows.Count - 1);
     }
 
-    void ExpandMachine(HerdMachine machine) =>
+    void ExpandMachine(Machine machine) =>
         MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == machine.Id)?.Expand();
 
     void SpaceChanged(MachineSpaceGroup group)
@@ -460,7 +460,7 @@ public sealed partial class MainWindow : Window
         ChooseTab(machine, space, target);
     }
 
-    void ChooseTab(HerdMachine machine, TerminalSpace space, TerminalRef target)
+    void ChooseTab(Machine machine, TerminalSpace space, TerminalRef target)
     {
         ++selectionIntent; startupPending = false;
         spaceTabs.Remember(machine, space, target.Address);

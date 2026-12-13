@@ -9,7 +9,7 @@ namespace Porchlight.App;
 
 public sealed partial class MachineSpaceGroup : UserControl
 {
-    internal HerdMachine Machine { get; private set; } = null!;
+    internal Machine Machine { get; private set; } = null!;
     internal event Action<MachineSpaceGroup>? SpaceChanged;
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
     IReadOnlyList<TerminalSpace> shownSpaces = [];
@@ -42,7 +42,7 @@ public sealed partial class MachineSpaceGroup : UserControl
 
     internal void Expand() => Group.IsExpanded = true;
 
-    internal void Display(HerdMachine machine, IReadOnlyList<TerminalSpace> spaces, TerminalSpace? selected)
+    internal void Display(Machine machine, IReadOnlyList<TerminalSpace> spaces, TerminalSpace? selected)
     {
         if (Machine != machine)
         {
