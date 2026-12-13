@@ -309,7 +309,7 @@ function CheckSettingsLayout($settings) {
     if ($header.Current.ControlType -ne [ControlType]::Text -or $header.Current.Name -cne $label -or
         !$allow.Equals($tree.GetNextSibling($header)) -or $tree.GetNextSibling($allow) -or
         $allow.Current.Name -cne $label -or $allow.Current.HelpText -or !$allow.Current.IsEnabled -or
-        (Osc52ClipboardWriteToggle $settings).Current.ToggleState -ne 'Off') {
+        (SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Current.ToggleState -ne 'Off') {
         throw 'Expected only the clipboard permission label and its named, default-off toggle'
     }
     $title = $header.Current.BoundingRectangle
@@ -324,8 +324,8 @@ function CheckSettingsLayout($settings) {
 }
 
 function CheckBehaviorSwitchesLeavePreviewAlone($settings, $text) {
-    $copy = CopyOnSelectionToggle $settings
-    $allow = Osc52ClipboardWriteToggle $settings
+    $copy = SettingsToggle $settings CopyOnSelectionSwitch
+    $allow = SettingsToggle $settings AllowOsc52ClipboardWriteSwitch
     foreach ($step in @(@($copy,'On','Off'), @($allow,'On','On'), @($copy,'Off','On'), @($allow,'Off','Off'))) {
         $edited, $expectedCopy, $expectedAllow = $step
         # UIA can mark a range without a pointer or clipboard. A specimen replay erases that selection.

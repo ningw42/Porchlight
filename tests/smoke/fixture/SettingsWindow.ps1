@@ -170,13 +170,8 @@ function SelectedBackdrop($settings) {
     SelectedSegmentedOption $settings BackdropPicker
 }
 
-function CopyOnSelectionToggle($settings) {
-    $switch = FindId CopyOnSelectionSwitch $settings
-    if ($switch) { $switch.GetCurrentPattern([TogglePattern]::Pattern) }
-}
-
-function Osc52ClipboardWriteToggle($settings) {
-    $switch = FindId AllowOsc52ClipboardWriteSwitch $settings
+function SettingsToggle($settings, $id) {
+    $switch = FindId $id $settings
     if ($switch) { $switch.GetCurrentPattern([TogglePattern]::Pattern) }
 }
 

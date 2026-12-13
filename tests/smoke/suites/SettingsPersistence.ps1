@@ -87,7 +87,7 @@ try {
         SelectBackdrop $settings 'Mica Alt'
         SelectSettingsPage $settings Terminal
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
-        if ((CopyOnSelectionToggle $settings).Current.ToggleState -ne 'Off' -or (Osc52ClipboardWriteToggle $settings).Current.ToggleState -ne 'Off') {
+        if ((SettingsToggle $settings CopyOnSelectionSwitch).Current.ToggleState -ne 'Off' -or (SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Current.ToggleState -ne 'Off') {
             throw 'Expected both omitted clipboard switches to display Off'
         }
         [void](WaitFor 'initial Bright intense text style on Terminal' { (SelectedIntenseTextStyle $settings) -ceq 'Bright' })
@@ -188,8 +188,8 @@ try {
         $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
         if ($blink.Current.ToggleState -eq 'On') { $blink.Toggle() }
         SelectScrollbarVisibility $settings Hidden
-        (CopyOnSelectionToggle $settings).Toggle()
-        (Osc52ClipboardWriteToggle $settings).Toggle()
+        (SettingsToggle $settings CopyOnSelectionSwitch).Toggle()
+        (SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Toggle()
         $closeButton.Invoke()
     }
 
@@ -261,7 +261,7 @@ try {
             $featurePicker = FindId FeaturePicker $settings
             $resetFeatures = FindId ResetFeaturesButton $settings
             $blinkSwitch = FindId CursorBlinkSwitch $settings
-            $copy = CopyOnSelectionToggle $settings
+            $copy = SettingsToggle $settings CopyOnSelectionSwitch
             $sample = FindId TerminalPreviewSample $settings
             if (!$cursorPicker -or !$fontPicker -or !$resetFonts -or !$sizeBox -or !$ligatureSwitch -or !$featurePicker -or !$resetFeatures -or !$blinkSwitch -or !$copy -or !$sample) { return }
             $options = @(SegmentedItems $cursorPicker)
@@ -274,13 +274,13 @@ try {
                 $resetFeatures.Current.IsEnabled -and
                 $options[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
                 $blinkSwitch.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
-                $copy.Current.ToggleState -eq 'On' -and (Osc52ClipboardWriteToggle $settings).Current.ToggleState -eq 'On' -and
+                $copy.Current.ToggleState -eq 'On' -and (SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Current.ToggleState -eq 'On' -and
                 (SelectedIntenseTextStyle $settings) -ceq 'Bold' -and
                 (TextSpanColor $previewText 'diff') -ceq '#A5ADCB' -and
                 (SelectedScrollbarVisibility $settings) -ceq 'Hidden' -and
                 $sample.Current.HelpText -ceq 'Underscore cursor'
         })
-        (Osc52ClipboardWriteToggle $settings).Toggle() # Fixture closes MainWindow next, with Settings still open.
+        (SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Toggle() # Fixture closes MainWindow next, with Settings still open.
     }
     $revoked = Get-Content -LiteralPath $roundTripFile -Raw
     CheckFlatClipboardPermission $revoked false
@@ -289,7 +289,7 @@ try {
     Invoke-OfflineSettingsSession -SettingsPath $roundTripFile -EditAndClose {
         $settings = OpenSettings
         SelectSettingsPage $settings Terminal
-        if ((Osc52ClipboardWriteToggle $settings).Current.ToggleState -ne 'Off' -or (CopyOnSelectionToggle $settings).Current.ToggleState -ne 'On') {
+        if ((SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Current.ToggleState -ne 'Off' -or (SettingsToggle $settings CopyOnSelectionSwitch).Current.ToggleState -ne 'On') {
             throw 'Disabling clipboard permission did not persist independently of Copy on selection'
         }
         CloseSettings $settings
@@ -502,7 +502,7 @@ try {
             CheckPreview = {
                 param($settings, $preview)
                 [void](WaitFor 'broken [terminal] falls back to Copy on selection Off' {
-                    $copy = CopyOnSelectionToggle $settings
+                    $copy = SettingsToggle $settings CopyOnSelectionSwitch
                     $copy -and $copy.Current.ToggleState -eq 'Off'
                 })
             }
@@ -513,7 +513,7 @@ try {
             Line = "copy_on_selection = true`n" + 'allow_osc52_clipboard_write = "true" # not a boolean'
             CheckPreview = {
                 param($settings, $preview)
-                if ((Osc52ClipboardWriteToggle $settings).Current.ToggleState -ne 'Off' -or (CopyOnSelectionToggle $settings).Current.ToggleState -ne 'Off') {
+                if ((SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Current.ToggleState -ne 'Off' -or (SettingsToggle $settings CopyOnSelectionSwitch).Current.ToggleState -ne 'Off') {
                     throw 'Invalid clipboard permission should reset all of [terminal], including valid Copy on selection'
                 }
             }

@@ -27,7 +27,7 @@ Run the standard set for changes to startup or the shared fixture. Run `-Suite S
 
 Run from an interactive PowerShell console with the runner and fixture visible side by side. Type `YES` at the consent prompt. Drag-select, right-click, or press the indicated shortcuts only in the fixture pane, then return to the console and press Enter. If asked to activate the fixture, click its title bar and leave it active without pressing Enter. Otherwise let the suite move focus; it does not inject desktop input.
 
-The private fake gateway sends OSC 52 writes while permission goes off → on → off on the same native pane, checks that the enabled but unfocused pane cannot write, and repeats enabled writes on a new pane and after restart. Each query (`?`) is followed by a terminal status request: only the known status reply is accepted. The mouse and keyboard checks verify ordinary selection, right-click, Ctrl+C, Ctrl+Shift+C, and Ctrl+V with OSC 52 both off and on.
+The private fake gateway sends OSC 52 writes while permission goes off → on → off on the same native pane, checks that the enabled but unfocused pane cannot write, and repeats enabled writes on a new pane. After restart it checks both persisted states. Each query (`?`) is followed by a terminal status request: only the known status reply is accepted. The mouse and keyboard checks verify ordinary selection, right-click, Ctrl+C, Ctrl+Shift+C, and Ctrl+V with OSC 52 both off and on.
 
 ### Manual sidebar scrollbar check
 

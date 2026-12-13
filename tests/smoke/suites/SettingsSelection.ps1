@@ -33,17 +33,10 @@ function CheckMouseSelection($address, $word, [bool]$enabled) {
     } elseif ([Windows.Clipboard]::GetText() -cne $word) { throw 'Right-click did not copy the selection' }
 }
 
-function ToggleCopyOnSelection {
+function ToggleTerminalSwitch($id) {
     $settings = OpenSettings
     SelectSettingsPage $settings Terminal
-    (CopyOnSelectionToggle $settings).Toggle()
-    CloseSettings $settings
-}
-
-function ToggleOsc52Permission {
-    $settings = OpenSettings
-    SelectSettingsPage $settings Terminal
-    (Osc52ClipboardWriteToggle $settings).Toggle()
+    (SettingsToggle $settings $id).Toggle()
     CloseSettings $settings
 }
 
@@ -114,16 +107,16 @@ try {
         $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
         CheckOsc52 $first $pane $false # Omitted permission.
         CheckMouseSelection $first ALPHA $false
-        ToggleOsc52Permission
+        ToggleTerminalSwitch AllowOsc52ClipboardWriteSwitch
         CheckOsc52 $first $pane $true
         CheckOsc52 $first $pane $true -Unfocused
         CheckCopyShortcuts $first # Selection copying is off, so drag alone cannot satisfy the shortcut checks.
-        ToggleOsc52Permission
+        ToggleTerminalSwitch AllowOsc52ClipboardWriteSwitch
         CheckOsc52 $first $pane $false
-        ToggleCopyOnSelection
+        ToggleTerminalSwitch CopyOnSelectionSwitch
         if (!$pane.Equals((WaitForTerminalText PaneHost $root KEYBOARD).DocumentRange.GetEnclosingElement())) { throw 'Copy on selection replaced the active pane' }
         CheckMouseSelection $first BRAVO $true
-        ToggleOsc52Permission # Leave both switches on for the new mount and relaunch.
+        ToggleTerminalSwitch AllowOsc52ClipboardWriteSwitch # Leave both switches on for the new mount and relaunch.
         SelectSpace core-local Personal $personal t75
         $newPane = (WaitForTerminalText PaneHost $root 'Fixture t75').DocumentRange.GetEnclosingElement()
         CheckOsc52 t75 $newPane $true
@@ -135,10 +128,16 @@ try {
         $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
         CheckOsc52 $first $pane $true
         CheckMouseSelection $first DELTA $true
-        ToggleCopyOnSelection
+        ToggleTerminalSwitch CopyOnSelectionSwitch
         if (!$pane.Equals((WaitForTerminalText PaneHost $root DELTA).DocumentRange.GetEnclosingElement())) { throw 'Disabling copy on selection replaced the active pane' }
         CheckMouseSelection $first ECHO $false
-        ToggleOsc52Permission
+        ToggleTerminalSwitch AllowOsc52ClipboardWriteSwitch
         CheckCopyShortcuts $first
+    }
+    Invoke-SmokeFixture -SettingsPath $settingsPath -Test {
+        if (!$state.activeAddress) { CommitTerminal $localWork t74 }
+        $first = $state.activeAddress
+        $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
+        CheckOsc52 $first $pane $false # Explicit false after restart, not just the omitted default.
     }
 } finally { if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force } }
