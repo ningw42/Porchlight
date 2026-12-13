@@ -20,8 +20,11 @@ public sealed partial class MainWindow
         BadgeSlot.Margin = new(gap, 0, -Math.Max(gap, trailingSpace - gap), 0);
     }
 
-    Visibility WorkspaceStatusVisibility(bool? sidebarOpen, string message) =>
-        sidebarOpen != true && message == StaleAgentNotice ? Visibility.Visible : Visibility.Collapsed;
+    void DismissStaleFeedback(object sender, RoutedEventArgs e)
+    {
+        if (viewerNotice == StaleAgentNotice) viewerNotice = null;
+        ShowStatus();
+    }
 
     void JumpTo(TerminalRef target)
     {
@@ -31,6 +34,7 @@ public sealed partial class MainWindow
             catalog.StartupSpace(machine, target.Address) is not { } space)
         {
             ShowStatus(viewerNotice = StaleAgentNotice);
+            if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
             return;
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();

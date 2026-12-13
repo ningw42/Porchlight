@@ -43,7 +43,6 @@ public sealed partial class AgentNoticeCard : Grid
     {
         var status = notice.Kind == NotificationKind.Done ? "Done" :
             notice.RequestedInput is { } input ? $"Needs input: {input}" : "Needs input";
-        var title = string.IsNullOrEmpty(notice.Title) ? notice.App : notice.Title;
-        return new(title == notice.App ? status : $"{notice.App} · {status}", title, $"{notice.MachineName} · {notice.SpaceName}");
+        return new(notice.Title == notice.App ? status : $"{notice.App} · {status}", notice.Title, $"{notice.MachineName} · {notice.SpaceName}");
     }
 }

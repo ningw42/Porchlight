@@ -168,11 +168,17 @@
         <Border x:Name="PaneHost" GotFocus="PaneGotFocus" LostFocus="PaneLostFocus" />
         <!-- No background on the overlay: pointer input outside the card goes to the terminal. -->
         <Border x:Name="NoticeHost" Margin="16" HorizontalAlignment="Right" VerticalAlignment="Top" />
-        <Border Visibility="{x:Bind WorkspaceStatusVisibility(SidebarToggle.IsChecked, Status.Text), Mode=OneWay}"
-                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="16" Padding="12,6" IsHitTestVisible="False"
+        <Border x:Name="WorkspaceStatusHost" Visibility="Collapsed"
+                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="16" Padding="12,4,4,4"
                 Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
                 BorderThickness="1" CornerRadius="{ThemeResource OverlayCornerRadius}">
-          <TextBlock x:Name="WorkspaceStatus" Text="{x:Bind Status.Text, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBlock x:Name="WorkspaceStatus" Text="{x:Bind Status.Text, Mode=OneWay}" TextWrapping="Wrap"
+                       VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+            <Button x:Name="DismissWorkspaceStatus" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Click="DismissStaleFeedback"
+                    Width="24" Height="24" Padding="0" Content="×" AutomationProperties.Name="Dismiss status" ToolTipService.ToolTip="Dismiss status"
+                    AllowFocusOnInteraction="False" IsTabStop="False" />
+          </Grid>
         </Border>
       </Grid>
     </Grid>

@@ -5,9 +5,9 @@ using Porchlight.Core;
 
 namespace Porchlight.App;
 
-internal sealed class InAppNotificationChannel(Border host, UIElement receiver) : INotificationChannel
+internal sealed class InAppNotificationChannel(Border host, UIElement shadowReceiver) : INotificationChannel
 {
-    readonly ThemeShadow shadow = new() { Receivers = { receiver } };
+    readonly ThemeShadow shadow = new() { Receivers = { shadowReceiver } };
     readonly List<AgentNotification> newestFirst = [];
 
     public ChannelScope Scope => ChannelScope.Foreground;

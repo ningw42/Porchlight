@@ -162,6 +162,7 @@ public sealed partial class MainWindow : Window
     }
     void ShowStatus(string message = "")
     {
+        WorkspaceStatusHost.Visibility = Visibility.Collapsed;
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -228,7 +229,9 @@ public sealed partial class MainWindow : Window
 
     void SidebarToggled(object sender, RoutedEventArgs e)
     {
-        if (SidebarSlot?.IsLoaded == true) UpdateSidebar(toggled: true);
+        if (SidebarSlot?.IsLoaded != true) return;
+        if (SidebarToggle.IsChecked == true) WorkspaceStatusHost.Visibility = Visibility.Collapsed;
+        UpdateSidebar(toggled: true);
     }
 
     void UpdateSidebar(bool toggled = false)

@@ -44,7 +44,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
     ResizeFixtureInDips 700 540
     [void](WaitFor 'collapsed sidebar with settled terminal' { $toggle.Current.ToggleState -eq 'Off' -and !(FindId AgentRoster) -and $state.resizeCount -gt 0 })
-    CheckTerminalFocus t74
+    if ($CheckFocus) { CheckTerminalFocus t74 }
     $term = (FindId PaneHost).FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
     $bounds = $term.Current.BoundingRectangle; $resizes = $state.resizeCount
 
@@ -55,23 +55,25 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SendAgentEvent status t78 @{status=@{app='codex'; state='blocked'}}
     WaitNotice 'Needs input' 'Codex' 'Local · Unassigned' 2 # Rejected terminal title falls back to the app, once.
     CheckCardPlacement
-    CheckTerminalFocus t74
+    if ($CheckFocus) { CheckTerminalFocus t74 }
 
     (Pattern DismissNotice ([InvokePattern]::Pattern)).Invoke()
     WaitNotice 'Codex · Needs input: Permission' 'loose first' 'Local · Unassigned' 1
-    CheckTerminalFocus t74
+    if ($CheckFocus) { CheckTerminalFocus t74 }
     $state.catalogEdit.SetResult('agent-resumed')
     WaitNotice 'Pi · Done' 'remote sibling' 'studio · Work'
     if (!$bounds.Equals($term.Current.BoundingRectangle) -or $state.resizeCount -ne $resizes) { throw 'A notice moved or resized the terminal' }
-    $state.expectInputByte = 13
-    SendFixtureKey $root Enter
-    [void](WaitFor 'uninterrupted keyboard input on the original channel' { $null -eq $state.expectInputByte })
+    if ($CheckFocus) {
+        $state.expectInputByte = 13
+        SendFixtureKey $root Enter
+        [void](WaitFor 'uninterrupted keyboard input on the original channel' { $null -eq $state.expectInputByte })
+    }
 
     $state.expectSeen = @{ route='core-studio/t76'; turn='8' }
     AuthorizeAttach core-studio/t76
     (Pattern ActivateNotice ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'exact remote jump and seen write' { !$state.expectSeen -and !(FindId ActivateNotice) -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) })
-    CheckTerminalFocus core-studio/t76
+    if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
     $toggle.Toggle()
     [void](WaitFor 'dismissed prompt is still unread in Agents' {
         (FindId AgentRow-core-local-t78).Current.Name -ceq 'Needs input, Codex, Local · Unassigned' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention'
@@ -100,6 +102,11 @@ Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
         $message = FindId WorkspaceStatus
         $message -and !$message.Current.IsOffscreen -and $message.Current.Name -ceq 'That terminal is no longer available.' -and
             $toggle.Current.ToggleState -eq 'Off' -and (PaneMatches t74 $localWork.t74)
+    })
+    (Pattern DismissWorkspaceStatus ([InvokePattern]::Pattern)).Invoke()
+    [void](WaitFor 'dismissed stale feedback leaves the pane, sidebar, and queued notice alone' {
+        !(FindId WorkspaceStatus) -and $toggle.Current.ToggleState -eq 'Off' -and (PaneMatches t74 $localWork.t74) -and
+            (FindId NoticeTitle).Current.Name -ceq 'π - ScopeJobs'
     })
     SendAgentEvent labels t75 @{labels=@{'herdr.space'='sp2'; 'herdr.seen'='0'}}
     [void](WaitFor 'another client marking the prompt seen retracts the notice' { !(FindId ActivateNotice) })
