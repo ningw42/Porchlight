@@ -19,10 +19,7 @@ if ($MeasureSwitchTabs -and ($CheckSidebarPixels -or $PSBoundParameters.Contains
 $exePath = (Get-Item -LiteralPath $Exe).FullName
 . "$PSScriptRoot/fixture/Viewer.ps1"
 . "$PSScriptRoot/fixture/NotificationRegistration.ps1"
-$registrationBefore = [FixtureNotificationRegistration]::Snapshot($exePath)
-
-$suitesPassed = $false
-try {
+Assert-NotificationRegistrationUnchanged $exePath {
     if ($MeasureSwitchTabs) {
         & "$PSScriptRoot/suites/SwitchBenchmark.ps1"
     } else {
@@ -38,15 +35,5 @@ try {
             & "$PSScriptRoot/suites/$name.ps1"
             Write-Host "Passed: $name"
         }
-    }
-    $suitesPassed = $true
-} finally {
-    try {
-        if ([FixtureNotificationRegistration]::Snapshot($exePath) -cne $registrationBefore) {
-            throw 'The fixture changed its Windows notification registration in HKCU'
-        }
-    } catch {
-        if ($suitesPassed) { throw }
-        Write-Warning $_ # Preserve the original suite failure as well.
     }
 }

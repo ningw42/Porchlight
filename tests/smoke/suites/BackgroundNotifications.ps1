@@ -2,6 +2,8 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/OfflineViewer.ps1"
 
+function Read-NotificationLog { Get-Content -LiteralPath $log | ConvertFrom-Json }
+
 $Startup = 'Default'
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-notices-' + [guid]::NewGuid().ToString('N'))
 $log = Join-Path $scratch 'nested\alerts.jsonl'
@@ -20,26 +22,26 @@ try {
         $state.agentEvent = @{ type='status'; terminal='t75'; data=@{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}} }
         $state.catalogEdit.SetResult('agent-event')
         [void](WaitFor 'flushed background prompt' { (Test-Path -LiteralPath $log) -and (Get-Content -LiteralPath $log) })
-        $entry = Get-Content -LiteralPath $log | ConvertFrom-Json
+        $entry = Read-NotificationLog
         if ($entry.action -cne 'show' -or $entry.machineId -cne 'core-local' -or $entry.address -cne 't75' -or $entry.kind -cne 'NeedsInput' -or
             $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {
             throw 'Wrong background notification for the local prompt'
         }
         $state.catalogEdit.SetResult('background-turn')
-        $done = WaitFor 'flushed remote completion' { Get-Content -LiteralPath $log | ConvertFrom-Json | Where-Object address -CEQ 'studio/t76' }
+        $done = WaitFor 'flushed remote completion' { Read-NotificationLog | Where-Object address -CEQ 'studio/t76' }
         if ($done.action -cne 'show' -or $done.machineId -cne 'core-studio' -or $done.kind -cne 'Done' -or
             $null -ne $done.requestedInput -or $done.app -cne 'Pi' -or $done.machineName -cne 'studio' -or $done.spaceName -cne 'Work') {
             throw 'Wrong background notification for the remote completion'
         }
         $state.catalogEdit.SetResult('agent-vanished')
         [void](WaitFor 'remote exit withdraws from the background' {
-            Get-Content -LiteralPath $log | ConvertFrom-Json | Where-Object { $_.action -ceq 'withdraw' -and $_.machineId -ceq 'core-studio' -and $_.address -ceq 'studio/t76' }
+            Read-NotificationLog | Where-Object { $_.action -ceq 'withdraw' -and $_.machineId -ceq 'core-studio' -and $_.address -ceq 'studio/t76' }
         })
         $window.SetWindowVisualState('Maximized')
         ActivateFixtureWindow
         [void](WaitFor 'promoted local prompt and background withdrawal' {
             (FindId ActivateNotice).Current.Name -ceq 'Pi · Needs input: Auth, π - ScopeJobs, Local · Personal' -and
-                (Get-Content -LiteralPath $log | ConvertFrom-Json | Where-Object { $_.action -ceq 'withdraw' -and $_.address -ceq 't75' })
+                (Read-NotificationLog | Where-Object { $_.action -ceq 'withdraw' -and $_.address -ceq 't75' })
         })
 
         AuthorizeAttach t75
@@ -49,7 +51,7 @@ try {
         })
         if ($CheckFocus) { CheckTerminalFocus t75 }
     }
-    $entries = @(Get-Content -LiteralPath $log | ConvertFrom-Json)
+    $entries = @(Read-NotificationLog)
     if (($entries.action -join ',') -cne 'show,show,withdraw,withdraw,withdraw,withdraw_all' -or $entries[3].machineId -cne 'core-local' -or $entries[3].address -cne 't75') {
         throw "Unexpected notification sequence: $($entries.action -join ',')"
     }
@@ -77,6 +79,7 @@ try {
     Invoke-OfflineFixture -ExtraArguments "--notification-log=$scratch\invalid.jsonl" -TestAndClose $expectLaunchError
     if (Test-Path -LiteralPath "$scratch\invalid.jsonl") { throw 'Conflicting flags opened a notification log' }
     Invoke-OfflineFixture -ExpectRelaunch -ExtraArguments '----AppNotificationActivated:old-instance','-Embedding' -TestAndClose {
+        if ($adoptedCommandLine -match '----AppNotificationActivated:|-Embedding') { throw 'Windows can still see an orphan activation marker' }
         [void](WaitFor 'normal startup ignoring orphaned activation arguments' { (FindId SettingsButton).Current.IsEnabled })
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }

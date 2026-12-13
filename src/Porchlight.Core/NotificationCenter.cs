@@ -6,21 +6,24 @@ namespace Porchlight.Core;
 public sealed class NotificationCenter : IAsyncDisposable
 {
     readonly INotificationChannel[] channels;
+    readonly List<Action> unsubscribe = [];
     readonly OrderedDictionary<TerminalRef, (AgentNotification Notification, ChannelScope Scope)> unresolvedByTarget = [];
     readonly Queue<Action> changes = [];
     bool draining, windowActive;
     TerminalRef? watched;
     Task? disposal;
 
-    public event Action<TerminalRef>? Activated;
+    public event Action<TerminalRef, ChannelScope>? Activated;
 
     public NotificationCenter(IEnumerable<INotificationChannel> channels)
     {
         this.channels = [.. channels];
         foreach (var channel in this.channels)
         {
-            channel.Activated += OnActivated;
+            void Activate(TerminalRef target) => OnActivated(target, channel.Scope);
+            channel.Activated += Activate;
             channel.Dismissed += Retract;
+            unsubscribe.Add(() => { channel.Activated -= Activate; channel.Dismissed -= Retract; });
         }
     }
 
@@ -96,11 +99,8 @@ public sealed class NotificationCenter : IAsyncDisposable
     async Task DisposeChannels()
     {
         unresolvedByTarget.Clear();
-        foreach (var channel in channels)
-        {
-            channel.Activated -= OnActivated;
-            channel.Dismissed -= Retract;
-        }
+        foreach (var detach in unsubscribe) detach();
+        unsubscribe.Clear();
         await Task.WhenAll(channels.Select(async channel =>
         {
             try { channel.WithdrawAll(); }
@@ -108,10 +108,10 @@ public sealed class NotificationCenter : IAsyncDisposable
         }));
     }
 
-    void OnActivated(TerminalRef target) => EnqueueIfLive(() =>
+    void OnActivated(TerminalRef target, ChannelScope scope) => EnqueueIfLive(() =>
     {
         Withdraw(target);
-        Activated?.Invoke(target);
+        Activated?.Invoke(target, scope);
     });
 
     public void SetPresence(bool windowActive, TerminalRef? watched, IReadOnlyList<NotificationChange>? pending = null)

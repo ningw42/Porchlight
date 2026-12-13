@@ -31,12 +31,16 @@ public sealed partial class MainWindow
     [DllImport("user32.dll", ExactSpelling = true)]
     static extern bool SetForegroundWindow(nint hwnd);
 
-    void ForegroundForNotification()
+    void ActivateNotification(TerminalRef target, ChannelScope source)
     {
         if (closing) return;
+        // A synchronous window activation must see the new selection, not mark the outgoing pane seen.
+        JumpTo(target);
+        if (source != ChannelScope.Background) return;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();
         SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if (viewed == target) RestorePaneFocus(revision);
     }
 
     void JumpTo(TerminalRef target)

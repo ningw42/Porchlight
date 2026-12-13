@@ -11,11 +11,9 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
 {
     static readonly TimeSpan removalTimeout = TimeSpan.FromSeconds(2);
     readonly string instance = Guid.NewGuid().ToString("N");
-    // UI-owned command tail. Keep COM off the UI/reader threads, and finish a withdrawal before
-    // posting its replacement under the same tag. Only the worker accesses the manager.
+    // UI-owned command tail. Order best-effort OS calls off the UI/reader threads.
     Task? pending;
     AppNotificationManager? manager;
-    readonly List<(TerminalRef? Target, Task Completion)> lateRemovals = [];
     volatile bool closing;
 
     public ChannelScope Scope => ChannelScope.Background;
@@ -48,7 +46,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
 
     public void Show(AgentNotification notice) => Queue(() =>
     {
-        if (closing || RemovalPending(notice.Target)) return Task.CompletedTask;
+        if (closing) return Task.CompletedTask;
         EnsureRegistered();
         if (manager == null) return Task.CompletedTask;
         var toast = new AppNotificationBuilder().SetScenario(AppNotificationScenario.Default)
@@ -83,21 +81,11 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
         if (pending != null) Queue(() => closing ? Task.CompletedTask : Remove(target));
     }
 
-    // A timed-out removal can still erase a replacement. Only suppress that tag (or group),
-    // and only until Windows finishes the outstanding operation.
-    bool RemovalPending(TerminalRef? target)
-    {
-        lateRemovals.RemoveAll(r => r.Completion.IsCompleted);
-        return lateRemovals.Any(r => r.Target == null || r.Target == target);
-    }
-
     async Task Remove(TerminalRef? target)
     {
-        if (manager == null || (!closing && RemovalPending(target))) return;
+        if (manager == null) return;
         var action = target == null ? manager.RemoveByGroupAsync(instance) : manager.RemoveByTagAndGroupAsync(Tag(target), instance);
-        var completion = action.AsTask();
-        try { await completion.WaitAsync(removalTimeout); }
-        catch (TimeoutException) { if (!closing) lateRemovals.Add((target, completion)); }
+        await action.AsTask().WaitAsync(removalTimeout);
     }
 
     public async ValueTask DisposeAsync()

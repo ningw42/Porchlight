@@ -7,20 +7,20 @@ function Invoke-OfflineFixture(
     [hashtable]$ChildEnvironment = @{}, [string[]]$ExtraArguments = @(), $NotificationLog = $null, [switch]$ExpectRelaunch) {
     $name = 'porchlight-smoke-offline-' + [guid]::NewGuid().ToString('N')
     $peer = [pscustomobject]@{ State = 'Running' }
-    $viewer = $root = $null
+    $viewer = $root = $adoptedCommandLine = $null
     try {
         $start = New-FixtureStartInfo $name $SettingsPath $NotificationLog $ChildEnvironment
         foreach ($arg in $ExtraArguments) { $start.ArgumentList.Add($arg) }
         $viewer = [Diagnostics.Process]::Start($start)
         if ($ExpectRelaunch) {
-            if (!$viewer.WaitForExit(5000) -or $viewer.ExitCode -ne 0) { throw 'Orphan activation process did not exit cleanly' }
+            if (!$viewer.WaitForExit(5000) -or $viewer.ExitCode -ne 0) { throw 'Original fixture process did not exit cleanly' }
             $child = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($viewer.Id)" | Where-Object {
                 $_.ExecutablePath -eq $exePath -and $_.CommandLine.Contains("--pipe=\\.\pipe\$name")
             })
             if ($child.Count -ne 1) { throw 'Expected one relaunched fixture on the original private pipe' }
             $viewer.Dispose(); $viewer = [Diagnostics.Process]::GetProcessById($child[0].ProcessId)
             $null = $viewer.Handle # Keep the adopted process handle open to read its exit code after close.
-            if ($child[0].CommandLine -match '----AppNotificationActivated:|-Embedding') { throw 'Windows can still see an orphan activation marker' }
+            $adoptedCommandLine = $child[0].CommandLine
         }
         $root = WaitForFixtureWindow
         $hwnd = [IntPtr]$root.Current.NativeWindowHandle

@@ -45,3 +45,21 @@ public static class FixtureNotificationRegistration {
     }
 }
 '@
+
+function Assert-NotificationRegistrationUnchanged($executable, [scriptblock]$run) {
+    $before = [FixtureNotificationRegistration]::Snapshot($executable)
+    $passed = $false
+    try {
+        & $run
+        $passed = $true
+    } finally {
+        try {
+            if ([FixtureNotificationRegistration]::Snapshot($executable) -cne $before) {
+                throw "The fixture changed notification registration in HKCU: $executable"
+            }
+        } catch {
+            if ($passed) { throw }
+            Write-Warning $_ # Preserve the original suite failure as well.
+        }
+    }
+}

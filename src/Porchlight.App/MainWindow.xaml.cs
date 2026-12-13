@@ -89,13 +89,11 @@ public sealed partial class MainWindow : Window
             List<INotificationChannel> channels = [new InAppNotificationChannel(NoticeHost, PaneHost)];
             if (!options.NoNotifications)
             {
-                INotificationChannel background = options.NotificationLog is { } path
-                    ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
-                background.Activated += _ => ForegroundForNotification();
-                channels.Add(background);
+                channels.Add(options.NotificationLog is { } path
+                    ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue));
             }
             notifications = new(channels);
-            notifications.Activated += JumpTo;
+            notifications.Activated += ActivateNotification;
             notifications.SetPresence(active, null);
         }
         catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
