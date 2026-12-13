@@ -201,13 +201,27 @@ public class SettingsSectionTests
     }
 
     [TestMethod]
-    [DataRow("\"true\"")]
-    [DataRow("1")]
-    public void CopyOnSelectionRequiresATomlBoolean(string raw)
+    [DataRow("", false)]
+    [DataRow("allow_osc52_clipboard_write = true", true)]
+    [DataRow("allow_osc52_clipboard_write = false", false)]
+    public void Osc52ClipboardWriteDefaultsOffAndRoundTripsAsABoolean(string toml, bool expected)
+    {
+        var section = TerminalSettings.Section;
+        var settings = section.Decode(ParseTable(toml));
+        Assert.AreEqual(expected, settings.AllowOsc52ClipboardWrite);
+        Assert.AreEqual(expected, section.Encode(settings)["allow_osc52_clipboard_write"]);
+    }
+
+    [TestMethod]
+    [DataRow("copy_on_selection", "\"true\"")]
+    [DataRow("copy_on_selection", "1")]
+    [DataRow("allow_osc52_clipboard_write", "\"true\"")]
+    [DataRow("allow_osc52_clipboard_write", "1")]
+    public void ClipboardSettingsRequireTomlBooleans(string key, string raw)
     {
         var ex = Assert.ThrowsExactly<FormatException>(() =>
-            TerminalSettings.Section.Decode(ParseTable($"copy_on_selection = {raw}")));
-        StringAssert.Contains(ex.Message, "terminal.copy_on_selection");
+            TerminalSettings.Section.Decode(ParseTable($"{key} = {raw}")));
+        StringAssert.Contains(ex.Message, $"terminal.{key}");
     }
 
     [TestMethod]
@@ -327,6 +341,10 @@ public class SettingsSectionTests
         var copyOnSelection = a with { CopyOnSelection = true };
         Assert.AreNotEqual(a, copyOnSelection);
         Assert.AreNotEqual(a.GetHashCode(), copyOnSelection.GetHashCode());
+
+        var allowClipboardWrite = a with { AllowOsc52ClipboardWrite = true };
+        Assert.AreNotEqual(a, allowClipboardWrite);
+        Assert.AreNotEqual(a.GetHashCode(), allowClipboardWrite.GetHashCode());
 
         // Order matters for FontFamilies.
         var reordered = a with { FontFamilies = ["Segoe UI Emoji", "Cascadia Code"] };

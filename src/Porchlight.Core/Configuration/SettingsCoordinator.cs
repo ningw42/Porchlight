@@ -167,6 +167,7 @@ public sealed class SettingsCoordinator
     public ScrollbarVisibility ScrollbarVisibility => store.Read(TerminalSettings.Section).ScrollbarVisibility;
     public IntenseTextStyle IntenseTextStyle => store.Read(TerminalSettings.Section).IntenseTextStyle;
     public bool CopyOnSelection => store.Read(TerminalSettings.Section).CopyOnSelection;
+    public bool AllowOsc52ClipboardWrite => store.Read(TerminalSettings.Section).AllowOsc52ClipboardWrite;
 
     public void SetColorMode(ColorMode mode) =>
         store.Edit(AppearanceSettings.Section, s => s with { Mode = mode });
@@ -289,6 +290,13 @@ public sealed class SettingsCoordinator
     {
         if (enabled == CopyOnSelection) return false;
         store.Edit(TerminalSettings.Section, s => s with { CopyOnSelection = enabled });
+        return true;
+    }
+
+    public bool SetAllowOsc52ClipboardWrite(bool enabled)
+    {
+        if (enabled == AllowOsc52ClipboardWrite) return false;
+        store.Edit(TerminalSettings.Section, s => s with { AllowOsc52ClipboardWrite = enabled });
         return true;
     }
 

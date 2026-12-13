@@ -51,10 +51,12 @@ public class TerminalOptionsSessionTests
         Assert.AreEqual(ScrollbarVisibility.Hidden, resolved.Scrollbar);
         Assert.AreEqual(IntenseTextStyle.All, resolved.IntenseTextStyle);
         Assert.IsTrue(resolved.CopyOnSelection);
+        Assert.IsFalse(resolved.AllowOsc52ClipboardWrite);
 
         var defaults = TerminalOptions.Default;
         Assert.AreEqual(IntenseTextStyle.Bright, defaults.IntenseTextStyle);
         Assert.IsFalse(defaults.CopyOnSelection);
+        Assert.IsFalse(defaults.AllowOsc52ClipboardWrite);
         Assert.AreEqual(ScrollbarVisibility.Visible, defaults.Scrollbar);
         Assert.AreEqual(CursorShape.Vintage, defaults.Cursor);
         Assert.IsNull(defaults.Blink);
@@ -68,6 +70,29 @@ public class TerminalOptionsSessionTests
         Assert.IsTrue(coord.SetBackdrop(WindowBackdrop.None));
         Assert.IsFalse(session.Apply(TerminalOptions.Resolve(coord, BuiltInTerminalSchemes.Latte)));
         target.AssertSteps();
+    }
+
+    [TestMethod]
+    public async Task TogglingOsc52ClipboardWritesReloadsTheMountedPaneInBothDirections()
+    {
+        var coordinator = new SettingsCoordinator(await SettingsStore.OpenAsync(null), LaunchAppearanceOverrides.None);
+        var scheme = BuiltInTerminalSchemes.Mocha;
+        var target = new RecordingTarget();
+        var mounted = TerminalOptions.Resolve(coordinator, scheme);
+        Assert.IsFalse(mounted.AllowOsc52ClipboardWrite);
+        var session = new TerminalOptionsSession(target, mounted);
+
+        foreach (bool allowWrite in new[] { true, false })
+        {
+            Assert.IsTrue(coordinator.SetAllowOsc52ClipboardWrite(allowWrite));
+            var next = TerminalOptions.Resolve(coordinator, scheme);
+            Assert.AreEqual(allowWrite, next.AllowOsc52ClipboardWrite);
+            Assert.IsFalse(next.CopyOnSelection);
+            Assert.IsTrue(session.Apply(next));
+            target.AssertSteps(new Reload(next));
+            Assert.IsFalse(session.Apply(next));
+            target.AssertSteps();
+        }
     }
 
     [TestMethod]
@@ -136,6 +161,7 @@ public class TerminalOptionsSessionTests
             (nameof(original.Scrollbar), original with { Scrollbar = ScrollbarVisibility.Hidden }, false),
             (nameof(original.IntenseTextStyle), original with { IntenseTextStyle = IntenseTextStyle.All }, false),
             (nameof(original.CopyOnSelection), original with { CopyOnSelection = true }, true),
+            (nameof(original.AllowOsc52ClipboardWrite), original with { AllowOsc52ClipboardWrite = true }, true),
             // Blink is a preference; the specimen renders only the derived BlinkEnabled.
             (nameof(original.Blink), original with { Blink = true }, true),
             (nameof(original.BlinkEnabled), original with { Blink = false }, false)

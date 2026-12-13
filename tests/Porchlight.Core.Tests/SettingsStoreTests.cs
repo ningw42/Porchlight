@@ -312,18 +312,21 @@ public class SettingsStoreTests
     }
 
     [TestMethod]
-    public async Task InvalidCopyOnSelectionIsolatesTerminalAndPreservesFileBytes()
+    [DataRow("copy_on_selection", "'true'")]
+    [DataRow("allow_osc52_clipboard_write", "'true'")]
+    [DataRow("allow_osc52_clipboard_write", "1")]
+    public async Task InvalidClipboardSettingIsolatesTerminalAndPreservesFileBytes(string key, string raw)
     {
         using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
-        const string brokenTerminal = "[terminal]\r\nfont_size = 18\r\ncopy_on_selection = 'true' # fix me";
+        var brokenTerminal = $"[terminal]\r\nfont_size = 18\r\n{key} = {raw} # fix me";
         var bytes = Encoding.UTF8.GetBytes("[appearance]\r\nmode = 'Dark'\r\n" + brokenTerminal);
         await File.WriteAllBytesAsync(temp.Root.SettingsPath, bytes);
         var warnings = new WarningCollector();
         var store = await SettingsStore.OpenAsync(temp.Root, warnings);
         Assert.AreEqual(TerminalSettings.Section.Defaults, store.Read(TerminalSettings.Section));
         Assert.AreEqual(ColorMode.Dark, store.Read(AppearanceSettings.Section).Mode);
-        StringAssert.Contains(warnings.Snapshot().Single(), "terminal.copy_on_selection");
+        StringAssert.Contains(warnings.Snapshot().Single(), $"terminal.{key}");
         await store.FlushAsync();
         CollectionAssert.AreEqual(bytes, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
 

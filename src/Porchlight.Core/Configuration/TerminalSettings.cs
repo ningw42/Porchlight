@@ -57,6 +57,7 @@ public sealed record TerminalSettings
     public ScrollbarVisibility ScrollbarVisibility { get; init; } = ScrollbarVisibility.Visible;
     public IntenseTextStyle IntenseTextStyle { get; init; } = IntenseTextStyle.Bright;
     public bool CopyOnSelection { get; init; }
+    public bool AllowOsc52ClipboardWrite { get; init; }
 
     public static SettingsSection<TerminalSettings> Section { get; } = new("terminal", Decode, Encode);
 
@@ -80,7 +81,8 @@ public sealed record TerminalSettings
         CursorBlink == other.CursorBlink &&
         ScrollbarVisibility == other.ScrollbarVisibility &&
         IntenseTextStyle == other.IntenseTextStyle &&
-        CopyOnSelection == other.CopyOnSelection;
+        CopyOnSelection == other.CopyOnSelection &&
+        AllowOsc52ClipboardWrite == other.AllowOsc52ClipboardWrite;
 
     public override int GetHashCode()
     {
@@ -93,6 +95,7 @@ public sealed record TerminalSettings
         hash.Add(ScrollbarVisibility);
         hash.Add(IntenseTextStyle);
         hash.Add(CopyOnSelection);
+        hash.Add(AllowOsc52ClipboardWrite);
         return hash.ToHashCode();
     }
 
@@ -238,7 +241,8 @@ public sealed record TerminalSettings
             CursorBlink = ReadBoolean(table, "cursor_blink"),
             ScrollbarVisibility = scrollbarVisibility,
             IntenseTextStyle = intenseTextStyle,
-            CopyOnSelection = ReadBoolean(table, "copy_on_selection") ?? false
+            CopyOnSelection = ReadBoolean(table, "copy_on_selection") ?? false,
+            AllowOsc52ClipboardWrite = ReadBoolean(table, "allow_osc52_clipboard_write") ?? false
         };
     }
 
@@ -275,6 +279,7 @@ public sealed record TerminalSettings
         table["scrollbar_visibility"] = value.ScrollbarVisibility.ToString();
         table["intense_text_style"] = encodedIntense;
         table["copy_on_selection"] = value.CopyOnSelection;
+        table["allow_osc52_clipboard_write"] = value.AllowOsc52ClipboardWrite;
 
         if (value.FontFeatures.Count > 0)
         {
