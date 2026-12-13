@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Porchlight.Core;
@@ -26,6 +28,21 @@ public sealed partial class MainWindow
         ShowStatus();
     }
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern bool SetForegroundWindow(nint hwnd);
+
+    void ActivateNotification(TerminalRef target, ChannelScope source)
+    {
+        if (closing) return;
+        // A synchronous window activation must see the new selection, not mark the outgoing pane seen.
+        JumpTo(target);
+        if (source != ChannelScope.Background) return;
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+            presenter.Restore();
+        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if (viewed == target) RestorePaneFocus(revision);
+    }
+
     void JumpTo(TerminalRef target)
     {
         if (closing) return;
@@ -49,7 +66,7 @@ public sealed partial class MainWindow
     {
         var watched = active && !closing && connection?.Completion.IsCompleted == false ? viewed : null;
         session?.Watch(watched);
-        if (!closing) notifications.SetPresence(active, watched, session?.DrainNotifications());
+        if (!closing) notifications?.SetPresence(active, watched, session?.DrainNotifications());
         var agents = session?.Agents ?? [];
         // Core publishes new immutable directories. If a reader update overtook this repaint,
         // its queued refresh will render both views; never mix a newer roster with the old tree.

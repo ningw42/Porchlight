@@ -4,43 +4,7 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/ThemePixels.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
-# Launch Porchlight without any gateway listener so we can edit Settings and immediately
-# request MainWindow close without waiting for a gateway handshake or the debounce timer.
-function Invoke-OfflineSettingsSession(
-    [Parameter(Mandatory)][string]$SettingsPath,
-    [Parameter(Mandatory)][scriptblock]$EditAndClose,
-    [hashtable]$ChildEnvironment = @{}) {
-    $name = 'porchlight-smoke-offline-' + [guid]::NewGuid().ToString('N')
-    $peer = [pscustomobject]@{ State = 'Running' }
-    $viewer = $root = $null
-    try {
-        $start = [Diagnostics.ProcessStartInfo]::new($exePath); $start.UseShellExecute = $false
-        $start.Environment['HERDR_APP_HOME'] = Join-Path ([IO.Path]::GetTempPath()) $name
-        foreach ($key in $ChildEnvironment.Keys) {
-            if ($null -eq $ChildEnvironment[$key]) { [void]$start.Environment.Remove($key) }
-            else { $start.Environment[$key] = $ChildEnvironment[$key] }
-        }
-        $start.ArgumentList.Add("--pipe=\\.\pipe\$name")
-        $start.ArgumentList.Add("--settings=$SettingsPath")
-        $viewer = [Diagnostics.Process]::Start($start)
-        $hwnd = WaitFor 'offline viewer HWND' { $viewer.Refresh(); if ($viewer.MainWindowHandle -ne [IntPtr]::Zero) { $viewer.MainWindowHandle } }
-        $root = [AutomationElement]::FromHandle($hwnd)
-        if ($root.Current.ProcessId -ne $viewer.Id) { throw 'Wrong HWND owner' }
-        $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
-        if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
-
-        & $EditAndClose
-
-        if (!$viewer.WaitForExit(5000)) { throw 'Offline viewer did not close normally' }
-        if ($viewer.ExitCode -ne 0) { throw "Offline viewer exit code $($viewer.ExitCode)" }
-    } finally {
-        try {
-            if ($viewer -and !$viewer.HasExited) { $viewer.Kill(); $viewer.WaitForExit() }
-        } finally {
-            if ($viewer) { $viewer.Dispose() }
-        }
-    }
-}
+. "$PSScriptRoot/../fixture/OfflineViewer.ps1"
 
 function CheckFlatClipboardPermission($toml, $value) {
     $terminal = $toml -csplit '(?m)(?=^\[)' | Where-Object { $_.StartsWith('[terminal]') }
@@ -72,7 +36,7 @@ try {
     if (!(Test-Path -LiteralPath $sentinelMarker)) { throw 'Sentinel self-test failed to write invoked.txt.' }
     Remove-Item -LiteralPath $sentinelMarker -Force
 
-    Invoke-OfflineSettingsSession -SettingsPath $noopFile -ChildEnvironment @{
+    Invoke-OfflineFixture -SettingsPath $noopFile -ChildEnvironment @{
         PATH = "$sentinelBin;$env:PATH"
         HC_SOCKET = $null
         HC_TERMINAL_SOCKET = $null
@@ -81,7 +45,7 @@ try {
         HC_SESSION = $isolatedSession
         XDG_STATE_HOME = $isolatedState
         XDG_CONFIG_HOME = $isolatedConfig
-    } -EditAndClose {
+    } -TestAndClose {
         $settings = OpenSettings
         [void](WaitFor 'initial Mica Alt backdrop on Appearance' { (SelectedBackdrop $settings) -ceq 'Mica Alt' })
         SelectBackdrop $settings 'Mica Alt'
@@ -127,7 +91,7 @@ try {
 
     # 1. Pre-connect Settings edits persist across immediate MainWindow close (no gateway, no debounce wait) and restart.
     $roundTripFile = Join-Path $scratch 'roundtrip\settings.toml'
-    Invoke-OfflineSettingsSession -SettingsPath $roundTripFile -EditAndClose {
+    Invoke-OfflineFixture -SettingsPath $roundTripFile -TestAndClose {
         $settings = OpenSettings
         ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
         SelectColorMode $settings Dark
@@ -286,7 +250,7 @@ try {
     CheckFlatClipboardPermission $revoked false
     # Restoring explicit false alongside Copy on selection On must not rewrite the file on navigation or close.
     [IO.File]::SetLastWriteTimeUtc($roundTripFile, [DateTime]::UnixEpoch)
-    Invoke-OfflineSettingsSession -SettingsPath $roundTripFile -EditAndClose {
+    Invoke-OfflineFixture -SettingsPath $roundTripFile -TestAndClose {
         $settings = OpenSettings
         SelectSettingsPage $settings Terminal
         if ((SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Current.ToggleState -ne 'Off' -or (SettingsToggle $settings CopyOnSelectionSwitch).Current.ToggleState -ne 'On') {
@@ -299,7 +263,7 @@ try {
 
     # 1c. Final offline intense text style edit (Both -> "all") flushed by immediate MainWindow close restores Both in picker, preview, and first live pane.
     $intenseCloseFile = Join-Path $scratch 'intense-close\settings.toml'
-    Invoke-OfflineSettingsSession -SettingsPath $intenseCloseFile -EditAndClose {
+    Invoke-OfflineFixture -SettingsPath $intenseCloseFile -TestAndClose {
         $settings = OpenSettings
         SelectColorMode $settings Dark
         SelectSettingsPage $settings Terminal
@@ -364,7 +328,7 @@ try {
 
     # 1b. Final offline backdrop edit flushed by immediate MainWindow close restores Acrylic (distinct from default Mica Alt) on both windows.
     $backdropCloseFile = Join-Path $scratch 'backdrop-close\settings.toml'
-    Invoke-OfflineSettingsSession -SettingsPath $backdropCloseFile -EditAndClose {
+    Invoke-OfflineFixture -SettingsPath $backdropCloseFile -TestAndClose {
         $settings = OpenSettings
         SelectColorMode $settings Light
         $closeButton = Pattern Close ([InvokePattern]::Pattern)

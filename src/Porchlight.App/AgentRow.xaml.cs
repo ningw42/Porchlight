@@ -21,7 +21,7 @@ public sealed partial class AgentRow : Button
         Margin = new(depth * 12, 0, 0, 0);
         var title = agent.Terminal.Title;
         var status = agent.Status == AgentStatus.NeedsInput
-            ? agent.RequestedInput is { } input ? $"Needs input: {input}" : "Needs input"
+            ? AgentNoticeCopy.NeedsInput(agent.RequestedInput)
             : agent.Status.ToString();
         StatusIcon.Glyph = agent.Status switch {
             AgentStatus.NeedsInput => "\uE7BA", AgentStatus.Done => "\uE73E", AgentStatus.Working => "\uE916", _ => "\uEA3A"

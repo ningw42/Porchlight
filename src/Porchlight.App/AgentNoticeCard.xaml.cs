@@ -39,10 +39,6 @@ public sealed partial class AgentNoticeCard : Grid
         public string AccessibleName => $"{Eyebrow}, {Title}, {Context}";
     }
 
-    static NoticeText FormatNoticeText(AgentNotification notice)
-    {
-        var status = notice.Kind == NotificationKind.Done ? "Done" :
-            notice.RequestedInput is { } input ? $"Needs input: {input}" : "Needs input";
-        return new(notice.Title == notice.App ? status : $"{notice.App} · {status}", notice.Title, $"{notice.MachineName} · {notice.SpaceName}");
-    }
+    static NoticeText FormatNoticeText(AgentNotification notice) =>
+        new(notice.Title == notice.App ? notice.StatusText() : notice.Heading(), notice.Title, notice.Context());
 }

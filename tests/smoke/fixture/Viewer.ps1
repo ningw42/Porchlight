@@ -197,9 +197,29 @@ function CommitTerminal($terminals, $address) {
     })
 }
 
+function New-FixtureStartInfo($name, $SettingsPath, $NotificationLog, $ChildEnvironment) {
+    $start = [Diagnostics.ProcessStartInfo]::new($exePath); $start.UseShellExecute = $false
+    $start.Environment['HERDR_APP_HOME'] = Join-Path ([IO.Path]::GetTempPath()) $name # private, no programs.json overrides
+    foreach ($key in $ChildEnvironment.Keys) {
+        if ($null -eq $ChildEnvironment[$key]) { [void]$start.Environment.Remove($key) }
+        else { $start.Environment[$key] = $ChildEnvironment[$key] }
+    }
+    $start.ArgumentList.Add("--pipe=\\.\pipe\$name")
+    if ($null -ne $NotificationLog) { $start.ArgumentList.Add("--notification-log=$NotificationLog") } else { $start.ArgumentList.Add('--no-notifications') }
+    if ($SettingsPath) { $start.ArgumentList.Add("--settings=$SettingsPath") } else { $start.ArgumentList.Add('--no-settings') }
+    $start
+}
+
+function WaitForFixtureWindow {
+    $handle = WaitFor 'viewer HWND' { $viewer.Refresh(); if ($viewer.MainWindowHandle -ne [IntPtr]::Zero) { $viewer.MainWindowHandle } }
+    $window = [AutomationElement]::FromHandle($handle)
+    if ($window.Current.ProcessId -ne $viewer.Id) { throw 'Wrong HWND owner' }
+    $window
+}
+
 # Each invocation owns its viewer, pipe, peer and mutable expectations. Suite scriptblocks
 # run in this scope chain so UI helpers always address this viewer and its authorized channel.
-function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptblock]$BeforeConnect, [switch]$Instant, [switch]$PaintCells, [string[]]$FontArguments = @(), [hashtable]$ChildEnvironment = @{}, [string]$SettingsPath) {
+function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptblock]$BeforeConnect, [switch]$Instant, [switch]$PaintCells, [string[]]$FontArguments = @(), [hashtable]$ChildEnvironment = @{}, [string]$SettingsPath, $NotificationLog = $null) {
     # Expected wire routes and their UI labels are deliberately distinct on the relayed core.
     $localWork = @{ t74='t74 · local twin · pwsh'; t76='t76 · work sibling' }
     $remoteWork = @{ 'core-studio/t74'='studio/t74 · remote twin'; 'core-studio/t76'='studio/t76 · remote sibling' }
@@ -212,12 +232,7 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
         nextTerminal=$null; activeAddress=$null; resizeCount=0; columns=0; paintCells=$PaintCells.IsPresent; measureTabs=$MeasureSwitchTabs; deferLocalLayout=($Startup -eq 'Select') })
     $viewer = $peer = $root = $null
     try {
-        $start = [Diagnostics.ProcessStartInfo]::new($exePath); $start.UseShellExecute = $false
-        $start.Environment['HERDR_APP_HOME'] = Join-Path ([IO.Path]::GetTempPath()) $name # private, no programs.json overrides
-        foreach ($key in $ChildEnvironment.Keys) { $start.Environment[$key] = $ChildEnvironment[$key] }
-        $start.ArgumentList.Add("--pipe=\\.\pipe\$name")
-        if ($SettingsPath) { $start.ArgumentList.Add("--settings=$SettingsPath") }
-        else { $start.ArgumentList.Add('--no-settings') }
+        $start = New-FixtureStartInfo $name $SettingsPath $NotificationLog $ChildEnvironment
         foreach ($arg in $FontArguments) { $start.ArgumentList.Add($arg) }
         if ($Instant) { $start.ArgumentList.Add('--no-sidebar-animation') }
         if ($Startup -ne 'Default') { $start.ArgumentList.Add('--select=t76') }
@@ -225,9 +240,8 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
         $startupTerminal = switch ($Startup) { 'Default' { 't74' } 'Select' { 't76' } 'Browse' { $null } }
         if ($startupTerminal) { AuthorizeAttach $startupTerminal }
         $viewer = [Diagnostics.Process]::Start($start)
-        $hwnd = WaitFor 'viewer HWND' { $viewer.Refresh(); if ($viewer.MainWindowHandle -ne [IntPtr]::Zero) { $viewer.MainWindowHandle } }
-        $root = [AutomationElement]::FromHandle($hwnd)
-        if ($root.Current.ProcessId -ne $viewer.Id) { throw 'Wrong HWND owner' }
+        $root = WaitForFixtureWindow
+        $hwnd = [IntPtr]$root.Current.NativeWindowHandle
         $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
         if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() } # Narrow windows start collapsed.
         if ($BeforeConnect) { & $BeforeConnect }

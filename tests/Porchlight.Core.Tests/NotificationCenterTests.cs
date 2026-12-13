@@ -129,7 +129,7 @@ public class NotificationCenterTests
     public void RetractingWithdrawsOnlyThatTargetWithoutActivatingIt()
     {
         var other = Done with { Target = new("remote", "t1") };
-        center.Activated += _ => Assert.Fail("Hiding a notice must not navigate to or mark its terminal seen.");
+        center.Activated += (_, _) => Assert.Fail("Hiding a notice must not navigate to or mark its terminal seen.");
         center.SetPresence(false, null);
         center.Notify(Done);
         center.Notify(other);
@@ -146,7 +146,7 @@ public class NotificationCenterTests
     [DataRow(ChannelScope.Always)]
     public void DismissingFromAnyChannelWithdrawsEverywhereWithoutActivating(ChannelScope source)
     {
-        center.Activated += _ => Assert.Fail("Dismissing a notice must not activate it.");
+        center.Activated += (_, _) => Assert.Fail("Dismissing a notice must not activate it.");
         center.SetPresence(source == ChannelScope.Foreground, null);
         center.Notify(Done);
         channels.Single(channel => channel.Scope == source).Dismiss(Done.Target);
@@ -165,8 +165,9 @@ public class NotificationCenterTests
         center.SetPresence(source == ChannelScope.Foreground, null);
         center.Notify(Done);
         List<TerminalRef> activations = [];
-        center.Activated += target =>
+        center.Activated += (target, scope) =>
         {
+            Assert.AreEqual(source, scope);
             AssertWithdrawnEverywhere(Done.Target);
             activations.Add(target);
             center.SetPresence(true, target);
@@ -175,6 +176,18 @@ public class NotificationCenterTests
         channels.Single(channel => channel.Scope == source).Activate(Done.Target);
         Assert.AreEqual(Done.Target, activations.Single());
         Assert.HasCount(source == ChannelScope.Foreground ? 1 : 0, foreground.Shown);
+    }
+
+    [TestMethod]
+    public void ClickingAnAlreadyPromotedToastStillIdentifiesTheBackgroundSource()
+    {
+        center.Notify(Done);
+        center.SetPresence(true, null);
+        ChannelScope? source = null;
+        center.Activated += (_, scope) => source = scope;
+        background.Activate(Done.Target);
+        Assert.AreEqual(ChannelScope.Background, source);
+        Assert.IsEmpty(foreground.Visible);
     }
 
     [TestMethod]
@@ -198,7 +211,7 @@ public class NotificationCenterTests
         background.Cleanup = release.Task;
         center.SetPresence(false, null);
         center.Notify(Done);
-        center.Activated += _ => Assert.Fail("A closing center must not navigate.");
+        center.Activated += (_, _) => Assert.Fail("A closing center must not navigate.");
 
         var first = center.DisposeAsync().AsTask();
         var second = center.DisposeAsync().AsTask();
@@ -274,7 +287,7 @@ public class NotificationCenterTests
     public void ActivationDuringShowDoesNotLeaveALaterChannelDisplayingARetractedNotice()
     {
         List<TerminalRef> activations = [];
-        center.Activated += activations.Add;
+        center.Activated += (target, _) => activations.Add(target);
         foreground.OnShow = notice => foreground.Activate(notice.Target);
         center.SetPresence(true, null);
         center.Notify(Done);

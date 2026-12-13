@@ -20,6 +20,7 @@
 
 # Rendering and privacy
 
+- Keep terminal titles in-process. Windows notifications and diagnostic recordings carry only structured routing and display fields; register with Windows only on first background delivery.
 - Foreground notices overlay the workspace independently of pane layout and keyboard focus. Bind clicks to the displayed notice’s terminal; a queued click must not navigate to its replacement.
 - The live terminal fills the workspace frame. In both the live pane and Settings preview, the first visible cell starts at the terminal control’s top-left edge.
 - `TermControl`’s `SwapChainPanel` (`DXGI_SCALING_NONE`) resizes asynchronously without a present-complete fence, so moving its origin and resizing it in one XAML commit can flash the window backdrop for a frame. `MainWindow.UpdateSidebar` works around this in one place (holding `SwapChainPanel.MinWidth` on animated expand, right-clipping `PaneHost` on animated collapse, and staging non-animated collapse by one `CompositionTarget.Rendering` frame — a timing workaround, not a true sync barrier). Keep it confined to `UpdateSidebar` unless another layout container moves and resizes a live `TermControl`, in which case extract it to `ViewerHost` (or remove it if upstream adds a resize-present fence).
@@ -35,6 +36,7 @@
 
 - Use Toolkit `Segmented` directly for segmented pickers. Its built-in peer exposes selection, and its horizontal layout binds to an ancestor of that exact type; subclasses stack items vertically.
 - Keep Settings modeless and unowned. When invoked from a focused pane, preserve input to that mounted pane on normal window activation; respect later focus changes and keyboard navigation. Closing Settings must not raise the main window.
+- Strip orphan COM activation arguments before parsing. Prefer a clean relaunch because the Windows App SDK reads the OS command line and can consume the first new toast click; if relaunch fails, open the window in-process with the stripped arguments.
 - Keep launch-argument and settings-storage validation synchronous before starting `LoadSettingsAsync` and `CoreConnector.ConnectAsync` independently.
 - Marshal `CoreConnector`'s `onStarting` callback (`"Starting HerdR…"`) onto the UI thread via `DispatcherQueue.TryEnqueue`, ignoring late callbacks once the connect attempt settles or the window begins closing (never marshal `SynchronizationContext` inside `Porchlight.Core`). Clear `Status` before calling `RefreshList` so real initial selection notices are preserved.
 - Display settings warnings in `SettingsStatus`, layout warnings in `LayoutStatus`, and gateway/selection notices in `Status`—keep all three strictly separate. Keep `WatchGateway` manual on mid-session disconnects without respawning a core.
