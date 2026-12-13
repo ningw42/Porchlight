@@ -56,7 +56,7 @@ public class NotificationCenterTests
     [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
-    public void WatchingAnActiveNoticeWithdrawsItEverywhereWithoutShowingItAgain(bool initiallyActive)
+    public void WatchingAnUnresolvedNoticeWithdrawsItEverywhereWithoutShowingItAgain(bool initiallyActive)
     {
         center.SetPresence(initiallyActive, null);
         center.Notify(Done);
@@ -112,20 +112,48 @@ public class NotificationCenterTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public void RetractingOrDismissingWithdrawsOnlyThatTargetWithoutActivatingIt(bool dismiss)
+    public void ForegroundReplacementUpdatesUrgencyInPlaceWithoutTouchingBackground()
+    {
+        var needsInput = Done with { Kind = NotificationKind.NeedsInput, RequestedInput = InputRequest.Permission };
+        center.SetPresence(true, null);
+        center.Notify(Done);
+        center.Notify(needsInput);
+
+        CollectionAssert.AreEqual(new[] { Done, needsInput }, foreground.Shown);
+        CollectionAssert.AreEqual(new[] { Done, needsInput }, always.Shown);
+        Assert.IsEmpty(background.Shown);
+        foreach (var channel in channels) Assert.IsEmpty(channel.Withdrawn);
+    }
+
+    [TestMethod]
+    public void RetractingWithdrawsOnlyThatTargetWithoutActivatingIt()
     {
         var other = Done with { Target = new("remote", "t1") };
         center.Activated += _ => Assert.Fail("Hiding a notice must not navigate to or mark its terminal seen.");
         center.SetPresence(false, null);
         center.Notify(Done);
         center.Notify(other);
-        if (dismiss) always.Dismiss(Done.Target); else center.Retract(Done.Target);
+        center.Retract(Done.Target);
         AssertWithdrawnEverywhere(Done.Target);
 
         center.SetPresence(true, null);
         Assert.AreEqual(other, foreground.Shown.Single());
+    }
+
+    [TestMethod]
+    [DataRow(ChannelScope.Foreground)]
+    [DataRow(ChannelScope.Background)]
+    [DataRow(ChannelScope.Always)]
+    public void DismissingFromAnyChannelWithdrawsEverywhereWithoutActivating(ChannelScope source)
+    {
+        center.Activated += _ => Assert.Fail("Dismissing a notice must not activate it.");
+        center.SetPresence(source == ChannelScope.Foreground, null);
+        center.Notify(Done);
+        channels.Single(channel => channel.Scope == source).Dismiss(Done.Target);
+
+        AssertWithdrawnEverywhere(Done.Target);
+        center.SetPresence(true, null);
+        foreach (var channel in channels) Assert.IsEmpty(channel.Visible);
     }
 
     [TestMethod]
@@ -236,6 +264,66 @@ public class NotificationCenterTests
             Assert.AreEqual(1, channel.Clears);
             Assert.IsEmpty(channel.Visible);
         }
+    }
+
+    [TestMethod]
+    public async Task ShutdownDiscardsPendingPresenceChangesAndDismissals()
+    {
+        Task? shutdown = null;
+        background.OnShow = notice =>
+        {
+            center.SetPresence(true, null);
+            background.Dismiss(notice.Target);
+        };
+        always.OnShow = _ => shutdown = center.DisposeAsync().AsTask();
+        center.SetPresence(false, null);
+        center.Notify(Done);
+        await shutdown!;
+
+        Assert.IsEmpty(foreground.Shown);
+        foreach (var channel in channels)
+        {
+            Assert.IsEmpty(channel.Withdrawn);
+            Assert.AreEqual(1, channel.Clears);
+        }
+    }
+
+    [TestMethod]
+    public async Task FailingShowStillDrainsShutdownBeforeReportingTheError()
+    {
+        var error = new InvalidOperationException("Show failed");
+        Task? shutdown = null;
+        foreground.OnShow = _ => shutdown = center.DisposeAsync().AsTask();
+        always.OnShow = _ => throw error;
+        center.SetPresence(true, null);
+
+        Assert.AreSame(error, Assert.ThrowsExactly<InvalidOperationException>(() => center.Notify(Done)));
+        foreach (var channel in channels)
+        {
+            Assert.AreEqual(1, channel.Disposals);
+            Assert.IsEmpty(channel.Visible);
+        }
+        await shutdown!.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [TestMethod]
+    public void FailingChangesDoNotStrandALaterRetractionOrHideEarlierErrors()
+    {
+        var other = Done with { Target = new("local", "t2") };
+        var firstError = new InvalidOperationException("First show failed");
+        var secondError = new InvalidOperationException("Second show failed");
+        foreground.OnShow = notice =>
+        {
+            if (notice != Done) return;
+            center.Notify(other);
+            center.Retract(Done.Target);
+        };
+        always.OnShow = notice => throw (notice == Done ? firstError : secondError);
+        center.SetPresence(true, null);
+
+        var errors = Assert.ThrowsExactly<AggregateException>(() => center.Notify(Done));
+        CollectionAssert.AreEqual(new[] { firstError, secondError }, errors.InnerExceptions);
+        AssertWithdrawnEverywhere(Done.Target);
     }
 
     sealed class FakeNotificationChannel(ChannelScope scope) : INotificationChannel

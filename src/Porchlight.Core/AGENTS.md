@@ -37,6 +37,8 @@
 # Notification routing
 
 - Route on the window’s owner thread. Channels marshal user actions back to that thread; programmatic withdrawal is not a dismissal. Only activation requests navigation, and the center never writes seen labels.
+- Finish the current delivery before applying nested callbacks in arrival order. A failed delivery must not strand later callbacks or shutdown.
+- Once shutdown is requested, discard pending routing changes and ignore new ones. All disposal callers share one completion for channel cleanup.
 - Preserve foreground notices on deactivation. On return, suppress the watched target before promoting unresolved background notices; `Always` channels already have them.
 
 # Settings persistence

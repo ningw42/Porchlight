@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 namespace Porchlight.Core;
 
 /// <summary>Routes notifications synchronously on the owning UI thread.</summary>
@@ -6,7 +8,7 @@ public sealed class NotificationCenter : IAsyncDisposable
     readonly INotificationChannel[] channels;
     readonly OrderedDictionary<TerminalRef, (AgentNotification Notification, ChannelScope Scope)> unresolvedByTarget = [];
     readonly Queue<Action> changes = [];
-    bool routing, windowActive;
+    bool draining, windowActive;
     TerminalRef? watched;
     Task? disposal;
 
@@ -22,19 +24,33 @@ public sealed class NotificationCenter : IAsyncDisposable
         }
     }
 
-    // Finish delivering one change to every channel before applying a nested channel or UI callback.
-    void InOrder(Action change)
+    void EnqueueIfLive(Action change)
     {
-        changes.Enqueue(change);
-        if (routing) return;
-        routing = true;
-        try { while (changes.TryDequeue(out var next)) next(); }
-        finally { routing = false; }
+        if (disposal == null) EnqueueAndDrain(change);
     }
 
-    public void Notify(AgentNotification notification) => InOrder(() =>
+    void EnqueueAndDrain(Action change)
     {
-        if (disposal != null || (windowActive && watched == notification.Target)) return;
+        changes.Enqueue(change);
+        if (draining) return;
+        draining = true;
+        List<Exception>? failures = null;
+        try
+        {
+            while (changes.TryDequeue(out var next))
+            {
+                try { next(); }
+                catch (Exception error) { (failures ??= []).Add(error); }
+            }
+        }
+        finally { draining = false; }
+        if (failures is [var failure]) ExceptionDispatchInfo.Throw(failure);
+        if (failures != null) throw new AggregateException(failures);
+    }
+
+    public void Notify(AgentNotification notification) => EnqueueIfLive(() =>
+    {
+        if (windowActive && watched == notification.Target) return;
         var scope = windowActive ? ChannelScope.Foreground : ChannelScope.Background;
         // Replay background notices oldest first, including the latest update to each target.
         bool replacing = unresolvedByTarget.Remove(notification.Target, out var previous);
@@ -46,14 +62,13 @@ public sealed class NotificationCenter : IAsyncDisposable
         }
     });
 
-    public void Clear() => InOrder(() =>
+    public void Clear() => EnqueueIfLive(() =>
     {
-        if (disposal != null) return;
         unresolvedByTarget.Clear();
         foreach (var channel in channels) channel.WithdrawAll();
     });
 
-    public void Retract(TerminalRef target) => InOrder(() => Withdraw(target));
+    public void Retract(TerminalRef target) => EnqueueIfLive(() => Withdraw(target));
 
     void Withdraw(TerminalRef target)
     {
@@ -68,7 +83,8 @@ public sealed class NotificationCenter : IAsyncDisposable
             // Publish one completion before any channel can reenter during cleanup.
             var cleanup = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
             disposal = cleanup.Task.Unwrap();
-            InOrder(() => cleanup.SetResult(DisposeChannels()));
+            changes.Clear();
+            EnqueueAndDrain(() => cleanup.SetResult(DisposeChannels()));
         }
         return new(disposal);
     }
@@ -88,14 +104,13 @@ public sealed class NotificationCenter : IAsyncDisposable
         }));
     }
 
-    void OnActivated(TerminalRef target) => InOrder(() =>
+    void OnActivated(TerminalRef target) => EnqueueIfLive(() =>
     {
-        if (disposal != null) return;
         Withdraw(target);
         Activated?.Invoke(target);
     });
 
-    public void SetPresence(bool windowActive, TerminalRef? watched) => InOrder(() =>
+    public void SetPresence(bool windowActive, TerminalRef? watched) => EnqueueIfLive(() =>
     {
         bool returning = !this.windowActive && windowActive;
         this.windowActive = windowActive;
