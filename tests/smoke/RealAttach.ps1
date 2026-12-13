@@ -17,7 +17,6 @@ $nonce = [Guid]::NewGuid().ToString('N'); $name = 'pl-smoke-' + $nonce.Substring
 $spaceId = "sp$nonce" # Exit must never hand off to another user's terminal in Unassigned.
 $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $Pipe.Substring($prefix.Length), 'InOut','Asynchronous,CurrentUserOnly','Identification')
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-. "$PSScriptRoot/Find-TerminalItem.ps1"
 . "$PSScriptRoot/fixture/ScreenPixels.ps1"
 Add-Type -TypeDefinition @'
 using System;
@@ -56,6 +55,17 @@ function WindowShowsCore {
     $group=Find $aid "MachineGroup-$($hello.core.id)"
     $group -and $group.Current.ProcessId -eq $viewer.Id -and $group.Current.Name -ceq 'Local, connected' -and
         !$group.Current.IsOffscreen -and !$group.Current.BoundingRectangle.IsEmpty
+}
+function FindFixtureTab {
+    $tabs = Find $aid TerminalTabs
+    if (!$tabs -or !$tabs.Current.IsEnabled -or $tabs.Current.ProcessId -ne $viewer.Id) { return }
+    $items = $tabs.FindAll('Descendants', [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem))
+    if ($items.Count -ne 1) { return } # Refuse to attach if the fixture would have a neighbor.
+    $tab = $items[0]; $label = "$id · $name"
+    # Placing a provisional tab in the saved layout can append its current program title.
+    if ($tab.Current.ProcessId -eq $viewer.Id -and $tab.Current.AutomationId -ceq "TerminalTab-$id" -and
+        ($tab.Current.Name -ceq $label -or $tab.Current.Name.StartsWith("$label · ", [StringComparison]::Ordinal))) { $tab }
 }
 function CheckOwner([IntPtr]$h) {
     [uint32]$owner = 0
@@ -103,20 +113,18 @@ try {
         CheckOwner $hw; $root=[Windows.Automation.AutomationElement]::FromHandle($hw)
         $sidebar=(Await 'sidebar toggle' { Find $aid SidebarToggle }).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
         if ($sidebar.Current.ToggleState -ne 'On') { $sidebar.Toggle() } # The core identity must be visible.
-        $label="$id · $name"
         $item=Await 'exact core and unselected fixture tab' {
-            $tabs=Find $aid TerminalTabs
-            if ((WindowShowsCore) -and $tabs.Current.IsEnabled) {
-                $tab=Find-TerminalItem $tabs $viewer.Id $label
+            if (WindowShowsCore) {
+                $tab=FindFixtureTab
                 if ($tab -and !$tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) { $tab }
             }
         }
         if ($item.Current.ProcessId -ne $viewer.Id -or (Owned).state -ne 'live' -or !(WindowShowsCore)) { throw 'Fixture or window identity changed; refusing selection.' }
         $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         $pane=Await 'selected tab and its attached native pane' {
-            $tab=Find-TerminalItem (Find $aid TerminalTabs) $viewer.Id $label
+            $tab=FindFixtureTab
             $paneHost=Find $aid PaneHost
-            if ($paneHost.Current.Name -ceq $label -and $tab -and $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+            if ($tab -and $paneHost.Current.Name -ceq $tab.Current.Name -and $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
                 $paneHost.FindFirst('Descendants', [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ClassNameProperty, 'TermControl'))
             }
         }
