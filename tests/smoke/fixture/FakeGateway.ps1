@@ -162,9 +162,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 WriteEvent @{ type='finished'; terminal=$record.address }
             }
             'exit-t75' {
-                if (!$active -or $state.activeAddress -cne 't75') { throw 'Expected the attached t75 to exit' }
-                WriteFrame $active 2 ($utf8.GetBytes('{"reason":"exited","exit_code":0}'))
-                $active = 0; $state.activeAddress = $null
+                EndStream t75 @{reason='exited'; exit_code=0}
                 $targets.Remove('t75')
                 WriteEvent @{ type='finished'; terminal='t75'; data=@{reason='exited'; exit_code=0} }
             }

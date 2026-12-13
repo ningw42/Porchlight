@@ -158,4 +158,23 @@ Invoke-SmokeFixture -BeforeConnect {
     Send close-finished,close-accept
     $unassigned.Remove('t76')
     CheckScope core-local Unassigned $unassigned $null
+
+    # A refused kill arriving after stream loss cannot overwrite the disconnect notice, even
+    # though this terminal is still catalogued. Removal of the last tab must keep that notice.
+    SelectSpace core-local Personal $personal t75
+    CloseTab $personal t75 -Now @()
+    $state.exitRoute = 't75'; $state.streamEnd = @{reason='holder_lost'}
+    Send stream-end
+    [void](WaitFor 'disconnect before kill reply' { (PaneMatches $null '') -and (TabsMatch $personal.Values '') })
+    Send close-refuse,close-finished
+    [void](WaitFor 'late refusal did not replace disconnect notice' {
+        (TabsMatch @() '') -and (SidebarStatus) -ceq 'Terminal stream lost; no program exit confirmed.'
+    })
+
+    # This time the last tab's accepted kill, catalog removal and exited stream race in one burst.
+    SelectSpace core-local '~' $localWork t79
+    CloseTab $localWork t79 -Now accept,finished,stream
+    [void](WaitFor 'last tab retained the confirmed stream reason' {
+        (TabsMatch @() '') -and (PaneMatches $null '') -and (SidebarStatus) -ceq 'Program killed.'
+    })
 }

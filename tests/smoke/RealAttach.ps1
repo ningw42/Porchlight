@@ -151,6 +151,9 @@ try {
             "First window: program PID $fixturePid accepted key, grid $($before.grid) -> $($resized.grid); closed; still live."
         } else {
             if ($initial.pid -ne $fixturePid) { throw 'New process on reopen.' }
+            $onlyTab = FindFixtureTab
+            if (!$onlyTab -or !$onlyTab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected -or
+                (Owned).state -ne 'live') { throw 'Fixture no longer isolated; refusing exit input.' }
             $pane.SetFocus(); SendFixtureKey 81
             [void](Await 'explicit program exit' { (Find $aid Status).Current.Name -like 'Program exited (code 0).*' }); CloseViewer
             "Second window: same PID and accepted count repainted; explicit exit code 0."

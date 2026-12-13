@@ -44,6 +44,15 @@ public sealed partial class CoreSession : IAsyncDisposable
     public bool SupportsMachineList { get; private set; }
     public bool SupportsKill { get; private set; }
     public MachineDirectory Directory { get { lock (gate) return directory; } }
+    SelectedTabExit? selectedExit;
+    public void TrackSelection(SelectedTabExit? selection)
+    {
+        lock (gate)
+        {
+            selectedExit = selection;
+            selection?.ObservePlacement(directory);
+        }
+    }
     public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
     readonly AgentLedger ledger;
     public IReadOnlyList<Agent> Agents { get { lock (gate) return ledger.Agents(directory); } }

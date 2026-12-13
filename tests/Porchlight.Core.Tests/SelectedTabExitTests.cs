@@ -43,7 +43,7 @@ public class SelectedTabExitTests
         if (createFirst) exit.CreatingShell = true;
         else exit.BeginKill();
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
-        exit.CreatingShell = true;
+        if (!createFirst) exit.CreatingShell = true;
         exit.CreatingShell = false; // Even if launch failed, do not resurrect that handoff.
         Assert.AreEqual(new TabHandoff(null), exit.Reconcile(Catalog("t2"), [Tab("t1"), Tab("t2")]));
     }
@@ -115,6 +115,18 @@ public class SelectedTabExitTests
             Assert.AreEqual(new TabHandoff(null), handoff);
             Assert.IsNull(exit.Reconcile(Catalog("t2"), [Tab("t1"), Tab("t2")]));
         }
+    }
+
+    [TestMethod]
+    public void MoveAndRemovalInOneRepaintCannotFollowFromTheStaleStrip()
+    {
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.BeginKill();
+        exit.ObservePlacement(new([Host], [new("t1", null), .. Catalog("t2").Terminals]));
+        var removed = Catalog("t2");
+        exit.ObservePlacement(removed); // No UI reconciliation between the two directory revisions.
+        exit.KillAccepted();
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(removed, [Tab("t1"), Tab("t2")]));
     }
 
     [TestMethod]

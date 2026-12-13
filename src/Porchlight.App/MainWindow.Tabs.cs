@@ -59,7 +59,12 @@ public sealed partial class MainWindow
             spaceTabs.Remember(machine, space, next.Address);
             SelectTerminal(next, space.Id, handoff.Focus);
         }
-        else SelectTerminal(null);
+        else
+        {
+            var retiring = connection;
+            SelectTerminal(null);
+            if (retiring != null) _ = ShowRetiredExit(retiring, revision, selectionIntent);
+        }
     }
 
     // Explicit navigation starts a new selection lifetime. A stream end only releases the viewer;
@@ -68,6 +73,7 @@ public sealed partial class MainWindow
     {
         selectedExit?.Cancel();
         selectedExit = target == null ? null : new(target, spaceId) { CreatingShell = creating };
+        session?.TrackSelection(selectedExit);
         RequestViewer(target, focus);
     }
 
@@ -129,6 +135,8 @@ public sealed partial class MainWindow
         tab.IsClosable = false;
         var close = requested == target ? selectedExit : null;
         close?.BeginKill();
+        bool CanShowFeedback() => !closing && session == gateway && shownTabs.Contains(tab) &&
+            (close == null || close == selectedExit && requested == target);
         try
         {
             var kill = gateway.KillTerminalAsync(target.Address, target.MachineId);
@@ -137,7 +145,7 @@ public sealed partial class MainWindow
             catch (TimeoutException)
             {
                 var waiting = $"Still waiting to close {target.Address}. Check the machine in HerdR.";
-                if (!closing && session == gateway && shownTabs.Contains(tab)) ShowStatus(viewerNotice = waiting);
+                if (CanShowFeedback()) ShowStatus(viewerNotice = waiting);
                 try { await kill; }
                 finally
                 {
@@ -161,7 +169,7 @@ public sealed partial class MainWindow
                 RefreshList(gateway); // Capture a removal already published by the gateway before handling refusal.
                 close.KillRefused();
             }
-            if (shownTabs.Contains(tab))
+            if (CanShowFeedback())
             {
                 viewerNotice = $"Could not confirm closing {target.Address}. {ex.Message}";
                 ShowStatus(viewerNotice);

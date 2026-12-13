@@ -156,6 +156,16 @@ public sealed partial class MainWindow
         }
     }
 
+    // Catalog removal after an accepted kill can retire the pane before WatchPane gets its
+    // completion callback. A real exit still belongs to this empty selection, not the next one.
+    async Task ShowRetiredExit(PaneConnection retiring, long version, long intent)
+    {
+        var end = await retiring.Completion;
+        if (end.Kind == EndKind.Exited && version == revision && intent == selectionIntent &&
+            !closing && session != null && requested == null && !creating)
+            ShowStatus(viewerNotice = end.Message);
+    }
+
     partial void ObserveFixtureDelivery(string text, Task delivery);
 
 #if !HYPERLINK_FIXTURE
@@ -183,10 +193,16 @@ public sealed partial class MainWindow
         {
             // Focus can change between stream completion and teardown. Only inherit the automatic
             // fallback if the outgoing pane still owned focus at the moment it was unparented.
-            bool hadFocus = viewerHost.HasKeyboardFocus();
+            bool hadFocus = ReferenceEquals(SafeFocusMarker(), PaneHost);
             viewerHost.Close();
-            releasedPaneFocus = hadFocus ? viewerHost.FocusMarker() : new object();
+            releasedPaneFocus = hadFocus ? SafeFocusMarker() : new object();
         }
+    }
+
+    object? SafeFocusMarker()
+    {
+        try { return viewerHost.FocusMarker(); }
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); return new object(); }
     }
 
     long? FocusedPaneRevision()
