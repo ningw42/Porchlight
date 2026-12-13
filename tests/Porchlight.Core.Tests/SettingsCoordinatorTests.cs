@@ -274,6 +274,8 @@ public class SettingsCoordinatorTests
         Assert.AreEqual(IntenseTextStyle.Bright, coord.IntenseTextStyle);
         Assert.IsNull(coord.CursorBlink);
         Assert.IsTrue(coord.CursorBlinkEnabled);
+        Assert.IsFalse(coord.AllowOsc52ClipboardWrite);
+        Assert.IsFalse(coord.SetAllowOsc52ClipboardWrite(false));
 
         await store.FlushAsync();
         Assert.IsFalse(Directory.Exists(temp.Path));
@@ -378,7 +380,7 @@ public class SettingsCoordinatorTests
     }
 
     [TestMethod]
-    public async Task CopyOnSelectionPersistsOnlyDeliberateChanges()
+    public async Task ClipboardSettingsPersistOnlyDeliberateChanges()
     {
         using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
@@ -390,37 +392,56 @@ public class SettingsCoordinatorTests
         Assert.IsFalse(coord.SetCopyOnSelection(false));
         coord.SetFontSize(16m);
         await store.FlushAsync();
-        Assert.IsFalse((await File.ReadAllTextAsync(path)).Contains("copy_on_selection"));
+        var unrelated = await File.ReadAllTextAsync(path);
+        Assert.IsFalse(unrelated.Contains("copy_on_selection"));
+        Assert.IsFalse(unrelated.Contains("allow_osc52_clipboard_write"));
 
-        foreach (bool enabled in new[] { true, false })
+        foreach (bool selection in new[] { true, false })
         {
-            Assert.IsTrue(coord.SetCopyOnSelection(enabled));
-            await store.FlushAsync();
-            var saved = await File.ReadAllTextAsync(path);
-            StringAssert.Contains(saved, enabled ? "copy_on_selection = true" : "copy_on_selection = false");
-            StringAssert.Contains(saved, "future = 42 # keep me");
-            Assert.IsFalse(saved.Contains("font_families"));
-            Assert.IsFalse(saved.Contains("ss01"));
-            var reopened = await SettingsStore.OpenAsync(temp.Root);
-            var restored = new SettingsCoordinator(reopened, LaunchAppearanceOverrides.None);
-            Assert.AreEqual(enabled, restored.CopyOnSelection);
-            File.SetLastWriteTimeUtc(path, DateTime.UnixEpoch);
-            Assert.IsFalse(restored.SetCopyOnSelection(enabled));
-            await reopened.FlushAsync();
-            Assert.AreEqual(DateTime.UnixEpoch, File.GetLastWriteTimeUtc(path));
+            Assert.IsTrue(coord.SetCopyOnSelection(selection));
+            foreach (bool allowWrite in new[] { true, false })
+            {
+                Assert.IsTrue(coord.SetAllowOsc52ClipboardWrite(allowWrite));
+                await store.FlushAsync();
+                var saved = await File.ReadAllTextAsync(path);
+                StringAssert.Contains(saved, selection ? "copy_on_selection = true" : "copy_on_selection = false");
+                StringAssert.Contains(saved, allowWrite ? "allow_osc52_clipboard_write = true" : "allow_osc52_clipboard_write = false");
+                StringAssert.Contains(saved, "future = 42 # keep me");
+                Assert.IsFalse(saved.Contains("[terminal.clipboard]"));
+                Assert.IsFalse(saved.Contains("font_families"));
+                Assert.IsFalse(saved.Contains("ss01"));
+
+                var reopened = await SettingsStore.OpenAsync(temp.Root);
+                var restored = new SettingsCoordinator(reopened, LaunchAppearanceOverrides.None);
+                Assert.AreEqual(selection, restored.CopyOnSelection);
+                Assert.AreEqual(allowWrite, restored.AllowOsc52ClipboardWrite);
+                File.SetLastWriteTimeUtc(path, DateTime.UnixEpoch);
+                Assert.IsFalse(restored.SetCopyOnSelection(selection));
+                Assert.IsFalse(restored.SetAllowOsc52ClipboardWrite(allowWrite));
+                await reopened.FlushAsync();
+                Assert.AreEqual(DateTime.UnixEpoch, File.GetLastWriteTimeUtc(path));
+            }
         }
     }
 
     [TestMethod]
-    public async Task CopyOnSelectionWorksWithoutSettingsStorage()
+    public async Task ClipboardSettingsWorkIndependentlyWithoutSettingsStorage()
     {
         var store = await SettingsStore.OpenAsync(null);
         var coord = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
         Assert.IsFalse(coord.CopyOnSelection);
         Assert.IsFalse(coord.SetCopyOnSelection(false));
+        Assert.IsFalse(coord.AllowOsc52ClipboardWrite);
+        Assert.IsFalse(coord.SetAllowOsc52ClipboardWrite(false));
+
+        Assert.IsTrue(coord.SetAllowOsc52ClipboardWrite(true));
+        Assert.IsFalse(coord.CopyOnSelection);
         Assert.IsTrue(coord.SetCopyOnSelection(true));
+        Assert.IsTrue(coord.AllowOsc52ClipboardWrite);
+        Assert.IsTrue(coord.SetAllowOsc52ClipboardWrite(false));
         await store.FlushAsync();
         Assert.IsTrue(coord.CopyOnSelection);
+        Assert.IsFalse(coord.AllowOsc52ClipboardWrite);
     }
 
     [TestMethod]

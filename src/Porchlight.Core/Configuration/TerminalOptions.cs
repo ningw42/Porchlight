@@ -13,6 +13,7 @@ public sealed record TerminalOptions
     public ScrollbarVisibility Scrollbar { get; init; } = ScrollbarVisibility.Visible;
     public IntenseTextStyle IntenseTextStyle { get; init; } = IntenseTextStyle.Bright;
     public bool CopyOnSelection { get; init; }
+    public bool AllowOsc52ClipboardWrite { get; init; }
 
     public bool BlinkEnabled => Blink ?? true;
 
@@ -35,7 +36,8 @@ public sealed record TerminalOptions
             Blink = coordinator.CursorBlink,
             Scrollbar = coordinator.ScrollbarVisibility,
             IntenseTextStyle = coordinator.IntenseTextStyle,
-            CopyOnSelection = coordinator.CopyOnSelection
+            CopyOnSelection = coordinator.CopyOnSelection,
+            AllowOsc52ClipboardWrite = coordinator.AllowOsc52ClipboardWrite
         };
     }
 }

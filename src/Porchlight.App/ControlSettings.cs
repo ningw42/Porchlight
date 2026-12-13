@@ -88,7 +88,7 @@ internal sealed partial class ControlSettings(TerminalOptions options) : IContro
 
     public bool AllowVtChecksumReport { get; } = false;
 
-    public bool AllowVtClipboardWrite { get; } = false;
+    public bool AllowVtClipboardWrite { get; } = options.AllowOsc52ClipboardWrite;
 
     public bool AltGrAliasing { get; } = true;
 

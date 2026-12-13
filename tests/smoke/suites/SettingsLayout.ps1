@@ -293,21 +293,52 @@ function CheckSettingsLayout($settings) {
         $selection.Current.BoundingRectangle.Bottom -ge $copy.Current.BoundingRectangle.Top) { throw 'Expected accessible Selection section below Scrolling' }
     $switch = $copy.GetCurrentPattern([TogglePattern]::Pattern)
     if ($switch.Current.ToggleState -ne 'Off') { throw 'Copy on selection should default to Off' }
+
+    $clipboard = FindId ClipboardHeading $settings
+    $allow = FindId AllowOsc52ClipboardWriteSwitch $settings
+    $label = 'Allow terminal programs to write to the clipboard'
+    $tree = [TreeWalker]::ControlViewWalker
+    $card = $tree.GetParent($allow)
+    if ($clipboard.Current.Name -cne 'Clipboard' -or $clipboard.Current.ControlType -ne [ControlType]::Text -or
+        $clipboard.GetCurrentPropertyValue([AutomationElement]::HeadingLevelProperty) -ne 'Level2' -or
+        !$clipboard.Equals($tree.GetNextSibling($tree.GetParent($copy))) -or !$card.Equals($tree.GetNextSibling($clipboard)) -or
+        $card.Current.ClassName -cne 'SettingsCard' -or $tree.GetNextSibling($card).Current.ClassName -ceq 'SettingsCard') {
+        throw 'Expected a Clipboard heading and one SettingsCard immediately after the Selection card'
+    }
+    $header = $tree.GetFirstChild($card)
+    if ($header.Current.ControlType -ne [ControlType]::Text -or $header.Current.Name -cne $label -or
+        !$allow.Equals($tree.GetNextSibling($header)) -or $tree.GetNextSibling($allow) -or
+        $allow.Current.Name -cne $label -or $allow.Current.HelpText -or !$allow.Current.IsEnabled -or
+        $allow.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -ne 'Off') {
+        throw 'Expected only the clipboard permission label and its named, default-off toggle'
+    }
+    $title = $header.Current.BoundingRectangle
+    $control = $allow.Current.BoundingRectangle
+    if ($clipboard.Current.IsOffscreen -or $header.Current.IsOffscreen -or $allow.Current.IsOffscreen -or
+        $title.IsEmpty -or $control.IsEmpty -or $copy.Current.BoundingRectangle.Bottom -ge $clipboard.Current.BoundingRectangle.Top -or
+        $clipboard.Current.BoundingRectangle.Bottom -ge $card.Current.BoundingRectangle.Top -or
+        $title.Right -gt $control.Left -or $title.Top -ge $control.Bottom -or $title.Bottom -le $control.Top) {
+        throw 'Expected the clipboard card label and switch side by side below the heading'
+    }
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
 }
 
-function CheckSelectionLeavesPreviewAlone($settings, $text) {
-    $copy = CopyOnSelectionToggle $settings
-    foreach ($expected in 'On','Off') {
+function CheckBehaviorSwitchesLeavePreviewAlone($settings, $text) {
+    $copy = SettingsToggle $settings CopyOnSelectionSwitch
+    $allow = SettingsToggle $settings AllowOsc52ClipboardWriteSwitch
+    foreach ($step in @(@($copy,'On','Off'), @($allow,'On','On'), @($copy,'Off','On'), @($allow,'Off','Off'))) {
+        $edited, $expectedCopy, $expectedAllow = $step
         # UIA can mark a range without a pointer or clipboard. A specimen replay erases that selection.
         $text.DocumentRange.FindText('diff', $false, $false).Select()
         $mark = $text.GetSelection()[0].GetText(-1)
         if ($mark.TrimEnd() -cne 'diff') { throw 'Could not mark the native preview specimen' }
-        $copy.Toggle()
-        [void](WaitFor "Copy on selection $expected" { $copy.Current.ToggleState -eq $expected })
-        if (!$settings.GetCurrentPattern([WindowPattern]::Pattern).WaitForInputIdle(3000)) { throw 'Settings did not go idle after selection toggle' }
-        if ($text.GetSelection()[0].GetText(-1) -cne $mark) { throw 'Copy on selection replayed the preview specimen' }
-        if ($expected -eq 'On') { CheckPreviewPointer $settings $text }
+        $edited.Toggle()
+        [void](WaitFor "Copy on selection $expectedCopy with clipboard permission $expectedAllow" {
+            $copy.Current.ToggleState -eq $expectedCopy -and $allow.Current.ToggleState -eq $expectedAllow
+        })
+        if (!$settings.GetCurrentPattern([WindowPattern]::Pattern).WaitForInputIdle(3000)) { throw 'Settings did not go idle after toggle' }
+        if ($text.GetSelection()[0].GetText(-1) -cne $mark) { throw 'A behavioral toggle replayed the preview specimen' }
+        if ($expectedCopy -eq 'On' -and $expectedAllow -eq 'On') { CheckPreviewPointer $settings $text }
     }
     $blink = (FindId CursorBlinkSwitch $settings).GetCurrentPattern([TogglePattern]::Pattern)
     $blink.Toggle()
@@ -416,7 +447,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckSettingsLayout $settings
     CheckPreviewViewport $settings $text $liveHeight
     CheckPreviewScrollbarParity $settings $text
-    CheckSelectionLeavesPreviewAlone $settings (WaitForTerminalText TerminalPreviewSample $settings $previewLines)
+    CheckBehaviorSwitchesLeavePreviewAlone $settings (WaitForTerminalText TerminalPreviewSample $settings $previewLines)
     if ($CheckFocus) {
         [void](WaitFor 'main window active with Settings open' {
             [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -or [PorchlightChrome]::SetForegroundWindow($hwnd)

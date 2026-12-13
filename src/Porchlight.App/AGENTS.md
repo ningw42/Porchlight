@@ -27,7 +27,7 @@
 - Give the mounted `TermControl` a fresh, getter-only `ControlSettings` via `UpdateControlSettings` for every control-settings edit. The control owns font, scrollbar, cursor shape, and palette update semantics; keep its connection attached.
 - Cursor blink is renderer-local: deliver live changes at a safe VT boundary, never to the program. The preview paints the effective blink mode as part of its specimen reload.
 - Keep window sizing under user control: program resize requests leave the window and terminal grid unchanged. User-driven pane resizes update the attached terminal, and size queries report the actual grid.
-- Allow only user-initiated clipboard access. Disable VT-requested clipboard writes and keep terminal input, output, and clipboard contents out of logs.
+- Clipboard reads require a user paste. Only an explicit, default-off opt-in lets programs in the focused pane write plain text via OSC 52. Keep terminal input, output, and clipboard contents out of logs.
 - Confine WinRT control types and renderer properties (`CursorStyle`, `ScrollbarState`, `IntenseIsBold`/`IntenseIsBright`, `float` font size, comma-formatted `FontFace`, widened `NativeFeatures`) to `ControlSettings` and the native adapter boundary.
 
 # Settings and gateway lifecycle

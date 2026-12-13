@@ -170,8 +170,8 @@ function SelectedBackdrop($settings) {
     SelectedSegmentedOption $settings BackdropPicker
 }
 
-function CopyOnSelectionToggle($settings) {
-    $switch = FindId CopyOnSelectionSwitch $settings
+function SettingsToggle($settings, $id) {
+    $switch = FindId $id $settings
     if ($switch) { $switch.GetCurrentPattern([TogglePattern]::Pattern) }
 }
 
