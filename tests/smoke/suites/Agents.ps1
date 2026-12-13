@@ -15,6 +15,42 @@ function VisibleBadge {
         Where-Object { $_.Current.Name -match '^\d+$' -and !$_.Current.IsOffscreen -and !$_.Current.BoundingRectangle.IsEmpty }
 }
 
+function CheckSwitcherLayout([AutomationElement]$row, [int]$count, [double]$scale) {
+    $rowBounds = $row.Current.BoundingRectangle
+    $switcher = (FindId SidebarMode).Current.BoundingRectangle
+    $spaces = FindId SpacesMode; $agents = FindId AgentsMode
+    $spacesBounds = $spaces.Current.BoundingRectangle; $agentsBounds = $agents.Current.BoundingRectangle
+    $gap = $agentsBounds.Left - $spacesBounds.Right
+    if ($rowBounds.IsEmpty -or [Math]::Abs($switcher.Left - $rowBounds.Left) -gt 1 -or [Math]::Abs($switcher.Right - $rowBounds.Right) -gt 1 -or
+        [Math]::Abs($spacesBounds.Left - $switcher.Left) -gt 1 -or [Math]::Abs($agentsBounds.Right - $switcher.Right) -gt 1 -or
+        $spacesBounds.Top -ne $agentsBounds.Top -or [Math]::Abs($spacesBounds.Width - $agentsBounds.Width) -gt 1 -or [Math]::Abs($gap - $scale) -gt 1) {
+        throw "Expected two equal segments across row $rowBounds; got $spacesBounds and $agentsBounds"
+    }
+    foreach ($item in $spaces, $agents) {
+        $text = $item.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text))
+        $label = $text.Current.BoundingRectangle; $segment = $item.Current.BoundingRectangle
+        if ($label.IsEmpty -or [Math]::Abs(($label.Left + $label.Right - $segment.Left - $segment.Right) / 2) -gt 1) {
+            throw "Label '$($text.Current.Name)' is not centered in $segment with attention count $count"
+        }
+    }
+    $badge = VisibleBadge
+    if ($count) {
+        if ($badge.Current.Name -cne "$count") { throw "Expected visible attention count $count" }
+        # UIA exposes ValueTextBlock, not the pill. Its 4,0,4,2 DIP margin leaves 14 DIPs of the
+        # 16-DIP badge height. Use its rendered scale (the Viewbox may shrink) and the round minimum width.
+        $value = $badge.Current.BoundingRectangle
+        $dip = $value.Height / 14
+        $height = $value.Height + 2 * $dip
+        $width = [Math]::Max($height, $value.Width + 8 * $dip)
+        $pill = [Windows.Rect]::new($value.Left - ($width - $value.Width) / 2, $value.Top, $width, $height)
+        $word = (FindId AgentsLabel $agents).Current.BoundingRectangle
+        if ([Math]::Abs($pill.Left - $word.Right - 4 * $scale) -gt 1 -or $agentsBounds.Right - $pill.Right -lt $scale -or
+            [Math]::Abs(($pill.Top + $pill.Bottom - $word.Top - $word.Bottom) / 2) -gt 1) {
+            throw "Badge $count at $pill must be centered beside $word with a 4-DIP gap and clear the border of $agentsBounds"
+        }
+    } elseif ($badge) { throw 'Unexpected badge at zero attention count' }
+}
+
 function SelectMode($id) {
     (Pattern $id ([SelectionItemPattern]::Pattern)).Select()
     [void](WaitFor "selected $id" { (Pattern $id ([SelectionItemPattern]::Pattern)).Current.IsSelected })
@@ -59,6 +95,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     }
 } -Test {
     [void](WaitFor 'two top-level agents need attention while browsing Spaces' { (FindId AgentsMode).Current.Name -ceq 'Agents, 2 need attention' })
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    CheckSwitcherLayout (FindId MachineGroup-core-local) 2 $scale
     (Pattern MachineGroup-core-studio ([ExpandCollapsePattern]::Pattern)).Collapse()
     SelectMode AgentsMode
     $agentsMode = Pattern AgentsMode ([SelectionItemPattern]::Pattern)
@@ -74,22 +112,18 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     if ($rows[0].Current.Name -cne 'Needs input: Permission, loose first, Codex, Local · Unassigned' -or
         $rows[2].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or
         $rows[3].Current.Name -cne 'Needs input: Question, worker, Codex, studio · Work') { throw "Wrong agent descriptions: $($rows.Current.Name)" }
-    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     # UIA exposes the clipped viewport while the newly visible sidebar is being arranged.
-    $view = WaitFor 'settled agent rows with 16-DIP sidebar insets' {
+    [void](WaitFor 'settled agent rows with 16-DIP sidebar insets' {
         $viewport = $roster.Current.BoundingRectangle
         foreach ($row in $rows) {
             $bounds = $row.Current.BoundingRectangle
             if ($bounds.IsEmpty -or [Math]::Abs($viewport.Right - $bounds.Right - 16 * $scale) -gt 1 -or
                 $bounds.Left -lt $viewport.Left + 16 * $scale - 1) { return }
         }
-        $viewport
-    }
+        $true
+    })
     if ($rows[3].Current.BoundingRectangle.Left -le $rows[2].Current.BoundingRectangle.Left) { throw 'Child row is not indented' }
-    $mode = (FindId SidebarMode).Current.BoundingRectangle
-    $segments = (FindId SpacesMode).Current.BoundingRectangle, (FindId AgentsMode).Current.BoundingRectangle
-    if ($segments[0].Top -ne $segments[1].Top -or $segments[0].Right -gt $segments[1].Left + 1 -or
-        $segments[1].Right -gt $mode.Right + 1 -or $mode.Right -gt $view.Right - 16 * $scale + 1) { throw 'Sidebar segments wrap or overflow' }
+    CheckSwitcherLayout $rows[0] 2 $scale
     [PorchlightChrome]::Resize($hwnd, 920 * $scale, 380 * $scale)
     $scroll = $roster.GetCurrentPattern([ScrollPattern]::Pattern)
     [void](WaitFor 'overflowing roster' { $scroll.Current.VerticallyScrollable })
@@ -118,6 +152,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             $row.Current.Name -ceq 'Idle, remote sibling, Pi, studio · Work' -and $row.Current.ItemStatus -ceq 'Current terminal' -and
             (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(VisibleBadge)
     })
+    CheckSwitcherLayout (FindId $parentId) 0 $scale
     $state.catalogEdit.SetResult('release-seen')
     if ($CheckFocus) {
         CheckTerminalFocus core-studio/t76
@@ -176,4 +211,34 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         (FindId AgentEmpty).Current.Name -ceq 'No active agents' -and
             !(FindId AgentRoster).Current.IsEnabled -and !(FindId $childId) -and !(VisibleBadge)
     })
+}
+
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    # Establish a wide layout at every DPI so the later resize always crosses the auto-collapse threshold.
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    [PorchlightChrome]::Resize($hwnd, 920 * $scale, 700 * $scale)
+    $state.emptyLabel = WaitFor 'visible Agents label in the wide sidebar before the catalog arrives' {
+        $label = FindId AgentsLabel; $browser = FindId MachineBrowser; $frame = FindId WorkspaceFrame
+        if (!$label -or $label.Current.IsOffscreen -or !$browser -or !$frame) { return }
+        $bounds = $label.Current.BoundingRectangle
+        if ($bounds.Width -gt 0 -and $bounds.Height -gt 0 -and
+            $frame.Current.BoundingRectangle.Right - $browser.Current.BoundingRectangle.Left -ge 800 * $scale) { $bounds }
+    }
+    $state.extraTargets = @{}
+    foreach ($n in 100..111) {
+        $id = "t$n"
+        $state.extraTargets[$id] = @{ address=$id; state='live'; status=@{app='codex'; state='blocked'} }
+    }
+} -Test {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    [void](WaitFor 'multi-digit badge' { (VisibleBadge).Current.Name -ceq '12' })
+    CheckSwitcherLayout (FindId MachineGroup-core-local) 12 $scale
+    if (!$state.emptyLabel.Equals((FindId AgentsLabel).Current.BoundingRectangle)) { throw 'Multi-digit badge moved the Agents label' }
+    $fullHeight = (VisibleBadge).Current.BoundingRectangle.Height
+    [PorchlightChrome]::Resize($hwnd, 399 * $scale, 700 * $scale)
+    $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
+    [void](WaitFor 'sidebar auto-collapses after the narrow resize' { $toggle.Current.ToggleState -eq 'Off' })
+    $toggle.Toggle()
+    [void](WaitFor 'badge shrinks in the narrow sidebar' { $b = VisibleBadge; $b -and $b.Current.BoundingRectangle.Height -lt $fullHeight })
+    CheckSwitcherLayout (FindId MachineGroup-core-local) 12 $scale
 }

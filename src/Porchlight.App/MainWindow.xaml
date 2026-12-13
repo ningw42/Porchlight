@@ -128,17 +128,17 @@
         <Grid x:Name="Sidebar" HorizontalAlignment="Right" Background="{ThemeResource LayerFillColorDefaultBrush}"
               BorderBrush="{ThemeResource SystemControlForegroundTransparentBrush}" BorderThickness="0,0,1,0"
               Padding="0,12" RowDefinitions="Auto,*,Auto" RowSpacing="8">
-          <controls:Segmented x:Name="SidebarMode" AutomationProperties.Name="Sidebar view" Margin="16,0" HorizontalAlignment="Left"
+          <controls:Segmented x:Name="SidebarMode" AutomationProperties.Name="Sidebar view" Margin="16,0" HorizontalAlignment="Stretch"
                               SelectionMode="Single" SelectedIndex="0" AllowFocusOnInteraction="False">
             <controls:SegmentedItem x:Name="SpacesMode" Content="Spaces" AllowFocusOnInteraction="False" />
-            <controls:SegmentedItem x:Name="AgentsMode" AutomationProperties.Name="Agents" AllowFocusOnInteraction="False">
-              <!-- Segmented measures both items at the wider item's width. Bound even a many-digit count. -->
-              <Viewbox MaxWidth="96" StretchDirection="DownOnly">
-                <StackPanel Orientation="Horizontal" Spacing="4">
-                  <TextBlock Text="Agents" VerticalAlignment="Center" />
+            <controls:SegmentedItem x:Name="AgentsMode" AutomationProperties.Name="Agents" AllowFocusOnInteraction="False" SizeChanged="SizeAttentionBadge">
+              <!-- Only the label contributes to the centered content width. -->
+              <Grid ColumnDefinitions="Auto,0">
+                <TextBlock x:Name="AgentsLabel" Text="Agents" OpticalMarginAlignment="TrimSideBearings" SizeChanged="SizeAttentionBadge" />
+                <Viewbox x:Name="BadgeSlot" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" StretchDirection="DownOnly" IsHitTestVisible="False">
                   <InfoBadge x:Name="AttentionBadge" Visibility="Collapsed" />
-                </StackPanel>
-              </Viewbox>
+                </Viewbox>
+              </Grid>
             </controls:SegmentedItem>
           </controls:Segmented>
           <ScrollViewer x:Name="MachineBrowser" Grid.Row="1" Visibility="{x:Bind SpacesMode.IsSelected, Mode=OneWay}" AutomationProperties.Name="Machines" Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">

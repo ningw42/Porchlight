@@ -12,6 +12,14 @@ public sealed partial class MainWindow
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
 
+    void SizeAttentionBadge(object sender, SizeChangedEventArgs e)
+    {
+        const double gap = 4;
+        double trailingSpace = (AgentsMode.ActualWidth - AgentsLabel.ActualWidth) / 2;
+        // Extend the zero-width column into the spare half, leaving clearance at both ends.
+        BadgeSlot.Margin = new(gap, 0, -Math.Max(gap, trailingSpace - gap), 0);
+    }
+
     void JumpTo(TerminalRef target)
     {
         if (closing) return;
