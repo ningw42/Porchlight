@@ -114,8 +114,9 @@ public sealed partial class MainWindow
         }
         void Open(object sender, string text) => dispatcher.TryEnqueue(() =>
         {
-            if (Current() && TerminalHyperlink.Resolve(text, isLocal) is { } link)
-                _ = Task.Run(() => link.Open(OpenWithShell));
+            var delivery = Current() && TerminalHyperlink.Resolve(text, isLocal) is { } link
+                ? Task.Run(() => link.Open(OpenWithShell)) : Task.CompletedTask;
+            ObserveFixtureDelivery(text, delivery);
         });
         mountedViewer = viewerHost.Mount((ulong)WinRT.Interop.WindowNative.GetWindowHandle(this), initial, bridge, Copy, Paste, Open);
         _ = WatchPane();
@@ -145,8 +146,12 @@ public sealed partial class MainWindow
         }
     }
 
+    partial void ObserveFixtureDelivery(string text, Task delivery);
+
+#if !HYPERLINK_FIXTURE
     static void OpenWithShell(string destination) =>
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(destination) { UseShellExecute = true, ErrorDialog = false })?.Dispose();
+#endif
 
     void ClearTerminalSelection(string notice)
     {

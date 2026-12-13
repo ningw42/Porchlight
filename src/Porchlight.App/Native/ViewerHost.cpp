@@ -57,6 +57,9 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint6
         term::TermControl control(content);
         try
         {
+#ifdef HYPERLINK_FIXTURE
+            control.Tag(content.Core()); // Native-only access to the actual mounted core for fixture input.
+#endif
             control.OwningHwnd(hwnd);
             control.KeyBindings(winrt::make<ViewerKeys>(control));
             using TextHandler = TypedEventHandler<IInspectable, winrt::hstring>;
