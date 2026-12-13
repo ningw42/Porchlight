@@ -309,7 +309,7 @@ function CheckSettingsLayout($settings) {
     if ($header.Current.ControlType -ne [ControlType]::Text -or $header.Current.Name -cne $label -or
         !$allow.Equals($tree.GetNextSibling($header)) -or $tree.GetNextSibling($allow) -or
         $allow.Current.Name -cne $label -or $allow.Current.HelpText -or !$allow.Current.IsEnabled -or
-        (SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Current.ToggleState -ne 'Off') {
+        $allow.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -ne 'Off') {
         throw 'Expected only the clipboard permission label and its named, default-off toggle'
     }
     $title = $header.Current.BoundingRectangle

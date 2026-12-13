@@ -63,36 +63,16 @@ public class TerminalOptionsSessionTests
         Assert.IsTrue(defaults.BlinkEnabled);
         Assert.IsFalse((defaults with { Blink = false }).BlinkEnabled);
 
-        var target = new RecordingTarget();
-        var session = new TerminalOptionsSession(target, resolved);
+        coord.SetAllowOsc52ClipboardWrite(true);
+        var optedIn = TerminalOptions.Resolve(coord, BuiltInTerminalSchemes.Latte);
+        Assert.IsTrue(optedIn.AllowOsc52ClipboardWrite);
 
-        Assert.IsFalse(session.Apply(resolved with { }));
+        var target = new RecordingTarget();
+        var session = new TerminalOptionsSession(target, optedIn);
+        Assert.IsFalse(session.Apply(optedIn with { }));
         Assert.IsTrue(coord.SetBackdrop(WindowBackdrop.None));
         Assert.IsFalse(session.Apply(TerminalOptions.Resolve(coord, BuiltInTerminalSchemes.Latte)));
         target.AssertSteps();
-    }
-
-    [TestMethod]
-    public async Task TogglingOsc52ClipboardWritesReloadsTheMountedPaneInBothDirections()
-    {
-        var coordinator = new SettingsCoordinator(await SettingsStore.OpenAsync(null), LaunchAppearanceOverrides.None);
-        var scheme = BuiltInTerminalSchemes.Mocha;
-        var target = new RecordingTarget();
-        var mounted = TerminalOptions.Resolve(coordinator, scheme);
-        Assert.IsFalse(mounted.AllowOsc52ClipboardWrite);
-        var session = new TerminalOptionsSession(target, mounted);
-
-        foreach (bool allowWrite in new[] { true, false })
-        {
-            Assert.IsTrue(coordinator.SetAllowOsc52ClipboardWrite(allowWrite));
-            var next = TerminalOptions.Resolve(coordinator, scheme);
-            Assert.AreEqual(allowWrite, next.AllowOsc52ClipboardWrite);
-            Assert.IsFalse(next.CopyOnSelection);
-            Assert.IsTrue(session.Apply(next));
-            target.AssertSteps(new Reload(next));
-            Assert.IsFalse(session.Apply(next));
-            target.AssertSteps();
-        }
     }
 
     [TestMethod]
@@ -117,6 +97,8 @@ public class TerminalOptionsSessionTests
             s => s with { Scrollbar = ScrollbarVisibility.Always },
             s => s with { CopyOnSelection = true },
             s => s with { CopyOnSelection = false },
+            s => s with { AllowOsc52ClipboardWrite = true },
+            s => s with { AllowOsc52ClipboardWrite = false },
             s => s with { Scrollbar = ScrollbarVisibility.Visible, Font = s.Font with { Size = 18m } }
         ];
         foreach (var edit in edits)

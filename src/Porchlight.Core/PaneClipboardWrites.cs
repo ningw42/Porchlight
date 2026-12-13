@@ -1,13 +1,13 @@
 namespace Porchlight.Core;
 
-/// One pane's pending clipboard text. Only the UI thread calls WriteNow or runs a posted callback.
-public sealed class PaneClipboardWrites(Func<Action, bool> tryEnqueue, Func<bool> allowProgramWrite, Action<string> writeIfCurrent)
+/// Coalesces program writes for one pane. User copies and queued deliveries run on the UI thread.
+public sealed class PaneClipboardWrites(Func<Action, bool> tryEnqueue, Func<bool> allowProgramWrite, Action<string> write)
 {
     readonly Lock gate = new();
     string? pending;
     bool queued;
 
-    public void Post(string text)
+    public void PostProgramWrite(string text)
     {
         lock (gate)
         {
@@ -18,10 +18,10 @@ public sealed class PaneClipboardWrites(Func<Action, bool> tryEnqueue, Func<bool
         }
     }
 
-    public void WriteNow(string text)
+    public void WriteUserCopy(string text)
     {
         lock (gate) pending = null; // A queued callback must not undo an explicit copy.
-        writeIfCurrent(text);
+        write(text);
     }
 
     void Drain()
@@ -33,6 +33,6 @@ public sealed class PaneClipboardWrites(Func<Action, bool> tryEnqueue, Func<bool
             pending = null;
             queued = false;
         }
-        if (text != null && allowProgramWrite()) writeIfCurrent(text);
+        if (text != null && allowProgramWrite()) write(text);
     }
 }

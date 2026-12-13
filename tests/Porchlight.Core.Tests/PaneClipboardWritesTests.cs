@@ -18,10 +18,10 @@ public class PaneClipboardWritesTests
         bool allowed = true;
         var writes = new PaneClipboardWrites(ui.TryEnqueue, () => allowed, copied.Add);
 
-        writes.Post("program");
+        writes.PostProgramWrite("program");
         allowed = false;
         ui.Dequeue()();
-        writes.WriteNow("user");
+        writes.WriteUserCopy("user");
         CollectionAssert.AreEqual(new[] { "user" }, copied);
     }
 
@@ -32,15 +32,15 @@ public class PaneClipboardWritesTests
         var copied = new List<string>();
         var writes = new PaneClipboardWrites(ui.TryEnqueue, () => true, copied.Add);
 
-        writes.Post("stale");
-        writes.WriteNow("user");
+        writes.PostProgramWrite("stale");
+        writes.WriteUserCopy("user");
         CollectionAssert.AreEqual(new[] { "user" }, copied);
         ui.Dequeue()();
         CollectionAssert.AreEqual(new[] { "user" }, copied);
 
-        writes.Post("also stale");
-        writes.WriteNow("user again");
-        writes.Post("newer");
+        writes.PostProgramWrite("also stale");
+        writes.WriteUserCopy("user again");
+        writes.PostProgramWrite("newer");
         ui.Dequeue()();
         Assert.AreEqual(0, ui.Count);
         CollectionAssert.AreEqual(new[] { "user", "user again", "newer" }, copied);
@@ -57,12 +57,12 @@ public class PaneClipboardWritesTests
             writing.SetResult();
             releaseClipboard.Wait();
         });
-        writes.Post("first");
+        writes.PostProgramWrite("first");
         var busyUi = Task.Run(ui.Dequeue());
         try
         {
             await writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await Task.Run(() => writes.Post("next")).WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(() => writes.PostProgramWrite("next")).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.AreEqual(1, ui.Count);
         }
         finally { releaseClipboard.Set(); await busyUi; }
@@ -75,9 +75,9 @@ public class PaneClipboardWritesTests
         var copied = new List<string>();
         var writes = new PaneClipboardWrites(ui.TryEnqueue, () => true, copied.Add);
 
-        writes.Post("first");
-        writes.Post("second");
-        writes.Post(""); // Empty text is still a write, not an empty slot.
+        writes.PostProgramWrite("first");
+        writes.PostProgramWrite("second");
+        writes.PostProgramWrite(""); // Empty text is still a write, not an empty slot.
         Assert.AreEqual(0, copied.Count);
         ui.Dequeue()();
         Assert.AreEqual(0, ui.Count);

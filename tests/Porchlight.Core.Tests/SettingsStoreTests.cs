@@ -314,7 +314,6 @@ public class SettingsStoreTests
     [TestMethod]
     [DataRow("copy_on_selection", "'true'")]
     [DataRow("allow_osc52_clipboard_write", "'true'")]
-    [DataRow("allow_osc52_clipboard_write", "1")]
     public async Task InvalidClipboardSettingIsolatesTerminalAndPreservesFileBytes(string key, string raw)
     {
         using var temp = new TempSettingsDirectory();

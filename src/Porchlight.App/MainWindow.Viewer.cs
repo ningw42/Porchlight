@@ -91,7 +91,7 @@ public sealed partial class MainWindow
         bool Current() => version == revision && connection == bridge && !closing;
         var dispatcher = DispatcherQueue;
         var copies = new PaneClipboardWrites(drain => dispatcher.TryEnqueue(drain.Invoke),
-            () => active && insidePane && terminalOptions.Current.AllowOsc52ClipboardWrite, WriteClipboardIfCurrent);
+            () => IsPaneFocused && terminalOptions.Current.AllowOsc52ClipboardWrite, WriteClipboardIfCurrent);
         void WriteClipboardIfCurrent(string text) {
             if (!Current()) return;
             try { var data = new DataPackage(); data.SetText(text); Clipboard.SetContent(data); }
@@ -99,8 +99,8 @@ public sealed partial class MainWindow
         }
         void Copy(object _, string text) {
             // Copy gestures arrive on the UI thread; VT writes arrive under the renderer's output lock.
-            if (dispatcher.HasThreadAccess) copies.WriteNow(text);
-            else copies.Post(text);
+            if (dispatcher.HasThreadAccess) copies.WriteUserCopy(text);
+            else copies.PostProgramWrite(text);
         }
         async void Paste(object sender, TypedEventHandler<object, string> pasteText) {
             if (!Current()) return;
@@ -175,5 +175,6 @@ public sealed partial class MainWindow
 
     void PaneGotFocus(object sender, RoutedEventArgs args) { insidePane = true; SendFocus(); }
     void PaneLostFocus(object sender, RoutedEventArgs args) { insidePane = false; SendFocus(); }
-    void SendFocus() => connection?.Focus(!closing && active && insidePane);
+    bool IsPaneFocused => !closing && active && insidePane;
+    void SendFocus() => connection?.Focus(IsPaneFocused);
 }

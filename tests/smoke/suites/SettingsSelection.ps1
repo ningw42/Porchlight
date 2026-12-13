@@ -5,8 +5,20 @@ using namespace System.Windows.Automation
 Add-Type -AssemblyName PresentationCore
 
 # Only the operator sends pointer input. UIA range.Select() does not exercise native mouse release.
-if ([Console]::IsInputRedirected -or (Read-Host 'This check replaces the clipboard. On a disposable desktop with clipboard sharing and history disabled, type YES to continue') -cne 'YES') {
+if ([Console]::IsInputRedirected -or (Read-Host 'This check replaces the clipboard. On a disposable desktop with clipboard history, sync, and VM/remote clipboard sharing disabled, type YES to continue') -cne 'YES') {
     throw 'SettingsSelection requires an attended desktop with a disposable clipboard'
+}
+
+function GetInitialPane {
+    if (!$state.activeAddress) { CommitTerminal $localWork t74 }
+    $address = $state.activeAddress
+    $address, (WaitForTerminalText PaneHost $root "Fixture $address").DocumentRange.GetEnclosingElement()
+}
+
+function CheckPlainTextClipboard {
+    if ([Windows.Clipboard]::ContainsData([Windows.DataFormats]::Html) -or [Windows.Clipboard]::ContainsData([Windows.DataFormats]::Rtf)) {
+        throw 'Expected plain text, not formatted clipboard data'
+    }
 }
 
 function CheckMouseSelection($address, $word, [bool]$enabled) {
@@ -17,9 +29,7 @@ function CheckMouseSelection($address, $word, [bool]$enabled) {
     [void](WaitFor 'mouse selection retained on release' { $text.GetSelection()[0].GetText(-1) -ceq $word })
     $expected = if ($enabled) { $word } else { 'P' }
     if ([Windows.Clipboard]::GetText() -cne $expected) { throw 'Unexpected clipboard after mouse release' }
-    if ([Windows.Clipboard]::ContainsData([Windows.DataFormats]::Html) -or [Windows.Clipboard]::ContainsData([Windows.DataFormats]::Rtf)) {
-        throw 'Expected plain text, not formatted clipboard data'
-    }
+    CheckPlainTextClipboard
 
     # Distinguish paste from copying the selection again. The peer rejects any unsolicited input.
     if ($enabled) {
@@ -70,9 +80,7 @@ function CheckOsc52($address, $pane, [bool]$enabled, [switch]$Unfocused) {
         CursorProbe $address "$($probe.Vt)`e[5n" "`e[0n" "to render $($probe.Name) and reply only to the status request"
         if ($probe.Writes) {
             [void](WaitFor 'last OSC 52 write reached the clipboard' { [Windows.Clipboard]::GetText() -ceq $lastWrite })
-            if ([Windows.Clipboard]::ContainsData([Windows.DataFormats]::Html) -or [Windows.Clipboard]::ContainsData([Windows.DataFormats]::Rtf)) {
-                throw 'Expected plain text from OSC 52'
-            }
+            CheckPlainTextClipboard
         }
         # Render credit precedes a posted UI-thread writer. Don't pass on the initial sentinel or a transient write.
         $expected = if ($probe.Writes) { $lastWrite } else { $sentinel }
@@ -102,9 +110,7 @@ $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-selection-' + [guid
 $settingsPath = Join-Path $scratch settings.toml
 try {
     Invoke-SmokeFixture -SettingsPath $settingsPath -Test {
-        if (!$state.activeAddress) { CommitTerminal $localWork t74 }
-        $first = $state.activeAddress
-        $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
+        $first, $pane = GetInitialPane
         CheckOsc52 $first $pane $false # Omitted permission.
         CheckMouseSelection $first ALPHA $false
         ToggleTerminalSwitch AllowOsc52ClipboardWriteSwitch
@@ -123,9 +129,7 @@ try {
         CheckMouseSelection t75 CHARLIE $true
     }
     Invoke-SmokeFixture -SettingsPath $settingsPath -Test {
-        if (!$state.activeAddress) { CommitTerminal $localWork t74 }
-        $first = $state.activeAddress
-        $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
+        $first, $pane = GetInitialPane
         CheckOsc52 $first $pane $true
         CheckMouseSelection $first DELTA $true
         ToggleTerminalSwitch CopyOnSelectionSwitch
@@ -135,9 +139,7 @@ try {
         CheckCopyShortcuts $first
     }
     Invoke-SmokeFixture -SettingsPath $settingsPath -Test {
-        if (!$state.activeAddress) { CommitTerminal $localWork t74 }
-        $first = $state.activeAddress
-        $pane = (WaitForTerminalText PaneHost $root "Fixture $first").DocumentRange.GetEnclosingElement()
+        $first, $pane = GetInitialPane
         CheckOsc52 $first $pane $false # Explicit false after restart, not just the omitted default.
     }
 } finally { if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force } }
