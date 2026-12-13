@@ -133,7 +133,7 @@ public sealed partial class MainWindow
                 try
                 {
                     var focused = viewerHost.FocusMarker();
-                    if (active && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem ||
+                    if (mainActive && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem ||
                         focused is AgentRow row && row.Target == target))
                         viewerHost.Focus();
                 }
@@ -188,6 +188,6 @@ public sealed partial class MainWindow
 
     void PaneGotFocus(object sender, RoutedEventArgs args) { insidePane = true; SendFocus(); }
     void PaneLostFocus(object sender, RoutedEventArgs args) { insidePane = false; SendFocus(); }
-    bool IsPaneFocused => !closing && active && insidePane;
+    bool IsPaneFocused => !closing && mainActive && insidePane;
     void SendFocus() => connection?.Focus(IsPaneFocused);
 }

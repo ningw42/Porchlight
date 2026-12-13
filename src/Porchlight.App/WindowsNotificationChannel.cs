@@ -7,7 +7,7 @@ using Porchlight.Core;
 
 namespace Porchlight.App;
 
-internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : INotificationChannel
+internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : IBackgroundNotificationChannel
 {
     static readonly TimeSpan removalTimeout = TimeSpan.FromSeconds(2);
     readonly string instance = Guid.NewGuid().ToString("N");
@@ -16,9 +16,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     AppNotificationManager? manager;
     volatile bool closing;
 
-    public ChannelScope Scope => ChannelScope.Background;
     public event Action<TerminalRef>? Activated;
-    public event Action<TerminalRef>? Dismissed { add { } remove { } } // Action Center provides no dismissal callback.
 
     Task Queue(Func<Task> command)
     {
@@ -92,6 +90,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     {
         closing = true;
         if (pending == null) return;
+        // Supersede queued per-toast removals with one group cleanup before unregistering.
         var cleanup = Queue(async () =>
         {
             if (manager == null) return;

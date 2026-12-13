@@ -47,8 +47,8 @@
 - Route on the window’s owner thread. Channels marshal user actions back to that thread; programmatic withdrawal is not a dismissal. Only activation requests navigation, and the center never writes seen labels.
 - Finish the current delivery before applying nested callbacks in arrival order. A failed delivery must not strand later callbacks or shutdown.
 - Once shutdown is requested, discard pending routing changes and ignore new ones. All disposal callers share one completion for channel cleanup.
-- Queue each presence change together with its drained catalog batch before delivering either. On return, skip promotion for notices that batch replaces or retracts.
-- Preserve foreground notices on deactivation. On return, suppress the watched target before promoting unresolved background notices; `Always` channels already have them.
+- Show other terminals in-app immediately. Becoming ready withdraws an existing notice; later unread arrivals for that pane remain hidden while it is viewed. Announce only foreground arrivals, not a catalog backlog drained on activation.
+- Mirror background arrivals even for the ready pane. Withdraw only active background notices; returning clears them without touching the cards.
 
 # Settings persistence
 

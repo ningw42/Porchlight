@@ -64,6 +64,27 @@ public class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task ConfirmedPaneExitRetractsBeforeCompletionWithoutWaitingForCatalogRemoval()
+    {
+        using var p = new Peer(); var clock = new FakeTimeProvider();
+        await using var s = await Connect(p, [Terminal("t1", "working")], clock);
+        var pane = s.Attach("t1", 24, 80, _ => { }, s.Identity.Id);
+        await p.Attached((await p.Request("terminal.attach")).Id, address: "t1");
+        Assert.IsTrue(await pane.Accepted);
+        await Send(p, Status(1, "blocked"));
+        var alert = s.DrainNotifications().Single();
+        Assert.AreEqual(NotificationKind.NeedsInput, alert.Notification!.Kind);
+
+        await p.Write(4, 2, "{\"reason\":\"exited\",\"exit_code\":0}"u8.ToArray());
+        Assert.AreEqual(EndKind.Exited, (await pane.Completion.WaitAsync(TimeSpan.FromSeconds(5))).Kind);
+        Assert.AreEqual(new NotificationChange(alert.Target, null), s.DrainNotifications().Single());
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.IsEmpty(s.DrainNotifications());
+        await Send(p, Event(2, "removed", null));
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod]
     public async Task WatchCancelsOnlyItsTargetAndRemembersWatchingAcrossTurnSettle()
     {
         using var peer = new Peer(); var clock = new FakeTimeProvider();

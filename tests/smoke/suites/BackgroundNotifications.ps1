@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/OfflineViewer.ps1"
+. "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
 function Read-NotificationLog { Get-Content -LiteralPath $log | ConvertFrom-Json }
 
@@ -10,19 +11,30 @@ $log = Join-Path $scratch 'nested\alerts.jsonl'
 try {
     Invoke-SmokeFixture -NotificationLog ([IO.Path]::GetRelativePath([Environment]::CurrentDirectory, $log)) -Instant -BeforeConnect {
         ActivateFixtureWindow
+        $state.supportsRun = $true
     } -Test {
-        $state.agentEvent = @{ type='status'; terminal='t74'; data=@{status=@{app='codex'; state='blocked'}} }
-        $state.catalogEdit.SetResult('agent-event')
+        SendAgentEvent status t74 @{status=@{app='codex'; state='blocked'}}
         [void](WaitFor 'watched prompt in the roster badge' { (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' })
         if ((FindId ActivateNotice) -or (Get-Content -LiteralPath $log)) { throw 'Notified for the watched terminal' }
 
+        # Hold the reply so a new pane can become ready later without any input to the main window.
+        $state.expectRun = @{ route='t82'; address='t82'; space='sp1' }
+        (FindId AddButton (FindId TerminalTabs)).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+        [void](WaitFor 'pending tab creation' { $state.runSpace -ceq 'sp1' })
+        $settings = OpenSettings -WaitForActivation
+        $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+        SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
+        [void](WaitFor 'other terminal card while Settings is active' { (FindId NoticeTitle).Current.Name -ceq 'loose first' })
+        if (Read-NotificationLog) { throw 'Settings was treated as background' }
+
         $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
         $window.SetWindowVisualState('Minimized')
-        [void](WaitFor 'minimized fixture' { $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -ne $hwnd })
-        $state.agentEvent = @{ type='status'; terminal='t75'; data=@{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}} }
-        $state.catalogEdit.SetResult('agent-event')
-        [void](WaitFor 'flushed background prompt' { (Test-Path -LiteralPath $log) -and (Get-Content -LiteralPath $log) })
-        $entry = Read-NotificationLog
+        [void](WaitFor 'main window minimized with Settings still active' { $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
+        SendAgentEvent status t74 @{status=@{app='codex'; state='idle'}}
+        [void](WaitFor 'toast for the rendered terminal' { Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq 't74' -and $_.kind -ceq 'Done' } })
+        if ((FindId NoticeTitle).Current.Name -cne 'loose first' -or (FindId NoticeOverflow)) { throw 'Rendered terminal appeared in the card stack' }
+        SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}}
+        $entry = WaitFor 'flushed background prompt' { Read-NotificationLog | Where-Object address -CEQ 't75' }
         if ($entry.action -cne 'show' -or $entry.machineId -cne 'core-local' -or $entry.address -cne 't75' -or $entry.kind -cne 'NeedsInput' -or
             $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {
             throw 'Wrong background notification for the local prompt'
@@ -37,38 +49,42 @@ try {
         [void](WaitFor 'remote exit withdraws from the background' {
             Read-NotificationLog | Where-Object { $_.action -ceq 'withdraw' -and $_.machineId -ceq 'core-studio' -and $_.address -ceq 'studio/t76' }
         })
+        $button = WaitFor 'local prompt already in the card while away' {
+            $b = FindId ActivateNotice
+            if ($b.Current.Name -ceq 'Pi · Needs input: Auth, π - ScopeJobs, Local · Personal') { $b }
+        }
+        [void][PorchlightChrome]::ShowWindowAsync($hwnd, 4) # SW_SHOWNOACTIVATE
+        [void](WaitFor 'restoring the main window clears toasts without taking focus from Settings' {
+            $window.Current.WindowVisualState -ne 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd -and
+                (Read-NotificationLog | Where-Object action -CEQ 'withdraw_all')
+        })
+        # The rendered terminal's Done is still unread: restoring under Settings did not watch it.
+        # Completing the pending tab creation now reveals that alert without displacing newer prompts.
+        $state.catalogEdit.SetResult('confirm-create')
+        [void](WaitFor 'unseen rendered alert joins the stack when its pane is left behind Settings' {
+            (PaneMatches t82 't82 · fixture shell') -and (FindId NoticeOverflow).Current.Name -ceq '+2 more' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd
+        })
         $window.SetWindowVisualState('Maximized')
         ActivateFixtureWindow
-        [void](WaitFor 'promoted local prompt and background withdrawal' {
-            (FindId ActivateNotice).Current.Name -ceq 'Pi · Needs input: Auth, π - ScopeJobs, Local · Personal' -and
-                (Read-NotificationLog | Where-Object { $_.action -ceq 'withdraw' -and $_.address -ceq 't75' })
-        })
+        if (![Automation]::Compare($button, (FindId ActivateNotice))) { throw 'Activation replaced the displayed card' }
 
         AuthorizeAttach t75
-        (Pattern ActivateNotice ([InvokePattern]::Pattern)).Invoke()
-        [void](WaitFor 'promoted card opens its exact terminal without unmaximizing' {
+        $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+        [void](WaitFor 'original card opens its exact terminal without unmaximizing' {
             $window.Current.WindowVisualState -eq 'Maximized' -and [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -and (PaneMatches t75 $personal.t75)
         })
         if ($CheckFocus) { CheckTerminalFocus t75 }
     }
     $entries = @(Read-NotificationLog)
-    if (($entries.action -join ',') -cne 'show,show,withdraw,withdraw,withdraw,withdraw_all' -or $entries[3].machineId -cne 'core-local' -or $entries[3].address -cne 't75') {
+    if (($entries.action -join ',') -cne 'show,show,show,withdraw,withdraw_all') {
         throw "Unexpected notification sequence: $($entries.action -join ',')"
     }
     if ($entries | Where-Object { $_.PSObject.Properties.Name -contains 'title' -or (($_ | ConvertTo-Json -Compress) -match 'ScopeJobs|private-|remote sibling') }) {
         throw 'Private terminal text reached the notification log'
     }
-    # A recorder write failure on WithdrawAll must not strand a cancelled AppWindow.Closing event.
-    $lockedLog = Join-Path $scratch 'locked.jsonl'
-    Invoke-OfflineFixture -NotificationLog $lockedLog -TestAndClose {
-        $reader = [IO.File]::Open($lockedLog, 'Open', 'Read', 'ReadWrite')
-        try {
-            $reader.Lock(0, 4096)
-            (Pattern Close ([InvokePattern]::Pattern)).Invoke()
-            if (!$viewer.WaitForExit(5000)) { throw 'Recorder write failure prevented window close' }
-            if ($reader.Length -ne 0) { throw 'The fixture did not block the recorder write' }
-        } finally { $reader.Dispose() }
-    }
+    $unusedLog = Join-Path $scratch 'unused.jsonl'
+    Invoke-OfflineFixture -NotificationLog $unusedLog -TestAndClose { (Pattern Close ([InvokePattern]::Pattern)).Invoke() }
+    if ((Get-Item -LiteralPath $unusedLog).Length) { throw 'Shutdown withdrew a background notification that was never sent' }
     $expectLaunchError = {
         [void](WaitFor 'invalid options rejected before settings and gateway startup' {
             (FindId Status).Current.Name -clike 'Launch settings:*' -and !(FindId SettingsButton).Current.IsEnabled

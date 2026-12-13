@@ -9,6 +9,7 @@ public static class PorchlightChrome {
     [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32", SetLastError=true)] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     public static void Resize(IntPtr hwnd, int w, int h) {
         // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
@@ -62,6 +63,10 @@ function WaitFor($description, [scriptblock]$condition) {
     } while ($clock.Elapsed.TotalSeconds -lt 10)
     $status = if ($root) { (FindId Status).Current.Name }
     throw "Timed out waiting for $description (Status: $status)"
+}
+function SendAgentEvent($type, $address, $data) {
+    $state.agentEvent = @{ type=$type; terminal=$address; data=$data }
+    $state.catalogEdit.SetResult('agent-event')
 }
 function ActivateFixtureWindow {
     [void](WaitFor 'foreground fixture window' {

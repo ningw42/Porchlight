@@ -13,7 +13,7 @@
   </Grid.Resources>
   <Button x:Name="ActivateNotice" Style="{StaticResource SubtleButtonStyle}" CornerRadius="{ThemeResource OverlayCornerRadius}"
           HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="8,8,12,10"
-          AllowFocusOnInteraction="False" IsTabStop="False" AutomationProperties.LiveSetting="Polite">
+          AllowFocusOnInteraction="False" IsTabStop="False">
     <Grid ColumnDefinitions="3,*" ColumnSpacing="10">
       <Border x:Name="TypeBar" CornerRadius="2" />
       <StackPanel Grid.Column="1" Spacing="3">

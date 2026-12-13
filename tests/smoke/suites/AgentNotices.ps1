@@ -1,9 +1,6 @@
 using namespace System.Windows.Automation
 
-function SendAgentEvent($type, $address, $data) {
-    $state.agentEvent = @{ type=$type; terminal=$address; data=$data }
-    $state.catalogEdit.SetResult('agent-event')
-}
+. "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
 function WaitNotice($eyebrow, $title, $context, [int]$more = 0) {
     [void](WaitFor "$eyebrow, $title ($more more)" {
@@ -78,6 +75,25 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'dismissed prompt is still unread in Agents' {
         (FindId AgentRow-core-local-t78).Current.Name -ceq 'Needs input, Codex, Local · Unassigned' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention'
     })
+
+    SendAgentEvent status studio/t74 @{status=@{app='pi'; state='blocked'}}
+    WaitNotice 'Pi · Needs input' 'remote twin' 'studio · Work'
+    $state.holdAttach = $true
+    AuthorizeAttach core-studio/t74
+    (Find-TerminalItem (FindId TerminalTabs) $viewer.Id $remoteWork['core-studio/t74']).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    [void](WaitFor 'alerting tab selected but not yet attached' { $state.activeAddress -ceq 'core-studio/t74' })
+    $settings = OpenSettings -WaitForActivation
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    WaitNotice 'Pi · Needs input' 'remote twin' 'studio · Work'
+    $state.catalogEdit.SetResult('grant-attach')
+    [void](WaitFor 'ready tab withdraws its card without taking focus or marking it seen' {
+        (PaneMatches core-studio/t74 $remoteWork['core-studio/t74']) -and !(FindId ActivateNotice) -and
+            [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd -and !$state.focusedAddress
+    })
+    $state.expectSeen = @{ route='core-studio/t74'; turn='0' }
+    ActivateFixtureWindow
+    [void](WaitFor 'return to the ready pane marks it seen' { !$state.expectSeen })
+    CloseSettings $settings
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {

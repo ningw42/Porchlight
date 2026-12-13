@@ -11,6 +11,8 @@ public sealed partial class MainWindow
     const string StaleAgentNotice = "That terminal is no longer available.";
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalRef? viewed, shownViewed;
+    TerminalRef? ReadyPane => connection?.Completion.IsCompleted == false ? viewed : null;
+    bool mainActive, settingsActive, settlingActivation;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
 
@@ -31,12 +33,12 @@ public sealed partial class MainWindow
     [DllImport("user32.dll", ExactSpelling = true)]
     static extern bool SetForegroundWindow(nint hwnd);
 
-    void ActivateNotification(TerminalRef target, ChannelScope source)
+    void ActivateNotification(TerminalRef target, bool fromBackground)
     {
         if (closing) return;
         // A synchronous window activation must see the new selection, not mark the outgoing pane seen.
         JumpTo(target);
-        if (source != ChannelScope.Background) return;
+        if (!fromBackground) return;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();
         SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
@@ -62,11 +64,31 @@ public sealed partial class MainWindow
         if (viewed == target) RestorePaneFocus(revision);
     }
 
+    void ActivationChanged(bool activated)
+    {
+        if (closing) return;
+        // WinUI deactivates the old window before activating the next. Stop watching immediately,
+        // but let that handoff settle before delivering any notices as background arrivals.
+        if (!activated && !settlingActivation)
+        {
+            settlingActivation = true;
+            DispatcherQueue.TryEnqueue(() => { settlingActivation = false; SyncNotifications(); });
+        }
+        SyncWatchAndSidebar();
+    }
+
+    void SyncNotifications()
+    {
+        if (closing || notifications == null) return;
+        bool appForeground = mainActive || (settingsActive && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized });
+        if (settlingActivation && !appForeground) return;
+        notifications.SetPresence(appForeground, ReadyPane, session?.DrainNotifications());
+    }
+
     void SyncWatchAndSidebar(MachineDirectory? directoryToShow = null)
     {
-        var watched = active && !closing && connection?.Completion.IsCompleted == false ? viewed : null;
-        session?.Watch(watched);
-        if (!closing) notifications?.SetPresence(active, watched, session?.DrainNotifications());
+        session?.Watch(mainActive && !closing ? ReadyPane : null);
+        SyncNotifications();
         var agents = session?.Agents ?? [];
         // Core publishes new immutable directories. If a reader update overtook this repaint,
         // its queued refresh will render both views; never mix a newer roster with the old tree.
