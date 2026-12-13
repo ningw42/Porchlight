@@ -17,6 +17,17 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 
 Run the standard set for changes to startup or the shared fixture. Run `-Suite SettingsFocus` on a foreground desktop to verify the first keystroke after closing Settings. It is also included in `-Suite Settings -CheckFocus`. For the other Settings checks, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. All fixture launchers disable Windows notifications or redirect them to a private JSONL file. The runner compares the fixture executable’s HKCU notification registration before and after the suites; never test against live Notification Center. `SettingsColors` and `SettingsPersistence` pixel luminance assertions require standard (non-High-Contrast) Windows theming, and backdrop translucency/Mica contrast checks also require Windows Transparency Effects (plus Windows 11 for Mica vs Mica Alt); when those OS gates are off, pixel assertions skip cleanly while all UIA assertions still run. Qualify the extended title bars on Windows 11 with title-bar customization support; these suites do not qualify the native-caption fallback. Use `Agents` for Spaces/Agents switcher alignment (row edges, label centers, and attention badge), the agent roster, exact jumps, and shared seen labels; add `-CheckFocus` to verify typing across mode switches and seen updates on window reactivation. Use `AgentNotices` for card priority, collapsed-sidebar visibility, dismissal, exact and stale jumps, and automatic withdrawal. Add `-CheckFocus` to verify that typing continues in the same pane. `BackgroundNotifications` minimizes its fixture, checks recorded delivery, withdrawal and promotion, and clicks the promoted in-app card. The Windows toast click and foreground restoration are [manual checks](#manual-windows-notification-activation). Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for flush workspace and first-cell bounds, program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
 
+### Live hyperlink activation
+
+Build the dedicated `HyperlinkFixture` configuration. It replaces the Windows shell launcher at compile time; it cannot start a browser or file handler. The `Hyperlinks` suite drives the mounted control’s Mark-mode activation at a rendered link on both `t74` twins. It checks the real event and shell-boundary digests, not physical mouse routing; no desktop click or installed WSL distro is needed.
+
+```powershell
+$project = './src/Porchlight.App/Porchlight.App.csproj'
+dotnet build $project -c HyperlinkFixture
+$out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getProperty:TargetDir
+.\tests\smoke\MachineSpaces.ps1 -Exe (Join-Path $out 'Porchlight.exe') -Suite Hyperlinks
+```
+
 ### Live selection, copy/paste, and OSC 52 writes
 
 `SettingsLayout` and `SettingsPersistence` are clipboard-free: they check the Clipboard card and switch, independence from Copy on selection, preview non-replay, and how the permission is saved and restored. To test actual clipboard delivery, use a **disposable Windows desktop with clipboard history, sync, and VM/remote clipboard sharing disabled**. The opt-in suite overwrites the clipboard; it does not save, print, or restore its previous contents.

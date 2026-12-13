@@ -69,8 +69,8 @@ public sealed partial class MainWindow
             var machine = directory.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
             var terminal = machine != null && selectedSpace != null && selectedMachine?.Id == machine.Id ?
                 directory.TerminalsIn(machine, selectedSpace).FirstOrDefault(t => t.Address == target.Address) : null;
-            if (terminal == null) throw new CoreException("That terminal or space is no longer available. Choose a live terminal.");
-            MountPane(gateway, target, terminal.Label, version, selectionFocus);
+            if (machine == null || terminal == null) throw new CoreException("That terminal or space is no longer available. Choose a live terminal.");
+            MountPane(gateway, target, machine.IsLocal, terminal.Label, version, selectionFocus);
         }
         catch (Exception ex)
         {
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
         }
     }
 
-    void MountPane(CoreSession gateway, TerminalRef target, string label, long version, object? selectionFocus)
+    void MountPane(CoreSession gateway, TerminalRef target, bool isLocal, string label, long version, object? selectionFocus)
     {
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
@@ -112,7 +112,13 @@ public sealed partial class MainWindow
                 }
             } catch { if (Current()) ShowStatus("Clipboard unavailable."); }
         }
-        mountedViewer = viewerHost.Mount((ulong)WinRT.Interop.WindowNative.GetWindowHandle(this), initial, bridge, Copy, Paste);
+        void Open(object sender, string text) => dispatcher.TryEnqueue(() =>
+        {
+            var delivery = Current() && TerminalHyperlink.Resolve(text, isLocal) is { } link
+                ? Task.Run(() => link.Open(OpenWithShell)) : Task.CompletedTask;
+            ObserveFixtureDelivery(text, delivery);
+        });
+        mountedViewer = viewerHost.Mount((ulong)WinRT.Interop.WindowNative.GetWindowHandle(this), initial, bridge, Copy, Paste, Open);
         _ = WatchPane();
 
         async Task WatchPane()
@@ -139,6 +145,13 @@ public sealed partial class MainWindow
             ClearTerminalSelection(end.Message);
         }
     }
+
+    partial void ObserveFixtureDelivery(string text, Task delivery);
+
+#if !HYPERLINK_FIXTURE
+    static void OpenWithShell(string destination) =>
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(destination) { UseShellExecute = true, ErrorDialog = false })?.Dispose();
+#endif
 
     void ClearTerminalSelection(string notice)
     {

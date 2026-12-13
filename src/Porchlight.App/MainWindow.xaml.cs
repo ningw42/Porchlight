@@ -107,7 +107,10 @@ public sealed partial class MainWindow : Window
 
         loadingSettings = LoadSettingsAsync(storageRoot);
         connecting = ConnectAsync(options.Pipe);
+        StartHyperlinkFixture();
     }
+
+    partial void StartHyperlinkFixture();
 
     async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
     {

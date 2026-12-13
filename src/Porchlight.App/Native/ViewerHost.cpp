@@ -49,7 +49,7 @@ struct ViewerKeys : winrt::implements<ViewerKeys, term::IKeyBindings>
 
 // As in the settings preview, keep the TermControl itself on the XAML thread. Even an
 // event's sender projected to C# would defer native destruction to managed finalization.
-extern "C" __declspec(dllexport) HRESULT __stdcall MountViewerWithClipboardText(void* host, uint64_t hwnd, void* settings, void* connection, void* copy, void* paste) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint64_t hwnd, void* settings, void* connection, void* copy, void* paste, void* open) noexcept
 {
     try
     {
@@ -57,11 +57,16 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewerWithClipboardText(
         term::TermControl control(content);
         try
         {
+#ifdef HYPERLINK_FIXTURE
+            control.Tag(content.Core()); // Native-only access to the actual mounted core for fixture input.
+#endif
             control.OwningHwnd(hwnd);
             control.KeyBindings(winrt::make<ViewerKeys>(control));
-            using ClipboardText = TypedEventHandler<IInspectable, winrt::hstring>;
-            auto onCopy = fromAbi<ClipboardText>(copy);
-            auto onPaste = fromAbi<TypedEventHandler<IInspectable, ClipboardText>>(paste);
+            using TextHandler = TypedEventHandler<IInspectable, winrt::hstring>;
+            auto onCopy = fromAbi<TextHandler>(copy);
+            auto onPaste = fromAbi<TypedEventHandler<IInspectable, TextHandler>>(paste);
+            auto onOpen = fromAbi<TextHandler>(open);
+            control.OpenHyperlink([onOpen](auto&&, auto&& args) { onOpen(nullptr, args.Uri()); });
             control.WriteToClipboard([onCopy](auto&&, auto&& args) { onCopy(nullptr, args.Plain()); });
             control.PasteFromClipboard([onPaste, core = winrt::make_weak(content.Core())](auto&&, auto&&) {
                 // The original paste args capture a *strong* core. Pass only a weak destination

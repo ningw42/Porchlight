@@ -13,7 +13,7 @@ internal sealed class ViewerHost(Border host)
 {
     const string Library = TerminalHost.Library;
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
-    static extern int MountViewerWithClipboardText(nint host, ulong hwnd, nint settings, nint connection, nint copy, nint paste);
+    static extern int MountViewer(nint host, ulong hwnd, nint settings, nint connection, nint copy, nint paste, nint open);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int ApplyViewerSettings(nint host, nint settings);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -32,7 +32,8 @@ internal sealed class ViewerHost(Border host)
     }
 
     internal TerminalOptionsSession Mount(ulong hwnd, TerminalOptions initial, PaneConnection connection,
-        TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste)
+        TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste,
+        TypedEventHandler<object, string> open)
     {
         var settings = new ControlSettings(initial);
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
@@ -40,8 +41,9 @@ internal sealed class ViewerHost(Border host)
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
         using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(copy);
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
-        Marshal.ThrowExceptionForHR(MountViewerWithClipboardText(
-            parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr));
+        using var onOpen = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(open);
+        Marshal.ThrowExceptionForHR(MountViewer(
+            parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr, onOpen.ThisPtr));
         return new TerminalOptionsSession(new LiveTarget(this, connection), initial);
     }
 

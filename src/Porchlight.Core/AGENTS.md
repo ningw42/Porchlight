@@ -18,6 +18,12 @@
 - Distinguish detach, transport loss, and confirmed program exit.
 - The control cannot identify input origin. Only writes nested in the same attachment’s synchronous output callback qualify as automatic input, and only if both the handshake and attach reply advertise support. Send all other writes as ordinary input.
 
+# Terminal hyperlinks
+
+- `TerminalHyperlink.Resolve` uses the owning pane’s `IsLocal`, without I/O: explicit HTTP(S) links work on either machine; `file://` links work only on Local, for Windows drives or named `wsl.localhost` / `wsl$` distro shares.
+- Percent-decode file segments as strict UTF-8. Normalize dot segments lexically within the original drive or distro root; reject DOS device names on drives.
+- `Open` checks file or directory existence only for accepted file targets. A missing path or failed shell launch is silent.
+
 # Spaces and tabs
 
 - Project the catalog without attaching. Space IDs are machine-local. Saved membership wins over labels; use the first saved placement of each address, preferring machine-local keys over qualified keys.
