@@ -15,6 +15,7 @@ public sealed partial class MainWindow
 
     TaskCompletionSource<string>? processed;
     string? shellDigest;
+    int shellCalls;
     bool failLaunch;
     readonly int uiThread = Environment.CurrentManagedThreadId;
 
@@ -23,6 +24,7 @@ public sealed partial class MainWindow
     // This is the only shell boundary compiled into HyperlinkFixture, including when no driver connects.
     void OpenWithShell(string destination)
     {
+        Interlocked.Increment(ref shellCalls);
         shellDigest = Environment.CurrentManagedThreadId == uiThread ? "unexpected UI thread" : Digest(destination);
         if (failLaunch) throw new Win32Exception();
     }
@@ -30,7 +32,7 @@ public sealed partial class MainWindow
     async partial void ObserveFixtureDelivery(string text, Task delivery)
     {
         await delivery;
-        processed?.SetResult($"{Digest(text)} {shellDigest ?? "-"}");
+        processed?.SetResult($"{Digest(text)} {shellCalls} {shellDigest ?? "-"}");
     }
 
     async partial void StartHyperlinkFixture()
@@ -45,6 +47,7 @@ public sealed partial class MainWindow
             using var writer = new StreamWriter(pipe) { AutoFlush = true };
             while (await reader.ReadLineAsync(stop) is { } command && command is "open" or "fail" or "retire")
             {
+                shellCalls = 0;
                 shellDigest = null;
                 failLaunch = command == "fail";
                 processed = new(TaskCreationOptions.RunContinuationsAsynchronously);

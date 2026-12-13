@@ -12,8 +12,13 @@ function CheckActivation($address, $link, $expected, $command = 'open', [switch]
     CursorProbe $address "`e[3J`e[2J`e[H$render`e[1;2H`e[5n" "`e[0n" 'to render the fixture link'
     $writer.WriteLine($command)
     $response = $reader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
-    $shell = if ($null -eq $expected) { '-' } else { Digest $expected }
+    $shell = if ($null -eq $expected) { '0 -' } else { "1 $(Digest $expected)" }
     if ($response -cne "$(Digest $link) $shell") { throw "Unexpected activation or shell result for $address ($command)" }
+}
+function CheckTwin($address, $expectedFile) {
+    CheckActivation $address $web $web
+    CheckActivation $address $plain $plain -plain
+    CheckActivation $address $file $expectedFile
 }
 function CheckUnchanged($machine, $terminals, $address) {
     CheckScope $machine Work $terminals $address
@@ -38,9 +43,7 @@ try {
         $reader = [IO.StreamReader]::new($control)
         $writer = [IO.StreamWriter]::new($control); $writer.AutoFlush = $true
         (FindId SettingsButton).SetFocus()
-        CheckActivation t74 $web $web
-        CheckActivation t74 $plain $plain -plain
-        CheckActivation t74 $file $scratch
+        CheckTwin t74 $scratch
         CheckActivation t74 'mailto:fixture@example.test' $null
         CheckActivation t74 $web $web fail
         CheckUnchanged core-local $localWork t74
@@ -53,9 +56,7 @@ try {
         (Pattern MachineGroup-core-studio ([ExpandCollapsePattern]::Pattern)).Expand()
         SelectSpace core-studio Work $remoteWork core-studio/t74
         (FindId SettingsButton).SetFocus()
-        CheckActivation core-studio/t74 $web $web
-        CheckActivation core-studio/t74 $plain $plain -plain
-        CheckActivation core-studio/t74 $file $null
+        CheckTwin core-studio/t74 $null
         CheckUnchanged core-studio $remoteWork core-studio/t74
     }
 } finally { $control.Dispose(); $dir.Delete($true) }

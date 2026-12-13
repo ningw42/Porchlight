@@ -7,9 +7,12 @@ public class TerminalHyperlinkTests
 {
     [TestMethod]
     [DataRow("file:///C:/", @"C:\")]
+    [DataRow("file:///C:/tools/editor.exe", @"C:\tools\editor.exe")]
+    [DataRow("file://wsl$/Ubuntu", @"\\wsl$\Ubuntu")]
     [DataRow("FiLe://LOCALHOST/d:/one/../two%20words/%E6%B0%B4%23.txt?q=no#no", @"d:\two words\水#.txt")]
     [DataRow("file://wsl.localhost/Debian/home/a+b#fragment?ignored", @"\\wsl.localhost\Debian\home\a+b")]
     [DataRow("file://WSL$/Ubuntu/a%2520b", @"\\wsl$\Ubuntu\a%20b")]
+    [DataRow("file://wsl.localhost/Debian/../../a/./b/../x~1", @"\\wsl.localhost\Debian\a\x~1")]
     public void OnlyTheOwningLocalPaneCanOpenWindowsPaths(string raw, string path)
     {
         var target = TerminalHyperlink.Resolve(raw, true);
@@ -42,6 +45,11 @@ public class TerminalHyperlinkTests
     [DataRow("file://wsl.localhost/")]
     [DataRow("file://wsl$//home")]
     [DataRow("file://wsl$/../home")]
+    [DataRow("file:///C:/unescaped space.txt")]
+    [DataRow("file:///C:/reserved{character}.txt")]
+    [DataRow("file:///C:/NUL.txt")]
+    [DataRow("file:///C:/lpt1.log")]
+    [DataRow("file:///C:/path%2Fseparator")]
     [DataRow("file:///C:/bad%")]
     [DataRow("file:///C:/bad%Q1")]
     [DataRow("file:///C:/bad%FF")]
