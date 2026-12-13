@@ -63,6 +63,11 @@ function WaitFor($description, [scriptblock]$condition) {
     $status = if ($root) { (FindId Status).Current.Name }
     throw "Timed out waiting for $description (Status: $status)"
 }
+function ActivateFixtureWindow {
+    [void](WaitFor 'foreground fixture window' {
+        [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -or [PorchlightChrome]::SetForegroundWindow($hwnd)
+    })
+}
 function Pattern($id, $pattern) {
     (WaitFor $id { FindId $id }).GetCurrentPattern($pattern)
 }
@@ -228,9 +233,7 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
         if ($BeforeConnect) { & $BeforeConnect }
         if ($CheckFocus) {
             # Allow startup auto-selection only after the fixture owns keyboard focus, not in a background window.
-            [void](WaitFor 'foreground fixture window for keyboard focus checks' {
-                [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -or [PorchlightChrome]::SetForegroundWindow($hwnd)
-            })
+            ActivateFixtureWindow
         }
         $peer = Start-ThreadJob -FilePath "$PSScriptRoot/FakeGateway.ps1" -ArgumentList $pipe,$state
         if ($CheckFocus -and $startupTerminal) { CheckTerminalFocus $startupTerminal } # No click or tab switch at launch.

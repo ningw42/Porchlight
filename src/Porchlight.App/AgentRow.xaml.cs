@@ -18,7 +18,7 @@ public sealed partial class AgentRow : Button
 
     internal void Display(Agent agent, int depth, bool current)
     {
-        Margin = new(Math.Min(depth, 4) * 12, 0, 0, 0);
+        Margin = new(depth * 12, 0, 0, 0);
         var title = agent.Terminal.Title;
         var status = agent.Status == AgentStatus.NeedsInput
             ? agent.RequestedInput is { } input ? $"Needs input: {input}" : "Needs input"

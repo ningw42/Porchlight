@@ -10,6 +10,11 @@ function CheckTyping($route) {
     [void](WaitFor 'first key on the same terminal channel' { $null -eq $state.expectInputByte })
 }
 
+function VisibleBadge {
+    (FindId AgentsMode).FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text)) |
+        Where-Object { $_.Current.Name -match '^\d+$' -and !$_.Current.IsOffscreen -and !$_.Current.BoundingRectangle.IsEmpty }
+}
+
 function SelectMode($id) {
     (Pattern $id ([SelectionItemPattern]::Pattern)).Select()
     [void](WaitFor "selected $id" { (Pattern $id ([SelectionItemPattern]::Pattern)).Current.IsSelected })
@@ -19,6 +24,9 @@ Invoke-SmokeFixture -Test {
     if (!(FindId SidebarMode) -or !(Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Current.IsSelected) {
         throw 'Expected the sidebar to start in Spaces mode'
     }
+    $spaces = Pattern SpacesMode ([SelectionItemPattern]::Pattern)
+    try { $spaces.RemoveFromSelection() } catch [InvalidOperationException] { } # A required-selection peer may reject deselection itself.
+    if (!$spaces.Current.IsSelected) { throw 'The sidebar must always have a selected mode' }
     if (!$startupTerminal) { CommitTerminal $localWork t74 }
     $route = $state.activeAddress
     $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
@@ -27,7 +35,7 @@ Invoke-SmokeFixture -Test {
     [void](WaitFor 'empty agent roster' {
         (FindId AgentRoster) -and (FindId AgentEmpty).Current.Name -ceq 'No active agents' -and !(FindId MachineBrowser)
     })
-    if ((FindId AgentsMode).Current.Name -cne 'Agents' -or (FindId AttentionBadge)) { throw 'Empty roster must not show a badge' }
+    if ((FindId AgentsMode).Current.Name -cne 'Agents' -or (VisibleBadge)) { throw 'Empty roster must not show a badge' }
     CheckTyping $route
     SelectMode SpacesMode
     CheckScope core-local Work $localWork $route
@@ -56,8 +64,11 @@ Invoke-SmokeFixture -BeforeConnect {
     $roster = FindId AgentRoster
     $parentId = 'AgentRow-core-studio-studio/t76'; $childId = 'AgentRow-core-studio-studio/t85'
     $order = 'AgentRow-core-local-t77','AgentRow-core-local-t78',$parentId,$childId,'AgentRow-core-local-t76','AgentRow-core-local-t75'
-    $rows = $roster.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) |
-        Where-Object { $_.Current.AutomationId -like 'AgentRow-*' }
+    function AgentButtons {
+        $roster.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) |
+            Where-Object { $_.Current.AutomationId -like 'AgentRow-*' }
+    }
+    $rows = AgentButtons
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
     if ($rows[0].Current.Name -cne 'Needs input: Permission, loose first, Codex, Local · Unassigned' -or
         $rows[2].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or
@@ -85,9 +96,14 @@ Invoke-SmokeFixture -BeforeConnect {
     })
     # Return to a full roster before exercising row invocations.
     [PorchlightChrome]::Resize($hwnd, 1200 * $scale, 800 * $scale)
+    [void](WaitFor 'visible attention count of two' { (VisibleBadge).Current.Name -ceq '2' })
     $state.catalogEdit.SetResult('agent-resumed')
-    [void](WaitFor 'agent resumed and badge updated' { (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' })
+    $afterResume = $order[1,2,3,4,0,5] -join ','
+    [void](WaitFor 'resumed agent moves below Done and badge updates' {
+        (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1' -and ((AgentButtons).Current.AutomationId -join ',') -ceq $afterResume
+    })
 
+    ActivateFixtureWindow # Seen writes require an active window, independently of optional keyboard checks.
     $state.expectSeen = @{ route='core-studio/t76'; turn='7'; hold=$true }
     AuthorizeAttach core-studio/t76
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
@@ -95,7 +111,7 @@ Invoke-SmokeFixture -BeforeConnect {
         $row = FindId $parentId
         (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) -and !$state.expectSeen -and
             $row.Current.Name -ceq 'Idle, remote sibling, Pi, studio · Work' -and $row.Current.ItemStatus -ceq 'Current terminal' -and
-            (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(FindId AttentionBadge)
+            (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(VisibleBadge)
     })
     $state.catalogEdit.SetResult('release-seen')
     if ($CheckFocus) {
@@ -114,7 +130,20 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'exact child remains highlighted in Agents' {
         (PaneMatches core-studio/t85 $remoteWork['core-studio/t85']) -and !$state.expectSeen -and (FindId $childId).Current.ItemStatus -ceq 'Current terminal'
     })
-    if ($CheckFocus) { CheckTerminalFocus core-studio/t85 }
+    if ($CheckFocus) {
+        CheckTerminalFocus core-studio/t85
+        # First select the parent tab, then invoke its row while the gateway withholds the attach grant.
+        $state.holdAttach = $true
+        AuthorizeAttach core-studio/t76
+        (Find-TerminalItem (FindId TerminalTabs) $viewer.Id $remoteWork['core-studio/t76']).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+        [void](WaitFor 'pending remote attach' { $state.activeAddress -ceq 'core-studio/t76' })
+        (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
+        $state.catalogEdit.SetResult('grant-attach')
+        CheckTerminalFocus core-studio/t76
+        AuthorizeAttach core-studio/t85
+        (Pattern $childId ([InvokePattern]::Pattern)).Invoke()
+        CheckTerminalFocus core-studio/t85
+    }
     (FindId SettingsButton).SetFocus()
     (Pattern $childId ([InvokePattern]::Pattern)).Invoke() # No second attach or seen write authorized.
     if ($CheckFocus) { CheckTerminalFocus core-studio/t85 }
@@ -134,6 +163,6 @@ Invoke-SmokeFixture -BeforeConnect {
     $state.catalogEdit.SetResult('disconnect')
     [void](WaitFor 'disconnected roster is empty and disabled' {
         (FindId AgentEmpty).Current.Name -ceq 'No active agents' -and !(FindId SidebarMode).Current.IsEnabled -and
-            !(FindId AgentRoster).Current.IsEnabled -and !(FindId $childId) -and !(FindId AttentionBadge)
+            !(FindId AgentRoster).Current.IsEnabled -and !(FindId $childId) -and !(VisibleBadge)
     })
 }

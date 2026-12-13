@@ -101,6 +101,11 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $run = $null
             }
             { $_ -like 'close-*' } { SendClose $_.Substring(6) }
+            'grant-attach' {
+                WriteFrame 0 0 $heldAttachReply
+                $heldAttachReply = $null
+                WriteFrame $active 0 ($utf8.GetBytes("Fixture $($state.activeAddress)`r`n"))
+            }
             'disconnect' {
                 $state.disconnected = $true
                 $pipe.Disconnect()
@@ -252,6 +257,11 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             $active = $nextChannel++; $state.activeAddress = $address; $state.nextTerminal = $null
             $state.columns = $request.params.cols; $state.rows = $request.params.rows
             $result = @{ channel=$active; terminal=$targets[$address] }
+            if ($state.holdAttach) {
+                $heldAttachReply = Reply $request.id $result
+                $state.holdAttach = $false
+                continue messages
+            }
         }
         'terminal.run' {
             if (!$state.supportsRun -or !$state.expectRun -or $run) { throw 'Unexpected or duplicate terminal.run' }

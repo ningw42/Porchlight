@@ -36,7 +36,12 @@ public sealed partial class MainWindow : Window
         // UI Automation can focus a segment before selecting it even with pointer focus disabled.
         long? typingRevision = null;
         SidebarMode.GettingFocus += (_, e) => typingRevision = e.FocusState == FocusState.Keyboard ? null : FocusedPaneRevision();
-        SidebarMode.SelectionChanged += (_, _) => RestorePaneFocus(typingRevision);
+        SidebarMode.SelectionChanged += (_, e) =>
+        {
+            // Single-selection ListView permits Ctrl-click to deselect. A mode is always required.
+            if (SidebarMode.SelectedItem == null && e.RemovedItems.Count != 0) SidebarMode.SelectedItem = e.RemovedItems[0];
+            RestorePaneFocus(typingRevision);
+        };
         SidebarMode.LostFocus += (_, _) => typingRevision = null;
         SettingsButton.AutomationFocusRequested += () => paneRevisionBeforeSettingsFocus = FocusedPaneRevision();
         SettingsButton.LosingFocus += (_, _) => paneRevisionBeforeSettingsFocus = null;
@@ -46,7 +51,7 @@ public sealed partial class MainWindow : Window
         ConfigureTitleBar();
         appTheme.Attach(this, SyncTerminalOptions);
         AppWindow.Resize(new SizeInt32(1440, 960));
-        Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); UpdateAgents(); };
+        Activated += (_, e) => { active = e.WindowActivationState != WindowActivationState.Deactivated; SendFocus(); RefreshSidebar(); };
         AppWindow.Closing += async (_, e) =>
         {
             if (mayClose) return;
@@ -351,7 +356,6 @@ public sealed partial class MainWindow : Window
         {
             selectedMachine = machine; selectedSpace = space;
             ShowLayoutWarning(catalog.LayoutWarning);
-            ShowMachineGroups(catalog);
             var items = machine != null && space != null ? catalog.TerminalsIn(machine, space) : [];
             if (enterSpace)
             {
@@ -362,7 +366,7 @@ public sealed partial class MainWindow : Window
             }
             else FollowClosedTab(catalog, items);
             ShowTerminalTabs(machine, items);
-            UpdateAgents();
+            RefreshSidebar(catalog);
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
@@ -393,6 +397,9 @@ public sealed partial class MainWindow : Window
         }
         while (rows.Count > machines.Count) rows.RemoveAt(rows.Count - 1);
     }
+
+    void ExpandMachine(HerdMachine machine) =>
+        MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == machine.Id)?.Expand();
 
     void SpaceChanged(MachineSpaceGroup group)
     {
@@ -432,9 +439,14 @@ public sealed partial class MainWindow : Window
     {
         if (updatingSelection || closing || session == null || selectedMachine is not { Available: true } machine ||
             selectedSpace is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: TerminalRef target } || target.MachineId != machine.Id) return;
+        ChooseTab(machine, space, target);
+    }
+
+    void ChooseTab(HerdMachine machine, TerminalSpace space, TerminalRef target)
+    {
         ++selectionIntent; startupPending = false; viewerNotice = null;
         spaceTabs.Remember(machine, space, target.Address);
-        SelectTerminal(target);
+        if (requested != target) SelectTerminal(target);
     }
 
     void SelectionStatus()
@@ -459,9 +471,8 @@ public sealed partial class MainWindow : Window
     {
         var end = await s.Completion;
         if (session != s || closing) return;
-        s.Watch(null);
-        session = null; startupPending = false;
         SelectTerminal(null);
+        session = null; startupPending = false;
         ShowScope(new([], []), null, null);
         ShowStatus(end.Message);
     }

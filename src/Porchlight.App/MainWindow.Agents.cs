@@ -8,6 +8,7 @@ public sealed partial class MainWindow
 {
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalRef? viewed, highlighted;
+    MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
 
     void JumpTo(TerminalRef target)
@@ -20,19 +21,25 @@ public sealed partial class MainWindow
             ShowStatus(viewerNotice = "That terminal is no longer available.");
             return;
         }
-        ++selectionIntent; startupPending = false; viewerNotice = null;
         ShowStatus();
-        spaceTabs.Remember(machine, space, target.Address);
-        MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == machine.Id)?.Expand();
-        SelectTerminal(target);
+        ChooseTab(machine, space, target);
+        ExpandMachine(machine);
         ShowScope(catalog, machine, space);
         if (viewed == target) RestorePaneFocus(revision);
     }
 
-    void UpdateAgents()
+    void RefreshSidebar(MachineDirectory? scope = null)
     {
-        session?.Watch(active && !closing ? viewed : null);
+        session?.Watch(active && !closing && connection?.Completion.IsCompleted == false ? viewed : null);
         var agents = session?.Agents ?? [];
+        // Core publishes new immutable directories. If a reader update overtook this repaint,
+        // its queued refresh will render both views; never mix a newer roster with the old tree.
+        if (session != null && session.Directory != (scope ?? shownDirectory)) return;
+        if (scope != null)
+        {
+            shownDirectory = scope;
+            ShowMachineGroups(scope);
+        }
         if (shownAgents == agents && highlighted == viewed) return;
         shownAgents = agents; highlighted = viewed;
         int count = agents.Count(a => !a.IsSubAgent && a.Status is AgentStatus.NeedsInput or AgentStatus.Done);

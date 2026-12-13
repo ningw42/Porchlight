@@ -41,7 +41,7 @@ public sealed partial class MainWindow
         if (requested == target) return;
         requested = target;
         viewed = null;
-        UpdateAgents();
+        RefreshSidebar();
         mountedViewer = null; // Stop applying edits to the outgoing control immediately.
         long version = ++revision;
         if (connection != null) _ = connection.CloseAsync();
@@ -109,17 +109,18 @@ public sealed partial class MainWindow
 
         async Task WatchPane()
         {
-            if (await bridge.Ready && Current())
+            if (await bridge.Ready && !bridge.Completion.IsCompleted && Current())
             {
                 viewed = target;
-                UpdateAgents();
+                RefreshSidebar();
                 AutomationProperties.SetName(PaneHost, TerminalTabs.SelectedItem is TabViewItem tab ? AutomationProperties.GetName(tab) : label);
                 ShowStatus();
                 // Hand focus from the space or tab to its terminal unless the user moved elsewhere while switching.
                 try
                 {
                     var focused = viewerHost.FocusMarker();
-                    if (active && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem))
+                    if (active && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem ||
+                        focused is AgentRow row && row.Target == target))
                         viewerHost.Focus();
                 }
                 catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { ShowStatus("Could not focus the terminal."); }
