@@ -405,9 +405,13 @@ public sealed partial class CoreSession : IAsyncDisposable
                 var end = lease.Closed(f.Bytes, detaching);
                 lock (gate)
                 {
+                    // A confirmed stream exit can precede catalog removal. Publish its withdrawal
+                    // before any pane-completion callback can reveal the outgoing terminal's card.
+                    if (end.Kind == EndKind.Exited) ledger.PaneExited(new(lease.MachineId, lease.Address));
                     FinishAttachment(lease, end);
                     if (closing) return new(EndKind.Detached, "Detached.");
                 }
+                if (end.Kind == EndKind.Exited) CatalogChanged?.Invoke();
                 continue;
             }
             if (f.Kind != Kind.Data) throw new InvalidDataException();

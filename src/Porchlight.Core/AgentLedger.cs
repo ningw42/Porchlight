@@ -103,6 +103,14 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         return result;
     }
 
+    public void PaneExited(TerminalRef target)
+    {
+        if (!entries.TryGetValue(target, out var entry)) return;
+        entry.CancelPending();
+        projected = null;
+        Retract(entry);
+    }
+
     public void Close()
     {
         foreach (var entry in entries.Values) { entry.CancelPending(); Retract(entry); }

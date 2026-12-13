@@ -64,6 +64,42 @@ public class NotificationCenterTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void FailedCardViewIsRetriedWithoutWithdrawingTheViewedPanesNewToast(bool retryFromCallback)
+    {
+        card.OnSetViewed = () =>
+        {
+            card.OnSetViewed = null;
+            if (retryFromCallback) center.SetPresence(false, Done.Target);
+            throw new InvalidOperationException("card busy");
+        };
+        Assert.ThrowsExactly<InvalidOperationException>(() => center.SetPresence(false, Done.Target, [Arrival(Done)]));
+        if (retryFromCallback) Assert.IsEmpty(card.Visible);
+        center.SetPresence(false, Done.Target);
+        center.SetPresence(false, Done.Target);
+        Assert.IsEmpty(card.Visible);
+        CollectionAssert.AreEqual(new[] { Done.Target, Done.Target }, card.Views);
+        Assert.AreEqual(Done.Target, toasts.Visible.Single());
+    }
+
+    [TestMethod]
+    public void LeavingAReadyPaneRevealsItsHiddenAlertSilentlyUnlessRetractedInTheSameBatch()
+    {
+        center.SetPresence(false, Done.Target, [Arrival(Done)]);
+        center.SetPresence(false, Done.Target);
+        Assert.IsEmpty(card.Shown);
+        center.SetPresence(false, Remote.Target);
+        Assert.AreEqual((Done, false), card.Shown.Single());
+        center.SetPresence(false, Remote.Target, [Arrival(Remote)]);
+        center.SetPresence(false, null, [new(Remote.Target, null)]);
+        center.SetPresence(false, null);
+        Assert.AreEqual((Done, false), card.Shown.Single()); // Remote must never have been visible, even transiently.
+        CollectionAssert.AreEqual(new TerminalRef?[] { Done.Target, Remote.Target, null }, card.Views);
+        Assert.AreEqual(Done.Target, toasts.Visible.Single());
+    }
+
+    [TestMethod]
     public void BecomingViewedInTheBackgroundRetractsOnlyThatTerminalFromBothChannels()
     {
         center.SetPresence(false, null, [Arrival(Done), Arrival(Remote)]);
@@ -166,13 +202,15 @@ public class NotificationCenterTests
     {
         var first = new InvalidOperationException("card failed");
         var second = new InvalidOperationException("toast failed");
+        var resolved = Done with { Target = new("local", "resolved") };
+        center.SetPresence(false, null, [Arrival(resolved)]);
         card.OnShow = n => { if (n == Done) throw first; };
         toasts.OnShow = n => { if (n == Done) throw second; };
         var errors = Assert.ThrowsExactly<AggregateException>(() => center.SetPresence(false, null,
-            [Arrival(Done), Arrival(Remote), new(Done.Target, null)]));
+            [Arrival(Done), new(resolved.Target, null), Arrival(Remote)]));
         CollectionAssert.AreEqual(new[] { first, second }, errors.InnerExceptions);
-        Assert.AreEqual(Remote.Target, card.Visible.Single());
-        Assert.AreEqual(Remote.Target, toasts.Visible.Single());
+        CollectionAssert.AreEquivalent(new[] { Done.Target, Remote.Target }, card.Visible.ToArray());
+        CollectionAssert.AreEquivalent(new[] { Done.Target, Remote.Target }, toasts.Visible.ToArray());
     }
 
     [TestMethod]
@@ -189,6 +227,22 @@ public class NotificationCenterTests
         await center.DisposeAsync();
         Assert.IsEmpty(toasts.Visible);
         Assert.AreEqual(1, toasts.Disposals);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task FailedShutdownWithdrawalStillDisposesBothChannels(bool cardFails)
+    {
+        center.SetPresence(false, null, [Arrival(Done)]);
+        var error = new InvalidOperationException("failed to clear");
+        (cardFails ? (Channel)card : toasts).OnWithdraw = () => throw error;
+        var first = center.DisposeAsync().AsTask();
+        Assert.AreSame(first, center.DisposeAsync().AsTask());
+        Assert.AreSame(error, await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => first));
+        Assert.AreEqual(1, card.Disposals);
+        Assert.AreEqual(1, toasts.Disposals);
+        Assert.IsEmpty((cardFails ? (Channel)toasts : card).Visible);
     }
 
     [TestMethod]
@@ -247,9 +301,9 @@ public class NotificationCenterTests
         public List<TerminalRef> Withdrawals { get; } = [];
         public Action<AgentNotification>? OnShow { get; set; }
         public Action? OnWithdraw { get; set; }
-        public void Withdraw(TerminalRef target) { OnWithdraw?.Invoke(); Withdrawals.Add(target); Visible.Remove(target); }
+        public virtual void Withdraw(TerminalRef target) { OnWithdraw?.Invoke(); Withdrawals.Add(target); Visible.Remove(target); }
         public int Clears { get; private set; }
-        public void WithdrawAll() { OnWithdraw?.Invoke(); Clears++; Visible.Clear(); }
+        public virtual void WithdrawAll() { OnWithdraw?.Invoke(); Clears++; Visible.Clear(); }
         public int Disposals { get; private set; }
         public Action? OnDispose { get; set; }
         public Task Cleanup { get; set; } = Task.CompletedTask;
@@ -262,12 +316,26 @@ public class NotificationCenterTests
         public void Dismiss(TerminalRef target) => Dismissed?.Invoke(target);
         public List<(AgentNotification, bool)> Shown { get; } = [];
         TerminalRef? viewed;
-        public void SetViewed(TerminalRef? target) { viewed = target; if (target != null) Visible.Remove(target); }
+        AgentNotification? hidden;
+        public List<TerminalRef?> Views { get; } = [];
+        public Action? OnSetViewed { get; set; }
+        public void SetViewed(TerminalRef? target)
+        {
+            Views.Add(target); OnSetViewed?.Invoke();
+            viewed = target;
+            if (target != null) Visible.Remove(target);
+            if (hidden != null && hidden.Target != target)
+            {
+                Shown.Add((hidden, false)); Visible.Add(hidden.Target); hidden = null;
+            }
+        }
         public void Show(AgentNotification n, bool announce)
         {
-            if (n.Target == viewed) { Assert.IsFalse(announce); return; }
+            if (n.Target == viewed) { Assert.IsFalse(announce); hidden = n; return; }
             Shown.Add((n, announce)); Visible.Add(n.Target); OnShow?.Invoke(n);
         }
+        public override void Withdraw(TerminalRef target) { base.Withdraw(target); if (hidden?.Target == target) hidden = null; }
+        public override void WithdrawAll() { base.WithdrawAll(); hidden = null; }
     }
 
     sealed class Toasts : Channel, IBackgroundNotificationChannel

@@ -3,15 +3,6 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/OfflineViewer.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
-# A non-activating restore exercises the presenter change independently of either window's activation.
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class NoticeFixtureWindow {
-    [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
-}
-'@
-
 function Read-NotificationLog { Get-Content -LiteralPath $log | ConvertFrom-Json }
 
 $Startup = 'Default'
@@ -62,7 +53,7 @@ try {
             $b = FindId ActivateNotice
             if ($b.Current.Name -ceq 'Pi · Needs input: Auth, π - ScopeJobs, Local · Personal') { $b }
         }
-        [void][NoticeFixtureWindow]::ShowWindowAsync($hwnd, 4) # SW_SHOWNOACTIVATE
+        [void][PorchlightChrome]::ShowWindowAsync($hwnd, 4) # SW_SHOWNOACTIVATE
         [void](WaitFor 'restoring the main window clears toasts without taking focus from Settings' {
             $window.Current.WindowVisualState -ne 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd -and
                 (Read-NotificationLog | Where-Object action -CEQ 'withdraw_all')

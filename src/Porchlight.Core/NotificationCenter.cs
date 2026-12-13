@@ -9,8 +9,8 @@ public sealed class NotificationCenter : IAsyncDisposable
     readonly IBackgroundNotificationChannel? background;
     readonly HashSet<TerminalRef> backgroundTargets = [];
     readonly Queue<Action> deliveries = [];
-    TerminalRef? viewed;
-    bool? foreground;
+    TerminalRef? viewed, cardViewed;
+    bool foreground = true;
     bool draining;
     Task? disposal;
 
@@ -31,21 +31,29 @@ public sealed class NotificationCenter : IAsyncDisposable
         if (disposal != null) return;
         // If activation overtook a queued catalog refresh, update the card silently. A subsequent
         // foreground arrival can announce; only delivery while away needs an OS mirror.
-        bool announce = appForeground && foreground != false;
+        bool announce = appForeground && foreground;
         foreground = appForeground;
         if (appForeground) deliveries.Enqueue(ClearBackground);
-        if (this.viewed != viewed)
+        // A catalog drain has at most one edge per target. Remove resolved alerts before a
+        // view change can reveal them; keep arrivals in their original priority order.
+        if (batch != null)
+            foreach (var change in batch)
+                if (change.Notification == null) QueueWithdrawal(change.Target);
+        deliveries.Enqueue(() =>
         {
-            this.viewed = viewed;
-            deliveries.Enqueue(() => inApp.SetViewed(viewed));
-            if (viewed != null) QueueBackgroundWithdrawal(viewed);
-        }
+            if (cardViewed == viewed) return;
+            inApp.SetViewed(viewed);
+            cardViewed = viewed;
+        });
+        // Navigation withdraws the toast once; retrying a failed card update is not another navigation.
+        if (this.viewed != viewed && viewed != null) QueueBackgroundWithdrawal(viewed);
+        this.viewed = viewed;
 
         // Queue the entire catalog drain before calling out. Nested actions follow it in order.
         if (batch != null)
             foreach (var change in batch)
             {
-                if (change.Notification is not { } notice) { QueueWithdrawal(change.Target); continue; }
+                if (change.Notification is not { } notice) continue;
                 deliveries.Enqueue(() => inApp.Show(notice, announce: announce && notice.Target != viewed));
                 if (!appForeground && background != null) deliveries.Enqueue(() =>
                 {

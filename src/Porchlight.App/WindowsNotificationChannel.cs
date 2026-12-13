@@ -15,7 +15,6 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     Task? pending;
     AppNotificationManager? manager;
     volatile bool closing;
-    bool removalFailed; // OS-command queue only.
 
     public event Action<TerminalRef>? Activated;
 
@@ -77,30 +76,25 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
 
     void QueueRemoval(TerminalRef? target)
     {
-        if (pending != null) Queue(() => Remove(target));
+        if (pending != null) Queue(() => closing ? Task.CompletedTask : Remove(target));
     }
 
     async Task Remove(TerminalRef? target)
     {
         if (manager == null) return;
-        try
-        {
-            var action = target == null ? manager.RemoveByGroupAsync(instance) : manager.RemoveByTagAndGroupAsync(Tag(target), instance);
-            await action.AsTask().WaitAsync(removalTimeout);
-            if (target == null) removalFailed = false;
-        }
-        catch { removalFailed = true; throw; }
+        var action = target == null ? manager.RemoveByGroupAsync(instance) : manager.RemoveByTagAndGroupAsync(Tag(target), instance);
+        await action.AsTask().WaitAsync(removalTimeout);
     }
 
     public async ValueTask DisposeAsync()
     {
         closing = true;
         if (pending == null) return;
-        // The center has already queued removal of any active toasts. Unregister after those commands.
+        // Supersede queued per-toast removals with one group cleanup before unregistering.
         var cleanup = Queue(async () =>
         {
             if (manager == null) return;
-            try { if (removalFailed) await Remove(null); }
+            try { await Remove(null); }
             finally
             {
                 try { manager.NotificationInvoked -= OnInvoked; }
