@@ -9,9 +9,19 @@ public class NotificationCenterTests
     readonly FakeNotificationChannel foreground = new(ChannelScope.Foreground);
     readonly FakeNotificationChannel background = new(ChannelScope.Background);
     readonly FakeNotificationChannel always = new(ChannelScope.Always);
+    readonly FakeNotificationChannel[] channels;
     readonly NotificationCenter center;
 
-    public NotificationCenterTests() => center = new([foreground, background, always]);
+    public NotificationCenterTests()
+    {
+        channels = [foreground, background, always];
+        center = new(channels);
+    }
+
+    void AssertWithdrawnEverywhere(TerminalRef target)
+    {
+        foreach (var channel in channels) Assert.AreEqual(target, channel.Withdrawn.Single());
+    }
 
     [TestMethod]
     [DataRow(true)]
@@ -53,8 +63,7 @@ public class NotificationCenterTests
         center.SetPresence(true, Done.Target);
         center.SetPresence(true, Done.Target);
 
-        foreach (var channel in new[] { foreground, background, always })
-            Assert.AreEqual(Done.Target, channel.Withdrawn.Single());
+        AssertWithdrawnEverywhere(Done.Target);
         Assert.HasCount(initiallyActive ? 1 : 0, foreground.Shown);
     }
 
@@ -113,8 +122,7 @@ public class NotificationCenterTests
         center.Notify(Done);
         center.Notify(other);
         if (dismiss) always.Dismiss(Done.Target); else center.Retract(Done.Target);
-        foreach (var channel in new[] { foreground, background, always })
-            Assert.AreEqual(Done.Target, channel.Withdrawn.Single());
+        AssertWithdrawnEverywhere(Done.Target);
 
         center.SetPresence(true, null);
         Assert.AreEqual(other, foreground.Shown.Single());
@@ -126,13 +134,12 @@ public class NotificationCenterTests
     [DataRow(ChannelScope.Always)]
     public void ClickingAnyChannelWithdrawsBeforeForwardingTheExactTarget(ChannelScope source)
     {
-        var channels = new[] { foreground, background, always };
         center.SetPresence(source == ChannelScope.Foreground, null);
         center.Notify(Done);
         List<TerminalRef> activations = [];
         center.Activated += target =>
         {
-            foreach (var channel in channels) Assert.AreEqual(Done.Target, channel.Withdrawn.Single());
+            AssertWithdrawnEverywhere(Done.Target);
             activations.Add(target);
             center.SetPresence(true, target);
         };
@@ -148,7 +155,7 @@ public class NotificationCenterTests
         center.SetPresence(false, null);
         center.Notify(Done);
         center.Clear();
-        foreach (var channel in new[] { foreground, background, always }) Assert.AreEqual(1, channel.Clears);
+        foreach (var channel in channels) Assert.AreEqual(1, channel.Clears);
         center.SetPresence(true, null);
         Assert.IsEmpty(foreground.Shown);
 
@@ -174,7 +181,7 @@ public class NotificationCenterTests
         await Task.WhenAll(first, second);
         await center.DisposeAsync();
 
-        foreach (var channel in new[] { foreground, background, always })
+        foreach (var channel in channels)
         {
             Assert.AreEqual(1, channel.Clears);
             Assert.AreEqual(1, channel.Disposals);
@@ -195,22 +202,75 @@ public class NotificationCenterTests
         CollectionAssert.AreEqual(new[] { other, updated }, foreground.Shown);
     }
 
+    [TestMethod]
+    public void ActivationDuringShowDoesNotLeaveALaterChannelDisplayingARetractedNotice()
+    {
+        List<TerminalRef> activations = [];
+        center.Activated += activations.Add;
+        foreground.OnShow = notice => foreground.Activate(notice.Target);
+        center.SetPresence(true, null);
+        center.Notify(Done);
+
+        Assert.AreEqual(Done.Target, activations.Single());
+        AssertWithdrawnEverywhere(Done.Target);
+        foreach (var channel in channels) Assert.IsEmpty(channel.Visible);
+    }
+
+    [TestMethod]
+    public async Task ClosingDuringDeliveryAndAgainFromCleanupDoesNotRepeatOrUndoShutdown()
+    {
+        Task? fromShow = null, fromCleanup = null;
+        foreground.OnShow = _ => fromShow = center.DisposeAsync().AsTask();
+        background.OnDispose = () =>
+        {
+            background.OnDispose = null;
+            fromCleanup = center.DisposeAsync().AsTask();
+        };
+        center.SetPresence(true, null);
+        center.Notify(Done);
+        await Task.WhenAll(fromShow!, fromCleanup!);
+
+        foreach (var channel in channels)
+        {
+            Assert.AreEqual(1, channel.Disposals);
+            Assert.AreEqual(1, channel.Clears);
+            Assert.IsEmpty(channel.Visible);
+        }
+    }
+
     sealed class FakeNotificationChannel(ChannelScope scope) : INotificationChannel
     {
         public ChannelScope Scope => scope;
         public event Action<TerminalRef>? Activated;
         public event Action<TerminalRef>? Dismissed;
         public List<AgentNotification> Shown { get; } = [];
-        public void Show(AgentNotification notification) => Shown.Add(notification);
+        public Action<AgentNotification>? OnShow { get; set; }
+        public HashSet<TerminalRef> Visible { get; } = [];
+        public void Show(AgentNotification notification)
+        {
+            Shown.Add(notification);
+            Visible.Add(notification.Target);
+            OnShow?.Invoke(notification);
+        }
         public List<TerminalRef> Withdrawn { get; } = [];
-        public void Withdraw(TerminalRef target) => Withdrawn.Add(target);
+        public void Withdraw(TerminalRef target)
+        {
+            Withdrawn.Add(target);
+            Visible.Remove(target);
+        }
         public int Clears { get; private set; }
-        public void WithdrawAll() => Clears++;
+        public void WithdrawAll()
+        {
+            Clears++;
+            Visible.Clear();
+        }
         public int Disposals { get; private set; }
         public Task Cleanup { get; set; } = Task.CompletedTask;
+        public Action? OnDispose { get; set; }
         public ValueTask DisposeAsync()
         {
             Disposals++;
+            OnDispose?.Invoke();
             return new(Cleanup);
         }
         public void Activate(TerminalRef target) => Activated?.Invoke(target);

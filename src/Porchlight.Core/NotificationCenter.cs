@@ -4,8 +4,9 @@ namespace Porchlight.Core;
 public sealed class NotificationCenter : IAsyncDisposable
 {
     readonly INotificationChannel[] channels;
-    readonly OrderedDictionary<TerminalRef, (AgentNotification Notification, ChannelScope Scope)> active = [];
-    bool windowActive;
+    readonly OrderedDictionary<TerminalRef, (AgentNotification Notification, ChannelScope Scope)> unresolvedByTarget = [];
+    readonly Queue<Action> changes = [];
+    bool routing, windowActive;
     TerminalRef? watched;
     Task? disposal;
 
@@ -21,72 +22,95 @@ public sealed class NotificationCenter : IAsyncDisposable
         }
     }
 
-    public void Notify(AgentNotification notification)
+    // Finish delivering one change to every channel before applying a nested channel or UI callback.
+    void InOrder(Action change)
+    {
+        changes.Enqueue(change);
+        if (routing) return;
+        routing = true;
+        try { while (changes.TryDequeue(out var next)) next(); }
+        finally { routing = false; }
+    }
+
+    public void Notify(AgentNotification notification) => InOrder(() =>
     {
         if (disposal != null || (windowActive && watched == notification.Target)) return;
         var scope = windowActive ? ChannelScope.Foreground : ChannelScope.Background;
         // Replay background notices oldest first, including the latest update to each target.
-        bool replacing = active.Remove(notification.Target, out var previous);
-        active.Add(notification.Target, (notification, scope));
+        bool replacing = unresolvedByTarget.Remove(notification.Target, out var previous);
+        unresolvedByTarget.Add(notification.Target, (notification, scope));
         foreach (var channel in channels)
         {
             if (channel.Scope == scope || channel.Scope == ChannelScope.Always) channel.Show(notification);
             else if (replacing && channel.Scope == previous.Scope) channel.Withdraw(notification.Target);
         }
-    }
+    });
 
-    public void Clear()
+    public void Clear() => InOrder(() =>
     {
         if (disposal != null) return;
-        active.Clear();
+        unresolvedByTarget.Clear();
         foreach (var channel in channels) channel.WithdrawAll();
-    }
+    });
 
-    public void Retract(TerminalRef target)
+    public void Retract(TerminalRef target) => InOrder(() => Withdraw(target));
+
+    void Withdraw(TerminalRef target)
     {
-        if (!active.Remove(target)) return;
+        if (!unresolvedByTarget.Remove(target)) return;
         foreach (var channel in channels) channel.Withdraw(target);
     }
 
-    public ValueTask DisposeAsync() => new(disposal ??= DisposeChannels());
-
-    Task DisposeChannels()
+    public ValueTask DisposeAsync()
     {
-        active.Clear();
+        if (disposal == null)
+        {
+            // Publish one completion before any channel can reenter during cleanup.
+            var cleanup = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+            disposal = cleanup.Task.Unwrap();
+            InOrder(() => cleanup.SetResult(DisposeChannels()));
+        }
+        return new(disposal);
+    }
+
+    async Task DisposeChannels()
+    {
+        unresolvedByTarget.Clear();
         foreach (var channel in channels)
         {
             channel.Activated -= OnActivated;
             channel.Dismissed -= Retract;
         }
-        return Task.WhenAll(channels.Select(async channel =>
+        await Task.WhenAll(channels.Select(async channel =>
         {
             try { channel.WithdrawAll(); }
             finally { await channel.DisposeAsync(); }
         }));
     }
 
-    void OnActivated(TerminalRef target)
+    void OnActivated(TerminalRef target) => InOrder(() =>
     {
-        Retract(target);
+        if (disposal != null) return;
+        Withdraw(target);
         Activated?.Invoke(target);
-    }
+    });
 
-    public void SetPresence(bool windowActive, TerminalRef? watched)
+    public void SetPresence(bool windowActive, TerminalRef? watched) => InOrder(() =>
     {
         bool returning = !this.windowActive && windowActive;
         this.windowActive = windowActive;
         this.watched = watched;
-        if (windowActive && watched != null) Retract(watched);
+        if (windowActive && watched != null) Withdraw(watched);
         if (!returning) return;
 
-        foreach (var (notice, _) in active.Values.Where(entry => entry.Scope == ChannelScope.Background).ToArray())
+        foreach (var (notice, _) in unresolvedByTarget.Values.Where(entry => entry.Scope == ChannelScope.Background).ToArray())
         {
-            active[notice.Target] = (notice, ChannelScope.Foreground);
+            unresolvedByTarget[notice.Target] = (notice, ChannelScope.Foreground);
             foreach (var channel in channels)
             {
                 if (channel.Scope == ChannelScope.Background) channel.Withdraw(notice.Target);
                 if (channel.Scope == ChannelScope.Foreground) channel.Show(notice);
             }
         }
-    }
+    });
 }
