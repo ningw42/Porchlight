@@ -33,7 +33,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         public void CancelPending() { Pending?.Dispose(); Pending = null; }
     }
     readonly Dictionary<TerminalRef, Entry> entries = [];
-    readonly Dictionary<TerminalRef, NotificationChange> changes = [];
+    readonly OrderedDictionary<TerminalRef, NotificationChange> changes = [];
     readonly Dictionary<TerminalRef, ulong> offlineViewed = []; // Only while that machine is unavailable.
 
     readonly Dictionary<int, (Entry Entry, ulong Turn)> writes = [];
@@ -231,8 +231,10 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         if (entry.Report.Parent != null || entry.Target == watched) return;
         entry.Alert = kind;
         var t = entry.Terminal;
-        changes[entry.Target] = new(entry.Target, new(entry.Target, kind, entry.Report.Kind, t.Program,
-            entry.Machine.DisplayName, t.Space.DisplayName, t.Title));
+        // The channel receives a batch oldest first. A replacement belongs at its latest edge, not its first.
+        changes.Remove(entry.Target);
+        changes.Add(entry.Target, new(entry.Target, new(entry.Target, kind, entry.Report.Kind, t.Program,
+            entry.Machine.DisplayName, t.Space.DisplayName, t.Title)));
     }
 
     void Retract(Entry entry)

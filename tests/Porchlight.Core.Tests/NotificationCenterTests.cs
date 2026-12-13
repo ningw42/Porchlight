@@ -217,6 +217,46 @@ public class NotificationCenterTests
     }
 
     [TestMethod]
+    public void ReturningWithPendingEdgesPromotesOnlyUnchangedUnwatchedNotices()
+    {
+        var replaced = Done with { Target = new("local", "t2") };
+        var resolved = Done with { Target = new("local", "t3") };
+        var watched = Done with { Target = new("local", "t4") };
+        foreach (var notice in new[] { Done, replaced, resolved, watched }) center.Notify(notice);
+        var prompt = replaced with { Kind = NotificationKind.NeedsInput };
+        center.SetPresence(true, watched.Target, [new(resolved.Target, null), new(prompt.Target, prompt)]);
+        CollectionAssert.AreEqual(new[] { Done, prompt }, foreground.Shown);
+        Assert.IsEmpty(background.Visible);
+    }
+
+    [TestMethod]
+    public void AQueuedReturnAndItsCatalogDrainCompleteBeforeTheNextPresenceChange()
+    {
+        var next = Done with { Target = new("local", "t2") };
+        background.OnShow = notice =>
+        {
+            if (notice != Done) return;
+            center.SetPresence(true, Done.Target, [new(next.Target, next)]);
+            center.SetPresence(false, null);
+        };
+        center.Notify(Done);
+        CollectionAssert.AreEqual(new[] { next }, foreground.Shown);
+        CollectionAssert.AreEqual(new[] { Done }, background.Shown);
+    }
+
+    [TestMethod]
+    public void FailedDeliveryCannotDropTheRestOfADrainedBatch()
+    {
+        var resolved = Done with { Target = new("local", "t2") };
+        center.SetPresence(true, null);
+        center.Notify(resolved);
+        foreground.OnShow = _ => throw new InvalidOperationException("show failed");
+        Assert.ThrowsExactly<InvalidOperationException>(() => center.SetPresence(true, null,
+            [new(Done.Target, Done), new(resolved.Target, null)]));
+        AssertWithdrawnEverywhere(resolved.Target);
+    }
+
+    [TestMethod]
     public void PromotionPreservesRecencyWhenAnOlderBackgroundNoticeIsReplaced()
     {
         var other = Done with { Target = new("remote", "t2") };

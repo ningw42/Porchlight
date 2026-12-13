@@ -33,6 +33,7 @@
 
 - Publish the agent roster against the same directory as the space tree. Only structured OSC status fields belong in the catalog; report messages and report titles never enter session state.
 - Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
+- Drain coalesced notices oldest first by their latest notification edge, so a burst between UI updates preserves display priority.
 - Watching is local and synchronous. Pin shared seen-label writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
 
 # Notification routing
