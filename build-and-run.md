@@ -58,6 +58,10 @@ Reattaching shows the program’s current screen, not a transcript. Ctrl+C copie
 
 To let an editor copy without a selection, enable **Settings → Terminal → Clipboard → Allow terminal programs to write to the clipboard**. This is off by default: when enabled, any program in the focused pane, including a remote program, can replace your Windows clipboard via OSC 52. It cannot read the clipboard this way.
 
+## Background agent notifications
+
+Use `--no-notifications` to turn off Windows notifications for this run; in-app notices still work. To record background notifications instead of sending them to Windows, use `--notification-log=<path>`. The log appends JSON lines without terminal titles. Relative paths start in the launch directory. Choose at most one of these switches.
+
 ## Terminal appearance and settings
 
 Use **Settings → Appearance** for colors and **Settings → Terminal** for fonts and cursor. Edits apply to the live pane without clearing it and are saved automatically to `settings.toml` (`%LOCALAPPDATA%\Porchlight\settings.toml` for unpackaged builds, or `LocalState\settings.toml` for packaged MSIX builds). Use `--settings=<path>` for an alternate or portable file, or `--no-settings` for a clean memory-only run.

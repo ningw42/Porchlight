@@ -122,6 +122,7 @@ try {
     $psi.Environment['HERDR_APP_HOME'] = $appHome
     $psi.ArgumentList.Add('--browse')
     $psi.ArgumentList.Add('--no-settings')
+    $psi.ArgumentList.Add('--no-notifications')
     $psi.ArgumentList.Add('--no-sidebar-animation')
 
     $viewerLaunched = $true

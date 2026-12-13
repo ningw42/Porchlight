@@ -12,7 +12,7 @@ public sealed partial class MainWindow : Window
 {
     readonly CancellationTokenSource lifetime = new();
     readonly CoreConnector connector = new();
-    readonly NotificationCenter notifications;
+    NotificationCenter? notifications;
     readonly SpaceTabMemory spaceTabs = new();
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
@@ -34,8 +34,6 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         viewerHost = new(PaneHost);
-        notifications = new([new InAppNotificationChannel(NoticeHost, PaneHost)]);
-        notifications.Activated += JumpTo;
         WorkspaceFrame.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
         // UI Automation can focus a segment before selecting it even with pointer focus disabled.
@@ -63,7 +61,7 @@ public sealed partial class MainWindow : Window
             e.Cancel = true;
             if (closing) return;
             closing = true;
-            var stopNotifications = notifications.DisposeAsync();
+            var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             RequestViewer(null);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
@@ -88,6 +86,17 @@ public sealed partial class MainWindow : Window
         {
             options = LaunchOptions.Parse(args);
             storageRoot = SettingsHost.Resolve(options);
+            List<INotificationChannel> channels = [new InAppNotificationChannel(NoticeHost, PaneHost)];
+            if (!options.NoNotifications)
+            {
+                INotificationChannel background = options.NotificationLog is { } path
+                    ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
+                background.Activated += _ => ForegroundForNotification();
+                channels.Add(background);
+            }
+            notifications = new(channels);
+            notifications.Activated += JumpTo;
+            notifications.SetPresence(active, null);
         }
         catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -487,7 +496,7 @@ public sealed partial class MainWindow : Window
         if (session != s || closing) return;
         SelectTerminal(null);
         session = null; startupPending = false;
-        notifications.Clear();
+        notifications?.Clear();
         ShowScope(new([], []), null, null);
         ShowStatus(end.Message);
     }

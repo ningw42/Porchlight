@@ -7,6 +7,8 @@ internal sealed class LaunchOptions
 {
     public string? Pipe, Machine, Select;
     public bool Browse { get; private set; }
+    public bool NoNotifications { get; private set; }
+    public string? NotificationLog { get; private set; }
     public bool NoSidebarAnimation { get; private set; }
     public SettingsStorageOptions Storage { get; } = new();
     public string LaunchDirectory { get; private set; } = Environment.CurrentDirectory;
@@ -22,6 +24,7 @@ internal sealed class LaunchOptions
         {
             if (arg == "--browse") { options.Browse = true; continue; }
             if (arg == "--no-sidebar-animation") { options.NoSidebarAnimation = true; continue; }
+            if (arg == "--no-notifications") { options.NoNotifications = true; continue; }
             if (arg == "--no-settings") { options.Storage.Disable(); continue; }
             var pair = arg.Split('=', 2);
             if (pair.Length != 2 || string.IsNullOrWhiteSpace(pair[1])) throw new FormatException("Expected --option=value. See README.");
@@ -30,6 +33,7 @@ internal sealed class LaunchOptions
                 case "--pipe": options.Pipe = pair[1]; break;
                 case "--machine": options.Machine = pair[1]; break;
                 case "--select": options.Select = pair[1]; break;
+                case "--notification-log": options.NotificationLog = Path.GetFullPath(pair[1], options.LaunchDirectory); break;
                 case "--settings": options.Storage.SetPath(pair[1]); break;
                 case "--wt-font": fontPath = pair[1]; break;
                 case "--wt-scheme": schemeName = pair[1]; break;
@@ -43,6 +47,8 @@ internal sealed class LaunchOptions
                 default: throw new FormatException("Unknown launch option. See README.");
             }
         }
+        if (options.NoNotifications && options.NotificationLog != null)
+            throw new FormatException("--no-notifications and --notification-log cannot be combined.");
         TerminalFont? importedFont = null;
         if (fontPath != null)
         {
