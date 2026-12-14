@@ -12,7 +12,7 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 
 ```powershell
 .\tests\smoke\MachineSpaces.ps1 -Exe $app                        # all standard suites
-.\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite Spaces,TabClose  # just the affected suites
+.\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite TabClose,ShellExit -CheckFocus  # close/exit handoffs and keyboard focus
 ```
 
 Run the standard set for changes to startup or the shared fixture. Run `-Suite SettingsFocus` on a foreground desktop to verify the first keystroke after closing Settings. It is also included in `-Suite Settings -CheckFocus`. For the other Settings checks, use `-Suite Settings` or one topic: `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, or `SettingsPersistence`. Standard suites pass `--no-settings` by default to stay isolated from your local `settings.toml`. All fixture launchers disable Windows notifications or redirect them to a private JSONL file. The runner compares the fixture executable’s HKCU notification registration before and after the suites; never test against live Notification Center. `SettingsColors` and `SettingsPersistence` pixel luminance assertions require standard (non-High-Contrast) Windows theming, and backdrop translucency/Mica contrast checks also require Windows Transparency Effects (plus Windows 11 for Mica vs Mica Alt); when those OS gates are off, pixel assertions skip cleanly while all UIA assertions still run. Qualify the extended title bars on Windows 11 with title-bar customization support; these suites do not qualify the native-caption fallback. Use `Sidebar` for title bar or sidebar layout, and `TerminalResize` for flush workspace and first-cell bounds, program-issued resize requests, continued session I/O, size queries, and window-to-grid resizing. Add `-Startup Browse` or `-Startup Select` for those startup modes; keep the fixture in front for `-CheckFocus`.
@@ -87,7 +87,7 @@ if (!$env:HC_TERMINAL_SOCKET) { throw 'Pass the exact local Windows core pipe to
 pwsh -NoProfile -File .\tests\smoke\RealAttach.ps1 -Pipe $env:HC_TERMINAL_SOCKET
 ```
 
-Outside a HerdR terminal, pass the exact local pipe to `-Pipe`. The test creates a uniquely named and labelled `pl-smoke-*` program; it does not accept an existing terminal ID. Leave both successive viewer windows alone. If interrupted, the fixture expires after three minutes. Verify the printed name, label, and original core before removing a leftover finished record.
+Outside a HerdR terminal, pass the exact local pipe to `-Pipe`. Prefer a disposable core: Porchlight can save the fixture’s space in a writable HerdR layout. The test creates a uniquely named and labelled `pl-smoke-*` program and verifies it is the only tab in its space; it does not accept an existing terminal ID. Leave both successive viewer windows alone. If interrupted, the fixture expires after three minutes. Verify the printed name, label, and original core before removing a leftover finished record.
 
 Both real-core scripts default to the build for your OS architecture. Add `-Platform ARM64` or `-Platform x64` to select another output, and `-Configuration Release` to test Release instead of Debug.
 

@@ -130,6 +130,7 @@ public sealed partial class CoreSession
         lock (gate)
         {
             directory = next;
+            selectedExit?.ObservePlacement(next);
             ledger.Publish(next, change);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);

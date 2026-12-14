@@ -16,6 +16,7 @@ public sealed partial class MainWindow
     PaneConnection? connection;
     readonly ViewerHost viewerHost;
     bool insidePane;
+    object? releasedPaneFocus; // Where XAML put focus when it removed the focused terminal.
     long revision;
     Task changingViewer = Task.CompletedTask;
 
@@ -36,7 +37,7 @@ public sealed partial class MainWindow
     }
 
     // Keep the outgoing renderer alive until its stream finishes. Only the latest choice may open a pane.
-    void RequestViewer(TerminalRef? target)
+    void RequestViewer(TerminalRef? target, HandoffFocus focus = HandoffFocus.None)
     {
         if (requested == target) return;
         requested = target;
@@ -47,10 +48,10 @@ public sealed partial class MainWindow
         if (connection != null) _ = connection.CloseAsync();
         AutomationProperties.SetName(PaneHost, "");
         if (target != null) ShowStatus();
-        changingViewer = ChangeViewer(changingViewer, version, session, target);
+        changingViewer = ChangeViewer(changingViewer, version, session, target, focus);
     }
 
-    async Task ChangeViewer(Task previous, long version, CoreSession? gateway, TerminalRef? target)
+    async Task ChangeViewer(Task previous, long version, CoreSession? gateway, TerminalRef? target, HandoffFocus focus)
     {
         await Task.Yield(); // let selection and its focus change settle before replacing native content
         try
@@ -58,7 +59,7 @@ public sealed partial class MainWindow
             object? selectionFocus;
             try
             {
-                selectionFocus = version == revision && target != null && PaneHost.XamlRoot != null ? viewerHost.FocusMarker() : null;
+                selectionFocus = version == revision && focus == HandoffFocus.FromSelection && PaneHost.XamlRoot != null ? viewerHost.FocusMarker() : null;
             }
             finally { await previous; } // Snapshot focus before waiting, but never clean up ahead of the previous handoff.
             if (version != revision) return;
@@ -70,19 +71,22 @@ public sealed partial class MainWindow
             var terminal = machine != null && selectedSpace != null && selectedMachine?.Id == machine.Id ?
                 directory.TerminalsIn(machine, selectedSpace).FirstOrDefault(t => t.Address == target.Address) : null;
             if (machine == null || terminal == null) throw new CoreException("That terminal or space is no longer available. Choose a live terminal.");
-            MountPane(gateway, target, machine.IsLocal, terminal.Label, version, selectionFocus);
+            MountPane(gateway, target, machine.IsLocal, terminal.Label, version, focus,
+                focus == HandoffFocus.FromPane ? releasedPaneFocus : selectionFocus);
+            releasedPaneFocus = null;
         }
         catch (Exception ex)
         {
             try { await RemovePane(); }
             catch (Exception cleanup) { System.Diagnostics.Debug.WriteLine(cleanup); } // Report the original error; unblock later handoffs.
             if (version != revision || closing) return;
+            TrackSelection(null);
             requested = null;
             ClearTerminalSelection(ex is CoreException ? ex.Message : "Could not host the terminal. Check the native helper and Windows App Runtime, then select a terminal again.");
         }
     }
 
-    void MountPane(CoreSession gateway, TerminalRef target, bool isLocal, string label, long version, object? selectionFocus)
+    void MountPane(CoreSession gateway, TerminalRef target, bool isLocal, string label, long version, HandoffFocus focus, object? expectedFocus)
     {
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
@@ -129,21 +133,37 @@ public sealed partial class MainWindow
                 SyncWatchAndSidebar();
                 AutomationProperties.SetName(PaneHost, TerminalTabs.SelectedItem is TabViewItem tab ? AutomationProperties.GetName(tab) : label);
                 ShowStatus();
-                // Hand focus from the space or tab to its terminal unless the user moved elsewhere while switching.
+                // A spontaneous exit may carry only the outgoing pane’s focus, never a sidebar control’s.
                 try
                 {
                     var focused = viewerHost.FocusMarker();
-                    if (mainActive && (focused == selectionFocus || focused is null || focused == TerminalTabs.SelectedItem ||
-                        focused is AgentRow row && row.Target == target))
+                    if (mainActive && (focus switch {
+                        HandoffFocus.FromPane => focused == expectedFocus,
+                        HandoffFocus.FromSelection => focused == expectedFocus || focused is null || focused == TerminalTabs.SelectedItem ||
+                            focused is AgentRow row && row.Target == target,
+                        _ => false
+                    }))
                         viewerHost.Focus();
                 }
                 catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { ShowStatus("Could not focus the terminal."); }
             }
             var end = await bridge.Completion;
             if (!Current()) return;
+            selectedExit?.StreamEnded(end.Kind, mainActive && FocusedPaneRevision() == version);
             RequestViewer(null);
             ClearTerminalSelection(end.Message);
+            RefreshList(gateway);
         }
+    }
+
+    // Catalog removal after an accepted kill can retire the pane before WatchPane gets its
+    // completion callback. A real exit still belongs to this empty selection, not the next one.
+    async Task ShowRetiredExit(PaneConnection retiring, long version, long intent)
+    {
+        var end = await retiring.Completion;
+        if (end.Kind == EndKind.Exited && version == revision && intent == selectionIntent &&
+            !closing && session != null && createIntent != intent)
+            ShowStatus(viewerNotice = end.Message);
     }
 
     partial void ObserveFixtureDelivery(string text, Task delivery);
@@ -169,15 +189,10 @@ public sealed partial class MainWindow
         if (bridge != null) await bridge.CloseAsync();
         // Release any size held on the outgoing surface; mount the next viewer at its settled grid.
         if (sidebarAnimation != null || heldSurface != null) UpdateSidebar();
-        if (bridge != null) viewerHost.Close();
+        if (bridge != null) releasedPaneFocus = viewerHost.CloseAndCaptureFocus();
     }
 
-    long? FocusedPaneRevision()
-    {
-        if (closing || mountedViewer == null) return null;
-        try { return viewerHost.HasKeyboardFocus() ? revision : null; }
-        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); return null; }
-    }
+    long? FocusedPaneRevision() => !closing && mountedViewer != null && viewerHost.HasKeyboardFocus() ? revision : null;
 
     void RestorePaneFocus(long? capturedRevision)
     {

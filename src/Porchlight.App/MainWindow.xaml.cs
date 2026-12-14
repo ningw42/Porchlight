@@ -27,8 +27,9 @@ public sealed partial class MainWindow : Window
     TerminalSpace? selectedSpace;
     Task<SettingsStore>? loadingSettings;
     Task? connecting;
-    bool closing, mayClose, updatingSelection, startupPending, creating;
+    bool closing, mayClose, updatingSelection, startupPending;
     long selectionIntent;
+    long? createIntent;
     string? viewerNotice;
 
     public MainWindow()
@@ -386,11 +387,11 @@ public sealed partial class MainWindow : Window
             if (enterSpace)
             {
                 // Startup, a sidebar switch or a new shell hands off the viewer; a catalog repaint
-                // does only to finish a confirmed close.
+                // switches viewers only after a confirmed exit.
                 SelectTerminal(machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } address
-                    ? new(machine.Id, address) : null);
+                    ? new(machine.Id, address) : null, space?.Id);
             }
-            else FollowClosedTab(catalog, items);
+            else FollowExitedTab(catalog);
             ShowTerminalTabs(machine, items);
             SyncWatchAndSidebar(catalog);
         }
@@ -482,9 +483,13 @@ public sealed partial class MainWindow : Window
     {
         ++selectionIntent; startupPending = false;
         spaceTabs.Remember(machine, space, target.Address);
-        if (requested == target) return;
+        if (requested == target)
+        {
+            if (selectedExit != null) selectedExit.CreatingShell = false;
+            return;
+        }
         viewerNotice = null;
-        SelectTerminal(target);
+        SelectTerminal(target, space.Id);
     }
 
     void SelectionStatus()
@@ -500,7 +505,7 @@ public sealed partial class MainWindow : Window
         SidebarMode.IsEnabled = !closing;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && session != null;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selectedMachine is { Available: true };
-        bool canCreate = !closing && !creating && session?.SupportsCreate == true;
+        bool canCreate = !closing && !createIntent.HasValue && session?.SupportsCreate == true;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
             group.CanCreateSpace = canCreate && group.Machine.Available;
         TerminalTabs.IsAddTabButtonVisible = canCreate && selectedMachine is { Available: true } && selectedSpace != null;

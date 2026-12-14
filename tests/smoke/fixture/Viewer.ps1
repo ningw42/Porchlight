@@ -64,6 +64,14 @@ function WaitFor($description, [scriptblock]$condition) {
     $status = if ($root) { (FindId Status).Current.Name }
     throw "Timed out waiting for $description (Status: $status)"
 }
+# Release held fixture work in order. A routed edit carries its terminal and optional stream CLOSE.
+function SendCatalogEdit([string[]]$edits, [string]$route, [hashtable]$end) {
+    foreach ($edit in $edits) {
+        if ($route) { $state.exitSignal = @{route=$route; end=$end} }
+        $pending = $state.catalogEdit; $pending.SetResult($edit)
+        [void](WaitFor "fixture took $edit" { $state.catalogEdit -ne $pending })
+    }
+}
 function SendAgentEvent($type, $address, $data) {
     $state.agentEvent = @{ type=$type; terminal=$address; data=$data }
     $state.catalogEdit.SetResult('agent-event')
@@ -159,6 +167,12 @@ function CheckTerminalFocus($address) {
             $pane -and $pane.Current.HasKeyboardFocus
         }
     })
+}
+function FocusFixturePane($address) {
+    $text = WaitForTerminalText PaneHost $root @("Fixture $address")
+    $text.DocumentRange.GetEnclosingElement().SetFocus()
+    CheckTerminalFocus $address
+    [void](WaitFor "focus-in on $address" { $state.focusedAddress -ceq $address })
 }
 function CheckScope($machine, $space, $terminals, $address) {
     $label = if ($address) { $terminals[$address] } else { '' }

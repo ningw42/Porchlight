@@ -21,6 +21,11 @@ function WriteEvent($e) {
     $event = @{ method='event'; params=$e } | ConvertTo-Json -Depth 8 -Compress
     WriteFrame $eventChannel 0 ($utf8.GetBytes("$event`n"))
 }
+function EndStream($route, $end) {
+    if (!$active -or $state.activeAddress -cne $route -or $holdingClose) { throw "No attached stream for $route" }
+    WriteFrame $active 2 ($utf8.GetBytes(($end | ConvertTo-Json -Compress)))
+    $script:active = 0; $state.activeAddress = $null
+}
 # One signal for the authorized terminal.kill; the suite chooses their order.
 function SendClose($step) {
     if (!$kill) { throw "No terminal.kill for close step '$step'" }
@@ -29,8 +34,7 @@ function SendClose($step) {
         'stream' {
             # Only if the viewer still holds the killed program's stream.
             if ($kill.channel -and $kill.channel -eq $active -and !$holdingClose) {
-                WriteFrame $active 2 ($utf8.GetBytes('{"reason":"killed"}'))
-                $script:active = 0; $state.activeAddress = $null
+                EndStream $kill.route @{reason='killed'}
             }
         }
         'accept' { WriteFrame 0 0 (Reply $kill.id @{ address=$kill.address; state='finished'; reason='killed' }) }
@@ -90,6 +94,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     # A test command can arrive on an idle pipe. Keep the same outstanding read and a single writer.
     while ([Threading.Tasks.Task]::WhenAny($state.catalogEdit.Task, $read).GetAwaiter().GetResult() -ne $read) {
         $edit = $state.catalogEdit.Task.Result
+        $exitSignal = $state.exitSignal; $state.exitSignal = $null
         $state.catalogEdit = [Threading.Tasks.TaskCompletionSource[string]]::new()
         switch ($edit) {
             { $_ -in 'confirm-create','confirm-after-navigation' } {
@@ -150,10 +155,15 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $targets.t74.foreground = @{argv=@('C:\tools\lazygit.exe'); cwd='C:\fixture\Work\src'}
                 WriteEvent @{ type='foreground'; terminal='t74'; data=$targets.t74.foreground }
             }
+            'stream-end' { EndStream $exitSignal.route $exitSignal.end }
+            'finish-terminal' {
+                $record = $targets[$exitSignal.route]
+                if (!$record) { throw "No live fixture terminal: $($exitSignal.route)" }
+                $targets.Remove($exitSignal.route)
+                WriteEvent @{ type='finished'; terminal=$record.address }
+            }
             'exit-t75' {
-                if (!$active -or $state.activeAddress -cne 't75') { throw 'Expected the attached t75 to exit' }
-                WriteFrame $active 2 ($utf8.GetBytes('{"reason":"exited","exit_code":0}'))
-                $active = 0; $state.activeAddress = $null
+                EndStream t75 @{reason='exited'; exit_code=0}
                 $targets.Remove('t75')
                 WriteEvent @{ type='finished'; terminal='t75'; data=@{reason='exited'; exit_code=0} }
             }

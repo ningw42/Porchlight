@@ -14,9 +14,9 @@ $python = (Get-Command python.exe -CommandType Application | Select-Object -Firs
 $prefix = '\\.\pipe\'
 if (!$Pipe.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $Pipe.Substring($prefix.Length) -notmatch '^[^/:\\]+$') { throw 'Supply the exact existing local core pipe.' }
 $nonce = [Guid]::NewGuid().ToString('N'); $name = 'pl-smoke-' + $nonce.Substring(0,16)
+$spaceId = "sp$nonce" # Exit must never hand off to another user's terminal in Unassigned.
 $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $Pipe.Substring($prefix.Length), 'InOut','Asynchronous,CurrentUserOnly','Identification')
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-. "$PSScriptRoot/Find-TerminalItem.ps1"
 . "$PSScriptRoot/fixture/ScreenPixels.ps1"
 Add-Type -TypeDefinition @'
 using System;
@@ -36,7 +36,7 @@ function Call($method,$data) {
 }
 function Owned {
     $r = Call terminal.get @{terminal=$id}
-    if ($r.address -cne $id -or $r.name -cne $name -or $r.labels.'porchlight-smoke' -cne $nonce -or $r.created_ms -ne $created) { throw 'Ownership check failed; refusing to act.' }
+    if ($r.address -cne $id -or $r.name -cne $name -or $r.labels.'porchlight-smoke' -cne $nonce -or $r.labels.'herdr.space' -cne $spaceId -or $r.created_ms -ne $created) { throw 'Ownership check failed; refusing to act.' }
     $r
 }
 function Await($description,[scriptblock]$condition) {
@@ -55,6 +55,17 @@ function WindowShowsCore {
     $group=Find $aid "MachineGroup-$($hello.core.id)"
     $group -and $group.Current.ProcessId -eq $viewer.Id -and $group.Current.Name -ceq 'Local, connected' -and
         !$group.Current.IsOffscreen -and !$group.Current.BoundingRectangle.IsEmpty
+}
+function FindFixtureTab {
+    $tabs = Find $aid TerminalTabs
+    if (!$tabs -or !$tabs.Current.IsEnabled -or $tabs.Current.ProcessId -ne $viewer.Id) { return }
+    $items = $tabs.FindAll('Descendants', [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem))
+    if ($items.Count -ne 1) { return } # Refuse to attach if the fixture would have a neighbor.
+    $tab = $items[0]; $label = "$id · $name"
+    # Placing a provisional tab in the saved layout can append its current program title.
+    if ($tab.Current.ProcessId -eq $viewer.Id -and $tab.Current.AutomationId -ceq "TerminalTab-$id" -and
+        ($tab.Current.Name -ceq $label -or $tab.Current.Name.StartsWith("$label · ", [StringComparison]::Ordinal))) { $tab }
 }
 function CheckOwner([IntPtr]$h) {
     [uint32]$owner = 0
@@ -86,8 +97,8 @@ try {
     $existing = @((Call terminal.list @{}).terminals)
     if ($name -in $existing.name) { throw 'Name collision.' }
     "Core $($hello.core.name) $($hello.version) [$($hello.core.id)] at $Pipe; listed metadata only."
-    $record = Call terminal.run @{name=$name;argv=@($python,'-B',$program,$nonce);labels=@{'porchlight-smoke'=$nonce};no_parent=$true;no_notify=$true;wait=$false;keep=$false}
-    if ($record.address -cnotmatch '\At[1-9][0-9bcdfghjkmnpqrstvwxyz]*\z' -or $record.address -in $existing.address -or $record.name -cne $name -or $record.labels.'porchlight-smoke' -cne $nonce) { throw 'Unexpected new-terminal identity.' }
+    $record = Call terminal.run @{name=$name;argv=@($python,'-B',$program,$nonce);labels=@{'porchlight-smoke'=$nonce; 'herdr.space'=$spaceId};no_parent=$true;no_notify=$true;wait=$false;keep=$false}
+    if ($record.address -cnotmatch '\At[1-9][0-9bcdfghjkmnpqrstvwxyz]*\z' -or $record.address -in $existing.address -or $record.name -cne $name -or $record.labels.'porchlight-smoke' -cne $nonce -or $record.labels.'herdr.space' -cne $spaceId) { throw 'Unexpected new-terminal identity.' }
     $id=$record.address; $created=$record.created_ms; "Created $id ($name)."
     $aid = [Windows.Automation.AutomationElement]::AutomationIdProperty
     foreach ($pass in 1,2) {
@@ -102,20 +113,18 @@ try {
         CheckOwner $hw; $root=[Windows.Automation.AutomationElement]::FromHandle($hw)
         $sidebar=(Await 'sidebar toggle' { Find $aid SidebarToggle }).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
         if ($sidebar.Current.ToggleState -ne 'On') { $sidebar.Toggle() } # The core identity must be visible.
-        $label="$id · $name"
         $item=Await 'exact core and unselected fixture tab' {
-            $tabs=Find $aid TerminalTabs
-            if ((WindowShowsCore) -and $tabs.Current.IsEnabled) {
-                $tab=Find-TerminalItem $tabs $viewer.Id $label
+            if (WindowShowsCore) {
+                $tab=FindFixtureTab
                 if ($tab -and !$tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) { $tab }
             }
         }
         if ($item.Current.ProcessId -ne $viewer.Id -or (Owned).state -ne 'live' -or !(WindowShowsCore)) { throw 'Fixture or window identity changed; refusing selection.' }
         $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         $pane=Await 'selected tab and its attached native pane' {
-            $tab=Find-TerminalItem (Find $aid TerminalTabs) $viewer.Id $label
+            $tab=FindFixtureTab
             $paneHost=Find $aid PaneHost
-            if ($paneHost.Current.Name -ceq $label -and $tab -and $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+            if ($tab -and $paneHost.Current.Name -ceq $tab.Current.Name -and $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
                 $paneHost.FindFirst('Descendants', [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ClassNameProperty, 'TermControl'))
             }
         }
@@ -142,6 +151,9 @@ try {
             "First window: program PID $fixturePid accepted key, grid $($before.grid) -> $($resized.grid); closed; still live."
         } else {
             if ($initial.pid -ne $fixturePid) { throw 'New process on reopen.' }
+            $onlyTab = FindFixtureTab
+            if (!$onlyTab -or !$onlyTab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected -or
+                (Owned).state -ne 'live') { throw 'Fixture no longer isolated; refusing exit input.' }
             $pane.SetFocus(); SendFixtureKey 81
             [void](Await 'explicit program exit' { (Find $aid Status).Current.Name -like 'Program exited (code 0).*' }); CloseViewer
             "Second window: same PID and accepted count repainted; explicit exit code 0."

@@ -51,8 +51,9 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
         return spaces.FirstOrDefault(s => occupied.Contains(s.Id)) ?? spaces.FirstOrDefault();
     }
 
-    public IReadOnlyList<LiveTerminal> TerminalsIn(Machine machine, TerminalSpace space) =>
-        On(machine).Where(t => t.Space.Id == space.Id).ToArray();
+    public IReadOnlyList<LiveTerminal> TerminalsIn(Machine machine, TerminalSpace space) => TabsInSpace(machine, space.Id);
+    internal LiveTerminal[] TabsInSpace(Machine machine, string? spaceId) =>
+        On(machine).Where(t => t.Space.Id == spaceId).ToArray();
 
     internal static IReadOnlyList<Machine> ReadMachines(CoreIdentity gateway, JsonElement? listing)
     {

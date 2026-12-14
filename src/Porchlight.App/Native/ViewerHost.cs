@@ -74,7 +74,13 @@ internal sealed class ViewerHost(Border host)
     }
 
     // The native marker uses the host in place of its focused TermControl.
-    internal bool HasKeyboardFocus() => ReferenceEquals(FocusMarker(), host);
+    internal bool HasKeyboardFocus() => ReferenceEquals(SafeFocusMarker(), host);
+
+    object? SafeFocusMarker()
+    {
+        try { return FocusMarker(); }
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); return new object(); }
+    }
 
     internal object? FocusMarker()
     {
@@ -85,9 +91,13 @@ internal sealed class ViewerHost(Border host)
         return hr == 1 ? new object() : TakeObject(value);
     }
 
-    internal void Close()
+    // Only the focused outgoing pane can pass XAML's automatic focus fallback to its successor.
+    // Focus inspection is best-effort; it must never prevent native teardown.
+    internal object? CloseAndCaptureFocus()
     {
+        bool hadFocus = HasKeyboardFocus();
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr));
+        return hadFocus ? SafeFocusMarker() : new object();
     }
 }
