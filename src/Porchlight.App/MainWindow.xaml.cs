@@ -103,9 +103,9 @@ public sealed partial class MainWindow : Window
         {
             options = LaunchOptions.Parse(args);
             storageRoot = SettingsHost.Resolve(options);
-            IBackgroundNotificationChannel? background = options.NoNotifications ? null : options.NotificationLog is { } path
+            ISystemNotificationChannel? system = options.NoNotifications ? null : options.NotificationLog is { } path
                 ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
-            notifications = new(inApp, background);
+            notifications = new(inApp, system);
             notifications.Activated += ActivateNotification;
             SyncNotifications();
         }

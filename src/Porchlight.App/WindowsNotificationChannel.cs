@@ -4,10 +4,12 @@ using Microsoft.UI.Dispatching;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 using Porchlight.Core;
+using Windows.Win32;
+using Windows.Win32.Media.Audio;
 
 namespace Porchlight.App;
 
-internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : IBackgroundNotificationChannel
+internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : ISystemNotificationChannel
 {
     static readonly TimeSpan removalTimeout = TimeSpan.FromSeconds(2);
     readonly string instance = Guid.NewGuid().ToString("N");
@@ -42,12 +44,28 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     static string Tag(TerminalRef target) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes($"{target.MachineId.Length}:{target.MachineId}{target.Address}")));
 
+    static (string Alias, AppNotificationSoundEvent Event) Sound(NotificationKind kind) => kind switch
+    {
+        NotificationKind.NeedsInput => ("Notification.Reminder", AppNotificationSoundEvent.Reminder),
+        NotificationKind.Done => ("Notification.Default", AppNotificationSoundEvent.Default),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    public void Chime(NotificationKind kind)
+    {
+        if (closing) return;
+        // Play asynchronously without waiting for toast removals or registering for activation.
+        PInvoke.PlaySound(Sound(kind).Alias, default, SND_FLAGS.SND_ALIAS | SND_FLAGS.SND_ASYNC |
+            SND_FLAGS.SND_NODEFAULT | SND_FLAGS.SND_SYSTEM | SND_FLAGS.SND_SENTRY);
+    }
+
     public void Show(AgentNotification notice) => Queue(() =>
     {
         if (closing) return Task.CompletedTask;
         EnsureRegistered();
         if (manager == null) return Task.CompletedTask;
         var toast = new AppNotificationBuilder().SetScenario(AppNotificationScenario.Default)
+            .SetAudioEvent(Sound(notice.Kind).Event)
             .AddArgument("instance", instance).AddArgument("machineId", notice.Target.MachineId).AddArgument("address", notice.Target.Address)
             .AddText(notice.Heading()).AddText(notice.Context()).BuildNotification();
         toast.Group = instance;

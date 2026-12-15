@@ -3,7 +3,7 @@ using Porchlight.Core;
 
 namespace Porchlight.App;
 
-internal sealed class RecordedNotificationChannel : IBackgroundNotificationChannel
+internal sealed class RecordedNotificationChannel : ISystemNotificationChannel
 {
     readonly StreamWriter log;
 
@@ -26,6 +26,8 @@ internal sealed class RecordedNotificationChannel : IBackgroundNotificationChann
         kind = notice.Kind.ToString(), requestedInput = notice.RequestedInput?.ToString(),
         app = notice.App, machineName = notice.MachineName, spaceName = notice.SpaceName
     }));
+
+    public void Chime(NotificationKind kind) => Append(JsonSerializer.Serialize(new { action = "chime", kind = kind.ToString() }));
 
     public void Withdraw(TerminalRef target) => Append(JsonSerializer.Serialize(new {
         action = "withdraw", machineId = target.MachineId, address = target.Address

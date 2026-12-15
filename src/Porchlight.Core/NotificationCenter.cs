@@ -6,7 +6,7 @@ namespace Porchlight.Core;
 public sealed class NotificationCenter : IAsyncDisposable
 {
     readonly IInAppNotificationChannel inApp;
-    readonly IBackgroundNotificationChannel? background;
+    readonly ISystemNotificationChannel? system;
     readonly HashSet<TerminalRef> backgroundTargets = [];
     readonly Queue<Action> deliveries = [];
     TerminalRef? viewed, cardViewed;
@@ -14,16 +14,16 @@ public sealed class NotificationCenter : IAsyncDisposable
     bool draining;
     Task? disposal;
 
-    /// <summary>The flag identifies a click from the background channel, regardless of current foreground state.</summary>
+    /// <summary>The flag identifies a click from a background notification, regardless of current foreground state.</summary>
     public event Action<TerminalRef, bool>? Activated;
 
-    public NotificationCenter(IInAppNotificationChannel inApp, IBackgroundNotificationChannel? background = null)
+    public NotificationCenter(IInAppNotificationChannel inApp, ISystemNotificationChannel? system = null)
     {
         this.inApp = inApp;
-        this.background = background;
+        this.system = system;
         inApp.Activated += ActivateInApp;
         inApp.Dismissed += Dismiss;
-        if (background != null) background.Activated += ActivateBackground;
+        if (system != null) system.Activated += ActivateBackground;
     }
 
     public void SetPresence(bool appForeground, TerminalRef? viewed, IReadOnlyList<NotificationChange>? batch = null)
@@ -50,18 +50,23 @@ public sealed class NotificationCenter : IAsyncDisposable
         this.viewed = viewed;
 
         // Queue the entire catalog drain before calling out. Nested actions follow it in order.
+        NotificationKind? chime = null;
         if (batch != null)
             foreach (var change in batch)
             {
                 if (change.Notification is not { } notice) continue;
-                deliveries.Enqueue(() => inApp.Show(notice, announce: announce && notice.Target != viewed));
-                if (!appForeground && background != null) deliveries.Enqueue(() =>
+                bool announceArrival = announce && notice.Target != viewed;
+                deliveries.Enqueue(() => inApp.Show(notice, announceArrival));
+                if (announceArrival && (chime == null || notice.Kind == NotificationKind.NeedsInput))
+                    chime = notice.Kind;
+                if (!appForeground && system != null) deliveries.Enqueue(() =>
                 {
                     // A channel may post the toast before it reports a delivery failure.
                     backgroundTargets.Add(notice.Target);
-                    background.Show(notice);
+                    system.Show(notice);
                 });
             }
+        if (system != null && chime is { } kind) deliveries.Enqueue(() => system.Chime(kind));
         Drain();
     }
 
@@ -73,10 +78,10 @@ public sealed class NotificationCenter : IAsyncDisposable
 
     void QueueBackgroundWithdrawal(TerminalRef target)
     {
-        if (background != null) deliveries.Enqueue(() =>
+        if (system != null) deliveries.Enqueue(() =>
         {
             if (!backgroundTargets.Contains(target)) return;
-            background.Withdraw(target);
+            system.Withdraw(target);
             backgroundTargets.Remove(target);
         });
     }
@@ -84,7 +89,7 @@ public sealed class NotificationCenter : IAsyncDisposable
     void ClearBackground()
     {
         if (backgroundTargets.Count == 0) return;
-        background!.WithdrawAll();
+        system!.WithdrawAll();
         backgroundTargets.Clear();
     }
 
@@ -150,10 +155,10 @@ public sealed class NotificationCenter : IAsyncDisposable
     {
         inApp.Activated -= ActivateInApp;
         inApp.Dismissed -= Dismiss;
-        if (background != null) background.Activated -= ActivateBackground;
+        if (system != null) system.Activated -= ActivateBackground;
         var closeCard = Close(inApp, inApp.WithdrawAll);
-        var closeToasts = background == null ? Task.CompletedTask : Close(background, ClearBackground);
-        await Task.WhenAll(closeCard, closeToasts);
+        var closeSystem = system == null ? Task.CompletedTask : Close(system, ClearBackground);
+        await Task.WhenAll(closeCard, closeSystem);
 
         static async Task Close(IAsyncDisposable channel, Action withdrawAll)
         {
