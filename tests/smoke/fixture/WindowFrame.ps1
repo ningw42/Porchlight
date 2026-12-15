@@ -154,33 +154,23 @@ function MoveRestoredWindowToMonitor([IntPtr]$targetHwnd, $monitor) {
     MoveRestoredWindowToOrigin $targetHwnd ([Drawing.Point]::new($x, $y)) $monitor
 }
 
-function SummarizePixelSlice([int[]]$pixels) {
-    EnsureScreenPixelHelpers
-    $med = 0.0; $min = 0.0; $max = 0.0
-    [PorchlightSmoke.ScreenPixels]::SummarizeLuma($pixels, [ref]$med, [ref]$min, [ref]$max)
-    [pscustomobject]@{ Median = [Math]::Round($med, 1); Min = [Math]::Round($min, 1); Max = [Math]::Round($max, 1) }
+function Test-UniformSurfaceRow($rowSample, $interiorSample, [ValidateSet('Light','Dark')][string]$expectedPolarity) {
+    (Test-SurfacePolarity $rowSample $expectedPolarity) -and
+        [Math]::Abs($rowSample.Median - $interiorSample.Median) -le 6.0 -and
+        ($rowSample.Max - $rowSample.Min) -le 16.0
 }
 
-function Test-UniformSurfaceRow($rowSummary, $interiorSummary, [ValidateSet('Light','Dark')][string]$expectedPolarity) {
-    $polarityOk = if ($expectedPolarity -eq 'Light') {
-        $rowSummary.Median -ge 160 -and $rowSummary.Min -ge 140
-    } else {
-        $rowSummary.Median -le 100 -and $rowSummary.Max -le 120
-    }
-    $polarityOk -and
-        [Math]::Abs($rowSummary.Median - $interiorSummary.Median) -le 6.0 -and
-        ($rowSummary.Max - $rowSummary.Min) -le 16.0
-}
-
-function EvaluateTopRowBand([int[]]$row0, [int[]]$row1, [int[]]$interior, [ValidateSet('Light','Dark')][string]$expectedPolarity) {
-    $s0 = SummarizePixelSlice $row0
-    $s1 = SummarizePixelSlice $row1
-    $sIn = SummarizePixelSlice $interior
-    $interiorOk = if ($expectedPolarity -eq 'Light') { $sIn.Median -ge 160 } else { $sIn.Median -le 100 }
-    $row0Ok = Test-UniformSurfaceRow $s0 $sIn $expectedPolarity
-    $row1Ok = Test-UniformSurfaceRow $s1 $sIn $expectedPolarity
+function EvaluateTopRowBand([int[]]$row0, [int[]]$row1, [int[]]$interior, [ValidateSet('Light','Dark')][string]$expectedPolarity, [Drawing.Rectangle]$rect = [Drawing.Rectangle]::Empty) {
+    $r0Rect = if ($rect.IsEmpty) { $null } else { NewScreenRect $rect.X $rect.Y $rect.Width 1 }
+    $r1Rect = if ($rect.IsEmpty) { $null } else { NewScreenRect $rect.X ($rect.Y + 1) $rect.Width 1 }
+    $inRect = if ($rect.IsEmpty) { $null } else { NewScreenRect $rect.X ($rect.Y + 6) $rect.Width 4 }
+    $s0 = SummarizeThemePixels $row0 $r0Rect
+    $s1 = SummarizeThemePixels $row1 $r1Rect
+    $sIn = SummarizeThemePixels $interior $inRect
     [pscustomobject]@{
-        Ok = ($interiorOk -and $row0Ok -and $row1Ok)
+        Ok = ((Test-SurfacePolarity $sIn $expectedPolarity) -and
+              (Test-UniformSurfaceRow $s0 $sIn $expectedPolarity) -and
+              (Test-UniformSurfaceRow $s1 $sIn $expectedPolarity))
         Expected = $expectedPolarity
         Row0 = $s0
         Row1 = $s1
@@ -192,17 +182,21 @@ function AssertTopRowBandEvaluatorSelfTest {
     if ($script:topRowBandEvaluatorVerified) { return }
     [int[]]$lightRow = @(for ($i = 0; $i -lt 16; $i++) { -789517 })     # 0xFFF3F3F3
     [int[]]$darkRow = @(for ($i = 0; $i -lt 16; $i++) { -14671840 })    # 0xFF202020
+    [int[]]$lightWithOneDarkPx = @(-14671840) + $lightRow[1..15]
+    [int[]]$darkWithOneLightPx = @(-789517) + $darkRow[1..15]
     [int[]]$lightInterior = $lightRow + $lightRow + $lightRow + $lightRow
     [int[]]$darkInterior = $darkRow + $darkRow + $darkRow + $darkRow
     if (!(EvaluateTopRowBand $lightRow $lightRow $lightInterior 'Light').Ok -or
         !(EvaluateTopRowBand $darkRow $darkRow $darkInterior 'Dark').Ok) {
         throw 'EvaluateTopRowBand rejected a clean uniform surface'
     }
-    if ((EvaluateTopRowBand $darkRow $lightRow $lightInterior 'Light').Ok) {
-        throw 'EvaluateTopRowBand accepted a dark first row on a Light surface'
+    if ((EvaluateTopRowBand $darkRow $lightRow $lightInterior 'Light').Ok -or
+        (EvaluateTopRowBand $lightWithOneDarkPx $lightRow $lightInterior 'Light').Ok) {
+        throw 'EvaluateTopRowBand accepted a dark row or pixel on a Light surface'
     }
-    if ((EvaluateTopRowBand $lightRow $darkRow $darkInterior 'Dark').Ok) {
-        throw 'EvaluateTopRowBand accepted a light first row on a Dark surface'
+    if ((EvaluateTopRowBand $lightRow $darkRow $darkInterior 'Dark').Ok -or
+        (EvaluateTopRowBand $darkWithOneLightPx $darkRow $darkInterior 'Dark').Ok) {
+        throw 'EvaluateTopRowBand accepted a light row or pixel on a Dark surface'
     }
     $script:topRowBandEvaluatorVerified = $true
 }
@@ -219,29 +213,14 @@ function SelectCursorSafeSpanX([int]$spanLeft, [int]$spanRight, [int]$sampleW, [
 }
 
 function CaptureTopRowBand([IntPtr]$targetHwnd, [Drawing.Rectangle]$rect, [string]$expectedPolarity) {
-    $capture = Invoke-OwnedScreenCapture $rect {
-        $occ = [IntPtr]::Zero; $bx = 0; $by = 0
-        if (![PorchlightSmoke.ScreenPixels]::VerifyRectAllPixelsOwned(
-            $targetHwnd, $rect.X, $rect.Y, $rect.Width, $rect.Height, [ref]$occ, [ref]$bx, [ref]$by)) {
-            "at ($bx,$by) by HWND $occ (expected $targetHwnd)"
-        }
-    } {
-        param($bmp)
-        $bits = $bmp.LockBits([Drawing.Rectangle]::new(0, 0, $rect.Width, $rect.Height), [Drawing.Imaging.ImageLockMode]::ReadOnly, $bmp.PixelFormat)
-        $pixels = [int[]]::new($rect.Width * $rect.Height)
-        try { [Runtime.InteropServices.Marshal]::Copy($bits.Scan0, $pixels, 0, $pixels.Length) }
-        finally { $bmp.UnlockBits($bits) }
-        $w = $rect.Width
-        [int[]]$row0 = $pixels[0..($w - 1)]
-        [int[]]$row1 = $pixels[$w..(2 * $w - 1)]
-        [int[]]$interior = $pixels[(6 * $w)..(10 * $w - 1)]
-        $eval = EvaluateTopRowBand $row0 $row1 $interior $expectedPolarity
-        [pscustomobject]@{ Owned = $true; Reason = ''; Rect = $rect; Evaluation = $eval }
-    }
+    $capture = ReadOwnedWindowPixels $targetHwnd $rect
     if (!$capture.Owned) {
         return [pscustomobject]@{ Owned = $false; Reason = $capture.Reason; Rect = $rect; Evaluation = $null }
     }
-    $capture
+    $w = $rect.Width
+    $pixels = $capture.Pixels
+    $eval = EvaluateTopRowBand $pixels[0..($w - 1)] $pixels[$w..(2 * $w - 1)] $pixels[(6 * $w)..(10 * $w - 1)] $expectedPolarity $rect
+    [pscustomobject]@{ Owned = $true; Reason = ''; Rect = $rect; Evaluation = $eval }
 }
 
 function AssertMaximizedTopRowsMatchPolarity([IntPtr]$targetHwnd, [object[]]$spans, [int]$workTop, [string]$expectedPolarity, [string]$label) {
