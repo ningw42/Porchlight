@@ -11,6 +11,19 @@ public sealed partial class MainWindow
     SelectedTabExit? selectedExit;
     object? closeFocus;
 
+    bool CloseHasFocus => closeFocus != null && viewerHost.SafeFocusMarker() == closeFocus;
+
+    TabHandoff? ReconcileExit(MachineDirectory catalog)
+    {
+        var handoff = selectedExit?.Reconcile(catalog, stripDirectory);
+        // A delayed × must not adopt a control the user focused while waiting for the kill or prune.
+        if (handoff?.Focus != HandoffFocus.FromSelection) return handoff;
+        var current = viewerHost.SafeFocusMarker();
+        return current == null || current == closeFocus || current == releasedPaneFocus ||
+            ReferenceEquals(current, PaneHost) || current == TerminalTabs.SelectedItem
+            ? handoff : handoff with { Focus = HandoffFocus.None };
+    }
+
     // Keep the native tab (and keyboard focus) when only the foreground title changes.
     // Neither a display name nor a position in the strip identifies a terminal.
     void ShowTerminalTabs(Machine? machine, IReadOnlyList<LiveTerminal> terminals)

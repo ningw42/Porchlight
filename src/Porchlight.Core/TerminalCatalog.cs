@@ -67,7 +67,8 @@ internal sealed class TerminalCatalog
     public event Action? DocumentsMissed;
 
     public MachineDirectory Directory(IReadOnlyList<Machine> machines, IReadOnlyDictionary<string, SpaceLayout>? layouts = null,
-        Func<Machine, string, string?>? checkoutTop = null, string? layoutWarning = null)
+        Func<Machine, string, string?>? checkoutTop = null, string? layoutWarning = null,
+        IReadOnlySet<(string MachineId, string SpaceId)>? pendingPrunes = null)
     {
         var visible = new List<LiveTerminal>();
         var layoutSpaces = new Dictionary<string, TerminalSpace[]>();
@@ -99,7 +100,10 @@ internal sealed class TerminalCatalog
                 if (place.SpaceId == null && AncestorSpace(machine, layout, entry) is { } id)
                     visible.Add(entry.Describe(names[id], ephemeral: true));
         }
-        return new(machines, visible.AsReadOnly()) { LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null, LayoutWarning = layoutWarning };
+        return new(machines, visible.AsReadOnly()) {
+            LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null, LayoutWarning = layoutWarning,
+            PendingPrunes = pendingPrunes ?? new HashSet<(string, string)>()
+        };
     }
 
     string? AncestorSpace(Machine machine, SpaceLayout layout, Entry entry)

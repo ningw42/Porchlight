@@ -132,6 +132,9 @@ public sealed partial class CoreSession
             target.MachineId == machine.Id && target.Address == address;
     }
 
+    bool NeedsProbe(LayoutSlot slot, string localId) =>
+        !slot.Retained.Contains(localId) && !IsLiveOrLaunching(slot.Machine, localId);
+
     void ProbeMissing(LayoutSlot slot)
     {
         lock (gate) if (Stopping) return;
@@ -141,7 +144,7 @@ public sealed partial class CoreSession
         foreach (var localId in slot.Document!.Projection.LocalIds)
         {
             if (pending.Count >= 16) break;
-            if (slot.Retained.Contains(localId) || IsLiveOrLaunching(machine, localId) || !pending.Add(localId)) continue;
+            if (!NeedsProbe(slot, localId) || !pending.Add(localId)) continue;
             int id = NextMetadataId();
             terminalRequests.Add(id, new(slot, localId));
             EnqueueMetadata(new(0, Kind.Data, Wire.Request(id, "terminal.get", new { terminal = machine.RouteOf(localId) })));
@@ -193,8 +196,9 @@ public sealed partial class CoreSession
         }
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warnings = supportsLayoutWrites ? string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>()) : "";
+        var pendingPrunes = new HashSet<(string MachineId, string SpaceId)>();
         MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null,
-            supportsCheckout ? checkoutNames.Lookup : null, warnings.Length == 0 ? null : warnings);
+            supportsCheckout ? checkoutNames.Lookup : null, warnings.Length == 0 ? null : warnings, pendingPrunes);
         var next = Project();
         bool changed = false;
         foreach (var slot in slots.Values)
@@ -223,10 +227,9 @@ public sealed partial class CoreSession
                 if (slot.Document is not { } doc) continue;
                 var machine = slot.Machine;
                 var occupied = next.On(machine).Select(t => t.Space.Id).ToHashSet();
-                bool Unresolved(string id) => !slot.Retained.Contains(id) && !IsLiveOrLaunching(machine, id);
                 foreach (var id in doc.Projection.OrderedIds)
-                    if (!occupied.Contains(id) && doc.SavedTabs(id).All(Unresolved))
-                        next.PendingPrunes.Add((machine.Id, id));
+                    if (!occupied.Contains(id) && doc.SavedTabs(id).All(tab => NeedsProbe(slot, tab)))
+                        pendingPrunes.Add((machine.Id, id));
             }
         }
         lock (gate)

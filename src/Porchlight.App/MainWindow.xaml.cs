@@ -385,16 +385,15 @@ public sealed partial class MainWindow : Window
 
     void ShowScope(MachineDirectory catalog, Machine? machine, TerminalSpace? space, bool enterSpace = false)
     {
+        // Removing the tab, then hiding the add button, can move focus twice in one repaint.
+        // Carry only automatic changes across the repaint, not user focus changes between updates.
+        bool preserveCloseFocus = CloseHasFocus;
         updatingSelection = true;
         try
         {
-            var handoff = enterSpace ? null : selectedExit?.Reconcile(catalog, stripDirectory);
+            var handoff = enterSpace ? null : ReconcileExit(catalog);
             if (handoff?.EnterSpace is { } neighbor)
             {
-                // A delayed × must not adopt a control the user focused while waiting for the kill or prune.
-                if (handoff.Focus == HandoffFocus.FromSelection && viewerHost.SafeFocusMarker() is { } current &&
-                    current != closeFocus && current != releasedPaneFocus && !ReferenceEquals(current, PaneHost) && current != TerminalTabs.SelectedItem)
-                    handoff = handoff with { Focus = HandoffFocus.None };
                 space = neighbor;
                 viewerNotice = null;
                 enterSpace = true;
@@ -415,6 +414,7 @@ public sealed partial class MainWindow : Window
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
+        if (preserveCloseFocus && closeFocus != null) closeFocus = viewerHost.SafeFocusMarker();
     }
 
     void ShowMachineGroups(MachineDirectory catalog)

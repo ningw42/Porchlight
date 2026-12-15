@@ -8,6 +8,11 @@ public class SelectedTabExitTests
     static readonly Machine Host = new("core-a", "host", "connected", true);
     static readonly TerminalSpace Work = new("sp1", "Work"), Other = new("sp2", "Other");
     static TerminalRef Tab(string id) => new(Host.Id, id);
+    static MachineDirectory Layout(TerminalSpace[] spaces, IReadOnlyList<LiveTerminal> terminals,
+        TerminalSpace? checking = null, Machine? remote = null) => new(remote == null ? [Host] : [Host, remote], terminals) {
+        LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = spaces },
+        PendingPrunes = new HashSet<(string, string)>(checking == null ? [] : [(Host.Id, checking.Id)])
+    };
     static MachineDirectory Moved() => new([Host], [new("t1", null, Other), new("t3", null, Other), .. Catalog("t2").Terminals]);
     static MachineDirectory Catalog(params string[] ids) => new([Host], ids.Select(id => new LiveTerminal(id, null, Work)).ToArray());
 
@@ -118,12 +123,8 @@ public class SelectedTabExitTests
         var empty = new TerminalSpace("empty", "Recovering");
         var last = new TerminalSpace("last", "Last");
         var live = new LiveTerminal[] { new("t2", null, above), new("t3", null, Other), new("t4", null, last) };
-        var before = new MachineDirectory([Host], [.. live, new("t1", null, Work)]) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [above, new("gone", "Gone"), new("old", "Old"), Work, empty, Other, last] }
-        };
-        var after = new MachineDirectory([Host], live) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [above, empty, Other, last] }
-        };
+        var before = Layout([above, new("gone", "Gone"), new("old", "Old"), Work, empty, Other, last], [.. live, new("t1", null, Work)]);
+        var after = Layout([above, empty, Other, last], live);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
         Assert.IsNull(exit.Reconcile(before, before));
@@ -135,12 +136,8 @@ public class SelectedTabExitTests
     {
         var first = new TerminalSpace("first", "First");
         var empty = new TerminalSpace("empty", "Recovering");
-        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other), new("t3", null, first)]) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [first, Other, empty, Work] }
-        };
-        var after = new MachineDirectory([Host], before.Terminals.Skip(1).ToArray()) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [first, Other, empty] }
-        };
+        var before = Layout([first, Other, empty, Work], [new("t1", null, Work), new("t2", null, Other), new("t3", null, first)]);
+        var after = Layout([first, Other, empty], before.Terminals.Skip(1).ToArray());
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         if (kill) exit.BeginKill();
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(after, before));
@@ -154,10 +151,7 @@ public class SelectedTabExitTests
     static (MachineDirectory Before, MachineDirectory Checking) LastTabUnderReview()
     {
         var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
-        var checking = new MachineDirectory([Host], [new("t2", null, Other)]) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [Work, Other] },
-            PendingPrunes = { (Host.Id, Work.Id) }
-        };
+        var checking = Layout([Work, Other], [new("t2", null, Other)], checking: Work);
         return (before, checking);
     }
 
@@ -208,12 +202,8 @@ public class SelectedTabExitTests
     public void AnEmptySavedSpaceCannotRedirectInputToItsLiveTwinOnAnotherMachine()
     {
         var remote = new Machine("core-b", "studio", "connected", false);
-        var before = new MachineDirectory([Host, remote], [new("t1", null, Work), new("studio/t2", null, Other)]) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [Work, Other] }
-        };
-        var after = new MachineDirectory([Host, remote], [new("studio/t2", null, Other)]) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [Other] }
-        };
+        var before = Layout([Work, Other], [new("t1", null, Work), new("studio/t2", null, Other)], remote: remote);
+        var after = Layout([Other], [new("studio/t2", null, Other)], remote: remote);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
         Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(after, before));
@@ -250,13 +240,8 @@ public class SelectedTabExitTests
     public void TheLastOrderBeforePruningWinsEvenWhenTheWindowMissesAnInsertion()
     {
         var above = new TerminalSpace("above", "Above");
-        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, above)]) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [above, Work] }
-        };
-        var checking = new MachineDirectory([Host], [new("t2", null, above), new("t3", null, Other)]) {
-            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [above, Work, Other] },
-            PendingPrunes = { (Host.Id, Work.Id) }
-        };
+        var before = Layout([above, Work], [new("t1", null, Work), new("t2", null, above)]);
+        var checking = Layout([above, Work, Other], [new("t2", null, above), new("t3", null, Other)], checking: Work);
         var pruned = new MachineDirectory([Host], checking.Terminals);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.ObservePlacement(before);
@@ -264,6 +249,33 @@ public class SelectedTabExitTests
         exit.ObservePlacement(checking);
         exit.ObservePlacement(pruned);
         Assert.AreEqual(new TabHandoff(null, HandoffFocus.None, Other), exit.Reconcile(pruned, before));
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void RouteLossWithoutConfirmationKeepsTheViewerButCancelsFollow(bool awaitingLayout)
+    {
+        var before = Catalog("t1", "t2");
+        var unavailable = new MachineDirectory([awaitingLayout ? Host : Host with { State = "unreachable" }], []) {
+            ExpectsLayouts = awaitingLayout
+        };
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.BeginKill();
+        Assert.IsNull(exit.Reconcile(unavailable, before));
+        exit.KillAccepted();
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(Catalog("t2"), before));
+    }
+
+    [TestMethod]
+    public void RouteLossCancelsAnAlreadyReleasedViewerWithoutWaitingForTheKillReply()
+    {
+        var before = Catalog("t1");
+        var pruned = new MachineDirectory([Host], []);
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.BeginKill();
+        Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(pruned, before));
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(new([], []), pruned));
+        exit.KillAccepted();
+        Assert.IsNull(exit.Reconcile(Catalog("t2"), pruned));
     }
 
     [TestMethod]

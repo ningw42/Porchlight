@@ -16,6 +16,7 @@ function CloseTab($terminals, $route, [string[]]$Now = @('finished','stream','ac
     $glyph.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor "terminal.kill for $route" { !$state.expectedClose })
 }
+
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
     $state.layouts = [hashtable]::Synchronized(@{})
@@ -44,9 +45,15 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'removal alone keeps the viewer without selecting a neighbor' {
         (PaneMatches core-studio/t75 $label) -and (TabsMatch $remoteWork.Values '')
     })
+    if ($CheckFocus) {
+        $button = FindId SettingsButton
+        $button.SetFocus()
+        [void](WaitFor 'Settings focused during a same-space close' { $button.Current.HasKeyboardFocus })
+    }
     AuthorizeAttach core-studio/t76
     SendCatalogEdit close-accept
     CheckScope core-studio Work $remoteWork core-studio/t76 # [t74 t76 t77 t78]
+    if ($CheckFocus -and !$button.Current.HasKeyboardFocus) { throw 'Same-space close took focus back from Settings' }
 
     # A new-shell click after × supersedes the follow even while its launch is pending: the confirmed
     # close only releases t76's viewer, and t77, which slid into the slot, never takes over.
@@ -131,6 +138,7 @@ Invoke-SmokeFixture -BeforeConnect {
     })
     SendCatalogEdit close-accept
     CheckRemovedSpace core-studio Work sp1
+    if (!(StatusHidden)) { throw "Own detach left an exit notice: $(SidebarStatus)" }
 
     # Removal, then refusal: the close never completed, so the remaining tab doesn't take over.
     SelectSpace core-local Tools $tools t77 # [t77 t78]
@@ -203,22 +211,34 @@ Invoke-SmokeFixture -BeforeConnect {
     })
 }
 
-# Changing focus during the kill wait is just as deliberate as during the next attach.
+# Automatic focus relocation after removing the tab and add button should follow the close.
+# A deliberate change during that same wait should keep focus on the chosen control.
 if ($CheckFocus) {
-    Invoke-SmokeFixture -BeforeConnect {
-        $state.layouts = [hashtable]::Synchronized(@{})
-    } -Test {
-        SelectSpace core-local Personal $personal t75
-        $state.expectDetach = $true
-        CloseTab $personal t75 -Now finished
-        CheckRemovedSpace core-local Personal sp2
-        $button = FindId SettingsButton
-        $button.SetFocus()
-        [void](WaitFor 'Settings button focused before acceptance' { $button.Current.HasKeyboardFocus })
-        AuthorizeAttach t77
-        SendCatalogEdit close-accept
-        CheckScope core-local Tools $tools t77
-        if (!$button.Current.HasKeyboardFocus) { throw 'Late kill acceptance stole focus from Settings button' }
+    foreach ($moveFocus in $false, $true) {
+        Invoke-SmokeFixture -BeforeConnect {
+            $state.supportsRun = $true
+            $state.layouts = [hashtable]::Synchronized(@{})
+        } -Test {
+            SelectSpace core-local Personal $personal t75
+            if (!$moveFocus) {
+                $departing = Find-TerminalItem (FindId TerminalTabs) $viewer.Id $personal.t75
+                $departing.SetFocus()
+                [void](WaitFor 'departing tab has keyboard focus' { $departing.Current.HasKeyboardFocus })
+            }
+            $state.expectDetach = $true
+            CloseTab $personal t75 -Now finished
+            CheckRemovedSpace core-local Personal sp2
+            if ($moveFocus) {
+                $button = FindId SettingsButton
+                $button.SetFocus()
+                [void](WaitFor 'Settings button focused before acceptance' { $button.Current.HasKeyboardFocus })
+            }
+            AuthorizeAttach t77
+            SendCatalogEdit close-accept
+            CheckScope core-local Tools $tools t77
+            if (!$moveFocus) { CheckTerminalFocus t77 }
+            elseif (!$button.Current.HasKeyboardFocus) { throw 'Late kill acceptance stole focus from Settings button' }
+        }
     }
 }
 

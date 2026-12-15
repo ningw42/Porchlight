@@ -116,6 +116,8 @@ public sealed class SelectedTabExit
         }
         if (owner == null || catalog.AwaitingLayout(owner))
         {
+            follow = false;
+            if (!streamExited && !killAccepted && outgoingSpaceOrder == null) return null;
             done = true;
             return TabHandoff.Revoke;
         }
@@ -128,11 +130,14 @@ public sealed class SelectedTabExit
         bool checking = catalog.PendingPrunes.Contains((owner.Id, shown.SpaceId));
         // The strip supplies the last displayed order; the reader can see a newer order before pruning.
         if (removed) outgoingSpaceOrder ??= outgoing;
-        else if (checking) outgoingSpaceOrder = catalog;
-        else if (outgoingSpaceOrder != null || tabs.Length == 0) follow = false;
+        else if (!checking && (outgoingSpaceOrder != null || tabs.Length == 0)) follow = false;
 
         if (!streamExited && !killAccepted) return removed ? TabHandoff.ReleaseViewerAndWait : null;
-        if (checking && follow) return TabHandoff.ReleaseViewerAndWait;
+        if (checking && follow)
+        {
+            outgoingSpaceOrder = catalog;
+            return TabHandoff.ReleaseViewerAndWait;
+        }
         done = true;
         if (!follow || slot < 0) return TabHandoff.Revoke;
         var focus = killPending || killAccepted ? HandoffFocus.FromSelection :
@@ -140,9 +145,8 @@ public sealed class SelectedTabExit
         if (tabs.Length != 0)
             return new(new(owner.Id, tabs[Math.Min(slot.Value, tabs.Length - 1)].Address), focus);
 
-        if (outgoingSpaceOrder == null) return TabHandoff.Revoke;
         var live = catalog.On(owner).ToLookup(t => t.Space.Id);
-        foreach (var id in Neighbors(shown.LastWithSpace ?? outgoingSpaceOrder, owner))
+        foreach (var id in Neighbors(shown.LastWithSpace ?? outgoingSpaceOrder!, owner))
             if (live[id].FirstOrDefault() is { } terminal) return new(null, focus, terminal.Space);
         return TabHandoff.Revoke;
     }

@@ -103,7 +103,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
             if (releasing) return ended.Task;
             releasing = true; stream = attachment;
         }
-        if (stream == null) _ = Finish(new(EndKind.Detached, "Viewer closed."));
+        if (stream == null) _ = Finish(SessionEnd.LocalDetach);
         else _ = stream.DisposeAsync(); // Render already rejects new paints; Finish joins the one in flight.
         return ended.Task;
     }

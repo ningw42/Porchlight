@@ -83,7 +83,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
         if (bytes.Length == 0)
         {
             if (!closeIssued) throw new InvalidDataException("Unsolicited close.");
-            return new(EndKind.Detached, "Detached.") { DetachAcknowledged = true };
+            return SessionEnd.LocalDetach;
         }
         var msg = Wire.Parse(bytes);
         var reason = msg.GetProperty("reason").GetString();

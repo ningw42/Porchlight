@@ -157,15 +157,15 @@ public sealed partial class MainWindow
     }
 
     // Pruning can force us to detach before either the stream end or the kill reply arrives.
-    // Our own empty CLOSE acknowledgment is not stream loss and cannot cancel a pending kill.
+    // Neither cancelling before Start nor an empty CLOSE acknowledgment can cancel a pending kill.
     async Task FinishRetiredPane(PaneConnection retiring, long version, long intent, bool focused)
     {
         await Task.Yield(); // Finish publishing the empty strip even if CLOSE already arrived.
         var end = await retiring.Completion;
         if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
-        if (end.DetachAcknowledged && selectedExit == null) return;
+        if (end.IsLocalDetach) return;
         ShowStatus(viewerNotice = end.Message);
-        if (selectedExit == null || end.DetachAcknowledged) return;
+        if (selectedExit == null) return;
         selectedExit.StreamEnded(end.Kind, focused);
         RefreshList(session);
     }
