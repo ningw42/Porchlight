@@ -1,7 +1,6 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/WindowFrame.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
 
 function MainWindowFooterDragPoint {
@@ -126,7 +125,8 @@ function SelectedTabSides($label) {
     }
 }
 
-Invoke-SmokeFixture -Test {
+# The alignment checks require both Work tabs to fit without scroll buttons.
+Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
     [void](WaitFor 'full-height windowed caption buttons' { CaptionFits 40 })
     if ((FindId WindowLabel) -or (FindId ScopeLabel)) { throw 'Duplicate title or machine/space label in the title bar' }
 
@@ -254,16 +254,18 @@ function CheckGroupReflow($scale) {
     }
 }
 
-Invoke-SmokeFixture -Instant -BeforeConnect { $state.supportsRun = $true } -Test {
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    ResizeFixtureInDips 920 640 # Keep both groups in view for the reflow samples.
+    $state.supportsRun = $true
+} -Test {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     CheckGroupReflow $scale
     foreach ($width in 920,480) {
         # The standard catalog overflows this height with Local expanded, but fits with it collapsed.
-        [PorchlightChrome]::Resize($hwnd, $width * $scale, 410 * $scale)
         if ($width -eq 480) {
-            [void](WaitFor 'auto-collapsed narrow sidebar' { $toggle.Current.ToggleState -eq 'Off' })
+            ResizeAcrossSidebarThreshold $width 410
             $toggle.Toggle()
-        }
+        } else { ResizeFixtureInDips $width 410 }
         $browser = WaitFor 'visible machine browser' { $b = FindId MachineBrowser; if ($b -and !$b.Current.IsOffscreen) { $b } }
         $scroll = $browser.GetCurrentPattern([ScrollPattern]::Pattern)
         [void](WaitFor 'overflowing machine groups' { $scroll.Current.VerticallyScrollable })

@@ -1,14 +1,6 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/WindowFrame.ps1"
-
-function WorkAreaSize($work, $dpi, $widthDips, $heightDips) {
-    $scale = $dpi / 96.0
-    [Drawing.Size]::new(
-        [Math]::Min($work.Width, [int][Math]::Truncate($widthDips * $scale)),
-        [Math]::Min($work.Height, [int][Math]::Truncate($heightDips * $scale)))
-}
 
 function OpenAndCheckPlacement($viewerGeo, [ValidateSet('Center','TopLeft','BottomRight')]$placement) {
     # Restoring a narrow viewer can collapse the sidebar that contains the Settings button.
@@ -17,7 +9,7 @@ function OpenAndCheckPlacement($viewerGeo, [ValidateSet('Center','TopLeft','Bott
     [void](WaitFor 'initial Settings page' { FindId AppearancePageHeading $settings })
     $settingsGeo = GetWindowFrameGeometry ([IntPtr]$settings.Current.NativeWindowHandle)
     $work = $viewerGeo.WorkArea
-    $size = WorkAreaSize $work $viewerGeo.WindowDpi 920 560
+    $size = FitWindowSizeInDips $work $viewerGeo.WindowDpi 920 560
     switch ($placement) {
         Center {
             $x = ($viewerGeo.Window.Left + $viewerGeo.Window.Right - $size.Width) / 2.0
@@ -75,9 +67,8 @@ Invoke-SmokeFixture -Instant -Test {
 
         # Centering over a smaller viewer in the corner would put Settings outside the work area.
         $work = $monitor.WorkArea
-        $size = WorkAreaSize $work $monitor.Dpi 840 480
-        [PorchlightChrome]::Resize($hwnd, $size.Width, $size.Height)
-        $topLeftGeo = MoveRestoredWindowToOrigin $hwnd $work.Location $monitor
+        $size = FitWindowSizeInDips $work $monitor.Dpi 840 480
+        $topLeftGeo = SetRestoredWindowBounds $hwnd ([Drawing.Rectangle]::new($work.Location, $size))
         $settings = OpenAndCheckPlacement $topLeftGeo TopLeft
         CheckReactivation $settings $work
         CloseSettings $settings

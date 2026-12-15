@@ -137,6 +137,27 @@ function AssertRestoredExtendedFrame([IntPtr]$targetHwnd, [int]$expectedDpi, $ex
     }
 }
 
+function SetRestoredWindowBounds([IntPtr]$targetHwnd, [Drawing.Rectangle]$bounds) {
+    # SWP_NOZORDER | SWP_NOACTIVATE: move and resize together so a larger viewport stays on this display.
+    if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [IntPtr]::Zero, $bounds.X, $bounds.Y, $bounds.Width, $bounds.Height, 0x0014)) {
+        throw "Could not set restored window bounds to $bounds"
+    }
+    WaitFor "restored window at $bounds inside the work area" {
+        $geo = GetWindowFrameGeometry $targetHwnd
+        if (!$geo.IsZoomed -and $geo.Window -eq $bounds -and $geo.WorkArea.Contains($bounds)) { $geo }
+    }
+}
+
+function FitDipsToWorkArea([double]$dips, [int]$dpi, [int]$availablePixels) {
+    [Math]::Min($availablePixels, [int][Math]::Truncate($dips * $dpi / 96.0))
+}
+
+function FitWindowSizeInDips($work, $dpi, $widthDips, $heightDips) {
+    [Drawing.Size]::new(
+        (FitDipsToWorkArea $widthDips $dpi $work.Width),
+        (FitDipsToWorkArea $heightDips $dpi $work.Height))
+}
+
 function MoveRestoredWindowToOrigin([IntPtr]$targetHwnd, [Drawing.Point]$origin, $monitor) {
     # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE: let WM_DPICHANGED scale the restored frame naturally.
     if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [IntPtr]::Zero, $origin.X, $origin.Y, 0, 0, 0x0015)) {
@@ -144,15 +165,23 @@ function MoveRestoredWindowToOrigin([IntPtr]$targetHwnd, [Drawing.Point]$origin,
     }
     WaitFor "window moved to $($monitor.DeviceName) ($($monitor.Dpi) DPI)" {
         $geo = GetWindowFrameGeometry $targetHwnd
-        if (!$geo.IsZoomed -and $geo.MonitorDevice -ceq $monitor.DeviceName -and $geo.WindowDpi -eq $monitor.Dpi) { $geo }
+        if (!$geo.IsZoomed -and $geo.MonitorDevice -ceq $monitor.DeviceName -and $geo.WindowDpi -eq $monitor.Dpi -and
+            $monitor.WorkArea.Contains($geo.Window)) { $geo }
     }
 }
 
 function MoveRestoredWindowToMonitor([IntPtr]$targetHwnd, $monitor) {
     $geo = GetWindowFrameGeometry $targetHwnd
-    $x = $monitor.WorkArea.Left + [Math]::Max(0, [int](($monitor.WorkArea.Width - $geo.Window.Width) / 2))
-    $y = $monitor.WorkArea.Top + [Math]::Max(0, [int](($monitor.WorkArea.Height - $geo.Window.Height) / 2))
-    MoveRestoredWindowToOrigin $targetHwnd ([Drawing.Point]::new($x, $y)) $monitor
+    # Both the unscaled frame and the WM_DPICHANGED result must fit in both directions.
+    # Leave two pixels for the natural return's DPI rounding, and record the fitted baseline before moving.
+    $growth = [Math]::Max(1.0, $monitor.Dpi / $geo.WindowDpi)
+    $availableWidth = [Math]::Min($geo.WorkArea.Width, $monitor.WorkArea.Width) - 2
+    $availableHeight = [Math]::Min($geo.WorkArea.Height, $monitor.WorkArea.Height) - 2
+    $fittedWidth = [Math]::Min($geo.Window.Width, [int][Math]::Floor($availableWidth / $growth))
+    $fittedHeight = [Math]::Min($geo.Window.Height, [int][Math]::Floor($availableHeight / $growth))
+    $before = SetRestoredWindowBounds $targetHwnd (NewScreenRect $geo.WorkArea.Left $geo.WorkArea.Top $fittedWidth $fittedHeight)
+    $after = MoveRestoredWindowToOrigin $targetHwnd $monitor.WorkArea.Location $monitor
+    [pscustomobject]@{ Before = $before; After = $after }
 }
 
 function Test-UniformSurfaceRow($rowSample, $interiorSample, [ValidateSet('Light','Dark')][string]$expectedPolarity) {
@@ -327,8 +356,8 @@ function Invoke-MixedDpiMaximizeRoundTrip(
         "<-> other=$($otherMonitor.DeviceName)($($otherMonitor.ScalePct)%/$($otherMonitor.Dpi)dpi,work=$($otherMonitor.WorkArea.Left),$($otherMonitor.WorkArea.Top),$($otherMonitor.WorkArea.Width)x$($otherMonitor.WorkArea.Height))")
 
     # Direction 1: move restored home -> other, maximize via caption double-click, run window-specific exercises, and cycle restore/maximize.
-    [void](MoveRestoredWindowToMonitor $targetHwnd $otherMonitor)
-    $restoredOther = AssertRestoredExtendedFrame $targetHwnd $otherMonitor.Dpi $null 0 "$windowName restored on secondary-DPI display" $CheckRestoredChrome
+    $move = MoveRestoredWindowToMonitor $targetHwnd $otherMonitor
+    $restoredOther = AssertRestoredExtendedFrame $targetHwnd $otherMonitor.Dpi $move.After 0 "$windowName restored on secondary-DPI display" $CheckRestoredChrome
     if ($PrepareRestored) { & $PrepareRestored 'secondary-DPI entry' }
 
     $dragOther = & $GetRestoredDragPoint
@@ -346,8 +375,8 @@ function Invoke-MixedDpiMaximizeRoundTrip(
 
     # Direction 2: verify exact restoredOther on top-row double-click before moving, then move naturally back to home without overwriting size.
     [void](RestoreAndVerify { [PorchlightChrome]::DoubleClickCaption($targetHwnd, $otherMax.DragTopX, $otherMonitor.WorkArea.Top) } $otherMonitor.Dpi $restoredOther 'secondary-DPI top-row double-click')
-    [void](MoveRestoredWindowToOrigin $targetHwnd $initialGeo.Window.Location $homeMonitor)
-    $returnedHome = AssertRestoredExtendedFrame $targetHwnd $homeMonitor.Dpi $initialGeo 2 "$windowName naturally returned to home display" $CheckRestoredChrome
+    [void](MoveRestoredWindowToOrigin $targetHwnd $move.Before.Window.Location $homeMonitor)
+    $returnedHome = AssertRestoredExtendedFrame $targetHwnd $homeMonitor.Dpi $move.Before 2 "$windowName naturally returned to home display" $CheckRestoredChrome
     if ($PrepareRestored) { & $PrepareRestored 'home natural return' }
 
     & $InvokeMaximizeButton

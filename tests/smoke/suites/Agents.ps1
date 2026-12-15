@@ -88,6 +88,8 @@ Invoke-SmokeFixture -Test {
 # Browse has a selected space but no viewed terminal, even when --select names a reporting agent.
 $Startup = 'Browse'
 Invoke-SmokeFixture -Instant -BeforeConnect {
+    # All six rows must be visible together for the inset and indentation checks.
+    ResizeFixtureInDips 1200 800
     $state.supportsLabel = $true
     $state.extraTargets = @{
         t75 = @{ address='t75'; state='live'; title='π - ScopeJobs'; status=@{app='pi'; state='idle'}; labels=@{'herdr.space'='sp2'} }
@@ -111,7 +113,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $roster.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) |
             Where-Object { $_.Current.AutomationId -like 'AgentRow-*' }
     }
-    $rows = AgentButtons
+    $rows = WaitFor 'agent rows' { AgentButtons }
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
     if ($rows[0].Current.Name -cne 'Needs input: Permission, loose first, Codex, Local · Unassigned' -or
         $rows[2].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or
@@ -128,7 +130,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     })
     if ($rows[3].Current.BoundingRectangle.Left -le $rows[2].Current.BoundingRectangle.Left) { throw 'Child row is not indented' }
     CheckSwitcherLayout $rows[0] 2 $scale
-    [PorchlightChrome]::Resize($hwnd, 920 * $scale, 380 * $scale)
+    ResizeFixtureInDips 920 380
     $scroll = $roster.GetCurrentPattern([ScrollPattern]::Pattern)
     [void](WaitFor 'overflowing roster' { $scroll.Current.VerticallyScrollable })
     $scroll.SetScrollPercent([ScrollPattern]::NoScroll, 100)
@@ -138,7 +140,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             $bounds.Right -le $roster.Current.BoundingRectangle.Right - 14 * $scale
     })
     # Return to a full roster before exercising row invocations.
-    [PorchlightChrome]::Resize($hwnd, 1200 * $scale, 800 * $scale)
+    ResizeFixtureInDips 1200 800
     [void](WaitFor 'visible attention count of two' { (VisibleBadge).Current.Name -ceq '2' })
     $state.catalogEdit.SetResult('agent-resumed')
     $afterResume = $order[1,2,3,4,0,5] -join ','
@@ -219,15 +221,14 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect {
-    # Establish a wide layout at every DPI so the later resize always crosses the auto-collapse threshold.
-    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    [PorchlightChrome]::Resize($hwnd, 920 * $scale, 700 * $scale)
+    ResizeFixtureInDips 920 700
+    $clientWidth = (GetWindowFrameGeometry $hwnd).Client.Width
     $state.emptyLabel = WaitFor 'visible Agents label in the wide sidebar before the catalog arrives' {
         $label = FindId AgentsLabel; $browser = FindId MachineBrowser; $frame = FindId WorkspaceFrame
         if (!$label -or $label.Current.IsOffscreen -or !$browser -or !$frame) { return }
         $bounds = $label.Current.BoundingRectangle
         if ($bounds.Width -gt 0 -and $bounds.Height -gt 0 -and
-            $frame.Current.BoundingRectangle.Right - $browser.Current.BoundingRectangle.Left -ge 800 * $scale) { $bounds }
+            [Math]::Abs($frame.Current.BoundingRectangle.Right - $browser.Current.BoundingRectangle.Left - $clientWidth) -le 1) { $bounds }
     }
     $state.extraTargets = @{}
     foreach ($n in 100..111) {
@@ -240,9 +241,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckSwitcherLayout (FindId MachineGroup-core-local) 12 $scale
     if (!$state.emptyLabel.Equals((FindId AgentsLabel).Current.BoundingRectangle)) { throw 'Multi-digit badge moved the Agents label' }
     $fullHeight = (VisibleBadge).Current.BoundingRectangle.Height
-    [PorchlightChrome]::Resize($hwnd, 399 * $scale, 700 * $scale)
-    $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
-    [void](WaitFor 'sidebar auto-collapses after the narrow resize' { $toggle.Current.ToggleState -eq 'Off' })
+    ResizeAcrossSidebarThreshold 399 700
     $toggle.Toggle()
     [void](WaitFor 'badge shrinks in the narrow sidebar' { $b = VisibleBadge; $b -and $b.Current.BoundingRectangle.Height -lt $fullHeight })
     CheckSwitcherLayout (FindId MachineGroup-core-local) 12 $scale

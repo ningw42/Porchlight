@@ -14,19 +14,16 @@ function WaitNotice($eyebrow, $title, $context, [int]$more = 0) {
     })
 }
 
-function ResizeFixtureInDips($width, $height) {
-    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    [PorchlightChrome]::Resize($hwnd, $width * $scale, $height * $scale)
-}
-
 function CheckCardPlacement {
     $card = (FindId ActivateNotice).Current.BoundingRectangle
     $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    $inset = 17 * $scale # Button sits inside the 16-DIP inset and 1-DIP surface stroke.
+    # WinUI rounds each 1-DIP stroke separately from the 16-DIP margin and 344-DIP surface.
+    $stroke = [Math]::Round($scale, [MidpointRounding]::AwayFromZero)
+    $inset = 16 * $scale + $stroke
     if ($card.IsEmpty -or [Math]::Abs($frame.Right - $card.Right - $inset) -gt 1 -or
         [Math]::Abs($card.Top - $frame.Top - $inset) -gt 1 -or
-        [Math]::Abs($card.Width - [Math]::Min(342 * $scale, $frame.Width - 2 * $inset)) -gt 1) {
+        [Math]::Abs($card.Width - [Math]::Min(344 * $scale - 2 * $stroke, $frame.Width - 2 * $inset)) -gt 1) {
         throw "Notice bounds $card do not fit top-right inside workspace $frame"
     }
 }
@@ -39,8 +36,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.extraTargets = @{ t78 = @{ address='t78'; state='live'; title='private@example.com' } }
 } -Test {
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
-    ResizeFixtureInDips 700 540
-    [void](WaitFor 'collapsed sidebar with settled terminal' { $toggle.Current.ToggleState -eq 'Off' -and !(FindId AgentRoster) -and $state.resizeCount -gt 0 })
+    ResizeAcrossSidebarThreshold 700 540
+    [void](WaitFor 'hidden agent roster and resized terminal' { !(FindId AgentRoster) -and $state.resizeCount -gt 0 })
     if ($CheckFocus) { CheckTerminalFocus t74 }
     $term = (FindId PaneHost).FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
     $bounds = $term.Current.BoundingRectangle; $resizes = $state.resizeCount
@@ -99,9 +96,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
     # Keep the sidebar open beside a workspace narrower than the normal card.
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    ResizeFixtureInDips 520 540
-    [void](WaitFor 'narrow fixture window' { $root.Current.BoundingRectangle.Width -le 521 * $scale })
-    if ($toggle.Current.ToggleState -eq 'Off') { $toggle.Toggle() }
+    ResizeAcrossSidebarThreshold 520 540
+    $toggle.Toggle()
     [void](WaitFor 'workspace narrower than a full notice' { (FindId WorkspaceFrame).Current.BoundingRectangle.Width -lt 344 * $scale })
     SendAgentEvent status studio/t76 @{status=@{app='pi'; state='blocked'; kind='question'}}
     WaitNotice 'Pi · Needs input: Question' 'remote sibling' 'studio · Work'

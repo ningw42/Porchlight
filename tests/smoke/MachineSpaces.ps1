@@ -19,6 +19,7 @@ if ($MeasureSwitchTabs -and ($CheckSidebarPixels -or $PSBoundParameters.Contains
 $exePath = (Get-Item -LiteralPath $Exe).FullName
 . "$PSScriptRoot/fixture/Viewer.ps1"
 . "$PSScriptRoot/fixture/NotificationRegistration.ps1"
+$mainWindowLaunches = [Collections.Generic.List[object]]::new()
 $oldThreadDpi = [PorchlightChrome]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
     Assert-NotificationRegistrationUnchanged $exePath {
@@ -41,4 +42,12 @@ try {
     }
 } finally {
     [void][PorchlightChrome]::SetThreadDpiAwarenessContext($oldThreadDpi)
+}
+
+# Count only fresh launches, not the monitors visited by subsequent move/restore checks.
+if (@($mainWindowLaunches.WindowDpi | Select-Object -Unique).Count -lt 2) {
+    Write-Host 'Mixed-DPI MainWindow launch coverage unavailable: fresh windows were observed at fewer than two DPIs.'
+}
+if (!($mainWindowLaunches | Where-Object { $_.WorkArea.Left -lt 0 -or $_.WorkArea.Top -lt 0 })) {
+    Write-Host 'Negative-origin MainWindow launch coverage unavailable: no fresh window opened in a work area left of or above the primary.'
 }
