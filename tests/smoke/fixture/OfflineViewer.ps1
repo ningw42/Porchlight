@@ -22,10 +22,7 @@ function Invoke-OfflineFixture(
             $null = $viewer.Handle # Keep the adopted process handle open to read its exit code after close.
             $adoptedCommandLine = $child[0].CommandLine
         }
-        $root = WaitForFixtureWindow
-        $hwnd = [IntPtr]$root.Current.NativeWindowHandle
-        $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
-        if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
+        $root, $hwnd, $toggle = WaitForFixtureWindow
 
         & $TestAndClose
 

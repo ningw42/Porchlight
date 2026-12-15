@@ -1,7 +1,6 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/WindowFrame.ps1"
 
 function SegmentedRowIs($picker, [string[]]$expected) {
     if (!$picker -or $picker.Current.IsOffscreen) { return $false }

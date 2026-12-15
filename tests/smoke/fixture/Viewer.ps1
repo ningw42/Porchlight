@@ -36,6 +36,7 @@ public static class PorchlightChrome {
 '@
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 . "$PSScriptRoot/../Find-TerminalItem.ps1"
+. "$PSScriptRoot/WindowFrame.ps1"
 
 function FindId($id, $within = $root) {
     $within.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id))
@@ -246,9 +247,13 @@ function New-FixtureStartInfo($name, $SettingsPath, $NotificationLog, $ChildEnvi
 
 function WaitForFixtureWindow {
     $handle = WaitFor 'viewer HWND' { $viewer.Refresh(); if ($viewer.MainWindowHandle -ne [IntPtr]::Zero) { $viewer.MainWindowHandle } }
-    $window = [AutomationElement]::FromHandle($handle)
-    if ($window.Current.ProcessId -ne $viewer.Id) { throw 'Wrong HWND owner' }
-    $window
+    $root = [AutomationElement]::FromHandle($handle)
+    if ($root.Current.ProcessId -ne $viewer.Id) { throw 'Wrong HWND owner' }
+    $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
+    AssertMainWindowLaunch $handle $root $toggle
+    # The remaining fixture checks need the sidebar even on narrow displays.
+    if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
+    $root, $handle, $toggle
 }
 
 # Each invocation owns its viewer, pipe, peer and mutable expectations. Suite scriptblocks
@@ -274,10 +279,7 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
         $startupTerminal = switch ($Startup) { 'Default' { 't74' } 'Select' { 't76' } 'Browse' { $null } }
         if ($startupTerminal) { AuthorizeAttach $startupTerminal }
         $viewer = [Diagnostics.Process]::Start($start)
-        $root = WaitForFixtureWindow
-        $hwnd = [IntPtr]$root.Current.NativeWindowHandle
-        $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
-        if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() } # Narrow windows start collapsed.
+        $root, $hwnd, $toggle = WaitForFixtureWindow
         if ($BeforeConnect) { & $BeforeConnect }
         if ($CheckFocus) {
             # Allow startup auto-selection only after the fixture owns keyboard focus, not in a background window.

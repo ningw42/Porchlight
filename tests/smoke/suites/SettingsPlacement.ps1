@@ -1,7 +1,6 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/WindowFrame.ps1"
 
 function WorkAreaSize($work, $dpi, $widthDips, $heightDips) {
     $scale = $dpi / 96.0

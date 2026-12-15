@@ -104,6 +104,23 @@ function FormatWindowFrameGeometry($geo) {
     "topGap=$($geo.TopGap) heightDelta=$($geo.HeightDelta)"
 }
 
+function AssertMainWindowLaunch([IntPtr]$handle, $window, $toggle) {
+    $geo = GetWindowFrameGeometry $handle
+    $work = $geo.WorkArea
+    $bounds = $geo.Window
+    $visualState = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState
+    # XAML lays out the client, not the outer resize borders.
+    $expected = if ($geo.Client.Width * 96 -ge 800 * $geo.WindowDpi) { 'On' } else { 'Off' }
+    $sidebar = $toggle.Current.ToggleState
+    if ($visualState -ne 'Normal' -or $geo.IsZoomed -or $geo.WindowDpi -ne $geo.MonitorDpi -or
+        [Math]::Abs($bounds.Width - 0.8 * $work.Width) -gt 1 -or [Math]::Abs($bounds.Height - 0.8 * $work.Height) -gt 1 -or
+        [Math]::Abs(($bounds.Left - $work.Left) - ($work.Right - $bounds.Right)) -gt 2 -or
+        [Math]::Abs(($bounds.Top - $work.Top) - ($work.Bottom - $bounds.Bottom)) -gt 2 -or $sidebar -ne $expected) {
+        throw "Expected centered 80% restored launch with sidebar $expected; got $visualState sidebar $sidebar, $(FormatWindowFrameGeometry $geo)"
+    }
+    Write-Verbose "Verified initial MainWindow sidebar $sidebar, $(FormatWindowFrameGeometry $geo)"
+}
+
 function WaitForWithDetail([string]$description, [scriptblock]$attempt) {
     $capture = @{ Last = '<none>' }
     try {

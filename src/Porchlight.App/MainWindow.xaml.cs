@@ -1,3 +1,4 @@
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -34,6 +35,12 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        // Set the physical outer bounds before the first XAML layout can collapse the sidebar.
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        int width = (int)Math.Round(area.Width * 0.8), height = (int)Math.Round(area.Height * 0.8);
+        AppWindow.MoveAndResize(new RectInt32(
+            area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+
         InitializeComponent();
         viewerHost = new(PaneHost);
         inApp = new(NoticeHost, PaneHost);
@@ -56,7 +63,6 @@ public sealed partial class MainWindow : Window
         terminalOptions.Changed += ApplyLiveTerminalOptions;
         ConfigureTitleBar();
         appTheme.Attach(this, SyncTerminalOptions);
-        AppWindow.Resize(new SizeInt32(1440, 960));
         Activated += (_, e) =>
         {
             if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveActivationClick();

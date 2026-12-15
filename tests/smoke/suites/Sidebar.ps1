@@ -1,7 +1,6 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/WindowFrame.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
 
 function MainWindowFooterDragPoint {
