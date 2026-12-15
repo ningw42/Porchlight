@@ -257,6 +257,7 @@ function AssertMainWindowLaunch {
             [Math]::Abs($bounds.Width - 0.8 * $work.Width) -gt 1 -or [Math]::Abs($bounds.Height - 0.8 * $work.Height) -gt 1 -or
             [Math]::Abs(($bounds.Left - $work.Left) - ($work.Right - $bounds.Right)) -gt 2 -or
             [Math]::Abs(($bounds.Top - $work.Top) - ($work.Bottom - $bounds.Bottom)) -gt 2 -or $sidebar -ne $expected) { return }
+        $mainWindowLaunches.Add($geo)
         Write-Verbose "Verified initial MainWindow: $($capture.Last)"
         $true
     })
