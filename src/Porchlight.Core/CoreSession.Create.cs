@@ -25,7 +25,7 @@ public sealed partial class CoreSession
         var id = space == null ? $"sp{Guid.NewGuid():N}" : space.Id;
         var args = new Dictionary<string, object> { ["keep"] = true, ["no_parent"] = true };
         if (!machine.IsLocal) args["on"] = machine.Id;
-        if (id != null) args["labels"] = new Dictionary<string, string> { ["porchlight.space"] = id };
+        if (id != null) args["labels"] = new Dictionary<string, string> { [LiveTerminal.SpaceLabel] = id };
         // Follow a pane only on this machine and in the target space (or when opening a new space).
         var cwd = snapshot.Terminals.FirstOrDefault(t => t.Address == sourceAddress &&
             t.MachineAlias == machine.RouteAlias && (space == null || space.Id == t.Space.Id))?.Folder;

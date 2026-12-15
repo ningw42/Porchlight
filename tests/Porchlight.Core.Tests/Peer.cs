@@ -117,8 +117,14 @@ sealed class Peer : IDisposable
         return await opening.WaitAsync(TimeSpan.FromSeconds(4));
     }
     internal static object Space(string id, string folder, params string[] terminals) => new { id, folder, terminals };
-    internal async Task ReplyLayout(params object[] spaces) =>
-        await Reply((await Request("doc.get")).Id, new { version = 1, value = new { schema = 1, spaces } });
+    internal static object Layout(params object[] spaces) => new { version = 1, value = new { schema = 1, spaces } };
+    internal async Task ReplyLayout(params object[] spaces) => await Reply((await Request("doc.get")).Id, Layout(spaces));
+    internal async Task TerminalEvent(int seq, string address, string type, object? data)
+    {
+        byte[] change = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
+            seq, type, terminal = address, data } }), 10];
+        await Write(9, 0, change); await Credit(9, change.Length);
+    }
     internal async Task<CoreSession> Connect(bool auto=true)
     {
         var task = Open(); await Hello(auto);

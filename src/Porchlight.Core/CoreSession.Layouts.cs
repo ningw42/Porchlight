@@ -14,6 +14,11 @@ public sealed partial class CoreSession
         public int RequestId;
         public bool NeedsSave, ReadRequested;
         public LayoutFailure? Failure;
+        public string? Warning => Failure switch {
+            LayoutFailure.UnsupportedSchema => $"{Machine.DisplayName}: space layout uses an unsupported version. Update Porchlight to save changes.",
+            LayoutFailure.CannotSave => $"{Machine.DisplayName}: tab order can't be saved.",
+            _ => null
+        };
     }
     readonly Dictionary<string, LayoutSlot> slots = [];
     readonly Dictionary<int, (LayoutSlot Slot, bool Write)> documentRequests = [];
@@ -111,13 +116,9 @@ public sealed partial class CoreSession
     void UpdateCatalog(CatalogEvent change = default)
     {
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
-        var blocked = slots.Values.FirstOrDefault(s => s.Failure != null);
-        var warning = blocked?.Failure switch {
-            LayoutFailure.UnsupportedSchema => $"{blocked.Machine.DisplayName}: space layout uses an unsupported version. Update Porchlight to save changes.",
-            LayoutFailure.CannotSave => $"{blocked.Machine.DisplayName}: tab order can't be saved.",
-            _ => null
-        };
-        MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null, supportsCheckout ? checkoutNames.Lookup : null, warning);
+        var warnings = string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>());
+        MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null,
+            supportsCheckout ? checkoutNames.Lookup : null, warnings.Length == 0 ? null : warnings);
         var next = Project();
         bool changed = false;
         foreach (var slot in slots.Values)

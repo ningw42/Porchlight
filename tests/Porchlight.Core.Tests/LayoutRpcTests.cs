@@ -6,8 +6,7 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class LayoutRpcTests
 {
-    static object Layout(string folder) => new { version = 1, value = new { schema = 1, spaces = new[] {
-        new { id = "sp1", folder, terminals = new[] { Peer.Address } } } } };
+    static object Layout(string folder) => Peer.Layout(Peer.Space("sp1", folder, Peer.Address));
 
     static async Task<int> ReadDocument(Peer p, string? on = null)
     {

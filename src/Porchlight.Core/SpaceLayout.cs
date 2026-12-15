@@ -47,6 +47,8 @@ internal sealed class SpaceLayout
         return true;
     }
 
+    public bool IsPlaced(LiveTerminal terminal) => placements.ContainsKey(terminal.LocalId);
+
     public (string? SpaceId, int Order) Locate(LiveTerminal terminal)
     {
         int index = placements.IndexOf(terminal.LocalId);

@@ -43,7 +43,7 @@ public class RemoteTests
         var dialing = Machine("away", "second", "connecting");
         await using var s = await OpenConnecting(p, clock, [Machine(state: "connecting"), dialing], metadata: true);
         var local = s.Directory.Machines.Single(m => m.IsLocal);
-        var layout = new { version = 1, value = new { schema = 1, spaces = new[] { Peer.Space("sp1", "/Saved") } } };
+        var layout = Peer.Layout(Peer.Space("sp1", "/Saved"));
         await p.Reply((await p.Request("doc.get")).Id, layout); await p.Fence();
         Assert.AreEqual("Saved", s.Directory.SpacesFor(local).Single().DisplayName);
         Assert.AreEqual("connecting", s.Directory.Machines.Single(m => m.Id == Id).State);
@@ -66,7 +66,7 @@ public class RemoteTests
         var local = new { address = Local, state = "live", cwd = "/repo/src" };
         var remote = new { address = Remote, state = "live", labels = new Dictionary<string, string> { ["porchlight.space"] = "sp1" } };
         await using var s = await OpenConnecting(p, clock, metadata: true, terminals: [local]);
-        await p.Reply((await p.Request("doc.get")).Id, new { version = 1, value = new { schema = 1, spaces = new[] { Peer.Space("sp1", "", Local) } } });
+        await p.ReplyLayout(Peer.Space("sp1", "", Local));
         await p.Reply((await p.Request("machine.exec")).Id, new { code = 0, stdout = Convert.ToBase64String("/repo\nmain\n"u8) });
         await p.Fence(); Assert.AreEqual("repo", s.Terminals.Single().Space.DisplayName);
         int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);

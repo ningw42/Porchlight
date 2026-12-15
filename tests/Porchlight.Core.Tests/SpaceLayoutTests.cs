@@ -36,27 +36,22 @@ public class SpaceLayoutTests
     [TestMethod]
     public async Task UnplacedTabStaysAtTheTailUntilTheOwnerPublishesItsPosition()
     {
-        static object Document(params string[] addresses) => new { version = 2, value = new { schema = 1,
-            spaces = new[] { Peer.Space("work", "/Work", addresses) } } };
-        static byte[] Event(int seq, string type, object data, string? terminal = null) =>
-            [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new { seq, type, terminal, data } }), 10];
-
         using var p = new Peer();
         await using var s = await p.OpenWithLayouts([Terminal("t2"), Terminal("t3"), Terminal("t4")]);
         string[] Order() => s.Directory.TerminalsIn(s.Directory.Machines.Single(), new("work", "Work")).Select(t => t.Address).ToArray();
         await p.ReplyLayout(Peer.Space("work", "/Work", "t3", "t4", "t2")); await p.Fence();
         CollectionAssert.AreEqual(new[] { "t3", "t4", "t2" }, Order());
 
-        var created = Event(81, "created", Terminal("t1", "work"), "t1");
-        await p.Write(9, 0, created); await p.Credit(9, created.Length);
+        await p.TerminalEvent(81, "t1", "created", Terminal("t1", "work"));
         CollectionAssert.AreEqual(new[] { "t3", "t4", "t2", "t1" }, Order());
 
         var published = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         s.CatalogChanged += () => published.TrySetResult(Order());
-        var change = Event(82, "doc", new { name = "porchlight" });
+        byte[] change = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
+            seq = 82, type = "doc", data = new { name = "porchlight" } } }), 10];
         await p.Write(9, 0, change); var read = await p.Request("doc.get"); await p.Credit(9, change.Length);
         Assert.AreEqual("porchlight", read.Args.GetProperty("name").GetString());
-        await p.Reply(read.Id, Document("t3", "t1", "t4", "t2"));
+        await p.Reply(read.Id, Peer.Layout(Peer.Space("work", "/Work", "t3", "t1", "t4", "t2")));
         CollectionAssert.AreEqual(new[] { "t3", "t1", "t4", "t2" }, await published.Task.WaitAsync(TimeSpan.FromSeconds(4)));
         await p.Fence(); // Unexpected RPCs (including layout writes) fail the ordered wire expectations.
     }
@@ -107,12 +102,7 @@ public class SpaceLayoutTests
         using var p = new Peer();
         await using var s = await p.OpenWithLayouts([Terminal("t1", "sp1")]);
         await p.ReplyLayout(); await p.Fence();
-        async Task Labels(int seq, object labels)
-        {
-            byte[] change = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
-                seq, type = "labels", terminal = "t1", data = new { labels } } }), 10];
-            await p.Write(9, 0, change); await p.Credit(9, change.Length);
-        }
+        Task Labels(int seq, object labels) => p.TerminalEvent(seq, "t1", "labels", new { labels });
         TerminalSpace Space() => s.Directory.SpacesFor(s.Directory.Machines.Single()).Single();
         Assert.AreEqual("~", Space().DisplayName);
         await Labels(81, new Dictionary<string,string> { ["porchlight.space"] = "sp2" });

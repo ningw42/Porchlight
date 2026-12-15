@@ -4,6 +4,7 @@ namespace Porchlight.Core;
 
 public sealed record LiveTerminal(string Address, string? Name)
 {
+    internal const string SpaceLabel = "porchlight.space", SeenLabel = "porchlight.seen";
     internal string? Folder { get; init; }
     internal string LocalId => Address[(Address.IndexOf('/') + 1)..];
     internal AgentReport Report { get; init; } = new();
@@ -120,7 +121,7 @@ internal sealed class TerminalCatalog
     static string? Folder(JsonElement record) => record.ValueKind == JsonValueKind.Object &&
         record.TryGetProperty("cwd", out var cwd) && cwd.ValueKind == JsonValueKind.String ? cwd.GetString() : null;
 
-    static ulong? Seen(JsonElement labels) => ulong.TryParse(Wire.Text(labels, "porchlight.seen"),
+    static ulong? Seen(JsonElement labels) => ulong.TryParse(Wire.Text(labels, LiveTerminal.SeenLabel),
         System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null;
 
     static AgentReport ReadStatus(JsonElement data, AgentReport prior)
@@ -157,7 +158,7 @@ internal sealed class TerminalCatalog
             (updated.Agent == null ? updated.Foreground != prior.Foreground : updated.TitleCandidate != prior.TitleCandidate);
     }
 
-    static TerminalSpace ReadSpace(JsonElement labels) => TerminalSpace.FromLabel(Wire.Text(labels, "porchlight.space"));
+    static TerminalSpace ReadSpace(JsonElement labels) => TerminalSpace.FromLabel(Wire.Text(labels, LiveTerminal.SpaceLabel));
 
     bool Relabel(string address, JsonElement data)
     {

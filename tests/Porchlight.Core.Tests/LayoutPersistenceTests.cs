@@ -112,6 +112,24 @@ public class LayoutPersistenceTests
     }
 
     [TestMethod]
+    public async Task SimultaneousFailuresShowEachMachinesWarningUntilItRecovers()
+    {
+        using var p = new Peer();
+        var s = await Connect(p, [], remote: true);
+        int local = await Read(p), remote = await Read(p, Studio);
+        await p.Refuse(local);
+        await p.Reply(remote, new { version = 4, value = new { schema = 2 } });
+        await p.Fence();
+        const string update = "studio: space layout uses an unsupported version. Update Porchlight to save changes.";
+        Assert.AreEqual($"Local: tab order can't be saved.{Environment.NewLine}{update}", s.Directory.LayoutWarning);
+        await p.Reply(await ChangedDocument(p, 81), Unwritten); await p.Fence();
+        Assert.AreEqual(update, s.Directory.LayoutWarning);
+        await p.Reply(await ChangedDocument(p, 82, "studio"), Unwritten); await p.Fence();
+        Assert.IsNull(s.Directory.LayoutWarning);
+        await Closed(p, s);
+    }
+
+    [TestMethod]
     public async Task LaunchAppendsImmediatelyAndReconnectSavesWhatCloseDidNotWaitFor()
     {
         object[] snapshot = [Terminal("t4", "Shell"), Terminal("t8", "Logs", Labels), Terminal("t7", "Editor")];

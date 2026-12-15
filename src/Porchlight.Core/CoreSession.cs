@@ -218,7 +218,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (!supportsLabel || closing || finished || stop.IsCancellationRequested || TerminalRoute(target.Address, target.MachineId) is not { } route) return null;
         int id = NextActionId();
         Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.label", new { terminal = route,
-            labels = new Dictionary<string, string> { ["porchlight.seen"] = turn.ToString(System.Globalization.CultureInfo.InvariantCulture) } })));
+            labels = new Dictionary<string, string> { [LiveTerminal.SeenLabel] = turn.ToString(System.Globalization.CultureInfo.InvariantCulture) } })));
         return id;
     }
 

@@ -45,7 +45,7 @@ internal sealed class LayoutDocument
         foreach (var item in list)
         {
             if (item is not JsonObject space || StringValue(space["id"]) is not { } id ||
-                string.IsNullOrWhiteSpace(id) || id.Any(char.IsControl) || StringValue(space["folder"]) is not { } folder ||
+                !Wire.ValidText(id) || StringValue(space["folder"]) is not { } folder ||
                 space["terminals"] is not JsonArray addresses || !terminalsBySpace.TryAdd(id, addresses)) return false;
             Projection.AddSpace(id, folder);
             foreach (var node in addresses)
@@ -62,7 +62,7 @@ internal sealed class LayoutDocument
     public bool AppendUnplaced(IEnumerable<LiveTerminal> terminals)
     {
         // Input is already in strip order (snapshot ties by terminal ID, subsequent arrivals last).
-        var missing = terminals.Where(t => t.Space.Id != null && Projection.Locate(t).Order == int.MaxValue)
+        var missing = terminals.Where(t => t.Space.Id != null && !Projection.IsPlaced(t))
             .GroupBy(t => t.Space.Id!).OrderBy(g => g.Key, StringComparer.Ordinal);
         bool changed = false;
         foreach (var group in missing)

@@ -15,7 +15,7 @@ public class CheckoutRpcTests
     static object Terminal(string address, string cwd, string? foreground = null) => new {
         address, state = "live", cwd, foreground = foreground is null ? null : Foreground(foreground) };
     static object Space(string id, params string[] terminals) => Peer.Space(id, "/saved/layout-folder", terminals);
-    static Task Layout(Peer p, int id, params object[] spaces) => p.Reply(id, new { version = 1, value = new { schema = 1, spaces } });
+    static Task Layout(Peer p, int id, params object[] spaces) => p.Reply(id, Peer.Layout(spaces));
     static Task Checkout(Peer p, int id, string top, string branch = "main") => p.Reply(id, new { code = 0,
         timed_out = false, truncated = false, stdout = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{top}\n{branch}\n")), stderr = "" });
     static string Name(CoreSession s, string address) => s.Terminals.Single(t => t.Address == address).Space.DisplayName;
