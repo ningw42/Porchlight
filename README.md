@@ -19,6 +19,7 @@ You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core
 ## Architecture
 
 - [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. Only the selected tab has an interactive pane. Closing doesn’t wait for a layout save.
+- Porchlight currently uses Windows Terminal’s `TermControl` (via `XamlToolkit.WinUI.Terminal`) for terminal emulation and rendering in both the live pane and the Settings preview.
 - [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and keeps one connection to read the machine and terminal catalog and switch the pane’s attachment without reconnecting. It saves tab order and agent read status separately on each core and appends newly labelled terminals at the right edge.
 - HerdR owns the background daemon and shells and relays connections to its configured remote machines. Porchlight doesn’t open SSH sessions, and explicit `--pipe` targets never auto-start a core.
 
