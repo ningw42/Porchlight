@@ -8,35 +8,51 @@ internal enum LayoutFailure { CannotSave, UnsupportedSchema }
 internal sealed class LayoutDocument
 {
     public const string Name = "porchlight";
+    static readonly JsonSerializerOptions Strict = new() { AllowDuplicateProperties = false };
+    public ulong Version { get; private set; }
     public JsonObject Value { get; }
     public SpaceLayout Projection { get; } = new();
     // Keep the actual arrays so edits leave every other property on the original objects intact.
     readonly Dictionary<string, JsonArray> terminalsBySpace = new(StringComparer.Ordinal);
 
-    LayoutDocument(JsonObject value) => Value = value;
+    LayoutDocument(JsonObject value, ulong version) => (Value, Version) = (value, version);
 
-    public static LayoutDocument? Open(JsonElement value, ulong? version, out LayoutFailure? failure)
+    public static LayoutDocument? Open(JsonElement read, out LayoutFailure? failure)
     {
         failure = LayoutFailure.CannotSave;
-        if (version == 0 && value.ValueKind == JsonValueKind.Null)
+        if (read.ValueKind != JsonValueKind.Object) return null;
+        JsonObject result;
+        try { result = read.Deserialize<JsonObject>(Strict)!; }
+        catch (Exception ex) when (ex is JsonException or ArgumentException) { return null; } // Duplicate properties, including in unknown fields.
+
+        if (!result.TryGetPropertyValue("value", out var node)) return null;
+        var version = Wire.Number(read, "version");
+        if (version == 0 && node == null)
         {
             failure = null;
-            return new(new JsonObject { ["schema"] = 1, ["spaces"] = new JsonArray() });
+            return new(new JsonObject { ["schema"] = 1, ["spaces"] = new JsonArray() }, 0);
         }
-        if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("schema", out var schema) ||
-            schema.ValueKind != JsonValueKind.Number) return null;
-        if (!schema.TryGetInt32(out var n) || n != 1)
+        if (node is not JsonObject value || value["schema"] is not JsonValue schema ||
+            schema.GetValueKind() != JsonValueKind.Number) return null;
+        var token = schema.GetValue<JsonElement>().GetRawText();
+        if (token != "1")
         {
-            // Integers outside Int32 are unsupported too; decimals and exponents are malformed.
-            if (!schema.GetRawText().AsSpan().ContainsAny('.', 'e', 'E')) failure = LayoutFailure.UnsupportedSchema;
+            // Only a well-formed envelope with an integer schema warrants an upgrade warning.
+            if (version.HasValue && !token.AsSpan().ContainsAny('.', 'e', 'E')) failure = LayoutFailure.UnsupportedSchema;
             return null;
         }
-        var doc = new LayoutDocument(JsonObject.Create(value)!);
-        try { if (!doc.IndexSpaces()) return null; }
-        catch (ArgumentException) { return null; } // Duplicate JSON property in an object we need to edit.
+        var doc = new LayoutDocument(value, version.GetValueOrDefault());
+        if (!doc.IndexSpaces()) return null;
         // A valid layout can still be displayed without a usable concurrency token.
         if (version.HasValue) failure = null;
         return doc;
+    }
+
+    public bool Acknowledge(JsonElement reply)
+    {
+        if (Version == ulong.MaxValue || Wire.Number(reply, "version") != Version + 1) return false;
+        Version++;
+        return true;
     }
 
     bool IndexSpaces()
@@ -46,12 +62,12 @@ internal sealed class LayoutDocument
         {
             if (item is not JsonObject space || StringValue(space["id"]) is not { } id ||
                 !Wire.ValidText(id) || StringValue(space["folder"]) is not { } folder ||
-                space["terminals"] is not JsonArray addresses || !terminalsBySpace.TryAdd(id, addresses)) return false;
+                space["terminals"] is not JsonArray localIds || !terminalsBySpace.TryAdd(id, localIds)) return false;
             Projection.AddSpace(id, folder);
-            foreach (var node in addresses)
+            foreach (var node in localIds)
             {
-                if (StringValue(node) is not { } address || !LiveTerminal.IsLocal(address)) return false;
-                Projection.Place(id, address);
+                if (StringValue(node) is not { } localId || !LiveTerminal.IsLocal(localId)) return false;
+                Projection.Place(id, localId);
             }
         }
         return true;
@@ -67,21 +83,21 @@ internal sealed class LayoutDocument
         bool changed = false;
         foreach (var group in missing)
         {
-            if (!terminalsBySpace.TryGetValue(group.Key, out var addresses))
+            if (!terminalsBySpace.TryGetValue(group.Key, out var localIds))
             {
                 var lead = group.First();
                 var folder = MachineDirectory.IsMachineFolder(lead.Folder) ? lead.Folder! :
                     lead.MachineAlias == null ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : "";
-                addresses = new JsonArray();
-                Value["spaces"]!.AsArray().Add(new JsonObject { ["id"] = group.Key, ["folder"] = folder, ["terminals"] = addresses });
-                terminalsBySpace.Add(group.Key, addresses);
+                localIds = new JsonArray();
+                Value["spaces"]!.AsArray().Add(new JsonObject { ["id"] = group.Key, ["folder"] = folder, ["terminals"] = localIds });
+                terminalsBySpace.Add(group.Key, localIds);
                 Projection.AddSpace(group.Key, folder);
             }
             foreach (var terminal in group)
             {
-                var address = terminal.LocalId;
-                addresses.Add(address);
-                Projection.Place(group.Key, address);
+                var localId = terminal.LocalId;
+                localIds.Add(localId);
+                Projection.Place(group.Key, localId);
             }
             changed = true;
         }

@@ -44,12 +44,12 @@ public class RemoteTests
         await using var s = await OpenConnecting(p, clock, [Machine(state: "connecting"), dialing], metadata: true);
         var local = s.Directory.Machines.Single(m => m.IsLocal);
         var layout = Peer.Layout(Peer.Space("sp1", "/Saved"));
-        await p.Reply((await p.Request("doc.get")).Id, layout); await p.Fence();
+        await p.Reply(await p.ReadDocument(), layout); await p.Fence();
         Assert.AreEqual("Saved", s.Directory.SpacesFor(local).Single().DisplayName);
         Assert.AreEqual("connecting", s.Directory.Machines.Single(m => m.Id == Id).State);
 
         await ExpectMachinePoll(p, clock); await Machines(p, Machine(), dialing);
-        var (id, args) = await p.Request("doc.get"); Assert.AreEqual(Id, args.GetProperty("on").GetString());
+        int id = await p.ReadDocument(Id);
         await p.Reply(id, layout); await p.Fence();
         var remote = s.Directory.Machines.Single(m => m.Id == Id);
         Assert.IsTrue(remote.Available);
@@ -83,7 +83,7 @@ public class RemoteTests
         Assert.AreEqual(Local, s.Terminals.Single().Address); // Remote arrival preceded the route becoming visible.
         changes = 0;
         await Machines(p, Machine());
-        var (read, args) = await p.Request("doc.get"); Assert.AreEqual(Id, args.GetProperty("on").GetString());
+        int read = await p.ReadDocument(Id);
         await p.Fence(); // Neither a remote write before its read, nor a redundant Local lookup.
         Assert.AreEqual(1, changes); Assert.AreEqual("repo", s.Terminals.Single(t => t.Address == Local).Space.DisplayName);
         Assert.IsTrue(s.Directory.AwaitingLayout(s.Directory.Machines.Single(m => !m.IsLocal)));

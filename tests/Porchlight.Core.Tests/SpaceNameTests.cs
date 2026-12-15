@@ -60,13 +60,13 @@ public class SpaceNameTests
     {
         using var p = new Peer();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        await using var s = await p.OpenWithLayouts([
+        await using var s = await p.OpenSnapshot([
             new { address = "t1z", state = "live", foreground = new { cwd = @"C:\Repos\Eureka" } },
             new { address = "studio/t1z", state = "live", foreground = new { cwd = "/repos/Remote" } },
-            new { address = "t2", state = "live", cwd = home }], remote: true);
+            new { address = "t2", state = "live", cwd = home }], docs: true, remote: true);
         var work = Peer.Space("s", home, "t1z");
         await p.ReplyLayout(work, Peer.Space("empty", home), Peer.Space("home", "/saved", "t2"));
-        await p.ReplyLayout(work); await p.Fence();
+        await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(work)); await p.Fence();
         var local = s.Directory.Machines.Single(m => m.IsLocal);
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
         CollectionAssert.AreEqual(new[] { "Eureka", "~", "~" }, s.Directory.SpacesFor(local).Select(x => x.DisplayName).ToArray());
@@ -80,7 +80,7 @@ public class SpaceNameTests
         using var p = new Peer();
         var labels = new Dictionary<string, string> { ["porchlight.space"] = "team" };
         object Terminal(string address, string cwd) => new { address, state = "live", cwd, labels };
-        await using var s = await p.OpenWithLayouts([Terminal("t3", "/later"), Terminal("t1", "/moved"), Terminal("t2", "/repo/src")]);
+        await using var s = await p.OpenSnapshot([Terminal("t3", "/later"), Terminal("t1", "/moved"), Terminal("t2", "/repo/src")], docs: true);
         await p.ReplyLayout(Peer.Space("other", "", "t1")); await p.Fence();
         Assert.AreEqual("moved", s.Terminals.Single(t => t.Address == "t1").Space.DisplayName);
         CollectionAssert.AreEqual(new[] { "t2", "t3" }, s.Terminals.Where(t => t.Space.DisplayName == "src").Select(t => t.Address).ToArray());

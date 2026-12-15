@@ -15,7 +15,7 @@ internal static class TabTitles
     // Keep only a possible display title (not status.title, screen contents or a spinning frame).
     public static string? Candidate(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw) || raw.Any(char.IsControl)) return null;
+        if (raw == null) return null;
         string shown = WithoutSpinner(raw);
         var path = SkipDecoration(shown, path: true);
         if (path is ['~' or '/', ..] || path is [var drive, ':', '\\', ..] && char.IsAsciiLetter(drive)) return null;

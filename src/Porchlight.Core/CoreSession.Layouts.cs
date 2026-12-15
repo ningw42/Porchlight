@@ -10,7 +10,6 @@ public sealed partial class CoreSession
         public readonly Machine Machine = machine;
         public SpaceLayout? Projection;
         public LayoutDocument? Document;
-        public ulong Version;
         public int RequestId;
         public bool NeedsSave, ReadRequested;
         public LayoutFailure? Failure;
@@ -56,8 +55,8 @@ public sealed partial class CoreSession
         bool write = !slot.ReadRequested;
         if (write)
         {
-            args["version"] = slot.Version;
-            args["value"] = slot.Document!.Value;
+            args["version"] = slot.Document!.Version;
+            args["value"] = slot.Document.Value;
             slot.NeedsSave = false;
         }
         else slot.ReadRequested = false;
@@ -74,21 +73,16 @@ public sealed partial class CoreSession
         var result = ActionResult(reply);
         if (request.Write)
         {
-            if (result is { } ack && Wire.Number(ack, "version") is { } next && next == slot.Version + 1)
-                slot.Version = next; // The in-memory document can already include more tabs.
-            else if (reply.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data) &&
+            if (reply.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data) &&
                 Wire.Text(data, "kind") == "conflict")
                 slot.ReadRequested = true;
-            else BlockWrites(slot);
+            else if (result is not { } ack || !slot.Document!.Acknowledge(ack)) BlockWrites(slot);
         }
         else if (result is { } read)
         {
-            JsonElement value = read.ValueKind == JsonValueKind.Object && read.TryGetProperty("value", out var v) ? v : default;
-            var version = Wire.Number(read, "version");
-            var document = LayoutDocument.Open(value, version, out slot.Failure);
+            var document = LayoutDocument.Open(read, out slot.Failure);
             slot.Projection = document?.Projection ?? new();
             slot.Document = supportsLayoutWrites && slot.Failure == null ? document : null;
-            slot.Version = version.GetValueOrDefault();
             slot.NeedsSave = false;
         }
         else
@@ -116,7 +110,7 @@ public sealed partial class CoreSession
     void UpdateCatalog(CatalogEvent change = default)
     {
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
-        var warnings = string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>());
+        var warnings = supportsLayoutWrites ? string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>()) : "";
         MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null,
             supportsCheckout ? checkoutNames.Lookup : null, warnings.Length == 0 ? null : warnings);
         var next = Project();

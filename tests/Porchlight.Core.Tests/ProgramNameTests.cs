@@ -9,9 +9,8 @@ public class ProgramNameTests
     static async Task<string> Title(string[]? argv = null, object? foreground = null, string? app = null)
     {
         using var p = new Peer();
-        await using var session = await p.OpenWithLayouts([new { address = "t1", state = "live", argv, foreground,
-            status = app == null ? null : new { app } }]);
-        await p.ReplyLayout(Peer.Space("work", "", "t1")); await p.Fence();
+        await using var session = await p.OpenSnapshot([new { address = "t1", state = "live", argv, foreground,
+            status = app == null ? null : new { app } }], docs: false);
         return session.Terminals.Single().Title;
     }
 

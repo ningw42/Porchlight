@@ -410,7 +410,7 @@ function WaitForBackdropOpacity([IntPtr]$targetHwnd, [scriptblock]$getRect, [Val
             [void](WaitFor "$label foreground above backing surface" {
                 [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
             })
-            $pair = @{ White = $null }
+            $pendingWhite = [ref]$null
             try {
                 [void](WaitFor "$label $expected backdrop over contrasting backing surface" {
                     $sampleRect = & $getRect $scale
@@ -419,12 +419,12 @@ function WaitForBackdropOpacity([IntPtr]$targetHwnd, [scriptblock]$getRect, [Val
                     # Capture one color per poll: repainting immediately after CopyFromScreen
                     # can leave Acrylic showing the preceding color even after DwmFlush.
                     [PorchlightSmoke.ScreenPixels]::DwmFlush()
-                    $backing.BackColor = if ($pair.White) { [Drawing.Color]::Black } else { [Drawing.Color]::White }
+                    $backing.BackColor = if ($pendingWhite.Value) { [Drawing.Color]::Black } else { [Drawing.Color]::White }
                     $backing.Refresh(); [Windows.Forms.Application]::DoEvents()
                     Start-Sleep -Milliseconds 120
                     $sample = MeasureThemeRegion $targetHwnd $sampleRect
-                    if (!$pair.White) { $pair.White = $sample; return }
-                    $overWhite = $pair.White; $pair.White = $null
+                    if (!$pendingWhite.Value) { $pendingWhite.Value = $sample; return }
+                    $overWhite = $pendingWhite.Value; $pendingWhite.Value = $null
                     $overBlack = $sample
                     if (!$overWhite.Rect.Equals($overBlack.Rect)) { return }
                     $delta = if ($overWhite.Owned -and $overBlack.Owned) { [Math]::Round($overWhite.Median - $overBlack.Median, 1) } else { [double]::NaN }

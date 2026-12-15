@@ -63,7 +63,7 @@ public class CreateShellTests
         var open = p.Open();
         await p.Hello(run: true, docs: true); await p.Call("events.subscribe"); await p.Subscribe();
         var s = await open;
-        await p.Reply((await p.Request("doc.get")).Id, new { version = 5, value = new { schema = 1, spaces = new[] {
+        await p.Reply(await p.ReadDocument(), new { version = 5, value = new { schema = 1, spaces = new[] {
             new { id = "sp-empty", folder = @"C:\work", terminals = Array.Empty<string>() } } } });
         await p.Fence(); return s;
     }

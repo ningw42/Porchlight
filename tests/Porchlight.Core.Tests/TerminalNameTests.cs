@@ -9,10 +9,9 @@ public class TerminalNameTests
     public async Task ForegroundRoundTripUsesArgvAndNeverUsesTheOscTitleOfANonAgent()
     {
         using var p = new Peer();
-        await using var s = await p.OpenWithLayouts([
+        await using var s = await p.OpenSnapshot([
             new { address = "t1", state = "live", argv = new[] { @"C:\bin\pwsh.exe" }, title = "OSC is not the program" },
-            new { address = "studio/t1", state = "live", foreground = new { argv = new[] { "/bin/tig" } } }], remote: true);
-        await p.ReplyLayout(); await p.ReplyLayout(); await p.Fence();
+            new { address = "studio/t1", state = "live", foreground = new { argv = new[] { "/bin/tig" } } }], docs: false, remote: true);
         string Title(string address = "t1") => s.Terminals.Single(t => t.Address == address).Title;
         Assert.AreEqual("pwsh", Title()); Assert.AreEqual("Git Changes", Title("studio/t1"));
         await p.TerminalEvent(81, "t1", "foreground", new { name = "ignored", argv = new[] { @"C:\Tools\LAZYGIT.EXE" } });
@@ -26,9 +25,8 @@ public class TerminalNameTests
     public async Task RootAgentReportEnablesTheLiveTitleAndClearingItRestoresTheCurrentProgram()
     {
         using var p = new Peer();
-        await using var s = await p.OpenWithLayouts([new { address = "t1", state = "live", argv = new[] { "bash" },
-            status = new { app = "claude-code", title = "Not the terminal title" }, title = "✳ Fix tests" }]);
-        await p.ReplyLayout(Peer.Space("work", "", "t1")); await p.Fence();
+        await using var s = await p.OpenSnapshot([new { address = "t1", state = "live", argv = new[] { "bash" },
+            status = new { app = "claude-code", title = "Not the terminal title" }, title = "✳ Fix tests" }], docs: false);
         string Title() => s.Terminals.Single().Title;
         Assert.AreEqual("Fix tests", Title());
         await p.TerminalEvent(81, "t1", "title", new { title = "✻ ~/checkout" }); Assert.AreEqual("Claude Code", Title());
@@ -48,6 +46,8 @@ public class TerminalNameTests
     [DataRow("✓ “Opening quote”", "“Opening quote”")]
     [DataRow("💡 𐐀 topic", "𐐀 topic")]
     [DataRow("t1", "Claude Code")]
+    [DataRow("Invalid\nTitle", "Claude Code")]
+    [DataRow("   ", "Claude Code")]
     [DataRow("CLAUDE", "Claude Code")]
     [DataRow(@"✻ C:\work", "Claude Code")]
     [DataRow("✓ /work", "Claude Code")]
@@ -55,8 +55,7 @@ public class TerminalNameTests
     public async Task FiltersAgentTitlesLikeDefaultTabStrip(string title, string expected)
     {
         using var p = new Peer();
-        await using var s = await p.OpenWithLayouts([new { address = "t1", state = "live", status = new { app = "claude" }, title }]);
-        await p.ReplyLayout(Peer.Space("work", "", "t1")); await p.Fence();
+        await using var s = await p.OpenSnapshot([new { address = "t1", state = "live", status = new { app = "claude" }, title }], docs: false);
         Assert.AreEqual(expected, s.Terminals.Single().Title);
     }
 
@@ -64,12 +63,12 @@ public class TerminalNameTests
     public async Task SavedTabsUseTerminalNamesAndLiveAgentTitlesNotLayoutOverrides()
     {
         using var p = new Peer();
-        await using var s = await p.OpenWithLayouts([
+        await using var s = await p.OpenSnapshot([
             new { address = "t1", state = "live", name = "Build", argv = new[] { "pwsh" } },
             new { address = "t2", state = "live", name = "Pi", status = new { app = "pi" }, title = "✳ Fix tests" },
             new { address = "t3", state = "live", name = "Review", status = new { app = "pi" }, title = "✳ Fix tests" },
             new { address = "t4", state = "live", argv = new[] { "tig" } }
-        ]);
+        ], docs: true);
         await p.ReplyLayout(new { id = "sp1", name = "Ignored", folder = "/saved/Project", terminals = new[] { "t1", "t2", "t3", "t4" } });
         await p.Fence();
         var local = s.Directory.Machines.Single();

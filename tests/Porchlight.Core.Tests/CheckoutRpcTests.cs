@@ -8,30 +8,19 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class CheckoutRpcTests
 {
-    const string Alias = "studio", MachineId = "core-studio";
+    const string Alias = "studio", MachineId = Peer.Studio;
     const string Local = Peer.Address, Remote = Alias + "/" + Local;
 
     static object Foreground(string cwd) => new { pid = 123, name = "sh", argv = new[] { "sh" }, cwd };
     static object Terminal(string address, string cwd, string? foreground = null) => new {
         address, state = "live", cwd, foreground = foreground is null ? null : Foreground(foreground) };
     static object Space(string id, params string[] terminals) => Peer.Space(id, "/saved/layout-folder", terminals);
-    static Task Layout(Peer p, int id, params object[] spaces) => p.Reply(id, Peer.Layout(spaces));
     static Task Checkout(Peer p, int id, string top, string branch = "main") => p.Reply(id, new { code = 0,
         timed_out = false, truncated = false, stdout = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{top}\n{branch}\n")), stderr = "" });
     static string Name(CoreSession s, string address) => s.Terminals.Single(t => t.Address == address).Space.DisplayName;
 
-    static async Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true, TimeProvider? time = null)
-    {
-        var connecting = p.Open(time: time);
-        await p.Hello(machines: remote, docs: true, exec: exec);
-        if (remote)
-        {
-            await p.Call("machine.list");
-            await p.Reply(4, new { machines = new[] { new { id = MachineId, name = Alias, state = "connected" } } });
-        }
-        await p.Call("events.subscribe"); await p.Reply(2, new { channel = 9, seq = 80, terminals });
-        return await connecting.WaitAsync(TimeSpan.FromSeconds(4));
-    }
+    static Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true, TimeProvider? time = null) =>
+        p.OpenSnapshot(terminals, docs: true, remote: remote, exec: exec, time: time);
 
     static async Task<int> Probe(Peer p, string cwd, string? on = null)
     {
@@ -51,12 +40,12 @@ public class CheckoutRpcTests
         const string cwd = "/src/shared checkout/worktree/nested folder";
         using var p = new Peer();
         await using var s = await Open(p, [Terminal(Local, "/launch/local", cwd), Terminal(Remote, "/launch/remote", cwd)], remote: true);
-        var docs = new[] { await p.Request("doc.get"), await p.Request("doc.get") };
+        int localDoc = await p.ReadDocument(), remoteDoc = await p.ReadDocument(MachineId);
         await p.Fence(); // A known cwd without a layout is not a reason to probe.
         var space = Space("sp1", Local); // Both documents use machine-local terminal IDs.
-        await Layout(p, docs.Single(d => !d.Args.TryGetProperty("on", out _)).Id, space);
+        await p.Reply(localDoc, Peer.Layout(space));
         int local = await Probe(p, cwd);
-        await Layout(p, docs.Single(d => d.Args.TryGetProperty("on", out var on) && on.GetString() == MachineId).Id, space);
+        await p.Reply(remoteDoc, Peer.Layout(space));
         int remote = await Probe(p, cwd, MachineId);
         Assert.AreNotEqual(local, remote);
 
@@ -77,16 +66,15 @@ public class CheckoutRpcTests
         await using var s = await Open(p, [Terminal("t2", "/local/twin"),
             new { address = "studio/t3", state = "live", cwd = "/later", labels },
             new { address = "studio/t2", state = "live", cwd = "/launch", foreground = Foreground(cwd), labels }], remote: true);
-        var docs = new[] { await p.Request("doc.get"), await p.Request("doc.get") };
+        int localDoc = await p.ReadDocument(), remoteDoc = await p.ReadDocument(MachineId);
         int probe = await Probe(p, cwd, MachineId);
         Assert.AreEqual("src", Name(s, "studio/t2"));
         await Checkout(p, probe, "/remote/repo"); await p.Fence();
         Assert.AreEqual("repo", Name(s, "studio/t2")); Assert.AreEqual("repo", Name(s, "studio/t3"));
         Assert.AreEqual("Unassigned", Name(s, "t2"));
 
-        await Layout(p, docs.Single(d => !d.Args.TryGetProperty("on", out _)).Id);
-        await Layout(p, docs.Single(d => d.Args.TryGetProperty("on", out var on) && on.GetString() == MachineId).Id,
-            Space(spaceId, "t2", "t3"));
+        await p.Reply(localDoc, Peer.Layout());
+        await p.Reply(remoteDoc, Peer.Layout(Space(spaceId, "t2", "t3")));
         await p.Fence(); // Same owner/folder: no second probe, no document write.
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
         Assert.IsFalse(s.Directory.AwaitingLayout(remote));
@@ -99,12 +87,10 @@ public class CheckoutRpcTests
         using var p = new Peer(); var clock = new FakeTimeProvider();
         await using var s = await Open(p, [Terminal(Local, "/work/src")], time: clock);
         var work = Space("work", Local);
-        await Layout(p, (await p.Request("doc.get")).Id, work);
+        await p.ReplyLayout(work);
         await Checkout(p, await Probe(p, "/work/src"), "/old"); await p.Fence();
         clock.Advance(TimeSpan.FromMinutes(2));
-        byte[] edit = "{\"method\":\"event\",\"params\":{\"seq\":81,\"type\":\"doc\",\"data\":{\"name\":\"porchlight\"}}}\n"u8.ToArray();
-        await p.Write(9, 0, edit); var read = await p.Request("doc.get"); await p.Credit(9, edit.Length);
-        await Layout(p, read.Id, work);
+        await p.Reply(await p.ChangedDocument(81), Peer.Layout(work));
         await Checkout(p, await Probe(p, "/work/src"), "/new"); await p.Fence();
         Assert.AreEqual("new", Name(s, Local));
     }
@@ -115,8 +101,7 @@ public class CheckoutRpcTests
         using var p = new Peer();
         await using var s = await Open(p, [Terminal("t1", "/chosen/first"), Terminal("t2", "/other/second"),
             Peer.Target("t4"), Terminal("t5", "/other/known")]);
-        await Layout(p, (await p.Request("doc.get")).Id,
-            Space("work", "t1", "t2"), Space("unknown", "t4", "t5"));
+        await p.ReplyLayout(Space("work", "t1", "t2"), Space("unknown", "t4", "t5"));
         int first = await Probe(p, "/chosen/first"); // No foreground: use the first terminal's launch cwd.
         await Checkout(p, first, "/chosen"); await p.Fence();
         Assert.AreEqual("chosen", Name(s, "t1")); Assert.AreEqual("chosen", Name(s, "t2"));
@@ -128,7 +113,7 @@ public class CheckoutRpcTests
     {
         using var p = new Peer();
         await using var s = await Open(p, [Terminal(Local, "/launch", "/old/repo/src")]);
-        await Layout(p, (await p.Request("doc.get")).Id, Space("work", Local));
+        await p.ReplyLayout(Space("work", Local));
         int stale = await Probe(p, "/old/repo/src");
         byte[] change = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
             seq = 81, type = "foreground", terminal = Local, data = Foreground("/work/new checkout/lib") } }), 10];
@@ -146,7 +131,7 @@ public class CheckoutRpcTests
     {
         using var p = new Peer();
         await using var s = await Open(p, [Terminal(Local, "/launch", "/working/current folder")], exec: advertised);
-        await Layout(p, (await p.Request("doc.get")).Id, Space("work", Local));
+        await p.ReplyLayout(Space("work", Local));
         if (advertised)
         {
             int id = await Probe(p, "/working/current folder");

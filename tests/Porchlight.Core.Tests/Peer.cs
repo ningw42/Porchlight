@@ -9,7 +9,7 @@ namespace Porchlight.Core.Tests;
 // Independent wire oracle: a single private random pipe, no CLI, no core, no child processes.
 sealed class Peer : IDisposable
 {
-    internal const string Address = "t74";
+    internal const string Address = "t74", Studio = "core-studio";
     internal static object Target(string id = Address) => new { address = id, state = "live", name = "fixture" };
     readonly NamedPipeServerStream pipe;
     readonly CancellationTokenSource deadline;
@@ -107,18 +107,45 @@ sealed class Peer : IDisposable
     }
     internal async Task<CoreSession> Open(CancellationToken token = default, TimeProvider? time = null) =>
         await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, time).ConfigureAwait(false);
-    internal async Task<CoreSession> OpenWithLayouts(object[] terminals, bool remote = false)
+    internal async Task<CoreSession> OpenSnapshot(object[] terminals, bool docs, bool remote = false,
+        bool save = false, bool run = false, bool exec = false, TimeProvider? time = null)
     {
-        var opening = Open();
-        await Hello(docs: true, machines: remote);
+        var opening = Open(time: time);
+        await Hello(docs: docs, machines: remote, save: save, run: run, exec: exec);
         if (remote) await Reply((await Request("machine.list")).Id,
-            new { machines = new[] { new { id = "core-studio", name = "studio", state = "connected" } } });
+            new { machines = new[] { new { id = Studio, name = "studio", state = "connected" } } });
         await Reply((await Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
         return await opening.WaitAsync(TimeSpan.FromSeconds(4));
     }
     internal static object Space(string id, string folder, params string[] terminals) => new { id, folder, terminals };
     internal static object Layout(params object[] spaces) => new { version = 1, value = new { schema = 1, spaces } };
-    internal async Task ReplyLayout(params object[] spaces) => await Reply((await Request("doc.get")).Id, Layout(spaces));
+    internal static void CheckDocument(JsonElement args, string? on)
+    {
+        Assert.AreEqual("porchlight", args.GetProperty("name").GetString());
+        if (on == null) Assert.IsFalse(args.TryGetProperty("on", out _));
+        else Assert.AreEqual(on, args.GetProperty("on").GetString());
+    }
+    internal async Task<int> ReadDocument(string? on = null)
+    {
+        var (id, args) = await Request("doc.get");
+        CheckDocument(args, on);
+        Assert.IsTrue(id >= 5);
+        return id;
+    }
+    internal async Task ReplyLayout(params object[] spaces) => await Reply(await ReadDocument(), Layout(spaces));
+    internal async Task<int> WriteDocumentEvent(int seq, object data, string? machine = null)
+    {
+        byte[] line = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new { seq, type = "doc", machine, data } }), 10];
+        await Write(9, 0, line);
+        return line.Length;
+    }
+    internal async Task<int> ChangedDocument(int seq, bool remote = false)
+    {
+        int bytes = await WriteDocumentEvent(seq, new { name = "porchlight" }, remote ? "studio" : null);
+        int id = await ReadDocument(remote ? Studio : null);
+        await Credit(9, bytes);
+        return id;
+    }
     internal async Task TerminalEvent(int seq, string address, string type, object? data)
     {
         byte[] change = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {

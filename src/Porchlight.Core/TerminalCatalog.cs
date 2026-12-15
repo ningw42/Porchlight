@@ -6,7 +6,7 @@ public sealed record LiveTerminal(string Address, string? Name)
 {
     internal const string SpaceLabel = "porchlight.space", SeenLabel = "porchlight.seen";
     internal string? Folder { get; init; }
-    internal string LocalId => Address[(Address.IndexOf('/') + 1)..];
+    internal string LocalId => LocalIdOf(Address);
     internal AgentReport Report { get; init; } = new();
     internal string Program { get; init; } = "";
     public TerminalSpace Space { get; init; } = TerminalSpace.Unassigned;
@@ -15,6 +15,7 @@ public sealed record LiveTerminal(string Address, string? Name)
     public string Label => Name == null || Name == Title ? $"{Address} · {Title}" : $"{Address} · {Name} · {Title}";
     // The gateway mirrors tN (local) and alias/tN (directly configured machine).
     public string? MachineAlias => AliasOf(Address);
+    internal static string LocalIdOf(string address) => address[(address.IndexOf('/') + 1)..];
     internal static string? AliasOf(string address) => address.IndexOf('/') is >= 0 and var slash ? address[..slash] : null;
     public override string ToString() => Label;
     internal static bool IsAddress(string? address)
@@ -73,7 +74,7 @@ internal sealed class TerminalCatalog
             var saved = layouts?.GetValueOrDefault(machine.Id);
             var layout = saved ?? new SpaceLayout();
             string? CheckoutFolder(string? cwd) => cwd == null || machine.IsLocal && cwd == home ? cwd : checkoutTop?.Invoke(machine, cwd) ?? cwd;
-            var names = layout.NameSpaces(address => CheckoutFolder(live.GetValueOrDefault(machine.AddressOf(address))?.Folder), home);
+            var names = layout.NameSpaces(localId => CheckoutFolder(live.GetValueOrDefault(machine.AddressOf(localId))?.Folder), home);
             if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds.Select(id => names[id]).ToArray();
 
             var tabs = terminals.Select(entry => (Entry: entry, Place: layout.Locate(entry.Terminal)))
