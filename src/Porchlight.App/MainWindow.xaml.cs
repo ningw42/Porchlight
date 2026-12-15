@@ -443,7 +443,7 @@ public sealed partial class MainWindow : Window
         if (updatingSelection || session == null || closing) return;
         var catalog = session.Directory;
         var machine = catalog.Machines.FirstOrDefault(m => m.Id == group.Machine.Id);
-        var space = machine != null && group.SelectedSpace is { } pick ? catalog.SpacesFor(machine).FirstOrDefault(s => s.Id == pick.Id) : null;
+        var space = machine != null && group.SelectedSpaceId is { } id ? catalog.SpacesFor(machine).FirstOrDefault(s => s.Id == id) : null;
         ++selectionIntent; startupPending = false; viewerNotice = null;
         ShowScope(catalog, machine, space, enterSpace: true);
     }

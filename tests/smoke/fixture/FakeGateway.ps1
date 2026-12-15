@@ -142,13 +142,20 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             'agent-resumed' {
                 WriteEvent @{ type='status'; terminal='t77'; data=@{status=@{app='codex'; state='working'}} }
             }
-            'move-t76' {
-                # Simulate another window moving a saved tab. The document wins over its original label.
+            { $_ -in 'update-folders','move-t76' } {
+                # Simulate another window editing the saved layout.
                 $local = $layouts['core-local']
                 $work = $local.value.spaces | Where-Object id -CEQ sp1
                 $tools = $local.value.spaces | Where-Object id -CEQ sp4
-                $work.terminals = @($work.terminals | Where-Object { $_ -cne 't76' })
-                $tools.terminals += 't76'
+                if ($edit -eq 'update-folders') {
+                    # Work has a live cwd; Tools takes its name from the saved folder.
+                    $work.folder = '/Saved Work'
+                    $tools.folder = '/Renamed Tools'
+                } else {
+                    # The document wins over the moved tab's original label.
+                    $work.terminals = @($work.terminals | Where-Object { $_ -cne 't76' })
+                    $tools.terminals += 't76'
+                }
                 $local.version++
                 WriteEvent @{ type='doc'; data=@{name='porchlight'} }
             }
@@ -161,6 +168,9 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             'retitle' {
                 $targets.t75.title = 'π - Porchlight'
                 WriteEvent @{ type='title'; terminal='t75'; data=@{title=$targets.t75.title} }
+            }
+            'add-space' {
+                PublishCreated t81 @{ address='t81'; state='live'; cwd='C:/fixture/Local Draft'; labels=@{'porchlight.space'='sp5'} }
             }
             'insert' {
                 if ($state.activeAddress -cne 't74') { throw 'Expected the local twin during catalog insertion' }
