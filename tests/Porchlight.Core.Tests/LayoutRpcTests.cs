@@ -84,6 +84,11 @@ public class LayoutRpcTests
         s.RefreshMachines(); await p.Call("machine.list"); await Listing(currentId, "connected");
         int current = await p.ReadDocument(currentId); Assert.AreNotEqual(retired, current);
         await p.Reply(current, Layout("Current")); await p.Reply(retired, Layout("Stale")); await p.Fence();
+        if (currentId != "original")
+        {
+            Assert.IsEmpty(s.Terminals);
+            await p.TerminalEvent(81, "studio/t74", "created", Peer.Target("studio/t74"));
+        }
         Assert.AreEqual("Current", s.Terminals.Single().Space.DisplayName);
     }
 

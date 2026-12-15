@@ -57,7 +57,10 @@ public sealed partial class CoreSession : IAsyncDisposable
     public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
     readonly AgentLedger ledger;
     public IReadOnlyList<Agent> Agents { get { lock (gate) return ledger.Agents(directory); } }
-    public void Watch(TerminalRef? watched) { lock (gate) if (!closing && !finished) ledger.Watch(watched); }
+    public void Watch(TerminalRef? watched)
+    {
+        lock (gate) if (!Stopping && active is not { Detaching: true }) ledger.Watch(watched);
+    }
     public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
     public CoreIdentity Identity { get; private set; } = null!;
     public Task<SessionEnd> Completion => ended.Task;
@@ -456,6 +459,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         bool changed = !previous.SequenceEqual(machines);
         if (changed)
         {
+            // Buffer through availability changes, but never transfer an alias's records to another core.
+            foreach (var old in previous)
+                if (!old.IsLocal && !machines.Any(m => m.Name == old.Name && m.Id == old.Id)) catalog.ForgetRoute(old.Name);
             if (supportsDocuments)
             {
                 foreach (var old in previous.Except(machines).Where(m => m.Available)) RetireLayout(old);
@@ -543,6 +549,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         if (lease.Detaching) return;
         lease.Detaching = true;
+        ledger.Watch(null); // The reader stops rendering before the UI receives the detach acknowledgment.
         ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));

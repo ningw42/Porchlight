@@ -217,7 +217,7 @@ public sealed partial class CoreSession
             if (active is { Detaching: false } lease && catalog.IsLive(lease.Address) &&
                 !next.Terminals.Any(t => t.Address == lease.Address) && machines.Any(m => m.Available && m.Id == lease.MachineId))
                 BeginDetach(lease);
-            selectedExit?.ObservePlacement(next);
+            selectedExit?.ObservePlacement(next, catalog);
             ledger.Publish(next, change);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);

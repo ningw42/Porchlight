@@ -131,6 +131,27 @@ public class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task AChildRegainingOwnershipDuringDetachDoesNotMarkAnUnrenderedTurnSeen()
+    {
+        using var p = new Peer();
+        var child = Terminal(Peer.Address, "working", parent: "t1", labels: new { });
+        await using var s = await Connect(p, [Peer.Owned("t1"), child], actions: true);
+        var lease = await p.Attach(s, _ => { });
+        var target = new TerminalRef(s.Identity.Id, Peer.Address);
+        s.Watch(target);
+        await p.Reply(await Label(p, Peer.Address, "0"), new { });
+        int bytes = await p.WriteTerminalEvent(1, "t1", "finished", null);
+        Assert.IsEmpty(await p.Expect(4, 2));
+        await p.Credit(9, bytes);
+        await p.TerminalEvent(2, Peer.Address, "turn", new { turn = 1 });
+        await p.TerminalEvent(3, "t1", "restarted", Peer.Owned("t1"));
+        s.Watch(target); // A stale UI activation while the CLOSE acknowledgment is outstanding.
+        await p.Fence();
+        await p.Write(4, 2, []);
+        Assert.AreEqual(EndKind.Detached, (await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
+    }
+
+    [TestMethod]
     public async Task LabelWritesArePinnedCoalescedAndIndependentOfKillAndRun()
     {
         using var p = new Peer();

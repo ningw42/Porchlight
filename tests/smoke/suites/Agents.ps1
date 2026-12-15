@@ -95,8 +95,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.extraTargets = @{
         t75 = @{ address='t75'; state='live'; title='π - ScopeJobs'; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp2'} }
         t76 = @{ address='t76'; name='work sibling'; state='live'; status=@{app='pi'; state='working'}; labels=@{'porchlight.space'='sp1'} }
-        t77 = @{ address='t77'; name='loose first'; state='live'; status=@{app='codex'; state='blocked'; kind='permission'}; status_ms=1 }
-        t78 = @{ address='t78'; name='loose second'; state='live'; parent='t99'; status=@{app='pi'; state='blocked'}; status_ms=2 }
+        t77 = @{ address='t77'; name='build logs'; state='live'; status=@{app='codex'; state='blocked'; kind='permission'}; status_ms=1 }
+        t78 = @{ address='t78'; name='test logs'; state='live'; parent='t99'; status=@{app='pi'; state='blocked'}; status_ms=2 }
         t90 = @{ address='t90'; state='live'; status=@{app='pi'; state='blocked'} }
         t91 = @{ address='t91'; state='live'; parent='t90'; status=@{app='pi'; state='working'} }
         'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; turn=7; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp1'; 'porchlight.seen'='6'} }
@@ -118,7 +118,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     }
     $rows = WaitFor 'agent rows' { AgentButtons }
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
-    if ($rows[0].Current.Name -cne 'Needs input: Permission, loose first, Codex, Local · Tools' -or
+    if ($rows[0].Current.Name -cne 'Needs input: Permission, build logs, Codex, Local · Tools' -or
         $rows[2].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or
         $rows[3].Current.Name -cne 'Needs input: Question, worker, Codex, studio · Work') { throw "Wrong agent descriptions: $($rows.Current.Name)" }
     # UIA exposes the clipped viewport while the newly visible sidebar is being arranged.

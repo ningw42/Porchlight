@@ -328,7 +328,7 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
     # Expected wire routes and their UI labels are deliberately distinct on the relayed core.
     $localWork = @{ t74='t74 · pwsh'; t76='t76 · work sibling' }
     $remoteWork = @{ 'core-studio/t74'='studio/t74 · remote twin'; 'core-studio/t76'='studio/t76 · remote sibling' }
-    $tools = @{ t77='t77 · loose first'; t78='t78 · loose second' }
+    $tools = @{ t77='t77 · build logs'; t78='t78 · test logs' }
     $personal = @{ t75='t75 · π - ScopeJobs' }
     # Bind before starting the viewer. One hello and one subscription on this pipe; no real core or program.
     $name = 'porchlight-smoke-' + [guid]::NewGuid().ToString('N')

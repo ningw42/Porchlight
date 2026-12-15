@@ -76,11 +76,15 @@ public class TerminalOwnershipTests
         Assert.IsEmpty(s.Agents.Single().SubAgents);
     }
 
-    [TestMethod]
-    public async Task LosingTheLiveParentDetachesItsStillRunningChildWithoutClosingIt()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task LosingTheLiveParentDetachesItsStillRunningChildWithoutAHandoff(bool killAccepted)
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([Peer.Owned("t1"), Peer.Owned("t2"), Agent(Peer.Address, "t1")], docs: false);
+        var target = new TerminalRef(s.Identity.Id, Peer.Address);
+        var selection = new SelectedTabExit(target, "work");
+        s.TrackSelection(selection);
+        if (killAccepted) { selection.BeginKill(); selection.KillAccepted(); }
         var lease = await p.Attach(s, _ => { });
         int bytes = await p.WriteTerminalEvent(81, "t1", "finished", null);
         Assert.IsEmpty(await p.Expect(4, 2));
@@ -88,6 +92,40 @@ public class TerminalOwnershipTests
         await p.Credit(9, bytes);
         Assert.AreEqual(EndKind.Detached, (await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
         Assert.AreEqual("t2", s.Terminals.Single().Address);
+        selection.StreamEnded(EndKind.Detached, paneFocused: false);
+        Assert.IsNull(selection.Reconcile(s.Directory, [target])?.Neighbor);
         await p.Fence();
+    }
+
+    [TestMethod]
+    public async Task ReassignedAliasDoesNotInheritThePreviousMachinesLiveTree()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "t1")],
+            docs: false, remote: true);
+        Assert.AreEqual("studio/t2", s.Agents.Single().SubAgents.Single().Target.Address);
+        s.RefreshMachines();
+        await p.Reply((await p.Request("machine.list")).Id,
+            new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+        await p.Fence();
+        Assert.IsEmpty(s.Terminals);
+        await p.TerminalEvent(81, "studio/t1", "created", Agent("studio/t1", labels: Peer.Labels));
+        Assert.AreEqual("studio/t1", s.Terminals.Single().Address);
+        Assert.IsEmpty(s.Agents.Single().SubAgents);
+    }
+
+    [TestMethod]
+    public async Task AReportingCycleKeepsTheDirectAncestorAboveItsTemporaryChildren()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([
+            Agent("t1", "t3", Peer.Labels), Agent("t2", "t1"), Agent("t3", "t2")
+        ], docs: false);
+        var root = s.Agents.Single();
+        Assert.AreEqual("t1", root.Target.Address);
+        var child = root.SubAgents.Single();
+        Assert.AreEqual("t2", child.Target.Address);
+        Assert.AreEqual("t3", child.SubAgents.Single().Target.Address);
+        Assert.IsEmpty(child.SubAgents.Single().SubAgents);
     }
 }

@@ -266,7 +266,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         var all = rows.ToArray();
         var children = all.ToDictionary(a => a.Target, _ => new List<Agent>());
         var parents = all.ToDictionary(a => a.Target, ParentOf);
-        // Follow each parent chain once. Drop the closing edge of a cycle, not the reporting terminals.
+        // Break cycles at a direct terminal so inherited children keep their parent edges.
         var checkedPaths = new HashSet<TerminalRef>();
         foreach (var row in all)
         {
@@ -274,7 +274,11 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             for (var node = row.Target; !checkedPaths.Contains(node) && parents.GetValueOrDefault(node) is { } parent; node = parent)
             {
                 path.Add(node);
-                if (path.Contains(parent)) { parents[node] = null; break; }
+                if (!path.Contains(parent)) continue;
+                // Every published ephemeral chain reaches a direct tab within 32 hops.
+                while (entries[node].Terminal.IsEphemeral) node = parents[node]!;
+                parents[node] = null;
+                break;
             }
             checkedPaths.UnionWith(path);
         }

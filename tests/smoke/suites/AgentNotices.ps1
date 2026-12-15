@@ -43,16 +43,16 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $bounds = $term.Current.BoundingRectangle; $resizes = $state.resizeCount
 
     SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'; kind='permission'}}
-    WaitNotice 'Codex · Needs input: Permission' 'loose first' 'Local · Tools'
+    WaitNotice 'Codex · Needs input: Permission' 'build logs' 'Local · Tools'
     $state.catalogEdit.SetResult('background-turn') # A newer remote Done cannot displace a prompt.
-    WaitNotice 'Codex · Needs input: Permission' 'loose first' 'Local · Tools' 1
+    WaitNotice 'Codex · Needs input: Permission' 'build logs' 'Local · Tools' 1
     SendAgentEvent status t78 @{status=@{app='codex'; state='blocked'}}
     WaitNotice 'Needs input' 'Codex' 'Local · Tools' 2 # Rejected terminal title falls back to the app, once.
     CheckCardPlacement
     if ($CheckFocus) { CheckTerminalFocus t74 }
 
     (Pattern DismissNotice ([InvokePattern]::Pattern)).Invoke()
-    WaitNotice 'Codex · Needs input: Permission' 'loose first' 'Local · Tools' 1
+    WaitNotice 'Codex · Needs input: Permission' 'build logs' 'Local · Tools' 1
     if ($CheckFocus) { CheckTerminalFocus t74 }
     $state.catalogEdit.SetResult('agent-resumed')
     WaitNotice 'Pi · Done' 'remote sibling' 'studio · Work'
@@ -123,13 +123,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
     SendAgentEvent labels t75 @{labels=@{'porchlight.space'='sp2'; 'porchlight.seen'='0'}}
     [void](WaitFor 'another client marking the prompt seen retracts the notice' { !(FindId ActivateNotice) })
     SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
-    WaitNotice 'Codex · Needs input' 'loose first' 'Local · Tools'
+    WaitNotice 'Codex · Needs input' 'build logs' 'Local · Tools'
     $oldDismiss = Pattern DismissNotice ([InvokePattern]::Pattern)
     SendAgentEvent status t77 @{status=@{app='codex'; state='idle'}}
-    WaitNotice 'Codex · Done' 'loose first' 'Local · Tools'
+    WaitNotice 'Codex · Done' 'build logs' 'Local · Tools'
     $oldDismiss.Invoke()
     SendAgentEvent status t78 @{status=@{app='pi'; state='blocked'}}
-    WaitNotice 'Pi · Needs input' 'loose second' 'Local · Tools' 1 # Old × did not dismiss the replacement Done.
+    WaitNotice 'Pi · Needs input' 'test logs' 'Local · Tools' 1 # Old × did not dismiss the replacement Done.
     $toggle.Toggle()
     $state.catalogEdit.SetResult('disconnect')
     [void](WaitFor 'disconnect clears the notice and workspace' { !(FindId ActivateNotice) -and !(FindId MachineBrowser).Current.IsEnabled })

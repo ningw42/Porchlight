@@ -66,8 +66,8 @@ $targets = @{
     t74 = @{ address='t74'; state='live'; argv=@('pwsh.exe'); cwd='C:\fixture\launch'; foreground=@{cwd='C:\fixture\Work\src'} }
     t75 = @{ address='t75'; title='π - ScopeJobs'; status=@{app='pi'}; state='live'; labels=@{'porchlight.space'='sp2'} }
     t76 = @{ address='t76'; name='work sibling'; state='live'; labels=@{'porchlight.space'='sp1'} }
-    t77 = @{ address='t77'; name='loose first'; state='live' }
-    t78 = @{ address='t78'; name='loose second'; state='live' }
+    t77 = @{ address='t77'; name='build logs'; state='live' }
+    t78 = @{ address='t78'; name='test logs'; state='live' }
     'core-studio/t74' = @{ address='studio/t74'; name='remote twin'; state='live' }
     'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; labels=@{'porchlight.space'='sp1'} }
 }

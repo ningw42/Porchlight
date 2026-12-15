@@ -8,6 +8,7 @@ public class SelectedTabExitTests
     static readonly Machine Host = new("core-a", "host", "connected", true);
     static readonly TerminalSpace Work = new("sp1", "Work"), Other = new("sp2", "Other");
     static TerminalRef Tab(string id) => new(Host.Id, id);
+    static MachineDirectory Moved() => new([Host], [new("t1", null, Other), new("t3", null, Other), .. Catalog("t2").Terminals]);
     static MachineDirectory Catalog(params string[] ids) => new([Host], ids.Select(id => new LiveTerminal(id, null, Work)).ToArray());
 
     [TestMethod]
@@ -53,7 +54,7 @@ public class SelectedTabExitTests
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.BeginKill();
-        var moved = new MachineDirectory([Host], [new("t1", null, Other), new("t3", null, Other), .. Catalog("t2").Terminals]);
+        var moved = Moved();
         Assert.IsNull(exit.Reconcile(moved, [Tab("t1"), Tab("t2")]));
         exit.KillAccepted();
         Assert.AreEqual(new TabHandoff(null), exit.Reconcile(new([Host], moved.Terminals.Skip(1).ToArray()), [Tab("t1"), Tab("t3")]));
@@ -138,7 +139,7 @@ public class SelectedTabExitTests
     public void RefusedKillAfterAMoveLeavesTheNewSpaceEligibleForTheNextExit(bool retry)
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        var moved = new MachineDirectory([Host], [new("t1", null, Other), new("t3", null, Other), .. Catalog("t2").Terminals]);
+        var moved = Moved();
         exit.BeginKill();
         exit.ObservePlacement(moved);
         Assert.IsNull(exit.Reconcile(moved, [Tab("t1"), Tab("t2")])); // Refusal handler refreshes the strip first.

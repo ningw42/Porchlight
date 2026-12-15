@@ -24,7 +24,7 @@ try {
         $settings = OpenSettings -WaitForActivation
         $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
         SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
-        [void](WaitFor 'other terminal card while Settings is active' { (FindId NoticeTitle).Current.Name -ceq 'loose first' })
+        [void](WaitFor 'other terminal card while Settings is active' { (FindId NoticeTitle).Current.Name -ceq 'build logs' })
         if (Read-NotificationLog) { throw 'Settings was treated as background' }
 
         $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
@@ -32,7 +32,7 @@ try {
         [void](WaitFor 'main window minimized with Settings still active' { $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
         SendAgentEvent status t74 @{status=@{app='codex'; state='idle'}}
         [void](WaitFor 'toast for the rendered terminal' { Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq 't74' -and $_.kind -ceq 'Done' } })
-        if ((FindId NoticeTitle).Current.Name -cne 'loose first' -or (FindId NoticeOverflow)) { throw 'Rendered terminal appeared in the card stack' }
+        if ((FindId NoticeTitle).Current.Name -cne 'build logs' -or (FindId NoticeOverflow)) { throw 'Rendered terminal appeared in the card stack' }
         SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}}
         $entry = WaitFor 'flushed background prompt' { Read-NotificationLog | Where-Object address -CEQ 't75' }
         if ($entry.action -cne 'show' -or $entry.machineId -cne 'core-local' -or $entry.address -cne 't75' -or $entry.kind -cne 'NeedsInput' -or

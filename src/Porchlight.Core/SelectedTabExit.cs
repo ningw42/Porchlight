@@ -32,10 +32,11 @@ public sealed class SelectedTabExit
 
     // A move and removal can arrive in one frame. Retain the last live placement through removal;
     // even a move away and back gets a fresh identity.
-    internal void ObservePlacement(MachineDirectory catalog)
+    internal void ObservePlacement(MachineDirectory catalog, TerminalCatalog? live = null)
     {
         var (owner, space) = Locate(catalog);
-        if (owner == null) latest = null;
+        // Losing ownership of a running tab isn't an exit, even if a kill was accepted.
+        if (owner == null || space == null && live?.IsLive(target.Address) == true) latest = null;
         else if (space != null && (latest is not { } last || last.SpaceId != space.Id))
             latest = new(space.Id);
     }

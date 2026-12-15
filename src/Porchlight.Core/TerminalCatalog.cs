@@ -115,6 +115,12 @@ internal sealed class TerminalCatalog
 
     public bool IsLive(string address) => live.ContainsKey(address);
 
+    public void ForgetRoute(string alias)
+    {
+        foreach (var address in live.Keys)
+            if (LiveTerminal.AliasOf(address) == alias) live.Remove(address);
+    }
+
     public void Snapshot(JsonElement p)
     {
         seq = p.GetProperty("seq").GetUInt64();

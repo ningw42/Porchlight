@@ -10,9 +10,9 @@ namespace Porchlight.Core.Tests;
 sealed class Peer : IDisposable
 {
     internal const string Address = "t74", Studio = "core-studio";
-    internal static object Target(string id = Address) => new { address = id, state = "live", name = "fixture" };
+    internal static object Target(string id = Address, object? labels = null) => new { address = id, state = "live", name = "fixture", labels };
     internal static readonly object Labels = new Dictionary<string, string> { ["porchlight.space"] = "work" };
-    internal static object Owned(string id = Address) => new { address = id, state = "live", name = "fixture", labels = Labels };
+    internal static object Owned(string id = Address) => Target(id, Labels);
     readonly NamedPipeServerStream pipe;
     readonly CancellationTokenSource deadline;
     readonly string pipeName;

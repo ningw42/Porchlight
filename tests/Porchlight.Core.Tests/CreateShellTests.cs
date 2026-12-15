@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -89,7 +90,9 @@ public class CreateShellTests
         using var p = new Peer(); await using var s = await Connect(p);
         var local = s.Directory.Machines.Single(m => m.IsLocal);
         var space = s.Directory.SpacesFor(local).Single();
-        string spaceId = space.Id;
+        var idContract = new NullabilityInfoContext().Create(typeof(TerminalSpace).GetProperty(nameof(TerminalSpace.Id))!);
+        Assert.AreEqual(NullabilityState.NotNull, idContract.ReadState);
+        var spaceId = space.Id;
         Assert.AreEqual("local", spaceId);
         var create = s.CreateShellAsync(local, space, "t74");
         var (id, args) = await p.Request("terminal.run");
