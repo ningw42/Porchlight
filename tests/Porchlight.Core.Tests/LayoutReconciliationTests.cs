@@ -26,6 +26,53 @@ public class LayoutReconciliationTests
     }
 
     [TestMethod]
+    public async Task RecoveringProbePublishesRetentionAndCancelsTheSelectedSpaceHandoff()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Target("t1"), Peer.Target("t2")], docs: true, save: true, terminalGet: true);
+        await p.ReplyLayout(Peer.Space("work", "", "t1"), Peer.Space("other", "", "t2"));
+        await p.Fence();
+        var before = s.Directory;
+        var exit = new SelectedTabExit(new(s.Identity.Id, "t1"), "work");
+        s.TrackSelection(exit);
+        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        int bytes = await p.WriteTerminalEvent(81, "t1", "lost", null);
+        int probe = await Probe(p, "t1"); await p.Credit(9, bytes);
+        var checking = s.Directory;
+        Assert.IsTrue(checking.PendingPrunes.Contains((s.Identity.Id, "work")));
+        Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(checking, before));
+
+        var published = new TaskCompletionSource<MachineDirectory>(TaskCreationOptions.RunContinuationsAsynchronously);
+        s.CatalogChanged += () => published.TrySetResult(s.Directory);
+        await p.Reply(probe, new { reason = "holder_lost", keep = true });
+        await p.Fence();
+        Assert.AreSame(s.Directory, await published.Task.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.IsEmpty(s.Directory.PendingPrunes);
+        Assert.IsTrue(checking.PendingPrunes.Contains((s.Identity.Id, "work")));
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(s.Directory, checking));
+        Assert.AreEqual("work", s.Directory.SpacesFor(before.Machines.Single()).First().Id);
+    }
+
+    [TestMethod]
+    public async Task DuplicateLivePlacementKeepsAnEmptySpaceOutOfPendingPrunes()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Target("t1"), Peer.Target("t2")], docs: true, save: true, terminalGet: true);
+        var first = Peer.Space("first", "", "t1");
+        await p.ReplyLayout(first, Peer.Space("work", "", "t1", "t2"));
+        await p.Fence();
+        int bytes = await p.WriteTerminalEvent(81, "t2", "finished", null);
+        int probe = await Probe(p, "t2"); await p.Credit(9, bytes);
+        var machine = s.Directory.Machines.Single();
+        Assert.IsEmpty(s.Directory.TerminalsIn(machine, s.Directory.SpacesFor(machine).Last()));
+        Assert.IsEmpty(s.Directory.PendingPrunes);
+        await p.Reply(probe, new { reason = "exited" });
+        await Save(p, 1, [first, Peer.Space("work", "", "t1")]);
+        await p.Fence();
+        Assert.IsEmpty(s.Directory.PendingPrunes);
+    }
+
+    [TestMethod]
     public async Task OnlyDirectTabsAreSavedAndTheirLastExitPrunesEvenWithLiveDescendants()
     {
         using var p = new Peer();

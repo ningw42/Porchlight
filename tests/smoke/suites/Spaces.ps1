@@ -285,8 +285,17 @@ Invoke-SmokeFixture -BeforeConnect {
     if (!(IsExpanded core-studio) -or (SpaceItem core-local 'Studio Draft') -or (SpaceItem core-studio 'second pane')) {
         throw 'Created spaces must appear only under their own expanded machine'
     }
+    # The destination is the last studio tab remembered here, not its first tab or Local's twin.
+    ExpandGroup core-studio $false
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    AuthorizeAttach core-studio/t76
     SendCatalogEdit stream-end core-studio/t82 @{reason='exited'; exit_code=0}
     SendCatalogEdit finish-terminal core-studio/t82
-    CheckRemovedSpace core-studio 'Studio Draft' $state.runSpace
-    if (!(SpaceItem core-studio 'Renamed Work')) { throw 'Removing Studio Draft also removed the other space' }
+    CheckViewerTabs $remoteWork core-studio/t76
+    if (!(Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Current.IsSelected) { throw 'Exit switched sidebar modes' }
+    (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
+    if (IsExpanded core-studio) { throw 'Exit expanded the collapsed machine' }
+    ExpandGroup core-studio $true
+    CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
+    if (SpaceItem core-studio 'Studio Draft') { throw 'Studio Draft was not removed' }
 }

@@ -76,7 +76,7 @@ internal sealed class ViewerHost(Border host)
     // The native marker uses the host in place of its focused TermControl.
     internal bool HasKeyboardFocus() => ReferenceEquals(SafeFocusMarker(), host);
 
-    object? SafeFocusMarker()
+    internal object? SafeFocusMarker()
     {
         try { return FocusMarker(); }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); return new object(); }

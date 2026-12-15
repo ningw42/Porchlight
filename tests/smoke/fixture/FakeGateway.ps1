@@ -60,6 +60,7 @@ $layouts['core-local'] = @{ version=1; value=@{ schema=1; spaces=@(
     @{ id='sp4'; folder='/Tools'; terminals=@('t77','t78') }
     if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; folder="/bench-$g"; terminals=@() } } }
 ) } }
+if ($state.duplicatePlacement) { $layouts['core-local'].value.spaces[2].terminals += 't74' }
 $layouts['core-studio'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/work/Work'; terminals=@('t74') }) } }
 $layouts['core-dialing'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/Saved on dialing'; terminals=@('t70') }) } }
 $targets = @{
@@ -116,6 +117,16 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $run = $null
             }
             { $_ -like 'close-*' } { SendClose $_.Substring(6) }
+            'release-probe' {
+                WriteFrame 0 0 $heldProbeReply
+                $heldProbeReply = $null
+            }
+            'refuse-attach' {
+                if (!$heldAttachReply) { throw 'No held attachment to refuse' }
+                $refusal = @{ jsonrpc='2.0'; id=$heldAttachId; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
+                WriteFrame 0 0 ($utf8.GetBytes($refusal))
+                $active = 0; $state.activeAddress = $null; $heldAttachReply = $null
+            }
             'grant-attach' {
                 WriteFrame 0 0 $heldAttachReply
                 $heldAttachReply = $null
@@ -237,7 +248,10 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             }
             2 {
                 if ($n -or $holdingClose) { throw "Expected one empty CLOSE on channel $active" }
-                if ($state.closing -or $state.expectDetach) {
+                if ($state.endOnDetach) {
+                    $signal = $state.endOnDetach; $state.endOnDetach = $null
+                    EndStream $signal.route $signal.end
+                } elseif ($state.closing -or $state.expectDetach) {
                     WriteFrame $active 2 ([byte[]]@())
                     $active = 0; $state.activeAddress = $null; $state.expectDetach = $false
                 } elseif ($state.nextTerminal) { $holdingClose = [Diagnostics.Stopwatch]::StartNew() }
@@ -295,6 +309,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             $state.columns = $request.params.cols; $state.rows = $request.params.rows
             $result = @{ channel=$active; terminal=$targets[$address] }
             if ($state.holdAttach) {
+                $heldAttachId = $request.id
                 $heldAttachReply = Reply $request.id $result
                 $state.holdAttach = $false
                 continue messages
@@ -348,9 +363,14 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         'terminal.get' {
             $address = $request.params.terminal
             if (!$state.layouts -or $address -cnotmatch '^(core-(studio|dialing)/)?t[1-9][0-9]*$') { throw "Unexpected terminal.get: $address" }
-            $result = if ($address -in 't70','core-dialing/t70') { @{ state='finished'; reason='holder_lost'; keep=$true } }
+            $result = if ($address -in 't70','core-dialing/t70' -or $address -ceq $state.recovering) { @{ state='finished'; reason='holder_lost'; keep=$true } }
                 elseif ($targets.ContainsKey($address)) { $targets[$address] }
                 else { @{ state='finished'; reason='killed' } }
+            if ($state.holdProbe -ceq $address) {
+                $heldProbeReply = Reply $request.id $result
+                $state.holdProbe = $null
+                continue messages
+            }
         }
         'doc.set' {
             $p = $request.params; $machine = $p.on ?? 'core-local'

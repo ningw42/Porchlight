@@ -11,12 +11,13 @@
 # Selection and lifetime
 
 - Agent jumps validate the exact machine ID and address before changing selection. Watch only a ready pane in the active main window; neither Settings activation nor keyboard focus within the main window determines seen state.
-- Remember the selected tab per machine and space for this window only. A catalog refresh alone never selects a neighbor. When the selected space is pruned, revoke the viewer and clear the strip and its add button, even before the kill reply.
+- Remember the selected tab per machine and space for this window only. Enter a neighboring space through the same tab memory as sidebar selection, without expanding a group or changing sidebar mode.
+- Release the viewer and clear the strip and add button as soon as the selected space is pruned. Keep the pending exit through our own detach acknowledgment; a real stream end still belongs to that selection until navigation supersedes it.
 - A create click selects only the shell confirmed by both the launch reply and its catalog placement. An unanswered launch stays pending. After acknowledgment, wait up to 30 seconds for a live placement, then release the controls without retrying or selecting a late tab. Later navigation or disconnect revokes the selection intent.
 - Closing the window detaches. Closing a tab targets that terminal, selected or not; remove the tab only when the catalog confirms it is gone.
-- Capture the selected tab’s slot before replacing the strip. Follow only after removal on its owning machine **and** an exited stream or accepted `terminal.kill`, in either order. Remember the tab now in that slot (or the last tab), like [herdr-app](https://github.com/herdrdev/herdr-app/blob/v0.1.18/src/model.rs#L425-L441). Clear the notice on handoff; otherwise keep the stream’s end message.
+- Reconcile against the directory that supplied the outgoing strip. Follow only after catalog removal **and** an exited stream or accepted `terminal.kill`, in either order. Remember the tab now in that slot (or the last tab), like [herdr-app](https://github.com/herdrdev/herdr-app/blob/v0.1.18/src/model.rs#L425-L441). Clear the notice on handoff; otherwise keep the stream’s end message.
 - Navigation and gateway loss cancel a pending handoff. A pending creation, a move to another space, or loss of ownership while still live permits only revocation, even after an accepted kill. Otherwise, detach or stream loss cancels follow unless a kill was already accepted; refusing a retry does not undo acceptance.
-- A spontaneous exit transfers keyboard focus only from a focused pane in the active main window. Respect focus moved elsewhere during attachment; a tab-strip close uses normal selection focus.
+- A spontaneous exit transfers keyboard focus only from a focused pane in the active main window. A tab-strip close uses selection focus. Respect focus moved elsewhere while waiting for a close, prune or attachment.
 - The 10-second close deadline is for feedback only. An unanswered kill keeps its single slot, and a late acceptance still completes the close.
 - Wait for the outgoing attachment and render callbacks to finish before releasing the control on the UI thread. Only the latest selection may mount a replacement.
 

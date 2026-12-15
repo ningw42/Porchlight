@@ -75,6 +75,9 @@ internal sealed class LayoutDocument
 
     static string? StringValue(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var text) ? text : null;
 
+    // Unlike the first-placement projection, a saved ID can keep several spaces from being pruned.
+    public IEnumerable<string> SavedTabs(string spaceId) => terminalsBySpace[spaceId].Select(id => id!.GetValue<string>());
+
     // Run after appends so a newly adopted tab keeps its space (and any unknown fields) intact.
     public bool Prune(IReadOnlySet<string> ended)
     {

@@ -12,7 +12,9 @@ When an agent in another terminal needs input or finishes, a card appears over t
 
 Returning to Porchlight clears its Windows notifications and leaves the cards in place. Settings counts as part of Porchlight unless the main window is minimized. A turn that finishes behind Settings stays unread until you return to its pane in the main window.
 
-Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. When the last terminal ends, the pane stays empty and shows the exit reason when available. Porchlight removes the space once HerdR confirms all its regular tabs have ended. Recovering or temporarily unreachable terminals keep their places. Losing the connection does not switch tabs, and a background tab ending does not interrupt the current terminal.
+Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. Losing the connection or a background tab ending won’t switch you to another terminal.
+
+When the selected space disappears because all its regular tabs have ended, Porchlight opens the nearest space with live terminals **below it on the same machine**, then looks above if needed. It opens the tab you last used there in this window, or the first live tab. If no space on that machine has live terminals, or a recovering terminal keeps the current space open, the pane stays empty and shows the exit reason when available.
 
 ## Getting started
 

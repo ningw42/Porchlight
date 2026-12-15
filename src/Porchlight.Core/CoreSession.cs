@@ -5,7 +5,12 @@ namespace Porchlight.Core;
 
 public sealed record CoreIdentity(string Name, string Id, string Version);
 public enum EndKind { Detached, Exited, Disconnected }
-public sealed record SessionEnd(EndKind Kind, string Message);
+public sealed record SessionEnd(EndKind Kind, string Message)
+{
+    // Includes cancellation before an attachment starts, not a gateway refusal.
+    public static SessionEnd LocalDetach { get; } = new(EndKind.Detached, "Detached.") { IsLocalDetach = true };
+    public bool IsLocalDetach { get; private init; }
+}
 
 /// One existing pipe and catalog, with at most one viewer lease at a time.
 /// Connection loss, unlike the end of a terminal stream, requires a new session.

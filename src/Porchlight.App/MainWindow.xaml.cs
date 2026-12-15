@@ -26,6 +26,7 @@ public sealed partial class MainWindow : Window
     long? paneRevisionBeforeSettingsFocus;
     Machine? selectedMachine;
     TerminalSpace? selectedSpace;
+    MachineDirectory stripDirectory = new([], []);
     Task<SettingsStore>? loadingSettings;
     Task? connecting;
     bool closing, mayClose, updatingSelection, startupPending;
@@ -384,29 +385,36 @@ public sealed partial class MainWindow : Window
 
     void ShowScope(MachineDirectory catalog, Machine? machine, TerminalSpace? space, bool enterSpace = false)
     {
+        // Removing the tab, then hiding the add button, can move focus twice in one repaint.
+        // Carry only automatic changes across the repaint, not user focus changes between updates.
+        bool preserveCloseFocus = CloseHasFocus;
         updatingSelection = true;
         try
         {
-            bool removed = selectedSpace != null && space == null && machine is { Available: true } && !catalog.AwaitingLayout(machine);
+            var handoff = enterSpace ? null : ReconcileExit(catalog);
+            if (handoff?.EnterSpace is { } neighbor)
+            {
+                space = neighbor;
+                viewerNotice = null;
+                enterSpace = true;
+            }
             selectedMachine = machine; selectedSpace = space;
             ShowLayoutWarning(catalog.LayoutWarning);
             var items = machine != null && space != null ? catalog.TerminalsIn(machine, space) : [];
             if (enterSpace)
             {
-                // Startup, a sidebar switch or a new shell hands off the viewer; a catalog repaint
-                // switches viewers only after a confirmed exit.
                 if (machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } address)
-                    SelectTerminal(new(machine.Id, address), space.Id);
+                    SelectTerminal(new(machine.Id, address), space.Id, handoff?.Focus ?? HandoffFocus.FromSelection);
                 else ClearSelection();
             }
-            // A pruned space has no handoff target, even if the kill reply or stream CLOSE is late.
-            else if (removed) RevokeViewer();
-            else FollowExitedTab(catalog);
+            else if (handoff != null) FollowExitedTab(handoff);
             ShowTerminalTabs(machine, items);
+            stripDirectory = catalog;
             SyncWatchAndSidebar(catalog);
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
+        if (preserveCloseFocus && closeFocus != null) closeFocus = viewerHost.SafeFocusMarker();
     }
 
     void ShowMachineGroups(MachineDirectory catalog)

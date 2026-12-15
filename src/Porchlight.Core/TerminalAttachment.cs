@@ -80,7 +80,11 @@ public sealed class TerminalAttachment : IAsyncDisposable
     {
         // The reader has sealed Writes under the same gate used by TakeWrite. A
         // merely queued CLOSE (e.g. behind blocked input) cannot have been acknowledged.
-        if (bytes.Length == 0) return closeIssued ? new(EndKind.Detached, "Detached.") : throw new InvalidDataException("Unsolicited close.");
+        if (bytes.Length == 0)
+        {
+            if (!closeIssued) throw new InvalidDataException("Unsolicited close.");
+            return SessionEnd.LocalDetach;
+        }
         var msg = Wire.Parse(bytes);
         var reason = msg.GetProperty("reason").GetString();
         if (reason is "holder_lost" or "host_shutdown" or "server_stop" or "stopped_by_restart" or "signaled")

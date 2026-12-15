@@ -77,14 +77,16 @@ public class TerminalOwnershipTests
         Assert.IsEmpty(s.Agents.Single().SubAgents);
     }
 
-    [TestMethod, DataRow(false), DataRow(true)]
-    public async Task LosingTheLiveParentDetachesItsStillRunningChildWithoutAHandoff(bool killAccepted)
+    [TestMethod, DataRow(false, false), DataRow(false, true), DataRow(true, false), DataRow(true, true)]
+    public async Task LosingTheLiveParentDetachesItsStillRunningChildWithoutAHandoff(bool killAccepted, bool otherSpace)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Owned("t1"), Peer.Owned("t2"), Agent(Peer.Address, "t1")], docs: false);
+        var survivor = otherSpace ? Agent("t2", labels: new Dictionary<string, string> { ["porchlight.space"] = "other" }) : Peer.Owned("t2");
+        await using var s = await p.OpenSnapshot([Peer.Owned("t1"), survivor, Agent(Peer.Address, "t1")], docs: false);
         var target = new TerminalRef(s.Identity.Id, Peer.Address);
         var selection = new SelectedTabExit(target, "work");
         s.TrackSelection(selection);
+        var before = s.Directory;
         if (killAccepted) { selection.BeginKill(); selection.KillAccepted(); }
         var lease = await p.Attach(s, _ => { });
         int bytes = await p.WriteTerminalEvent(81, "t1", "finished", null);
@@ -94,7 +96,7 @@ public class TerminalOwnershipTests
         Assert.AreEqual(EndKind.Detached, (await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
         Assert.AreEqual("t2", s.Terminals.Single().Address);
         selection.StreamEnded(EndKind.Detached, paneFocused: false);
-        Assert.IsNull(selection.Reconcile(s.Directory, [target])?.Neighbor);
+        Assert.AreEqual(killAccepted ? TabHandoff.Revoke : null, selection.Reconcile(s.Directory, before));
         await p.Fence();
     }
 

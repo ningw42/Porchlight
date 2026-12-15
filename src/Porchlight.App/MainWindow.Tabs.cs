@@ -9,6 +9,20 @@ public sealed partial class MainWindow
     // Reuse headers from at most one displaced strip; never cache a space's membership or a viewer.
     TabViewItem[] shownTabs = [], previousStrip = [];
     SelectedTabExit? selectedExit;
+    object? closeFocus;
+
+    bool CloseHasFocus => closeFocus != null && viewerHost.SafeFocusMarker() == closeFocus;
+
+    TabHandoff? ReconcileExit(MachineDirectory catalog)
+    {
+        var handoff = selectedExit?.Reconcile(catalog, stripDirectory);
+        // A delayed × must not adopt a control the user focused while waiting for the kill or prune.
+        if (handoff?.Focus != HandoffFocus.FromSelection) return handoff;
+        var current = viewerHost.SafeFocusMarker();
+        return current == null || current == closeFocus || current == releasedPaneFocus ||
+            ReferenceEquals(current, PaneHost) || current == TerminalTabs.SelectedItem
+            ? handoff : handoff with { Focus = HandoffFocus.None };
+    }
 
     // Keep the native tab (and keyboard focus) when only the foreground title changes.
     // Neither a display name nor a position in the strip identifies a terminal.
@@ -49,27 +63,28 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(selected));
     }
 
-    void FollowExitedTab(MachineDirectory catalog)
+    void FollowExitedTab(TabHandoff handoff)
     {
-        if (selectedExit?.Reconcile(catalog, shownTabs.Select(tab => (TerminalRef)tab.Tag)) is not { } handoff) return;
         if (handoff.Neighbor is { } next && selectedMachine is { } machine && selectedSpace is { } space)
         {
             viewerNotice = null;
             spaceTabs.Remember(machine, space, next.Address);
             SelectTerminal(next, space.Id, handoff.Focus);
         }
-        else RevokeViewer();
-    }
-
-    void RevokeViewer()
-    {
-        var retiring = connection;
-        ClearSelection();
-        if (retiring != null) _ = ShowRetiredExit(retiring, revision, selectionIntent);
+        else
+        {
+            if (!handoff.Pending) TrackSelection(null);
+            if (requested == null) return;
+            var retiring = mountedViewer != null ? connection : null;
+            bool focused = mainActive && FocusedPaneRevision() == revision;
+            RequestViewer(null);
+            if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused);
+        }
     }
 
     void TrackSelection(SelectedTabExit? next)
     {
+        closeFocus = null;
         selectedExit = next;
         session?.TrackSelection(next);
     }
@@ -146,7 +161,11 @@ public sealed partial class MainWindow
             session is not { SupportsKill: true } gateway || selectedMachine?.Id != target.MachineId || selectedSpace == null) return;
         tab.IsClosable = false;
         var close = requested == target ? selectedExit : null;
-        close?.BeginKill();
+        if (close != null)
+        {
+            closeFocus = viewerHost.SafeFocusMarker();
+            close.BeginKill();
+        }
         bool CanShowFeedback() => !closing && session == gateway && shownTabs.Contains(tab) &&
             (close == null || close == selectedExit && requested == target);
         try
