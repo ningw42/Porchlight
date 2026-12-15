@@ -11,7 +11,7 @@
 # Selection and lifetime
 
 - Agent jumps validate the exact machine ID and address before changing selection. Watch only a ready pane in the active main window; neither Settings activation nor keyboard focus within the main window determines seen state.
-- Remember the selected tab per machine and space for this window only. A catalog refresh alone never selects a neighbor.
+- Remember the selected tab per machine and space for this window only. A catalog refresh alone never selects a neighbor. When the selected space is pruned, revoke the viewer and clear the strip and its add button, even before the kill reply.
 - A create click selects only the shell confirmed by both the launch reply and its catalog placement. An unanswered launch stays pending. After acknowledgment, wait up to 30 seconds for a live placement, then release the controls without retrying or selecting a late tab. Later navigation or disconnect revokes the selection intent.
 - Closing the window detaches. Closing a tab targets that terminal, selected or not; remove the tab only when the catalog confirms it is gone.
 - Capture the selected tab’s slot before replacing the strip. Follow only after removal on its owning machine **and** an exited stream or accepted `terminal.kill`, in either order. Remember the tab now in that slot (or the last tab), like [herdr-app](https://github.com/herdrdev/herdr-app/blob/v0.1.18/src/model.rs#L425-L441). Clear the notice on handoff; otherwise keep the stream’s end message.

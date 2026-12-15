@@ -26,6 +26,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     uint events;
     string? fault;
     bool helloAuto, closing, finished;
+    bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
     const int MachineListId = 4;
     IReadOnlyList<Machine> machines = [];
     MachineDirectory directory = new([], []);
@@ -124,6 +125,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         SupportsCreate = Wire.Contains(h, "methods", "terminal.run");
         supportsDocuments = Wire.Contains(h, "methods", "doc.get");
         supportsLayoutWrites = supportsDocuments && Wire.Contains(h, "methods", "doc.set");
+        supportsTerminalGet = Wire.Contains(h, "methods", "terminal.get");
         supportsCheckout = supportsDocuments && Wire.Contains(h, "methods", "machine.exec");
         JsonElement? listing = null;
         if (SupportsMachineList)
@@ -171,7 +173,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     // consume the same one-shot timer and in-flight slot as automatic refreshes.
     void ScheduleMachinePoll()
     {
-        if (closing || finished || stop.IsCancellationRequested || !machines.Any(m => m.State == "connecting")) return;
+        if (Stopping || !machines.Any(m => m.State == "connecting")) return;
         ITimer? scheduled = null;
         machinePoll = scheduled = time.CreateTimer(_ => {
             // Dispose cannot retract an old callback already waiting for gate.
@@ -187,7 +189,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         lock (gate)
         {
-            if (!SupportsMachineList || refreshingMachines || closing || finished || stop.IsCancellationRequested) return;
+            if (!SupportsMachineList || refreshingMachines || Stopping) return;
             CancelMachinePoll();
             refreshingMachines = true;
             Enqueue(MachineListRequest());
@@ -196,7 +198,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     void CheckConnected()
     {
-        if (closing || finished || stop.IsCancellationRequested) throw new CoreException("Connection closed. Reconnect and select again.");
+        if (Stopping) throw new CoreException("Connection closed. Reconnect and select again.");
     }
 
     // Called under gate. A refreshed machine list may already have retired a still-visible alias.
@@ -207,7 +209,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         var machine = machines.SingleOrDefault(m => m.Available && m.RouteAlias == alias);
         if (machine == null || machine.Id != expectedMachineId) return null;
         // Pin the outbound route even if a later refresh reassigns this alias.
-        return machine.IsLocal ? address : machine.Id + address[address.IndexOf('/')..];
+        return machine.RouteOf(LiveTerminal.LocalIdOf(address));
     }
 
     string RequireTerminalRoute(string address, string expectedMachineId) => TerminalRoute(address, expectedMachineId) ??
@@ -215,7 +217,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     int? SendSeen(TerminalRef target, ulong turn)
     {
-        if (!supportsLabel || closing || finished || stop.IsCancellationRequested || TerminalRoute(target.Address, target.MachineId) is not { } route) return null;
+        if (!supportsLabel || Stopping || TerminalRoute(target.Address, target.MachineId) is not { } route) return null;
         int id = NextActionId();
         Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.label", new { terminal = route,
             labels = new Dictionary<string, string> { [LiveTerminal.SeenLabel] = turn.ToString(System.Globalization.CultureInfo.InvariantCulture) } })));
@@ -289,7 +291,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         lock (gate)
         {
-            if (active != lease || lease.Detaching || closing || finished || stop.IsCancellationRequested) return;
+            if (active != lease || lease.Detaching || Stopping) return;
             if (!lease.Writes.Fits(bytes.Length)) { Overflow(); return; }
             Queue(lease.Writes, new(0, kind, bytes.ToArray()));
         }
@@ -374,7 +376,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var f = await Wire.ReadAsync(reader, ct).ConfigureAwait(false);
+            var read = Wire.ReadAsync(reader, ct);
+            await ResumeProbesAfterLaunchAsync(read).ConfigureAwait(false);
+            var f = await read.ConfigureAwait(false);
             if (f.Channel == 0 && f.Kind == Kind.Data)
             {
                 var reply = Wire.Parse(f.Bytes);
@@ -388,7 +392,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                     case MachineListId: AcceptMachines(reply); break;
                     case >= 6 when id < nextMetadataId:
                         if (checkoutNames.Receive(id, reply)) PublishCatalog();
-                        else AcceptDocument(id, reply);
+                        else if (!AcceptTerminal(id, reply)) AcceptDocument(id, reply);
                         break;
                     default: throw new InvalidDataException("Unexpected RPC response.");
                 }
@@ -432,7 +436,12 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     bool ObserveCatalog(CatalogEvent change, bool changed)
     {
-        if (changed || change.Kind == CatalogEventKind.Replacement) { UpdateCatalog(change); return true; }
+        // A later removal can settle a lost terminal that was already absent from the live list.
+        if (changed || change.Kind == CatalogEventKind.Replacement || supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
+        {
+            UpdateCatalog(change);
+            return true;
+        }
         lock (gate) return ledger.ObserveUnchanged(change);
     }
 
@@ -473,6 +482,10 @@ public sealed partial class CoreSession : IAsyncDisposable
         return null;
     }
 
+    static string? ErrorKind(JsonElement reply) =>
+        reply.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data)
+            ? Wire.Text(data, "kind") : null;
+
     bool AcceptAction(int id, JsonElement reply)
     {
         lock (gate)
@@ -481,6 +494,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (ledger.AcceptSeen(id, response != null, out var changed)) return changed;
             if (mutations.Remove(id, out var call))
             {
+                if (call.Method == "terminal.run" && response is { } run) ProtectPendingPlacement(run);
                 call.Reply.SetResult(reply);
                 return false;
             }

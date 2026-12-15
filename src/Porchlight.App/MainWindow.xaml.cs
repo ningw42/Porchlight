@@ -387,6 +387,7 @@ public sealed partial class MainWindow : Window
         updatingSelection = true;
         try
         {
+            bool removed = selectedSpace?.Id != null && space == null && machine is { Available: true } && !catalog.AwaitingLayout(machine);
             selectedMachine = machine; selectedSpace = space;
             ShowLayoutWarning(catalog.LayoutWarning);
             var items = machine != null && space != null ? catalog.TerminalsIn(machine, space) : [];
@@ -397,6 +398,8 @@ public sealed partial class MainWindow : Window
                 SelectTerminal(machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } address
                     ? new(machine.Id, address) : null, space?.Id);
             }
+            // A pruned space has no handoff target, even if the kill reply or stream CLOSE is late.
+            else if (removed) RevokeViewer();
             else FollowExitedTab(catalog);
             ShowTerminalTabs(machine, items);
             SyncWatchAndSidebar(catalog);

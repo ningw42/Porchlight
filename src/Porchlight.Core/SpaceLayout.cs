@@ -3,29 +3,23 @@ namespace Porchlight.Core;
 // Order is local to one machine.
 internal sealed class SpaceLayout
 {
-    sealed record Definition(string SavedFolder, string? FirstLocalId);
     // User moves are published as the order of spaces[]; names and IDs do not encode it.
-    readonly OrderedDictionary<string, Definition> spaces = new(StringComparer.Ordinal);
+    readonly OrderedDictionary<string, string> folders = new(StringComparer.Ordinal);
     readonly OrderedDictionary<string, string> placements = new(StringComparer.Ordinal);
-    public IEnumerable<string> OrderedIds => spaces.Keys;
+    public IEnumerable<string> OrderedIds => folders.Keys;
+    public IEnumerable<string> LocalIds => placements.Keys;
 
-    public void AddSpace(string spaceId, string folder) => spaces.Add(spaceId, new(folder, null));
+    public void AddSpace(string spaceId, string folder) => folders.Add(spaceId, folder);
+    public void Place(string spaceId, string localId) => placements.TryAdd(localId, spaceId);
 
-    public void Place(string spaceId, string localId)
+    public void RemoveSpace(string spaceId) => folders.Remove(spaceId);
+    public void Unplace(string localId) => placements.Remove(localId);
+
+    public TerminalSpace DescribeSpace(string id, string? liveFolder, string home)
     {
-        if (placements.TryAdd(localId, spaceId) && spaces[spaceId].FirstLocalId == null)
-            spaces[spaceId] = spaces[spaceId] with { FirstLocalId = localId };
+        var saved = folders.GetValueOrDefault(id);
+        return new(id, FolderName(liveFolder ?? saved ?? "", home)) { Folder = string.IsNullOrEmpty(saved) ? null : saved };
     }
-
-    // Project names when publishing a catalog, not when reading the layout: a terminal's
-    // folder can change while the layout document (and the space ID) stays the same.
-    public Dictionary<string, TerminalSpace> NameSpaces(Func<string, string?> terminalFolder, string home) =>
-        spaces.ToDictionary(kv => kv.Key, kv => {
-            var space = kv.Value;
-            var name = FolderName(
-                (space.FirstLocalId is { } localId ? terminalFolder(localId) : null) ?? space.SavedFolder, home);
-            return new TerminalSpace(kv.Key, name) { Folder = space.SavedFolder.Length == 0 ? null : space.SavedFolder };
-        }, StringComparer.Ordinal);
 
     internal static string FolderName(string path, string home)
     {

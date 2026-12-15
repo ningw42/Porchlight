@@ -13,6 +13,7 @@ public sealed partial class CoreSession
         public int RequestId;
         public bool NeedsSave, ReadRequested;
         public LayoutFailure? Failure;
+        public readonly HashSet<string> ConfirmedDead = [], Retained = [];
         public string? Warning => Failure switch {
             LayoutFailure.UnsupportedSchema => $"{Machine.DisplayName}: space layout uses an unsupported version. Update Porchlight to save changes.",
             LayoutFailure.CannotSave => $"{Machine.DisplayName}: tab order can't be saved.",
@@ -21,7 +22,11 @@ public sealed partial class CoreSession
     }
     readonly Dictionary<string, LayoutSlot> slots = [];
     readonly Dictionary<int, (LayoutSlot Slot, bool Write)> documentRequests = [];
-    bool supportsLayoutWrites;
+    // An obsolete probe still owns its wire slot until the reply arrives.
+    sealed record TerminalProbe(LayoutSlot Slot, string LocalId) { public bool Stale; }
+    readonly Dictionary<int, TerminalProbe> terminalRequests = [];
+    (TerminalRef Target, Task<LiveTerminal> Completion)? pendingPlacement;
+    bool supportsLayoutWrites, supportsTerminalGet;
 
     void RefreshDocuments()
     {
@@ -43,7 +48,7 @@ public sealed partial class CoreSession
 
     void EnqueueMetadata(Frame frame)
     {
-        lock (gate) if (!closing && !finished && !stop.IsCancellationRequested) Enqueue(frame);
+        lock (gate) if (!Stopping) Enqueue(frame);
     }
 
     void PumpDocument(LayoutSlot slot)
@@ -51,7 +56,7 @@ public sealed partial class CoreSession
         if (slot.RequestId != 0 || !slot.ReadRequested && !slot.NeedsSave) return;
         var args = new Dictionary<string, object> { ["name"] = LayoutDocument.Name };
         if (!slot.Machine.IsLocal) args["on"] = slot.Machine.Id;
-        // Refresh first: the returned document, not a stale local copy, is the base for any appends.
+        // Refresh first: replay edits on the winning document, not a stale local copy.
         bool write = !slot.ReadRequested;
         if (write)
         {
@@ -73,15 +78,16 @@ public sealed partial class CoreSession
         var result = ActionResult(reply);
         if (request.Write)
         {
-            if (reply.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data) &&
-                Wire.Text(data, "kind") == "conflict")
-                slot.ReadRequested = true;
+            if (ErrorKind(reply) == "conflict") slot.ReadRequested = true;
             else if (result is not { } ack || !slot.Document!.Acknowledge(ack)) BlockWrites(slot);
+            else if (!slot.NeedsSave) slot.ConfirmedDead.Clear(); // No unsaved prunes left to replay.
         }
         else if (result is { } read)
         {
             var document = LayoutDocument.Open(read, out slot.Failure);
             slot.Projection = document?.Projection ?? new();
+            slot.Retained.Clear();
+            slot.ConfirmedDead.IntersectWith(slot.Projection.LocalIds);
             slot.Document = supportsLayoutWrites && slot.Failure == null ? document : null;
             slot.NeedsSave = false;
         }
@@ -101,6 +107,70 @@ public sealed partial class CoreSession
         slot.NeedsSave = false;
     }
 
+    // Under gate, before releasing the launch reply: the next frame can already place this ID.
+    void ProtectPendingPlacement(JsonElement run)
+    {
+        if (supportsTerminalGet && supportsLayoutWrites && creation is { } launch && Wire.Text(run, "address") is { } address)
+            pendingPlacement = (new(launch.Machine.Id, address), launch.Task);
+    }
+
+    // A placement timeout may be the last activity on this pipe. Resume checks on the
+    // reader without cancelling or replacing its outstanding frame read.
+    async Task ResumeProbesAfterLaunchAsync(Task read)
+    {
+        if (pendingPlacement is not { } pending ||
+            await Task.WhenAny(pending.Completion, read).ConfigureAwait(false) != pending.Completion) return;
+        pendingPlacement = null;
+        if (slots.TryGetValue(pending.Target.MachineId, out var slot) && slot.Document != null)
+            ProbeMissing(slot);
+    }
+
+    bool IsLiveOrLaunching(Machine machine, string localId)
+    {
+        var address = machine.AddressOf(localId);
+        return catalog.IsLive(address) || pendingPlacement is { Target: var target } &&
+            target.MachineId == machine.Id && target.Address == address;
+    }
+
+    void ProbeMissing(LayoutSlot slot)
+    {
+        lock (gate) if (Stopping) return;
+        var machine = slot.Machine;
+        // Bound bursts from long-offline layouts without tying up other machines' probes.
+        var pending = terminalRequests.Values.Where(r => r.Slot.Machine.Id == machine.Id).Select(r => r.LocalId).ToHashSet();
+        foreach (var localId in slot.Document!.Projection.LocalIds)
+        {
+            if (pending.Count >= 16) break;
+            if (slot.Retained.Contains(localId) || IsLiveOrLaunching(machine, localId) || !pending.Add(localId)) continue;
+            int id = NextMetadataId();
+            terminalRequests.Add(id, new(slot, localId));
+            EnqueueMetadata(new(0, Kind.Data, Wire.Request(id, "terminal.get", new { terminal = machine.RouteOf(localId) })));
+        }
+    }
+
+    bool AcceptTerminal(int id, JsonElement reply)
+    {
+        if (!terminalRequests.Remove(id, out var request)) return false;
+        lock (gate) if (Stopping) return true;
+        var (slot, localId) = request;
+        var result = ActionResult(reply);
+        bool ended = result is { } record ? Wire.Text(record, "reason") is "exited" or "killed" : ErrorKind(reply) == "not_found";
+        if (!slots.TryGetValue(slot.Machine.Id, out var current) || current.Document == null) return true;
+        if (current == slot && !request.Stale && !IsLiveOrLaunching(slot.Machine, localId))
+        {
+            if (ended)
+            {
+                slot.ConfirmedDead.Add(localId);
+                PublishCatalog();
+                return true;
+            }
+            slot.Retained.Add(localId);
+        }
+        // A retired route's request held the same machine/id pair until this reply.
+        ProbeMissing(current);
+        return true;
+    }
+
     void PublishCatalog()
     {
         UpdateCatalog();
@@ -109,6 +179,12 @@ public sealed partial class CoreSession
 
     void UpdateCatalog(CatalogEvent change = default)
     {
+        foreach (var probe in terminalRequests.Values)
+        {
+            var address = probe.Slot.Machine.AddressOf(probe.LocalId);
+            if (change.Kind == CatalogEventKind.Resync || change.Address == address &&
+                change.Kind is CatalogEventKind.Replacement or CatalogEventKind.Removal) probe.Stale = true;
+        }
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warnings = supportsLayoutWrites ? string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>()) : "";
         MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null,
@@ -117,8 +193,20 @@ public sealed partial class CoreSession
         bool changed = false;
         foreach (var slot in slots.Values)
         {
-            if (slot.Document != null && slot.Document.AppendUnplaced(next.On(slot.Machine)))
-                slot.NeedsSave = changed = true;
+            lock (gate) if (Stopping) break;
+            if (slot.Document is { } doc)
+            {
+                bool edited = doc.AppendUnplaced(next.On(slot.Machine));
+                if (supportsTerminalGet)
+                {
+                    if (change.Kind == CatalogEventKind.Resync || change.Address is { } address && LiveTerminal.AliasOf(address) == slot.Machine.RouteAlias)
+                        slot.Retained.Clear();
+                    slot.ConfirmedDead.RemoveWhere(id => IsLiveOrLaunching(slot.Machine, id));
+                    edited |= doc.Prune(slot.ConfirmedDead);
+                    ProbeMissing(slot);
+                }
+                if (edited) slot.NeedsSave = changed = true;
+            }
             PumpDocument(slot);
         }
         if (changed) next = Project();

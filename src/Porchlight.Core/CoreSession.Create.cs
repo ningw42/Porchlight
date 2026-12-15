@@ -5,15 +5,17 @@ namespace Porchlight.Core;
 public sealed partial class CoreSession
 {
     public bool SupportsCreate { get; private set; }
-    Task<LiveTerminal>? creation;
+    (Machine Machine, Task<LiveTerminal> Task)? creation;
 
     // Bound the whole create, not just its RPC: after an ack the placement may still be unknown.
     public Task<LiveTerminal> CreateShellAsync(Machine machine, TerminalSpace? space, string? sourceAddress = null)
     {
         lock (gate)
         {
-            if (creation is { IsCompleted: false }) return Task.FromException<LiveTerminal>(new CoreException("A shell launch is still awaiting confirmation."));
-            return creation = CreateShell(machine, space, sourceAddress);
+            if (creation is { Task.IsCompleted: false }) return Task.FromException<LiveTerminal>(new CoreException("A shell launch is still awaiting confirmation."));
+            var task = CreateShell(machine, space, sourceAddress);
+            creation = (machine, task);
+            return task;
         }
     }
 
@@ -35,7 +37,7 @@ public sealed partial class CoreSession
         if (!string.IsNullOrEmpty(cwd)) args["cwd"] = cwd;
 
         var reply = await RunShell(machine, space, args).ConfigureAwait(false);
-        if (reply.TryGetProperty("error", out var error) && !string.IsNullOrEmpty(cwd) && cwd != home && DefinitelyFailedToSpawn(error))
+        if (!string.IsNullOrEmpty(cwd) && cwd != home && DefinitelyFailedToSpawn(reply))
         {
             // The followed folder can disappear. Retry once at home, with the same placement,
             // only when the holder definitely failed (never on a timeout or unknown outcome).
@@ -68,7 +70,7 @@ public sealed partial class CoreSession
             Check(); // Covers a catalog event that arrived before the RPC reply.
             // The core has acknowledged the launch. Its shell may already have exited, in
             // which case there will never be a live placement to select.
-            return await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
+            return await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), time, token).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -78,9 +80,9 @@ public sealed partial class CoreSession
         finally { CatalogChanged -= Check; }
     }
 
-    static bool DefinitelyFailedToSpawn(JsonElement error) =>
-        error.TryGetProperty("data", out var data) && Wire.Text(data, "kind") == "spawn_failed" &&
-        error.GetProperty("message").GetString() is { Length: > 0 } message && !message.Contains("the holder did not answer", StringComparison.Ordinal);
+    static bool DefinitelyFailedToSpawn(JsonElement reply) =>
+        ErrorKind(reply) == "spawn_failed" && reply.GetProperty("error").GetProperty("message").GetString() is { Length: > 0 } message &&
+        !message.Contains("the holder did not answer", StringComparison.Ordinal);
 
     async Task<JsonElement> RunShell(Machine machine, TerminalSpace? space, object args)
     {

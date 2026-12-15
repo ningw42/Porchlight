@@ -58,12 +58,14 @@ public sealed partial class MainWindow
             spaceTabs.Remember(machine, space, next.Address);
             SelectTerminal(next, space.Id, handoff.Focus);
         }
-        else
-        {
-            var retiring = connection;
-            SelectTerminal(null);
-            if (retiring != null) _ = ShowRetiredExit(retiring, revision, selectionIntent);
-        }
+        else RevokeViewer();
+    }
+
+    void RevokeViewer()
+    {
+        var retiring = connection;
+        SelectTerminal(null);
+        if (retiring != null) _ = ShowRetiredExit(retiring, revision, selectionIntent);
     }
 
     void TrackSelection(SelectedTabExit? next)

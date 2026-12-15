@@ -236,8 +236,7 @@ public class LayoutPersistenceTests
         var local = s.Directory.Machines.Single();
         await p.Reply(await p.ReadDocument(), new { version = 1, value = Layout("t7", "t4") });
         var first = await Save(p, 1);
-        await p.Write(0, 0, JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id = first.Id,
-            error = new { code = -32000, message = "document changed", data = new { kind = "conflict" } } }));
+        await p.Refuse(first.Id, "conflict", "document changed");
         var winner = Layout("t4", "t7");
         await p.Reply(await p.ReadDocument(), new { version = 2, value = winner });
         var retry = await Save(p, 2); AssertSaved(retry.Value, "t4", "t7", "t8");

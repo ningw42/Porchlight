@@ -51,7 +51,16 @@ function PublishCreated($route, $record) {
     WriteEvent @{ type='created'; terminal=$record.address; data=$record }
 }
 $createdSpaces = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-$script:eventSeq = 79; $eventChannel = 9; $nextChannel = 41; $studioFolder = '/work/Work'
+$script:eventSeq = 79; $eventChannel = 9; $nextChannel = 41
+$layouts = $state.layouts ?? @{}
+$layouts['core-local'] = @{ version=1; value=@{ schema=1; spaces=@(
+    @{ id='sp3'; folder='/Archive'; terminals=@('t70') }
+    @{ id='sp1'; folder=$HOME; terminals=@('t74') }
+    @{ id='sp2'; folder='/Personal'; terminals=@() }
+    if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; folder="/bench-$g"; terminals=@() } } }
+) } }
+$layouts['core-studio'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/work/Work'; terminals=@('t74') }) } }
+$layouts['core-dialing'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/Saved on dialing'; terminals=@('t70') }) } }
 $targets = @{
     t74 = @{ address='t74'; state='live'; argv=@('pwsh.exe'); cwd='C:\fixture\launch'; foreground=@{cwd='C:\fixture\Work\src'} }
     t75 = @{ address='t75'; title='π - ScopeJobs'; status=@{app='pi'}; state='live'; labels=@{'porchlight.space'='sp2'} }
@@ -77,6 +86,7 @@ $hello = $utf8.GetString($line.ToArray()) | ConvertFrom-Json
 if ($hello.method -cne 'hello' -or !$hello.params.framed) { throw 'Expected framed hello' }
 $methods = @('machine.list','events.subscribe','terminal.attach','terminal.kill','doc.get','machine.exec')
 if ($state.supportsRun) { $methods += 'terminal.run' }
+if ($state.layouts) { $methods += 'doc.set','terminal.get' }
 if ($state.supportsLabel) { $methods += 'terminal.label' }
 $writer.Write([byte[]](Reply $hello.id @{ core=@{ id='core-local'; name='fixture-hostname' }; version='smoke'; generation=1
     framed=$true; methods=$methods; features=@() }))
@@ -132,9 +142,14 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 WriteEvent @{ type='status'; terminal='t77'; data=@{status=@{app='codex'; state='working'}} }
             }
             'unassign-t76' {
-                # Its space came from labels alone, so this moves the tab to Unassigned.
+                # Saved placement wins over labels, so the other client must release both.
                 $targets.t76.labels = @{}
                 WriteEvent @{ type='labels'; terminal='t76'; data=@{labels=@{}} }
+                $local = $layouts['core-local']
+                $work = $local.value.spaces | Where-Object id -CEQ sp1
+                $work.terminals = @($work.terminals | Where-Object { $_ -cne 't76' })
+                $local.version++
+                WriteEvent @{ type='doc'; data=@{name='porchlight'} }
             }
             'cursor-probe' {
                 if (!$active -or $probe -or $state.cursorProbe.address -cne $state.activeAddress) { throw 'No matching attachment for cursor probe' }
@@ -172,7 +187,8 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 WriteEvent @{ type='finished'; terminal='t76' }
                 $targets.t74.foreground = @{argv=@('pwsh.exe'); cwd='C:\fixture\Work\src'}
                 WriteEvent @{ type='foreground'; terminal='t74'; data=$targets.t74.foreground }
-                $studioFolder = '/work/Renamed Work' # Same core and space ID in the next doc.get.
+                $layouts['core-studio'].value.spaces[0].folder = '/work/Renamed Work'
+                $layouts['core-studio'].version++
                 WriteEvent @{ type='doc'; machine='studio'; data=@{name='porchlight'} }
             }
             default { throw "Unexpected fixture command: $edit" }
@@ -318,25 +334,29 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             foreach ($step in $expected.now) { SendClose $step }
             continue messages
         }
+        'terminal.get' {
+            $address = $request.params.terminal
+            if (!$state.layouts -or $address -cnotmatch '^(core-(studio|dialing)/)?t[1-9][0-9]*$') { throw "Unexpected terminal.get: $address" }
+            $result = if ($address -in 't70','core-dialing/t70') { @{ state='finished'; reason='holder_lost'; keep=$true } }
+                elseif ($targets.ContainsKey($address)) { $targets[$address] }
+                else { @{ state='finished'; reason='killed' } }
+        }
+        'doc.set' {
+            $p = $request.params; $machine = $p.on ?? 'core-local'
+            if (!$state.layouts -or $p.name -cne 'porchlight' -or $p.value.schema -ne 1 -or $p.version -ne $layouts[$machine].version) {
+                throw "Unexpected layout write for $machine at version $($p.version)"
+            }
+            $layouts[$machine] = @{ version=$p.version+1; value=$p.value }
+            $result = @{ version=$p.version+1 }
+        }
         'doc.get' {
             if ($request.params.name -cne 'porchlight') { throw 'Unexpected document request' }
-            $spaces = switch ($request.params.on) {
-                $null {
-                    # First saved space still has a tab, but t70 is not in the live snapshot.
-                    @{ id='sp3'; folder='/Archive'; terminals=@('t70') }
-                    @{ id='sp1'; folder=$HOME; terminals=@('t74') }
-                    @{ id='sp2'; folder='/Personal'; terminals=@() }
-                    if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; folder="/bench-$g"; terminals=@() } } }
-                }
-                'core-studio' { @{ id='sp1'; folder=$studioFolder; terminals=@('t74') } }
-                'core-dialing' {
-                    if (!($machines | Where-Object { $_.id -ceq 'core-dialing' -and $_.state -ceq 'connected' })) { throw 'Layout read before route connected' }
-                    @{ id='sp1'; folder='/Saved on dialing'; terminals=@() }
-                }
-                default { throw 'Unexpected document target' }
+            $machine = $request.params.on ?? 'core-local'
+            if ($machine -ceq 'core-dialing' -and !($machines | Where-Object { $_.id -ceq 'core-dialing' -and $_.state -ceq 'connected' })) {
+                throw 'Layout read before route connected'
             }
-            $version = if ($request.params.on -ceq 'core-studio' -and $studioFolder -cne '/work/Work') { 2 } else { 1 }
-            $result = @{ value=@{ schema=1; spaces=@($spaces | Where-Object { $_ }) }; version=$version }
+            $result = $layouts[$machine]
+            if (!$result) { throw 'Unexpected document target' }
             if ($state.deferLocalLayout -and !$request.params.on) {
                 # The initial snapshot must be usable even when this optional reply is late.
                 $state.deferLocalLayout = $false; $deferredLayout = Reply $request.id $result
@@ -348,7 +368,9 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             $p = $request.params
             $top = switch -CaseSensitive ($p.argv[2]) {
                 'C:\fixture\Work\src' { if ($null -eq $p.on) { 'C:/fixture/Work' } }
-                'C:/fixture/Local Draft' { if ($state.supportsRun -and $null -eq $p.on) { $_ } }
+                { $_ -cin 'C:/fixture/Local Draft','C:/fixture/second pane','C:/fixture/Next','C:/fixture/Last' } {
+                    if ($state.supportsRun -and $null -eq $p.on) { $_ }
+                }
                 '/work/Studio Draft' { if ($state.supportsRun -and $p.on -ceq 'core-studio') { $_ } }
             }
             $git = [string[]]@('git','-C',$p.argv[2],'rev-parse','--show-toplevel','--abbrev-ref','HEAD')

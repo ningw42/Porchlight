@@ -110,6 +110,7 @@ function ExtraRoutes([switch]$settled) {
 
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
+    $state.layouts = [hashtable]::Synchronized(@{})
     $state.extraMachines = @(ExtraRoutes)
 } -Test {
     CheckNoAttachButtons; CheckLocalOrder; CheckHeaderVisualMapping
@@ -270,13 +271,22 @@ Invoke-SmokeFixture -BeforeConnect {
     if (IsExpanded core-local) { throw 'Adding a tab reopened its collapsed machine' }
     ExpandGroup core-local $true
 
+    # A background first-tab exit renames the space without disturbing its second tab.
+    SendCatalogEdit finish-terminal t81
+    $localDraft.Remove('t81')
+    CheckScope core-local 'second pane' $localDraft t82
+
     # Click the collapsed studio header while the local twin is active. Only studio/t82 may attach.
     ExpandGroup core-studio $false
     ClickCreate studio t82 '/work/Studio Draft'
-    CheckScope core-local 'Local Draft' $localDraft t82
+    CheckScope core-local 'second pane' $localDraft t82
     $state.catalogEdit.SetResult('confirm-create')
     CheckScope core-studio 'Studio Draft' @{'core-studio/t82'='studio/t82 · fixture shell'} core-studio/t82
-    if (!(IsExpanded core-studio) -or (SpaceItem core-local 'Studio Draft') -or (SpaceItem core-studio 'Local Draft')) {
+    if (!(IsExpanded core-studio) -or (SpaceItem core-local 'Studio Draft') -or (SpaceItem core-studio 'second pane')) {
         throw 'Created spaces must appear only under their own expanded machine'
     }
+    SendCatalogEdit stream-end core-studio/t82 @{reason='exited'; exit_code=0}
+    SendCatalogEdit finish-terminal core-studio/t82
+    CheckRemovedSpace core-studio 'Studio Draft' $state.runSpace
+    if (!(SpaceItem core-studio 'Renamed Work')) { throw 'Removing Studio Draft also removed the other space' }
 }
