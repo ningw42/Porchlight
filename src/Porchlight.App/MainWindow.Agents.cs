@@ -1,8 +1,9 @@
-using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Porchlight.Core;
+using Windows.Win32;
+using Windows.Win32.Foundation;
 
 namespace Porchlight.App;
 
@@ -30,9 +31,6 @@ public sealed partial class MainWindow
         ShowStatus();
     }
 
-    [DllImport("user32.dll", ExactSpelling = true)]
-    static extern bool SetForegroundWindow(nint hwnd);
-
     void ActivateNotification(TerminalRef target, bool fromBackground)
     {
         if (closing) return;
@@ -41,7 +39,7 @@ public sealed partial class MainWindow
         if (!fromBackground) return;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();
-        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        PInvoke.SetForegroundWindow((HWND)WinRT.Interop.WindowNative.GetWindowHandle(this));
         if (viewed == target) RestorePaneFocus(revision);
     }
 

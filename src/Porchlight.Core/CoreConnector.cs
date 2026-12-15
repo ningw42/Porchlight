@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.Versioning;
 
 namespace Porchlight.Core;
 
@@ -27,6 +28,7 @@ public sealed class CoreConnector
     readonly LaunchIo io;
     readonly TimeProvider time;
 
+    [SupportedOSPlatform("windows6.0.6000")]
     public CoreConnector() : this(WindowsLaunch.Io, TimeProvider.System) { }
 
     internal CoreConnector(LaunchIo io, TimeProvider time)

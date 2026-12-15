@@ -1,5 +1,6 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
+using static Windows.Win32.Foundation.WIN32_ERROR;
 
 namespace Porchlight.Core.Tests;
 
@@ -64,7 +65,7 @@ public class SettingsStorageTests
 
         var packaged = options.Resolve(
             @"C:\work",
-            () => SettingsStorageOptions.ErrorInsufficientBuffer,
+            () => (int)ERROR_INSUFFICIENT_BUFFER,
             () => @"C:\Users\alice\AppData\Local\Packages\Porchlight_abc\LocalState",
             () => throw new AssertFailedException("Unpackaged probe must not run when packaged."));
         Assert.IsNotNull(packaged);
@@ -73,7 +74,7 @@ public class SettingsStorageTests
 
         var unpackaged = options.Resolve(
             @"C:\work",
-            () => SettingsStorageOptions.AppModelErrorNoPackage,
+            () => (int)APPMODEL_ERROR_NO_PACKAGE,
             () => throw new AssertFailedException("Packaged probe must not run when unpackaged."),
             () => @"C:\Users\alice\AppData\Local");
         Assert.IsNotNull(unpackaged);
@@ -83,26 +84,26 @@ public class SettingsStorageTests
         // Unexpected identity error must fail closed without falling back to unpackaged.
         Assert.ThrowsExactly<IOException>(() => options.Resolve(
             @"C:\work",
-            () => 5, // ERROR_ACCESS_DENIED
+            () => (int)ERROR_ACCESS_DENIED,
             () => throw new AssertFailedException("Packaged probe must not run on unexpected identity error."),
             () => throw new AssertFailedException("Unpackaged probe must not run on unexpected identity error.")));
 
         // Packaged LocalPath failure must fail closed without redirecting to unpackaged.
         Assert.ThrowsExactly<IOException>(() => options.Resolve(
             @"C:\work",
-            () => SettingsStorageOptions.ErrorInsufficientBuffer,
+            () => (int)ERROR_INSUFFICIENT_BUFFER,
             () => throw new InvalidOperationException("ApplicationData unavailable"),
             () => throw new AssertFailedException("Must never fall back to unpackaged when packaged lookup fails.")));
 
         Assert.ThrowsExactly<IOException>(() => options.Resolve(
             @"C:\work",
-            () => SettingsStorageOptions.ErrorInsufficientBuffer,
+            () => (int)ERROR_INSUFFICIENT_BUFFER,
             () => "",
             () => throw new AssertFailedException("Must never fall back to unpackaged when packaged LocalPath is empty.")));
 
         Assert.ThrowsExactly<IOException>(() => options.Resolve(
             @"C:\work",
-            () => SettingsStorageOptions.AppModelErrorNoPackage,
+            () => (int)APPMODEL_ERROR_NO_PACKAGE,
             () => throw new AssertFailedException("Packaged probe must not run when unpackaged."),
             () => ""));
     }

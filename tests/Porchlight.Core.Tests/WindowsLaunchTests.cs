@@ -10,6 +10,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Porchlight.Core.Tests;
 
 [TestClass]
+[SupportedOSPlatform("windows6.0.6000")]
 public class WindowsLaunchTests
 {
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
@@ -211,6 +212,19 @@ public class WindowsLaunchTests
     }
 
     [TestMethod]
+    public async Task OpenPipeReportsAccessDeniedForOneWayPipeRatherThanAbsence()
+    {
+        string name = "porchlight-winlaunch-denied-" + Guid.NewGuid().ToString("N");
+        var endpoint = CoreEndpoint.Select(CoreEndpoint.Prefix + name);
+        // A read-only server denies the gateway client's duplex open without changing any ACLs.
+        using var server = new NamedPipeServerStream(name, PipeDirection.In, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() =>
+            WindowsLaunch.OpenPipeAsync(endpoint, 100, CancellationToken.None).WaitAsync(Limit));
+    }
+
+    [TestMethod]
     public async Task OpenPipeConnectsToListeningSameUserPipe()
     {
         using var peer = new Peer();
@@ -245,7 +259,6 @@ public class WindowsLaunchTests
     }
 
     [TestMethod]
-    [SupportedOSPlatform("windows")]
     public async Task RunHcThrowsUnauthorizedAccessForPermissionDeniedCandidateAndConnectorDoesNotReportNotFound()
     {
         string restrictedDir = Path.Combine(Path.GetTempPath(), "porchlight-acl-" + Guid.NewGuid().ToString("N"));

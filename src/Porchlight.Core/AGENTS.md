@@ -53,7 +53,7 @@
 
 # Settings persistence
 
-- `StorageRoot` holds normalized absolute paths without doing I/O; `null` explicitly means memory-only mode. Package identity probes (`GetCurrentPackageFullName`) select packaged `LocalState` (`122`) or unpackaged `%LOCALAPPDATA%\Porchlight` (`15700`) and fail closed on unexpected errors.
+- `StorageRoot` holds normalized absolute paths without doing I/O; `null` explicitly means memory-only mode. For `GetCurrentPackageFullName`, use packaged `LocalState` on `ERROR_INSUFFICIENT_BUFFER` and unpackaged `%LOCALAPPDATA%\Porchlight` on `APPMODEL_ERROR_NO_PACKAGE`. Fail closed on any other result.
 - `SettingsStore` owns TOML fidelity, debounced atomic replacement, and lazy directory creation. Each domain owns a `SettingsSection<T>` adapter (`Name`, `Decode`, `Encode`, `Defaults`); `SettingsStore` stays section-agnostic.
 - Unreadable, invalid-UTF-8, or syntactically invalid files latch writes blocked for the run and never overwrite disk bytes. Per-section decode failures isolate only that section and preserve its raw TOML on disk.
 - `SettingsCoordinator` resolves each field in strict order: built-in defaults → persisted `SettingsStore` → explicit CLI launch overrides → deliberate in-window edits. Never reconstruct persisted intent from resolved renderer state.
