@@ -79,6 +79,8 @@ public class KillTests
         s.RefreshMachines(); await ListMachines(p, state: "unreachable"); await p.Fence();
         await Reject(Remote, RemoteId);
         s.RefreshMachines(); await ListMachines(p, id: "replacement"); await p.Fence();
+        Assert.AreEqual(Local, s.Terminals.Single().Address);
+        await p.TerminalEvent(81, Remote, "created", Peer.Owned(Remote));
         Assert.IsTrue(s.Terminals.Any(t => t.Address == Remote)); // Same displayed address, different machine.
         await Reject(Remote, RemoteId); await p.Fence();
     }
