@@ -39,6 +39,7 @@
 # Settings and gateway lifecycle
 
 - Use Toolkit `Segmented` directly for segmented pickers. Its built-in peer exposes selection, and its horizontal layout binds to an ancestor of that exact type; subclasses stack items vertically.
+- Before first activation, center `SettingsWindow` over the viewer at 920 × 560 DIPs using the viewer’s display scale. Clamp its size and position to that display’s work area. Preserve user-adjusted bounds on reactivation.
 - Keep Settings modeless and unowned. When invoked from a focused pane, preserve input to that mounted pane on normal window activation; respect later focus changes and keyboard navigation. Closing Settings must not raise the main window.
 - Strip orphan COM activation arguments before parsing. Prefer a clean relaunch because the Windows App SDK reads the OS command line and can consume the first new toast click; if relaunch fails, open the window in-process with the stripped arguments.
 - Keep launch-argument and settings-storage validation synchronous before starting `LoadSettingsAsync` and `CoreConnector.ConnectAsync` independently.
