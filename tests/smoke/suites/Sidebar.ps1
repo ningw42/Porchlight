@@ -125,7 +125,8 @@ function SelectedTabSides($label) {
     }
 }
 
-Invoke-SmokeFixture -Test {
+# The alignment checks require both Work tabs to fit without scroll buttons.
+Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
     [void](WaitFor 'full-height windowed caption buttons' { CaptionFits 40 })
     if ((FindId WindowLabel) -or (FindId ScopeLabel)) { throw 'Duplicate title or machine/space label in the title bar' }
 
@@ -253,12 +254,15 @@ function CheckGroupReflow($scale) {
     }
 }
 
-Invoke-SmokeFixture -Instant -BeforeConnect { $state.supportsRun = $true } -Test {
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    ResizeFixtureInDips 920 640 # Keep both groups in view for the reflow samples.
+    $state.supportsRun = $true
+} -Test {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     CheckGroupReflow $scale
     foreach ($width in 920,480) {
         # The standard catalog overflows this height with Local expanded, but fits with it collapsed.
-        [PorchlightChrome]::Resize($hwnd, $width * $scale, 410 * $scale)
+        ResizeFixtureInDips $width 410
         if ($width -eq 480) {
             [void](WaitFor 'auto-collapsed narrow sidebar' { $toggle.Current.ToggleState -eq 'Off' })
             $toggle.Toggle()

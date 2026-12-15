@@ -2,13 +2,6 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
-function WorkAreaSize($work, $dpi, $widthDips, $heightDips) {
-    $scale = $dpi / 96.0
-    [Drawing.Size]::new(
-        [Math]::Min($work.Width, [int][Math]::Truncate($widthDips * $scale)),
-        [Math]::Min($work.Height, [int][Math]::Truncate($heightDips * $scale)))
-}
-
 function OpenAndCheckPlacement($viewerGeo, [ValidateSet('Center','TopLeft','BottomRight')]$placement) {
     # Restoring a narrow viewer can collapse the sidebar that contains the Settings button.
     if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
@@ -75,8 +68,7 @@ Invoke-SmokeFixture -Instant -Test {
         # Centering over a smaller viewer in the corner would put Settings outside the work area.
         $work = $monitor.WorkArea
         $size = WorkAreaSize $work $monitor.Dpi 840 480
-        [PorchlightChrome]::Resize($hwnd, $size.Width, $size.Height)
-        $topLeftGeo = MoveRestoredWindowToOrigin $hwnd $work.Location $monitor
+        $topLeftGeo = SetRestoredWindowBounds $hwnd ([Drawing.Rectangle]::new($work.Location, $size))
         $settings = OpenAndCheckPlacement $topLeftGeo TopLeft
         CheckReactivation $settings $work
         CloseSettings $settings

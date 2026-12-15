@@ -81,10 +81,10 @@ Invoke-SmokeFixture -Test {
     [void](WaitFor 'keystroke on the same channel after resize requests' { $null -eq $state.expectInputByte })
 
     # Resizing the Porchlight window still updates the remote terminal's dimensions and CSI 18t reports them.
-    $bounds = $root.Current.BoundingRectangle
-    $targetW = if ([int]$bounds.Width -gt 950) { [int]$bounds.Width - 180 } else { [int]$bounds.Width + 180 }
-    $targetH = if ([int]$bounds.Height -gt 650) { [int]$bounds.Height - 120 } else { [int]$bounds.Height + 120 }
-    [PorchlightChrome]::Resize($hwnd, $targetW, $targetH)
+    # Grow into the remaining work area without crossing the sidebar collapse threshold on a shrink.
+    $geo = GetWindowFrameGeometry $hwnd
+    $larger = [Drawing.Rectangle]::FromLTRB($geo.Window.Left, $geo.Window.Top, $geo.WorkArea.Right, $geo.WorkArea.Bottom)
+    [void](SetRestoredWindowBounds $hwnd $larger)
     [void](WaitFor 'window resize to update remote terminal dimensions' {
         $state.resizeCount -gt $baseline.resizeCount -and ($state.columns -ne $baseline.columns -or $state.rows -ne $baseline.rows)
     })

@@ -238,11 +238,16 @@ function CheckReloadedAppearance($address) {
     CheckColor $address '17' '#5B6078' 'to restore Macchiato selection color'
 }
 
+function PopulateLiveScrollback($address) {
+    # Fill two screens on this attachment, leaving the fixture marker visible at the bottom.
+    $rows = WaitFor "$address grid height" { if ($state.activeAddress -ceq $address) { $state.rows } }
+    $history = "Scrollback`r`n" * (2 * $rows)
+    CursorProbe $address "`e[H`e[2J`e[3J`e[H${history}Fixture $address`r`n" '' 'to populate live scrollback history'
+}
+
 function CheckLiveScrollbarCycle($settings, $liveText, $address) {
     $livePane = $liveText.DocumentRange.GetEnclosingElement()
-    # Clear the initial top banner before emitting scrollback so 'Fixture t75' remains visible at the bottom.
-    $scrollback = "`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback row $_`r`n" }) -join '') + "Fixture $address`r`n"
-    CursorProbe $address $scrollback '' 'to populate live scrollback history'
+    PopulateLiveScrollback $address
     [void](WaitForScrollbarGutter $livePane $true 'live (initial Visible)' -requireScrollback)
 
     $visibleCols = WaitFor 'settled Visible column count' {
@@ -364,7 +369,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
         (TextSpanColor $next 'FRESH_W') -ceq '#A5ADCB'
     })
     # Verify newly mounted pane inherits active Always scrollbar visibility immediately on mount.
-    CursorProbe t77 ("`e[H`e[2J`e[3J`e[H" + ((1..80 | ForEach-Object { "Scrollback t77 $_`r`n" }) -join '') + "Fixture t77`r`n") '' 'to populate t77 scrollback'
+    PopulateLiveScrollback t77
     $origMainForNext = SaveWindowRect $hwnd
     $sidebarWasOpenNext = $toggle.Current.ToggleState -eq 'On'
     PositionWindowAvoidCursor $hwnd ([int]$origMainForNext.Width) ([int]$origMainForNext.Height) Left

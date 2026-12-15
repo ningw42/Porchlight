@@ -14,19 +14,16 @@ function WaitNotice($eyebrow, $title, $context, [int]$more = 0) {
     })
 }
 
-function ResizeFixtureInDips($width, $height) {
-    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    [PorchlightChrome]::Resize($hwnd, $width * $scale, $height * $scale)
-}
-
 function CheckCardPlacement {
     $card = (FindId ActivateNotice).Current.BoundingRectangle
     $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    $inset = 17 * $scale # Button sits inside the 16-DIP inset and 1-DIP surface stroke.
+    # WinUI rounds each 1-DIP stroke separately from the 16-DIP margin and 344-DIP surface.
+    $stroke = [Math]::Round($scale, [MidpointRounding]::AwayFromZero)
+    $inset = 16 * $scale + $stroke
     if ($card.IsEmpty -or [Math]::Abs($frame.Right - $card.Right - $inset) -gt 1 -or
         [Math]::Abs($card.Top - $frame.Top - $inset) -gt 1 -or
-        [Math]::Abs($card.Width - [Math]::Min(342 * $scale, $frame.Width - 2 * $inset)) -gt 1) {
+        [Math]::Abs($card.Width - [Math]::Min(344 * $scale - 2 * $stroke, $frame.Width - 2 * $inset)) -gt 1) {
         throw "Notice bounds $card do not fit top-right inside workspace $frame"
     }
 }
