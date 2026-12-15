@@ -32,6 +32,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     public IReadOnlyList<LiveTerminal> Terminals { get; } = terminals;
     public string? LayoutWarning { get; internal init; }
     internal bool ExpectsLayouts { get; init; }
+    internal HashSet<(string MachineId, string SpaceId)> PendingPrunes { get; } = [];
     internal IReadOnlyDictionary<string, TerminalSpace[]> LayoutSpaces { get; init; } = new Dictionary<string, TerminalSpace[]>();
     readonly ILookup<string?, LiveTerminal> byMachine = terminals.ToLookup(t => t.MachineAlias, StringComparer.Ordinal);
     internal IEnumerable<LiveTerminal> On(Machine machine) => machine.Available ? byMachine[machine.RouteAlias] : [];

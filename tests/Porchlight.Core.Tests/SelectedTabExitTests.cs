@@ -17,7 +17,7 @@ public class SelectedTabExitTests
     public void AcceptedKillAndRemovalInEitherOrderFallBackToTheLeft(bool acceptedFirst)
     {
         var exit = new SelectedTabExit(Tab("t3"), Work.Id);
-        var before = new[] { Tab("t1"), Tab("t2"), Tab("t3") };
+        var before = Catalog("t1", "t2", "t3");
         exit.BeginKill();
         if (acceptedFirst)
         {
@@ -30,7 +30,7 @@ public class SelectedTabExitTests
         {
             Assert.IsNull(exit.Reconcile(Catalog("t1", "t2"), before));
             exit.KillAccepted();
-            before = [Tab("t1"), Tab("t2")];
+            before = Catalog("t1", "t2");
         }
         Assert.AreEqual(new TabHandoff(Tab("t2"), HandoffFocus.FromSelection), exit.Reconcile(Catalog("t1", "t2"), before));
     }
@@ -46,7 +46,7 @@ public class SelectedTabExitTests
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
         if (!createFirst) exit.CreatingShell = true;
         exit.CreatingShell = false; // Even if launch failed, do not resurrect that handoff.
-        Assert.AreEqual(new TabHandoff(null), exit.Reconcile(Catalog("t2"), [Tab("t1"), Tab("t2")]));
+        Assert.AreEqual(new TabHandoff(null), exit.Reconcile(Catalog("t2"), Catalog("t1", "t2")));
     }
 
     [TestMethod]
@@ -55,9 +55,9 @@ public class SelectedTabExitTests
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.BeginKill();
         var moved = Moved();
-        Assert.IsNull(exit.Reconcile(moved, [Tab("t1"), Tab("t2")]));
+        Assert.IsNull(exit.Reconcile(moved, Catalog("t1", "t2")));
         exit.KillAccepted();
-        Assert.AreEqual(new TabHandoff(null), exit.Reconcile(new([Host], moved.Terminals.Skip(1).ToArray()), [Tab("t1"), Tab("t3")]));
+        Assert.AreEqual(new TabHandoff(null), exit.Reconcile(new([Host], moved.Terminals.Skip(1).ToArray()), moved));
     }
 
     [TestMethod]
@@ -70,11 +70,11 @@ public class SelectedTabExitTests
             var exit = new SelectedTabExit(Tab("t1"), Work.Id);
             exit.BeginKill();
             if (accepted) exit.KillAccepted();
-            Assert.IsNull(exit.Reconcile(Catalog("t1", "t2"), [Tab("t1"), Tab("t2")]));
+            Assert.IsNull(exit.Reconcile(Catalog("t1", "t2"), Catalog("t1", "t2")));
             exit.StreamEnded(kind, paneFocused: true);
             if (!accepted) exit.KillAccepted(); // Too late to revive a lost attachment.
             Assert.AreEqual(accepted ? new TabHandoff(Tab("t2"), HandoffFocus.FromSelection) : null,
-                exit.Reconcile(Catalog("t2"), [Tab("t1"), Tab("t2")]));
+                exit.Reconcile(Catalog("t2"), Catalog("t1", "t2")));
         }
     }
 
@@ -85,15 +85,15 @@ public class SelectedTabExitTests
     public void RefusalIsNotAnExitAndDoesNotDiscardACapturedSlot(bool removedFirst, EndKind kind)
     {
         var exit = new SelectedTabExit(Tab("t2"), Work.Id);
-        var before = new[] { Tab("t1"), Tab("t2"), Tab("t3") };
+        var before = Catalog("t1", "t2", "t3");
         var remaining = Catalog("t1", "t3");
         exit.BeginKill();
         Assert.IsNull(exit.Reconcile(removedFirst ? remaining : Catalog("t1", "t2", "t3"), before));
         exit.KillRefused();
-        if (removedFirst) before = [Tab("t1"), Tab("t3")];
+        if (removedFirst) before = remaining;
         Assert.IsNull(exit.Reconcile(remaining, before));
         exit.StreamEnded(kind, paneFocused: false);
-        Assert.AreEqual(kind == EndKind.Exited ? new TabHandoff(Tab("t3")) : null, exit.Reconcile(remaining, []));
+        Assert.AreEqual(kind == EndKind.Exited ? new TabHandoff(Tab("t3")) : null, exit.Reconcile(remaining, remaining));
     }
 
     [TestMethod]
@@ -104,20 +104,148 @@ public class SelectedTabExitTests
     public void StreamFirstHandsOffAtRemoval(string departing, string neighbor, bool focused, HandoffFocus expectedFocus)
     {
         var exit = new SelectedTabExit(Tab(departing), Work.Id);
-        var strip = new[] { Tab("t1"), Tab("t2"), Tab("t3") };
+        var strip = Catalog("t1", "t2", "t3");
         exit.StreamEnded(EndKind.Exited, paneFocused: focused);
         Assert.IsNull(exit.Reconcile(Catalog("t1", "t2", "t3"), strip));
-        var remaining = Catalog(strip.Where(tab => tab.Address != departing).Select(tab => tab.Address).ToArray());
+        var remaining = Catalog(strip.Terminals.Where(tab => tab.Address != departing).Select(tab => tab.Address).ToArray());
         Assert.AreEqual(new TabHandoff(Tab(neighbor), expectedFocus), exit.Reconcile(remaining, strip));
     }
 
     [TestMethod]
-    public void StreamFirstWaitsForRemovalAndNeverLeavesTheSpace()
+    public void StreamFirstFollowsTheNearestSurvivingSpaceBelowEvenWhenAnEarlierRowAlsoDisappears()
     {
+        var above = new TerminalSpace("above", "Above");
+        var empty = new TerminalSpace("empty", "Recovering");
+        var last = new TerminalSpace("last", "Last");
+        var live = new LiveTerminal[] { new("t2", null, above), new("t3", null, Other), new("t4", null, last) };
+        var before = new MachineDirectory([Host], [.. live, new("t1", null, Work)]) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [above, new("gone", "Gone"), new("old", "Old"), Work, empty, Other, last] }
+        };
+        var after = new MachineDirectory([Host], live) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [above, empty, Other, last] }
+        };
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
-        Assert.IsNull(exit.Reconcile(Catalog("t1"), [Tab("t1")]));
-        Assert.AreEqual(new TabHandoff(null), exit.Reconcile(new([Host], [new("t2", null, Other)]), [Tab("t1")]));
+        Assert.IsNull(exit.Reconcile(before, before));
+        Assert.AreEqual(new TabHandoff(null, HandoffFocus.FromPane, Other), exit.Reconcile(after, before));
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void PruningBeforeConfirmationKeepsTheNearestLiveSpaceAbove(bool kill)
+    {
+        var first = new TerminalSpace("first", "First");
+        var empty = new TerminalSpace("empty", "Recovering");
+        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other), new("t3", null, first)]) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [first, Other, empty, Work] }
+        };
+        var after = new MachineDirectory([Host], before.Terminals.Skip(1).ToArray()) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [first, Other, empty] }
+        };
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        if (kill) exit.BeginKill();
+        Assert.AreEqual(TabHandoff.Release, exit.Reconcile(after, before));
+        if (kill) exit.KillAccepted();
+        else exit.StreamEnded(EndKind.Exited, paneFocused: false);
+        Assert.AreEqual(new TabHandoff(null, kill ? HandoffFocus.FromSelection : HandoffFocus.None, Other),
+            exit.Reconcile(after, after));
+        Assert.IsNull(exit.Reconcile(after, after));
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void ConfirmationWhileTheLastSavedTabIsBeingCheckedWaitsForPruning(bool kill)
+    {
+        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
+        var checking = new MachineDirectory([Host], [new("t2", null, Other)]) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [Work, Other] },
+            PendingPrunes = { (Host.Id, Work.Id) }
+        };
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        if (kill) { exit.BeginKill(); exit.KillAccepted(); }
+        else exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        Assert.AreEqual(TabHandoff.Release, exit.Reconcile(checking, before));
+        var pruned = new MachineDirectory([Host], checking.Terminals);
+        Assert.AreEqual(new TabHandoff(null, kill ? HandoffFocus.FromSelection : HandoffFocus.FromPane, Other),
+            exit.Reconcile(pruned, checking));
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void ASettledEmptySpaceOrArrivingLiveTabCancelsThePendingSpaceSwitch(bool recovered)
+    {
+        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
+        var checking = new MachineDirectory([Host], [new("t2", null, Other)]) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [Work, Other] },
+            PendingPrunes = { (Host.Id, Work.Id) }
+        };
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        Assert.AreEqual(TabHandoff.Release, exit.Reconcile(checking, before));
+        var settled = new MachineDirectory([Host], recovered ? [new("t3", null, Work), .. checking.Terminals] : checking.Terminals) {
+            LayoutSpaces = checking.LayoutSpaces
+        };
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(settled, checking));
+        Assert.IsNull(exit.Reconcile(new([Host], checking.Terminals), settled));
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void RetentionOrRecoveryBetweenRepaintsCannotArmALaterBackgroundPrune(bool recovered)
+    {
+        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
+        var checking = new MachineDirectory([Host], [new("t2", null, Other)]) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [Work, Other] },
+            PendingPrunes = { (Host.Id, Work.Id) }
+        };
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        exit.ObservePlacement(checking);
+        Assert.AreEqual(TabHandoff.Release, exit.Reconcile(checking, before));
+        exit.ObservePlacement(new([Host], recovered ? [new("t3", null, Work), .. checking.Terminals] : checking.Terminals) {
+            LayoutSpaces = checking.LayoutSpaces
+        });
+        var pruned = new MachineDirectory([Host], checking.Terminals);
+        exit.ObservePlacement(pruned);
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(pruned, checking));
+    }
+
+    [TestMethod]
+    public void AnEmptySavedSpaceCannotRedirectInputToItsLiveTwinOnAnotherMachine()
+    {
+        var remote = new Machine("core-b", "studio", "connected", false);
+        var before = new MachineDirectory([Host, remote], [new("t1", null, Work), new("studio/t2", null, Other)]) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [Work, Other] }
+        };
+        var after = new MachineDirectory([Host, remote], [new("studio/t2", null, Other)]) {
+            LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = [Other] }
+        };
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(after, before));
+    }
+
+    [TestMethod, DataRow(EndKind.Disconnected), DataRow(EndKind.Detached)]
+    public void StreamLossAfterPruningNeverCompletesARefusedClose(EndKind kind)
+    {
+        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
+        var after = new MachineDirectory([Host], [new("t2", null, Other)]);
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.BeginKill();
+        Assert.AreEqual(TabHandoff.Release, exit.Reconcile(after, before));
+        exit.KillRefused();
+        exit.StreamEnded(kind, paneFocused: true);
+        Assert.IsNull(exit.Reconcile(after, after));
+    }
+
+    [TestMethod]
+    public void LaunchIntentCancelsAnArmedSpaceHandoffEvenIfLaunchFails()
+    {
+        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
+        var after = new MachineDirectory([Host], [new("t2", null, Other)]);
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.BeginKill();
+        Assert.AreEqual(TabHandoff.Release, exit.Reconcile(after, before));
+        exit.CreatingShell = true;
+        exit.CreatingShell = false;
+        exit.KillAccepted();
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(after, after));
     }
 
     [TestMethod]
@@ -127,9 +255,9 @@ public class SelectedTabExitTests
         {
             var exit = new SelectedTabExit(Tab("t1"), Work.Id);
             exit.StreamEnded(EndKind.Exited, paneFocused: false);
-            var handoff = exit.Reconcile(new([other], Catalog("t1", "t2").Terminals), [Tab("t1"), Tab("t2")]);
+            var handoff = exit.Reconcile(new([other], Catalog("t1", "t2").Terminals), Catalog("t1", "t2"));
             Assert.AreEqual(new TabHandoff(null), handoff);
-            Assert.IsNull(exit.Reconcile(Catalog("t2"), [Tab("t1"), Tab("t2")]));
+            Assert.IsNull(exit.Reconcile(Catalog("t2"), Catalog("t1", "t2")));
         }
     }
 
@@ -142,14 +270,14 @@ public class SelectedTabExitTests
         var moved = Moved();
         exit.BeginKill();
         exit.ObservePlacement(moved);
-        Assert.IsNull(exit.Reconcile(moved, [Tab("t1"), Tab("t2")])); // Refusal handler refreshes the strip first.
+        Assert.IsNull(exit.Reconcile(moved, Catalog("t1", "t2"))); // Refusal handler refreshes the strip first.
         exit.KillRefused();
         if (retry) { exit.BeginKill(); exit.KillAccepted(); }
         else exit.StreamEnded(EndKind.Exited, paneFocused: false);
         var removed = new MachineDirectory([Host], moved.Terminals.Skip(1).ToArray());
         exit.ObservePlacement(removed); // No intervening live repaint.
         Assert.AreEqual(new TabHandoff(Tab("t3"), retry ? HandoffFocus.FromSelection : HandoffFocus.None),
-            exit.Reconcile(removed, [Tab("t1"), Tab("t3")]));
+            exit.Reconcile(removed, moved));
     }
 
     [TestMethod]
@@ -160,10 +288,10 @@ public class SelectedTabExitTests
         var settled = Catalog("t1", "t2");
         exit.ObservePlacement(moving);
         exit.ObservePlacement(settled);
-        Assert.IsNull(exit.Reconcile(moving, [Tab("t1")])); // UI is one revision behind.
-        Assert.IsNull(exit.Reconcile(settled, [Tab("t1")]));
+        Assert.IsNull(exit.Reconcile(moving, Catalog("t1"))); // UI is one revision behind.
+        Assert.IsNull(exit.Reconcile(settled, moving));
         exit.StreamEnded(EndKind.Exited, paneFocused: false);
-        Assert.AreEqual(new TabHandoff(Tab("t2")), exit.Reconcile(Catalog("t2"), [Tab("t1"), Tab("t2")]));
+        Assert.AreEqual(new TabHandoff(Tab("t2")), exit.Reconcile(Catalog("t2"), Catalog("t1", "t2")));
     }
 
     [TestMethod]
@@ -175,7 +303,7 @@ public class SelectedTabExitTests
         var removed = Catalog("t2");
         exit.ObservePlacement(removed); // No UI reconciliation between the two directory revisions.
         exit.KillAccepted();
-        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(removed, [Tab("t1"), Tab("t2")]));
+        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(removed, Catalog("t1", "t2")));
     }
 
     [TestMethod]
@@ -183,9 +311,9 @@ public class SelectedTabExitTests
     {
         var exit = new SelectedTabExit(Tab("t2"), Work.Id);
         var remaining = Catalog("t1", "t3");
-        Assert.IsNull(exit.Reconcile(remaining, [Tab("t1"), Tab("t2"), Tab("t3")]));
+        Assert.IsNull(exit.Reconcile(remaining, Catalog("t1", "t2", "t3")));
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
-        Assert.AreEqual(new TabHandoff(Tab("t3"), HandoffFocus.FromPane), exit.Reconcile(remaining, [Tab("t1"), Tab("t3")]));
-        Assert.IsNull(exit.Reconcile(remaining, []));
+        Assert.AreEqual(new TabHandoff(Tab("t3"), HandoffFocus.FromPane), exit.Reconcile(remaining, remaining));
+        Assert.IsNull(exit.Reconcile(remaining, remaining));
     }
 }

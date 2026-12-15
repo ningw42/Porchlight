@@ -116,6 +116,10 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $run = $null
             }
             { $_ -like 'close-*' } { SendClose $_.Substring(6) }
+            'release-probe' {
+                WriteFrame 0 0 $heldProbeReply
+                $heldProbeReply = $null
+            }
             'grant-attach' {
                 WriteFrame 0 0 $heldAttachReply
                 $heldAttachReply = $null
@@ -237,7 +241,10 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             }
             2 {
                 if ($n -or $holdingClose) { throw "Expected one empty CLOSE on channel $active" }
-                if ($state.closing -or $state.expectDetach) {
+                if ($state.endOnDetach) {
+                    $signal = $state.endOnDetach; $state.endOnDetach = $null
+                    EndStream $signal.route $signal.end
+                } elseif ($state.closing -or $state.expectDetach) {
                     WriteFrame $active 2 ([byte[]]@())
                     $active = 0; $state.activeAddress = $null; $state.expectDetach = $false
                 } elseif ($state.nextTerminal) { $holdingClose = [Diagnostics.Stopwatch]::StartNew() }
@@ -348,9 +355,14 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         'terminal.get' {
             $address = $request.params.terminal
             if (!$state.layouts -or $address -cnotmatch '^(core-(studio|dialing)/)?t[1-9][0-9]*$') { throw "Unexpected terminal.get: $address" }
-            $result = if ($address -in 't70','core-dialing/t70') { @{ state='finished'; reason='holder_lost'; keep=$true } }
+            $result = if ($address -in 't70','core-dialing/t70' -or $address -ceq $state.recovering) { @{ state='finished'; reason='holder_lost'; keep=$true } }
                 elseif ($targets.ContainsKey($address)) { $targets[$address] }
                 else { @{ state='finished'; reason='killed' } }
+            if ($state.holdProbe -ceq $address) {
+                $heldProbeReply = Reply $request.id $result
+                $state.holdProbe = $null
+                continue messages
+            }
         }
         'doc.set' {
             $p = $request.params; $machine = $p.on ?? 'core-local'

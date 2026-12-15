@@ -85,6 +85,7 @@ public class TerminalOwnershipTests
         var target = new TerminalRef(s.Identity.Id, Peer.Address);
         var selection = new SelectedTabExit(target, "work");
         s.TrackSelection(selection);
+        var before = s.Directory;
         if (killAccepted) { selection.BeginKill(); selection.KillAccepted(); }
         var lease = await p.Attach(s, _ => { });
         int bytes = await p.WriteTerminalEvent(81, "t1", "finished", null);
@@ -94,7 +95,7 @@ public class TerminalOwnershipTests
         Assert.AreEqual(EndKind.Detached, (await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
         Assert.AreEqual("t2", s.Terminals.Single().Address);
         selection.StreamEnded(EndKind.Detached, paneFocused: false);
-        Assert.IsNull(selection.Reconcile(s.Directory, [target])?.Neighbor);
+        Assert.IsNull(selection.Reconcile(s.Directory, before)?.Neighbor);
         await p.Fence();
     }
 

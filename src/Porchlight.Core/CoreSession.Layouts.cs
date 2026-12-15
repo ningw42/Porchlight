@@ -165,6 +165,13 @@ public sealed partial class CoreSession
                 return true;
             }
             slot.Retained.Add(localId);
+            // A recovering tab settles an empty space without changing the saved document.
+            var space = slot.Projection!.Locate(localId, null).SpaceId;
+            if (space != null && directory.PendingPrunes.Contains((slot.Machine.Id, space)))
+            {
+                PublishCatalog();
+                return true;
+            }
         }
         // A retired route's request held the same machine/id pair until this reply.
         ProbeMissing(current);
@@ -210,6 +217,18 @@ public sealed partial class CoreSession
             PumpDocument(slot);
         }
         if (changed) next = Project();
+        if (supportsTerminalGet)
+        {
+            foreach (var slot in slots.Values.Where(s => s.Document != null))
+            {
+                var machine = slot.Machine;
+                var occupied = next.On(machine).Select(t => t.Space.Id).ToHashSet();
+                foreach (var id in slot.Retained)
+                    if (slot.Projection!.Locate(id, null).SpaceId is { } retained) occupied.Add(retained);
+                foreach (var id in slot.Projection!.OrderedIds)
+                    if (!occupied.Contains(id)) next.PendingPrunes.Add((machine.Id, id));
+            }
+        }
         lock (gate)
         {
             directory = next;

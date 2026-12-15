@@ -49,23 +49,23 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(selected));
     }
 
-    void FollowExitedTab(MachineDirectory catalog)
+    void FollowExitedTab(TabHandoff handoff)
     {
-        if (selectedExit?.Reconcile(catalog, shownTabs.Select(tab => (TerminalRef)tab.Tag)) is not { } handoff) return;
         if (handoff.Neighbor is { } next && selectedMachine is { } machine && selectedSpace is { } space)
         {
             viewerNotice = null;
             spaceTabs.Remember(machine, space, next.Address);
             SelectTerminal(next, space.Id, handoff.Focus);
         }
-        else RevokeViewer();
-    }
-
-    void RevokeViewer()
-    {
-        var retiring = connection;
-        ClearSelection();
-        if (retiring != null) _ = ShowRetiredExit(retiring, revision, selectionIntent);
+        else
+        {
+            if (!handoff.Pending) TrackSelection(null);
+            if (requested == null) return;
+            var retiring = mountedViewer != null ? connection : null;
+            bool focused = mainActive && FocusedPaneRevision() == revision;
+            RequestViewer(null);
+            if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused);
+        }
     }
 
     void TrackSelection(SelectedTabExit? next)

@@ -172,7 +172,8 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckScope core-local Tools $tools $null
 
     # A refused kill arriving after stream loss cannot overwrite the disconnect notice, even
-    # though this terminal is still catalogued. Removal of the last tab must keep that notice.
+    # though this terminal is still catalogued. Keep its saved place for recovery.
+    $state.recovering = 't75'
     SelectSpace core-local Personal $personal t75
     CloseTab $personal t75 -Now @()
     SendCatalogEdit stream-end t75 @{reason='holder_lost'}
@@ -182,10 +183,21 @@ Invoke-SmokeFixture -BeforeConnect {
         (TabsMatch @() '') -and (SidebarStatus) -ceq 'Terminal stream lost; no program exit confirmed.'
     })
 
-    # This time the last tab's accepted kill, catalog removal and exited stream race in one burst.
+    # Prune before the kill reply, including the client's empty CLOSE acknowledgment. Only the
+    # late acceptance can select Tools below Last; the intervening saved Personal is recovering.
     SelectSpace core-local Last $localWork t79
-    CloseTab $localWork t79 -Now accept,finished,stream
+    $state.expectDetach = $true
+    CloseTab $localWork t79 -Now finished
     CheckRemovedSpace core-local Last sp1
+    AuthorizeAttach t78
+    SendCatalogEdit close-accept
+    CheckScope core-local Tools $tools t78
+    if (!(SpaceItem core-local Personal)) { throw 'Recovering Personal must remain in the sidebar' }
+    if ($CheckFocus) { CheckTerminalFocus t78 }
+
+    # No live local space remains after this burst. The empty saved spaces are not destinations.
+    CloseTab $tools t78 -Now accept,finished,stream
+    CheckRemovedSpace core-local Tools sp4
     [void](WaitFor 'last tab retained the confirmed stream reason' {
         (TabsMatch @() '') -and (PaneMatches $null '') -and (SidebarStatus) -ceq 'Program killed.'
     })

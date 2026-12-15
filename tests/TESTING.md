@@ -12,7 +12,7 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 
 ```powershell
 .\tests\smoke\MachineSpaces.ps1 -Exe $app                        # all standard suites
-.\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite TabClose,ShellExit -CheckFocus  # close/exit handoffs and keyboard focus
+.\tests\smoke\MachineSpaces.ps1 -Exe $app -Suite TabClose,ShellExit,Spaces -CheckFocus  # tab and space handoffs, keyboard focus
 ```
 
 Every standard fixture checks the restored main window’s size (80% of the launch display’s work area on each axis), centering, and initial sidebar state before changing the layout. Use `-Suite TerminalResize -Verbose` for a quick check with physical bounds and DPI. Moving an open window does not test startup on another display.

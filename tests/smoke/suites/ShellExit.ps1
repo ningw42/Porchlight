@@ -16,6 +16,7 @@ function CatalogFirst($tabs, $route) {
 
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
+    $state.layouts = [hashtable]::Synchronized(@{})
     $state.extraTargets = @{}
     foreach ($id in 't79','t80','t81','t82','t83') { $state.extraTargets[$id] = @{address=$id; name="shell $id"; state='live'; labels=@{'porchlight.space'='sp4'}} }
 } -Test {
@@ -81,20 +82,50 @@ Invoke-SmokeFixture -BeforeConnect {
         !(FindId AppearanceCategory $settings).Current.HasKeyboardFocus) { throw 'Exit moved focus out of Settings' }
     CloseSettings $settings
 
-    # No attach or detach authorized for a background exit. Then the last exit keeps its actual notice.
+    # No attach or detach authorized for a background exit. Hold the last tab’s death check.
     $tools.Remove('t77'); SendCatalogEdit finish-terminal t77
     CheckScope core-local Tools $tools t79
+    if ($CheckFocus) { FocusFixturePane t79 }
+    $state.holdProbe = 't79'
     CatalogFirst $tools t79
     SendCatalogEdit stream-end t79 @{reason='exited'; exit_code=0}
-    [void](WaitFor 'last shell left empty pane with exit code' {
-        (TabsMatch @() '') -and (PaneMatches $null '') -and (FindId Status).Current.Name -ceq 'Program exited (code 0).'
+    [void](WaitFor 'exit code in the selected space until terminal.get confirms removal' {
+        !$state.holdProbe -and (SpacePattern core-local Tools).Current.IsSelected -and
+            (TabsMatch @() '') -and (PaneMatches $null '') -and (FindId Status).Current.Name -ceq 'Program exited (code 0).'
     })
+    AuthorizeAttach t75
+    SendCatalogEdit release-probe
+    CheckScope core-local Personal $personal t75 # nearest above, not the first live space (Work)
+    if ($CheckFocus) { CheckTerminalFocus t75 }
 
-    SelectSpace core-local Work $localWork ($startupTerminal ?? 't74')
-    $route = $state.activeAddress
+    # Pruning overtakes the stream CLOSE. The gateway reports the real exit as the viewer detaches.
+    $route = $startupTerminal ?? 't74'
+    $state.endOnDetach = @{route='t75'; end=@{reason='exited'; exit_code=4}}
+    $state.holdAttach = $true; AuthorizeAttach $route
+    SendCatalogEdit finish-terminal t75
+    [void](WaitFor 'held attachment after the retired viewer confirmed exit' { !$state.holdAttach })
+    if ($CheckFocus) { $sidebar.SetFocus() }
+    SendCatalogEdit grant-attach
+    CheckScope core-local Work $localWork $route
+    if ($CheckFocus -and !$sidebar.Current.HasKeyboardFocus) { throw 'Space handoff stole focus from the sidebar' }
     CatalogFirst $localWork $route
     SendCatalogEdit stream-end $route @{reason='server_stop'}
     [void](WaitFor 'stream loss never follows the surviving tab' {
         (TabsMatch $localWork.Values '') -and (PaneMatches $null '') -and (FindId Status).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
     })
+}
+
+# A spontaneous exit in the middle of the sidebar prefers Tools below over Work above.
+Invoke-SmokeFixture -BeforeConnect {
+    $state.layouts = [hashtable]::Synchronized(@{})
+} -Test {
+    SelectSpace core-local Personal $personal t75
+    $settings = OpenSettings -WaitForActivation
+    StreamFirst $personal t75 3
+    AuthorizeAttach t77
+    SendCatalogEdit finish-terminal t75
+    CheckScope core-local Tools $tools t77
+    if ([PorchlightChrome]::GetForegroundWindow() -ne [IntPtr]$settings.Current.NativeWindowHandle -or
+        !(FindId AppearanceCategory $settings).Current.HasKeyboardFocus) { throw 'Space handoff moved focus out of Settings' }
+    CloseSettings $settings
 }
