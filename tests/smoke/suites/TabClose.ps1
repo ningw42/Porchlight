@@ -107,10 +107,28 @@ Invoke-SmokeFixture -BeforeConnect {
     $remoteWork.Remove('core-studio/t74')
     CheckScope core-studio Work $remoteWork core-studio/t78 # [t78]
 
+    # Measure this machine's header at the current DPI before pruning its only space.
+    $studio = FindId MachineGroup-core-studio
+    $studio.GetCurrentPattern([ScrollItemPattern]::Pattern).ScrollIntoView()
+    $expander = $studio.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+    $expandedHeight = $studio.Current.BoundingRectangle.Height
+    $expander.Collapse()
+    [void](WaitFor 'studio collapsed to its header' { !(FindId Spaces-core-studio) })
+    $headerHeight = $studio.Current.BoundingRectangle.Height
+    $expander.Expand()
+    [void](WaitFor 'studio fully expanded with Work' {
+        $expander.Current.ExpandCollapseState -eq 'Expanded' -and $expandedHeight -gt $headerHeight -and
+            $studio.Current.BoundingRectangle.Height -eq $expandedHeight -and (SpaceItem core-studio Work)
+    })
+
     # terminal.get confirms the last tab is gone while both the kill reply and stream CLOSE are held.
     $state.expectDetach = $true
     CloseTab $remoteWork core-studio/t78 -Now finished
     CheckRemovedSpace core-studio Work sp1
+    [void](WaitFor 'empty studio stays expanded with only its header' {
+        $expander.Current.ExpandCollapseState -eq 'Expanded' -and !(FindId Spaces-core-studio) -and
+            $studio.Current.BoundingRectangle.Height -eq $headerHeight
+    })
     SendCatalogEdit close-accept
     CheckRemovedSpace core-studio Work sp1
 

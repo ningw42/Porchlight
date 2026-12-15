@@ -23,12 +23,14 @@ function CheckSpaceEdit($description, [scriptblock]$edit, [scriptblock]$applied)
 
 function CheckSpaceRows {
     $unchangedRows = @{}
-    foreach ($name in 'Archive','Work','Personal','Tools') { $unchangedRows[$name] = SpaceItem core-local $name }
+    # --select can attach before the saved layout supplies all four rows.
+    foreach ($name in 'Archive','Work','Personal','Tools') {
+        $unchangedRows[$name] = WaitFor "initial Local / $name" { SpaceItem core-local $name }
+    }
     Add-Type -AssemblyName PresentationFramework
     $baseline = $null
-    if ([Windows.SystemParameters]::ClientAreaAnimation) {
-        # --select defers the initial layout until attachment; allow its entrance to finish.
-        Start-Sleep -Seconds 1
+    if ([Windows.SystemParameters]::ClientAreaAnimation -and !(WindowsHighContrastEnabled)) {
+        Start-Sleep -Seconds 1 # Let the initial entrance animation settle.
         $b = $unchangedRows.Archive.Current.BoundingRectangle
         $band = NewScreenRect $b.Left ($b.Top + $b.Height / 2 - 3) ($b.Width / 2) 6
         $baseline = ArchivePixels

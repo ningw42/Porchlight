@@ -14,7 +14,7 @@ public sealed partial class MachineSpaceGroup : UserControl
     internal event Action<MachineSpaceGroup>? SpaceChanged;
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
     readonly ObservableCollection<TerminalSpace> shownSpaces = [];
-    internal TerminalSpace? SelectedSpace => Spaces.SelectedItem as TerminalSpace;
+    internal string? SelectedSpaceId => (Spaces.SelectedItem as TerminalSpace)?.Id;
 
     ToggleButton? NativeHeader { get; set; }
     internal bool CanCreateSpace
