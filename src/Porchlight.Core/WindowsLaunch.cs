@@ -46,11 +46,7 @@ internal static class WindowsLaunch
         {
             pipe.Dispose();
             cancellationToken.ThrowIfCancellationRequested();
-            var available = PInvoke.WaitNamedPipe(endpoint.Path, 1);
-            // Win32 metadata omits SetLastError for WaitNamedPipeW. Read the OS error immediately,
-            // before even converting BOOL; the runtime's cached P/Invoke error belongs to a prior call.
-            var error = (WIN32_ERROR)Marshal.GetLastSystemError();
-            if (available)
+            if (IsPipeAvailable(endpoint.Path, out var error))
                 throw; // Pipe exists and is available (not absent).
             return error switch
             {
@@ -64,6 +60,19 @@ internal static class WindowsLaunch
         {
             pipe.Dispose();
             throw;
+        }
+    }
+
+    static unsafe bool IsPipeAvailable(string path, out WIN32_ERROR error)
+    {
+        // WaitNamedPipeW lacks SetLastError in the metadata. Match .NET's generated stub:
+        // clear and capture the thread error inside the pin, before converting the BOOL.
+        fixed (char* name = path)
+        {
+            Marshal.SetLastSystemError((int)ERROR_SUCCESS);
+            var available = PInvoke.WaitNamedPipe(name, 1);
+            error = (WIN32_ERROR)Marshal.GetLastSystemError();
+            return available;
         }
     }
 
