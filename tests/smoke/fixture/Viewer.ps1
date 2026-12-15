@@ -1,45 +1,47 @@
 using namespace System.Windows.Automation
 using namespace System.IO.Pipes
-# Enter Per-Monitor V2 DPI awareness before UIAutomationClient initializes so UIA BoundingRectangle
-# and Win32 window/hit-test calls agree on physical screen coordinates across mixed-DPI displays.
+# Query the fixture HWND's non-client hit test; don't move the mouse or send clicks to the desktop.
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class PorchlightChrome {
-    [DllImport("user32")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32", SetLastError=true)] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
-    public static void Resize(IntPtr hwnd, int w, int h) {
-        var oldDpi = SetThreadDpiAwarenessContext((IntPtr)(-4));
-        try {
-            // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
-            if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, w, h, 0x16)) throw new System.ComponentModel.Win32Exception();
-        } finally { SetThreadDpiAwarenessContext(oldDpi); }
-    }
     [DllImport("user32")] public static extern uint MapVirtualKey(uint code, uint mapType);
     [DllImport("user32")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32")] static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32", EntryPoint="GetWindowLongW")] static extern int GetWindowLong32(IntPtr hwnd, int index);
-    public static bool HasMaximizeBox(IntPtr hwnd) => (GetWindowLong32(hwnd, -16) & 0x00010000) != 0;
-    static IntPtr PackPoint(int x, int y) => (IntPtr)(uint)((x & 0xffff) | ((y & 0xffff) << 16));
-    public static int Hit(IntPtr hwnd, int x, int y) {
+
+    static T WithPerMonitorDpi<T>(Func<T> action) {
         var oldDpi = SetThreadDpiAwarenessContext((IntPtr)(-4));
-        try { return (int)SendMessage(hwnd, 0x0084, IntPtr.Zero, PackPoint(x, y)); }
+        try { return action(); }
         finally { SetThreadDpiAwarenessContext(oldDpi); }
     }
-    public static void DoubleClickCaption(IntPtr hwnd, int x, int y) {
-        var oldDpi = SetThreadDpiAwarenessContext((IntPtr)(-4));
-        try {
-            if (!PostMessage(hwnd, 0x00A3, (IntPtr)2, PackPoint(x, y))) throw new System.ComponentModel.Win32Exception();
-        } finally { SetThreadDpiAwarenessContext(oldDpi); }
-    }
+
+    public static void Resize(IntPtr hwnd, int w, int h) => WithPerMonitorDpi(() => {
+        // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+        if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, w, h, 0x16)) throw new System.ComponentModel.Win32Exception();
+        return 0;
+    });
+
+    public static bool HasMaximizeBox(IntPtr hwnd) => (GetWindowLong32(hwnd, -16) & 0x00010000) != 0;
+    static IntPtr PackPoint(int x, int y) => (IntPtr)(uint)((x & 0xffff) | ((y & 0xffff) << 16));
+
+    public static int Hit(IntPtr hwnd, int x, int y) =>
+        WithPerMonitorDpi(() => (int)SendMessage(hwnd, 0x0084, IntPtr.Zero, PackPoint(x, y)));
+
+    public static void DoubleClickCaption(IntPtr hwnd, int x, int y) => WithPerMonitorDpi(() => {
+        int hit = (int)SendMessage(hwnd, 0x0084, IntPtr.Zero, PackPoint(x, y));
+        if (hit != 2) throw new InvalidOperationException($"Expected HTCAPTION (2) at ({x},{y}), got {hit}.");
+        if (!PostMessage(hwnd, 0x00A3, (IntPtr)hit, PackPoint(x, y))) throw new System.ComponentModel.Win32Exception();
+        return 0;
+    });
 }
 '@
-[void][PorchlightChrome]::SetProcessDpiAwarenessContext([IntPtr](-4))
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 . "$PSScriptRoot/../Find-TerminalItem.ps1"
 

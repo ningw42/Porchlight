@@ -1,6 +1,6 @@
 using namespace System.Windows.Automation
 
-. "$PSScriptRoot/../fixture/ScreenPixels.ps1"
+. "$PSScriptRoot/../fixture/WindowFrame.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
 
 function MainWindowCaptionDragPoint {
@@ -13,84 +13,58 @@ function MainWindowCaptionDragPoint {
     }
 }
 
-function AssertRestoredMainWindowFrame([int]$expectedDpi, $expectedGeo = $null, [string]$stageLabel = 'restored MainWindow') {
-    AssertRestoredExtendedFrame $hwnd $expectedDpi $expectedGeo $stageLabel { CaptionFits 40 }
-}
+function InspectMainWindowMaximizedChrome($geo, $monitor, [string]$firstTabLabel) {
+    if ((FindId Maximize).Current.Name -cne 'Restore') { return }
+    $titleRow = (FindId AppTitleBar).Current.BoundingRectangle
+    $toggleRect = (FindId SidebarToggle).Current.BoundingRectangle
+    $tabsEl = FindId TerminalTabs
+    $tabsRect = if ($tabsEl) { $tabsEl.Current.BoundingRectangle }
+    $tabItem = if ($tabsEl) { Find-TerminalItem $tabsEl $viewer.Id $firstTabLabel }
+    $tabRect = if ($tabItem) { $tabItem.Current.BoundingRectangle }
+    $frameRect = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $minRect = (FindId Minimize).Current.BoundingRectangle
+    if (!$titleRow -or $titleRow.IsEmpty -or !$toggleRect -or $toggleRect.IsEmpty -or
+        !$tabsRect -or $tabsRect.IsEmpty -or !$tabRect -or $tabRect.IsEmpty -or
+        !$frameRect -or $frameRect.IsEmpty -or !$minRect -or $minRect.IsEmpty) { return }
 
-function AssertMaximizedMainWindowOnMonitor($monitor, [string]$firstTabLabel, [string]$stageLabel) {
-    $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
-    $capture = @{ Last = '<none>' }
-    $settled = $null
-    try {
-        $settled = WaitFor "$stageLabel aligned to $($monitor.DeviceName) ($($monitor.ScalePct)% / $($monitor.Dpi) DPI)" {
-            $geo = GetWindowFrameGeometry $hwnd
-            $vs = $window.Current.WindowVisualState
-            $maxName = (FindId Maximize).Current.Name
-            if ($vs -ne 'Maximized' -or $maxName -cne 'Restore') {
-                $capture.Last = "$(FormatWindowFrameGeometry $geo) visualState=$vs maxButton=$maxName"
-                return
-            }
-            $titleRow = (FindId AppTitleBar).Current.BoundingRectangle
-            $toggleRect = (FindId SidebarToggle).Current.BoundingRectangle
-            $tabsEl = FindId TerminalTabs
-            $tabsRect = if ($tabsEl) { $tabsEl.Current.BoundingRectangle }
-            $tabItem = if ($tabsEl) { Find-TerminalItem $tabsEl $viewer.Id $firstTabLabel }
-            $tabRect = if ($tabItem) { $tabItem.Current.BoundingRectangle }
-            $frameRect = (FindId WorkspaceFrame).Current.BoundingRectangle
-            $minRect = (FindId Minimize).Current.BoundingRectangle
-            if (!$titleRow -or $titleRow.IsEmpty -or !$toggleRect -or $toggleRect.IsEmpty -or
-                !$tabsRect -or $tabsRect.IsEmpty -or !$tabRect -or $tabRect.IsEmpty -or
-                !$frameRect -or $frameRect.IsEmpty -or !$minRect -or $minRect.IsEmpty) {
-                $capture.Last = "$(FormatWindowFrameGeometry $geo) [awaiting UIA layout]"
-                return
-            }
-            $scale = $monitor.Dpi / 96.0
-            $topY = $monitor.WorkArea.Top + 1
-            $toggleHit = [PorchlightChrome]::Hit($hwnd, [int]($toggleRect.Left + $toggleRect.Width / 2), $topY)
-            $tabHit = [PorchlightChrome]::Hit($hwnd, [int]($tabRect.Left + $tabRect.Width / 2), $topY)
-            $open = $toggle.Current.ToggleState -eq 'On'
-            $sidebarDragHit = if ($open) { [PorchlightChrome]::Hit($hwnd, [int](($toggleRect.Right + $tabsRect.Left) / 2), $topY) } else { 2 }
-            $footerDragHit = [PorchlightChrome]::Hit($hwnd, [int]($minRect.Left - 12 * $scale), $topY)
-            $roles = @{ Minimize = 8; Maximize = 9; Close = 20 }
-            $buttonHitsOk = [PorchlightChrome]::HasMaximizeBox($hwnd)
-            $buttonHits = [ordered]@{}
-            foreach ($id in $roles.Keys) {
-                $r = (FindId $id).Current.BoundingRectangle
-                if (!$r -or $r.IsEmpty) { $buttonHitsOk = $false; break }
-                $cx = [int]($r.Left + $r.Width / 2)
-                $htTop = [PorchlightChrome]::Hit($hwnd, $cx, $topY)
-                $htBottom = [PorchlightChrome]::Hit($hwnd, $cx, [int]($r.Bottom - 2 * $scale))
-                $buttonHits[$id] = "$htTop/$htBottom"
-                if ($htTop -ne $roles[$id] -or $htBottom -ne $roles[$id]) { $buttonHitsOk = $false }
-            }
-            $capture.Last = "$(FormatWindowFrameGeometry $geo) sidebarOpen=$open titleTop=$($titleRow.Top) titleH=$($titleRow.Height) " +
-                "toggleTop=$($toggleRect.Top) tabTop=$($tabRect.Top) frameTop=$($frameRect.Top) " +
-                "topHits=(toggle=$toggleHit,tab=$tabHit,sidebarDrag=$sidebarDragHit,footerDrag=$footerDragHit,buttons=$($buttonHits | ConvertTo-Json -Compress))"
-
-            if (!$open) { return }
-
-            if (!$geo.IsZoomed -or $geo.MonitorDevice -cne $monitor.DeviceName -or $geo.WindowDpi -ne $monitor.Dpi) { return }
-            if ($geo.Client.Left -ne $monitor.WorkArea.Left -or $geo.Client.Top -ne $monitor.WorkArea.Top -or
-                $geo.Client.Width -ne $monitor.WorkArea.Width -or $geo.Client.Height -ne $monitor.WorkArea.Height) { return }
-            if ([Math]::Abs($titleRow.Top - $monitor.WorkArea.Top) -gt 1 -or
-                [Math]::Abs($titleRow.Height - 32 * $scale) -gt 1.5 -or
-                [Math]::Abs($frameRect.Top - $titleRow.Bottom) -gt 1 -or
-                [Math]::Abs($toggleRect.Top - $monitor.WorkArea.Top) -gt 1 -or
-                [Math]::Abs($tabRect.Top - $monitor.WorkArea.Top) -gt 1) { return }
-            if ($toggleHit -ne 1 -or $tabHit -ne 1 -or $sidebarDragHit -ne 2 -or $footerDragHit -ne 2 -or !$buttonHitsOk) { return }
-            if (!(CaptionFits 32) -or !(TabsInCaption $firstTabLabel)) { return }
-            $geo
-        }
-    } catch {
-        throw "$($_.Exception.Message) [$($capture.Last)]"
-    }
     $scale = $monitor.Dpi / 96.0
-    $minLeft = [int][Math]::Floor((FindId Minimize).Current.BoundingRectangle.Left)
-    $spanRight = $minLeft - [int][Math]::Ceiling(8 * $scale)
+    $topY = $monitor.WorkArea.Top + 1
+    $open = $toggle.Current.ToggleState -eq 'On'
+    $toggleHit = [PorchlightChrome]::Hit($hwnd, [int]($toggleRect.Left + $toggleRect.Width / 2), $topY)
+    $tabHit = [PorchlightChrome]::Hit($hwnd, [int]($tabRect.Left + $tabRect.Width / 2), $topY)
+    $sidebarDragHit = if ($open) { [PorchlightChrome]::Hit($hwnd, [int](($toggleRect.Right + $tabsRect.Left) / 2), $topY) } else { 2 }
+    $dragTopX = [int]($minRect.Left - 16 * $scale)
+    $footerDragHit = [PorchlightChrome]::Hit($hwnd, $dragTopX, $topY)
+    $roles = @{ Minimize = 8; Maximize = 9; Close = 20 }
+    $buttonHitsOk = $true
+    $buttonHits = [ordered]@{}
+    foreach ($id in $roles.Keys) {
+        $r = (FindId $id).Current.BoundingRectangle
+        if (!$r -or $r.IsEmpty) { $buttonHitsOk = $false; break }
+        $cx = [int]($r.Left + $r.Width / 2)
+        $htTop = [PorchlightChrome]::Hit($hwnd, $cx, $topY)
+        $htBottom = [PorchlightChrome]::Hit($hwnd, $cx, [int]($r.Bottom - 2 * $scale))
+        $buttonHits[$id] = "$htTop/$htBottom"
+        if ($htTop -ne $roles[$id] -or $htBottom -ne $roles[$id]) { $buttonHitsOk = $false }
+    }
+    $spanRight = [int][Math]::Floor($minRect.Left) - [int][Math]::Ceiling(8 * $scale)
     $spanLeft = $spanRight - [int][Math]::Ceiling(40 * $scale)
-    AssertMaximizedTopRowContinuous $hwnd $spanLeft $spanRight $monitor.WorkArea.Top $stageLabel
-    Write-Host "Verified $stageLabel : $(FormatWindowFrameGeometry $settled)"
-    $settled
+    $ok = $open -and
+        [Math]::Abs($titleRow.Top - $monitor.WorkArea.Top) -le 1 -and
+        [Math]::Abs($titleRow.Height - 32 * $scale) -le 1.5 -and
+        [Math]::Abs($frameRect.Top - $titleRow.Bottom) -le 1 -and
+        [Math]::Abs($toggleRect.Top - $monitor.WorkArea.Top) -le 1 -and
+        [Math]::Abs($tabRect.Top - $monitor.WorkArea.Top) -le 1 -and
+        $toggleHit -eq 1 -and $tabHit -eq 1 -and $sidebarDragHit -eq 2 -and $footerDragHit -eq 2 -and
+        $buttonHitsOk -and (CaptionFits 32) -and (TabsInCaption $firstTabLabel)
+    [pscustomobject]@{
+        Ok = $ok
+        SpanLeft = $spanLeft
+        SpanRight = $spanRight
+        DragTopX = $dragTopX
+        Detail = "sidebarOpen=$open titleTop=$($titleRow.Top) titleH=$($titleRow.Height) toggleTop=$($toggleRect.Top) " +
+            "tabTop=$($tabRect.Top) frameTop=$($frameRect.Top) topHits=(toggle=$toggleHit,tab=$tabHit,sidebarDrag=$sidebarDragHit,footerDrag=$footerDragHit,buttons=$($buttonHits | ConvertTo-Json -Compress))"
+    }
 }
 
 function EnsureOpenSidebarAndCaption([string]$firstTabLabel, [string]$stageLabel) {
@@ -109,75 +83,27 @@ function EnsureOpenSidebarAndCaption([string]$firstTabLabel, [string]$stageLabel
     })
 }
 
-function CheckMainWindowMixedDpiMaximize($window) {
-    $monitors = @(GetDesktopMonitors)
-    $initialGeo = AssertRestoredMainWindowFrame ([int][PorchlightChrome]::GetDpiForWindow($hwnd)) -stageLabel 'initial MainWindow'
-    $homeMonitor = $monitors | Where-Object { $_.DeviceName -ceq $initialGeo.MonitorDevice } | Select-Object -First 1
-    if (!$homeMonitor) { throw "Could not match MainWindow monitor $($initialGeo.MonitorDevice)" }
-
-    # Maximize via caption button and restore via caption double-click on the home display.
-    (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
-    [void](AssertMaximizedMainWindowOnMonitor $homeMonitor $personal.t75 'MainWindow maximized on home display')
-    $drag = MainWindowCaptionDragPoint
-    [PorchlightChrome]::DoubleClickCaption($hwnd, $drag.X, $drag.Y)
-    [void](WaitFor 'MainWindow restored via caption double-click on home display' {
-        $window.Current.WindowVisualState -eq 'Normal' -and (FindId Maximize).Current.Name -ceq 'Maximize' -and (TabsInCaption $personal.t75)
-    })
-    [void](AssertRestoredMainWindowFrame $homeMonitor.Dpi $initialGeo 'MainWindow restored on home display')
-    EnsureOpenSidebarAndCaption $personal.t75 'MainWindow restored on home display'
-
-    $otherMonitor = $monitors | Where-Object { $_.Dpi -ne $homeMonitor.Dpi } | Select-Object -First 1
-    if (!$otherMonitor) {
-        Write-Host "Mixed-DPI MainWindow coverage unavailable: $($monitors.Count) display(s) all at $($homeMonitor.Dpi) DPI ($($homeMonitor.ScalePct)%). Single-DPI maximized alignment verified."
-        return
-    }
-
-    Write-Host ("Testing MainWindow across mixed-DPI displays: home=$($homeMonitor.DeviceName)($($homeMonitor.ScalePct)%/$($homeMonitor.Dpi)dpi,work=$($homeMonitor.WorkArea.Left),$($homeMonitor.WorkArea.Top),$($homeMonitor.WorkArea.Width)x$($homeMonitor.WorkArea.Height)) " +
-        "<-> other=$($otherMonitor.DeviceName)($($otherMonitor.ScalePct)%/$($otherMonitor.Dpi)dpi,work=$($otherMonitor.WorkArea.Left),$($otherMonitor.WorkArea.Top),$($otherMonitor.WorkArea.Width)x$($otherMonitor.WorkArea.Height))")
-
-    # Direction 1: move restored home -> other, maximize via caption double-click, exercise tabs, and cycle restore/maximize.
-    [void](MoveRestoredWindowToMonitor $hwnd $otherMonitor)
-    $restoredOther = AssertRestoredMainWindowFrame $otherMonitor.Dpi -stageLabel 'MainWindow restored on secondary-DPI display'
-    EnsureOpenSidebarAndCaption $personal.t75 'MainWindow on secondary-DPI display'
-
-    $dragOther = MainWindowCaptionDragPoint
-    [PorchlightChrome]::DoubleClickCaption($hwnd, $dragOther.X, $dragOther.Y)
-    [void](AssertMaximizedMainWindowOnMonitor $otherMonitor $personal.t75 'MainWindow maximized on secondary-DPI display (double-click)')
-
-    # Exercise tab switching while maximized on the secondary-DPI display.
-    SelectSpace core-local Work $localWork t74
-    CommitTerminal $localWork t76
-    [void](AssertMaximizedMainWindowOnMonitor $otherMonitor $localWork.t74 'MainWindow maximized on secondary-DPI display after tab switch')
-    SelectSpace core-local Personal $personal t75
-
-    # Restore and re-maximize on the secondary-DPI display, confirming restored bounds stay intact.
-    (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
-    [void](WaitFor 'MainWindow restored on secondary-DPI display' {
-        $window.Current.WindowVisualState -eq 'Normal' -and (FindId Maximize).Current.Name -ceq 'Maximize' -and (TabsInCaption $personal.t75)
-    })
-    [void](AssertRestoredMainWindowFrame $otherMonitor.Dpi $restoredOther 'MainWindow restored after cycle on secondary-DPI display')
-    EnsureOpenSidebarAndCaption $personal.t75 'MainWindow restored after cycle on secondary-DPI display'
-    (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
-    [void](AssertMaximizedMainWindowOnMonitor $otherMonitor $personal.t75 'MainWindow re-maximized on secondary-DPI display')
-
-    # Direction 2: restore via caption double-click, move other -> home, verify restored bounds, and re-maximize/restore on home.
-    $dragMaxOther = MainWindowCaptionDragPoint
-    [PorchlightChrome]::DoubleClickCaption($hwnd, $dragMaxOther.X, $dragMaxOther.Y)
-    [void](WaitFor 'MainWindow restored via double-click before returning to home display' {
-        $window.Current.WindowVisualState -eq 'Normal' -and (FindId Maximize).Current.Name -ceq 'Maximize'
-    })
-    [void](SetRestoredWindowBounds $hwnd $initialGeo.Window $homeMonitor.Dpi)
-    [void](AssertRestoredMainWindowFrame $homeMonitor.Dpi $initialGeo 'MainWindow returned to home display')
-    EnsureOpenSidebarAndCaption $personal.t75 'MainWindow returned to home display'
-
-    (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
-    [void](AssertMaximizedMainWindowOnMonitor $homeMonitor $personal.t75 'MainWindow re-maximized after returning to home display')
-    (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
-    [void](WaitFor 'MainWindow restored on home display after round-trip' {
-        $window.Current.WindowVisualState -eq 'Normal' -and (FindId Maximize).Current.Name -ceq 'Maximize' -and (TabsInCaption $personal.t75)
-    })
-    [void](AssertRestoredMainWindowFrame $homeMonitor.Dpi $initialGeo 'MainWindow final restored geometry on home display')
-    EnsureOpenSidebarAndCaption $personal.t75 'MainWindow final restored on home display'
+function CheckMainWindowMixedDpiMaximize([string]$expectedPolarity) {
+    Invoke-MixedDpiMaximizeRoundTrip `
+        -targetHwnd $hwnd `
+        -windowElement $root `
+        -windowName 'MainWindow' `
+        -expectedPolarity $expectedPolarity `
+        -CheckRestoredChrome { (CaptionFits 40) -and ((FindId Maximize).Current.Name -ceq 'Maximize') } `
+        -PrepareRestored { param($stage) EnsureOpenSidebarAndCaption $personal.t75 "MainWindow ($stage)" } `
+        -GetRestoredDragPoint { MainWindowCaptionDragPoint } `
+        -InvokeMaximizeButton { (Pattern Maximize ([InvokePattern]::Pattern)).Invoke() } `
+        -InvokeRestoreButton { (Pattern Maximize ([InvokePattern]::Pattern)).Invoke() } `
+        -InspectMaximizedChrome { param($geo, $monitor) InspectMainWindowMaximizedChrome $geo $monitor $personal.t75 } `
+        -ExerciseWhileMaximizedOnOther {
+            param($otherMonitor)
+            SelectSpace core-local Work $localWork t74
+            CommitTerminal $localWork t76
+            [void](AssertMaximizedExtendedWindow $hwnd $root $otherMonitor $expectedPolarity 'MainWindow maximized on secondary-DPI display after tab switch' {
+                param($geo, $mon) InspectMainWindowMaximizedChrome $geo $mon $localWork.t74
+            })
+            SelectSpace core-local Personal $personal t75
+        }
 }
 
 # UIA bounds include the visible feet. Anchor both sides to the close button inside the same
@@ -192,60 +118,67 @@ function SelectedTabSides($label) {
     }
 }
 
-Invoke-SmokeFixture -Test {
-    [void](WaitFor 'full-height windowed caption buttons' { CaptionFits 40 })
-    if ((FindId WindowLabel) -or (FindId ScopeLabel)) { throw 'Duplicate title or machine/space label in the title bar' }
+$contrastingPolarity = if ((ExpectedSystemTheme) -eq 'Light') { 'Dark' } else { 'Light' }
+$sidebarThemeFile = New-TemporaryFile
+try {
+    Set-Content -LiteralPath $sidebarThemeFile.FullName -Value '[appearance]', "mode = `"$contrastingPolarity`""
+    Invoke-SmokeFixture -SettingsPath $sidebarThemeFile.FullName -Test {
+        [void](WaitFor 'full-height windowed caption buttons' { CaptionFits 40 })
+        if ((FindId WindowLabel) -or (FindId ScopeLabel)) { throw 'Duplicate title or machine/space label in the title bar' }
 
-    # The fixture starts in multi-tab Work, but --select and --browse do not select its first tab.
-    if ($startupTerminal -cne 't74') { CommitTerminal $localWork t74 }
-    [void](WaitFor 'selected first tab aligned with the workspace' { TabsInCaption $localWork.t74 })
+        # The fixture starts in multi-tab Work, but --select and --browse do not select its first tab.
+        if ($startupTerminal -cne 't74') { CommitTerminal $localWork t74 }
+        [void](WaitFor 'selected first tab aligned with the workspace' { TabsInCaption $localWork.t74 })
 
-    SelectSpace core-local Archive @{}
-    [void](WaitFor 'draggable title bar above the open sidebar and the empty workspace' { TabsInCaption })
-    # Check first-tab alignment with a strip that fits. WinUI adds scroll buttons before overflowing tabs.
-    SelectSpace core-local Personal $personal t75
-    # These headers round in opposite directions at 200% DPI. UIA includes the visible corner in the tab bounds.
-    [void](WaitFor 'ScopeJobs tab corner at the workspace edge' { TabsInCaption $personal.t75 })
+        SelectSpace core-local Archive @{}
+        [void](WaitFor 'draggable title bar above the open sidebar and the empty workspace' { TabsInCaption })
+        # Check first-tab alignment with a strip that fits. WinUI adds scroll buttons before overflowing tabs.
+        SelectSpace core-local Personal $personal t75
+        # These headers round in opposite directions at 200% DPI. UIA includes the visible corner in the tab bounds.
+        [void](WaitFor 'ScopeJobs tab corner at the workspace edge' { TabsInCaption $personal.t75 })
 
-    $state.catalogEdit.SetResult('retitle')
-    $personal.t75 = 't75 · π - Porchlight'
-    CheckScope core-local Personal $personal t75
-    [void](WaitFor 'same leading corner after the selected tab is retitled' { TabsInCaption $personal.t75 })
+        $state.catalogEdit.SetResult('retitle')
+        $personal.t75 = 't75 · π - Porchlight'
+        CheckScope core-local Personal $personal t75
+        [void](WaitFor 'same leading corner after the selected tab is retitled' { TabsInCaption $personal.t75 })
 
-    $openSides = WaitFor 'selected tab outline with the sidebar open' { SelectedTabSides $personal.t75 }
-    $toggleBounds = (FindId SidebarToggle).Current.BoundingRectangle
-    ToggleSidebarWithViewer
-    [void](WaitFor 'hidden sidebar with toggle unmoved' {
-        $group = FindId MachineGroup-core-studio
-        $toggle.Current.ToggleState -eq 'Off' -and (!$group -or $group.Current.IsOffscreen) -and
-        $toggleBounds.Equals((FindId SidebarToggle).Current.BoundingRectangle) -and (TabsInCaption $personal.t75)
-    })
-    [void](WaitFor 'closing the sidebar restores only the 4-DIP left foot' {
-        $sides = SelectedTabSides $personal.t75
-        $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-        $sides -and [Math]::Abs(($sides.Left - $openSides.Left) - 4 * $scale) -le 1 -and
-            [Math]::Abs($sides.Right - $openSides.Right) -le 1
-    })
-    ToggleSidebarWithViewer
-    [void](WaitFor 'visible sidebar with toggle unmoved' {
-        $group = FindId MachineGroup-core-studio
-        $toggle.Current.ToggleState -eq 'On' -and $group -and !$group.Current.IsOffscreen -and
-        $toggleBounds.Equals((FindId SidebarToggle).Current.BoundingRectangle)
-    })
-    CheckScope core-local Personal $personal t75
-    [void](WaitFor 'tabs in the caption row, to the right of the open sidebar' {
-        $sidebar = (FindId MachineBrowser).Current.BoundingRectangle
-        $tabs = (FindId TerminalTabs).Current.BoundingRectangle
-        $sidebar -and $tabs -and !$sidebar.IsEmpty -and !$tabs.IsEmpty -and
-        $sidebar.Width -gt 0 -and $tabs.Width -gt 0 -and $sidebar.Right -le $tabs.Left -and (TabsInCaption $personal.t75)
-    })
+        $openSides = WaitFor 'selected tab outline with the sidebar open' { SelectedTabSides $personal.t75 }
+        $toggleBounds = (FindId SidebarToggle).Current.BoundingRectangle
+        ToggleSidebarWithViewer
+        [void](WaitFor 'hidden sidebar with toggle unmoved' {
+            $group = FindId MachineGroup-core-studio
+            $toggle.Current.ToggleState -eq 'Off' -and (!$group -or $group.Current.IsOffscreen) -and
+            $toggleBounds.Equals((FindId SidebarToggle).Current.BoundingRectangle) -and (TabsInCaption $personal.t75)
+        })
+        [void](WaitFor 'closing the sidebar restores only the 4-DIP left foot' {
+            $sides = SelectedTabSides $personal.t75
+            $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+            $sides -and [Math]::Abs(($sides.Left - $openSides.Left) - 4 * $scale) -le 1 -and
+                [Math]::Abs($sides.Right - $openSides.Right) -le 1
+        })
+        ToggleSidebarWithViewer
+        [void](WaitFor 'visible sidebar with toggle unmoved' {
+            $group = FindId MachineGroup-core-studio
+            $toggle.Current.ToggleState -eq 'On' -and $group -and !$group.Current.IsOffscreen -and
+            $toggleBounds.Equals((FindId SidebarToggle).Current.BoundingRectangle)
+        })
+        CheckScope core-local Personal $personal t75
+        [void](WaitFor 'tabs in the caption row, to the right of the open sidebar' {
+            $sidebar = (FindId MachineBrowser).Current.BoundingRectangle
+            $tabs = (FindId TerminalTabs).Current.BoundingRectangle
+            $sidebar -and $tabs -and !$sidebar.IsEmpty -and !$tabs.IsEmpty -and
+            $sidebar.Width -gt 0 -and $tabs.Width -gt 0 -and $sidebar.Right -le $tabs.Left -and (TabsInCaption $personal.t75)
+        })
 
-    $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
-    CheckMainWindowMixedDpiMaximize $window
-    (Pattern Minimize ([InvokePattern]::Pattern)).Invoke()
-    [void](WaitFor 'caption minimized the window' { $window.Current.WindowVisualState -eq 'Minimized' })
-    $window.SetWindowVisualState('Normal')
-    [void](WaitFor 'restored full-height caption buttons' { $window.Current.WindowVisualState -eq 'Normal' -and (CaptionFits 40) })
+        $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
+        CheckMainWindowMixedDpiMaximize $contrastingPolarity
+        (Pattern Minimize ([InvokePattern]::Pattern)).Invoke()
+        [void](WaitFor 'caption minimized the window' { $window.Current.WindowVisualState -eq 'Minimized' })
+        $window.SetWindowVisualState('Normal')
+        [void](WaitFor 'restored full-height caption buttons' { $window.Current.WindowVisualState -eq 'Normal' -and (CaptionFits 40) })
+    }
+} finally {
+    Remove-Item -LiteralPath $sidebarThemeFile.FullName -ErrorAction SilentlyContinue
 }
 
 function CheckSidebarClearance($browser, $scale) {
