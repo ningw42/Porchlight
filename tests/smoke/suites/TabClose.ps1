@@ -18,7 +18,9 @@ function CloseTab($terminals, $route, [string[]]$Now = @('finished','stream','ac
 }
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
+    $state.layouts = [hashtable]::Synchronized(@{})
     $state.extraTargets = @{
+        t76 = @{ address='t76'; name='work sibling'; state='live'; cwd='C:/fixture/Next'; labels=@{'porchlight.space'='sp1'} }
         'core-studio/t75' = @{ address='studio/t75'; name='remote third'; state='live'; labels=@{'porchlight.space'='sp1'} }
         'core-studio/t77' = @{ address='studio/t77'; name='remote fourth'; state='live'; status=@{state='working'; app='pi'}; labels=@{'porchlight.space'='sp1'} }
         'core-studio/t78' = @{ address='studio/t78'; name='remote fifth'; state='live'; labels=@{'porchlight.space'='sp1'} }
@@ -105,12 +107,12 @@ Invoke-SmokeFixture -BeforeConnect {
     $remoteWork.Remove('core-studio/t74')
     CheckScope core-studio Work $remoteWork core-studio/t78 # [t78]
 
-    # The last tab: a confirmed close revokes its viewer even while the core's CLOSE is held back,
-    # without attaching elsewhere or inventing an exit reason.
+    # terminal.get confirms the last tab is gone while both the kill reply and stream CLOSE are held.
     $state.expectDetach = $true
-    CloseTab $remoteWork core-studio/t78 -Now finished,accept
-    $remoteWork.Remove('core-studio/t78')
-    CheckScope core-studio Work $remoteWork $null
+    CloseTab $remoteWork core-studio/t78 -Now finished
+    CheckRemovedSpace core-studio Work sp1
+    SendCatalogEdit close-accept
+    CheckRemovedSpace core-studio Work sp1
 
     # Removal, then refusal: the close never completed, so the remaining tab doesn't take over.
     SelectSpace core-local Unassigned $unassigned t77 # [t77 t78]
@@ -126,7 +128,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # A new shell committed before the closed tab's removal keeps the viewer; t76 never takes over.
     SelectSpace core-local Work $localWork ($startupTerminal ?? 't74')
     if ($startupTerminal -ceq 't76') { CommitTerminal $localWork t74 }
-    $state.runSpace = $null; $state.expectRun = @{ route='t79'; address='t79'; space='sp1' }
+    $state.runSpace = $null; $state.expectRun = @{ route='t79'; address='t79'; space='sp1'; cwd='C:/fixture/Last' }
     (WaitFor 'tab strip AddButton' { FindId AddButton (FindId TerminalTabs) }).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'terminal.run for t79' { $state.runSpace })
     $localWork.t79 = 't79 · fixture shell'
@@ -136,8 +138,8 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckScope core-local Work $localWork t79
     $localWork.Remove('t74')
     SendCatalogEdit close-finished,close-accept
-    # The unnamed saved space was named for t74's checkout; now its saved folder (home) names it.
-    CheckScope core-local '~' $localWork t79 # [t76 t79]
+    # The first live tab names the space, not the selected t79 or the saved home folder.
+    CheckScope core-local Next $localWork t79 # [t76 t79]
 
     # A layout move to another space while the close is pending: the viewer follows its terminal,
     # but the confirmed close only revokes it. Unassigned's t78 never takes over.
@@ -163,8 +165,9 @@ Invoke-SmokeFixture -BeforeConnect {
     })
 
     # This time the last tab's accepted kill, catalog removal and exited stream race in one burst.
-    SelectSpace core-local '~' $localWork t79
+    SelectSpace core-local Last $localWork t79
     CloseTab $localWork t79 -Now accept,finished,stream
+    CheckRemovedSpace core-local Last sp1
     [void](WaitFor 'last tab retained the confirmed stream reason' {
         (TabsMatch @() '') -and (PaneMatches $null '') -and (SidebarStatus) -ceq 'Program killed.'
     })

@@ -184,6 +184,17 @@ function FocusFixturePane($address) {
     CheckTerminalFocus $address
     [void](WaitFor "focus-in on $address" { $state.focusedAddress -ceq $address })
 }
+function CheckRemovedSpace($machine, $space, $id) {
+    [void](WaitFor "removed $machine / $space, no selected space, tabs or viewer" {
+        $add = FindId AddButton (FindId TerminalTabs)
+        $selected = (FindId MachineBrowser).FindFirst('Descendants', [AndCondition]::new(
+            [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem),
+            [PropertyCondition]::new([SelectionItemPattern]::IsSelectedProperty, $true)))
+        $layout = $state.layouts[$machine]
+        $layout -and $id -cnotin $layout.value.spaces.id -and !(SpaceItem $machine $space) -and
+            !$selected -and (!$add -or $add.Current.IsOffscreen) -and (TabsMatch @() '') -and (PaneMatches $null '')
+    })
+}
 function CheckScope($machine, $space, $terminals, $address) {
     $label = if ($address) { $terminals[$address] } else { '' }
     [void](WaitFor "$machine / $space, tabs [$($terminals.Values -join ', ')], viewer '$address'" {
