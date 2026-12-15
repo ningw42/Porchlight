@@ -19,6 +19,12 @@
 - Put module invariants and decisions in the nearest `AGENTS.md`. Link to standalone guides for procedures; leave implementation details to the code.
 - Write `AGENTS.md` files as short bullets grouped under section headings. Use a Mermaid diagram only when it explains the idea more clearly than bullets.
 
+# Terminal Surface
+
+- For session, attachment, surface, and view terminology, see [GLOSSARY.md](GLOSSARY.md).
+- For replacement terminal boundaries, module responsibilities, or Ghostty and renderer work, see [ADR-0001](docs/adr/0001-terminal-surface.md).
+- For migration stages, the standalone development host, or `TermControl` retirement, see the [Terminal Surface roadmap](docs/roadmaps/terminal-surface.md).
+
 # UI Design Principles
 
 - Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.

@@ -1,0 +1,28 @@
+# Terminal Surface Migration
+
+Replace Windows Terminal’s `TermControl` in [Porchlight](../../README.md#architecture) with the `libghostty-vt`-based [terminal surface and WinUI view](../../GLOSSARY.md#language) defined in [ADR-0001](../adr/0001-terminal-surface.md), giving programs under HerdR matching keyboard, protocol, and inline-image behavior.
+
+## Strategy
+
+- **Build in a standalone tool host:** Develop and qualify the new surface and WinUI view inside a separate in-repo WinUI 3 tool app with no direct or transitive dependency on `Porchlight.App`, `Porchlight.Core`, or HerdR.
+- **Drive with fixtures and ConPTY:** Feed deterministic VT streams to the view for repeatable rendering and protocol checks, and use a tool-owned Windows ConPTY session for interactive shell and TUI work.
+- **Leave the daily app alone until cutover:** Keep `Porchlight.App` on `TermControl` through milestone 7. Switch both the live pane and Settings preview together in milestone 8, then delete the old backend without shipping the tool app, a backend toggle, or a fallback path.
+- **Defer concrete design to milestone specs:** Project names, native/managed APIs, rendering internals, and detailed acceptance tests belong in per-milestone specifications and GitHub issues.
+
+## Milestones
+
+1. **Headless surface foundation** — Package `libghostty-vt` for ARM64 and x64 behind a UI-agnostic surface boundary. Prove streaming UTF-8/VT input, clean instance lifetime, mode-aware key encoding, and separate user-input vs. protocol-reply outputs without a window.
+2. **Offscreen rendering** — Pair the surface with an initial Windows renderer. Verify offscreen cell backgrounds, styled text, cursor placement, and resize updates using shared cell geometry.
+3. **Read-only view in the tool host** — Stand up the standalone WinUI 3 tool app hosting a read-only terminal view over static VT specimens. Verify font and palette updates, DPI scaling, layout resizing, and zero dependency on Porchlight app/core projects.
+4. **Interactive local shell in the tool host** — Connect a live terminal view in the tool app to Windows ConPTY. Verify typing, paste vs. automatic replies, resize, full-screen TUI transitions, and clean pane teardown.
+5. **Everyday terminal fidelity** — Support CJK, emoji, and font fallback on the cell grid; scrollback and selection gestures; mouse reporting; Windows and Kitty keyboard modes; IME composition; clipboard and hyperlink hooks; and UI Automation.
+6. **Inline Kitty graphics** — Decode and composite Kitty PNG placements with bounded per-surface storage, satisfying the live image behaviors in [#71](https://github.com/ningw42/Porchlight/issues/71) natively rather than translating to SIXEL.
+7. **Standalone qualification** — Qualify ARM64 and x64 release builds of the tool host across mixed-DPI displays, GPU device recovery, sustained output, view teardown, and latency/memory comparisons against `TermControl` on equivalent VT fixtures.
+8. **Porchlight cutover and `TermControl` retirement** — Connect the qualified view to `Porchlight.Core` attachments and the Settings preview in an isolated build, supply measured cell/color display facts, pass the [desktop and real-core suites](../../tests/TESTING.md), remove `XamlToolkit.WinUI.Terminal` and its shims, and update docs and notices.
+
+## Guardrails and Open Questions
+
+- **Porchlight parity at cutover:** Preserve detach-on-close vs. kill-on-tab-close semantics, agent-jump safety, appearance options, Windows Terminal theme/font import, and [clipboard and hyperlink safety rules](../../build-and-run.md).
+- **Tab-switch presentation ([#30](https://github.com/ningw42/Porchlight/issues/30)):** HerdR 0.1.23 streams history replay without an end-of-replay marker; choose a presentation policy during integration that avoids blank-pane and scroll-replay flashes without stalling quiet sessions.
+- **SIXEL support:** `TermControl` renders native SIXEL today; decide before cutover whether to support SIXEL alongside Kitty graphics or drop it explicitly.
+- **Image replay on reattach ([#72](https://github.com/ningw42/Porchlight/issues/72)):** Restoring prior inline images after switching tabs depends on HerdR Core replaying them in its first paint. Keep inactive panes detached rather than caching terminal screens in Porchlight.
