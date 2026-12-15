@@ -266,7 +266,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         var all = rows.ToArray();
         var children = all.ToDictionary(a => a.Target, _ => new List<Agent>());
         var parents = all.ToDictionary(a => a.Target, ParentOf);
-        // Follow each parent chain once. Drop the closing edge of a cycle, not the reporting terminals.
+        // Break cycles at a direct terminal so inherited children keep their parent edges.
         var checkedPaths = new HashSet<TerminalRef>();
         foreach (var row in all)
         {
@@ -274,7 +274,11 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             for (var node = row.Target; !checkedPaths.Contains(node) && parents.GetValueOrDefault(node) is { } parent; node = parent)
             {
                 path.Add(node);
-                if (path.Contains(parent)) { parents[node] = null; break; }
+                if (!path.Contains(parent)) continue;
+                // Every published ephemeral chain reaches a direct tab within 32 hops.
+                while (entries[node].Terminal.IsEphemeral) node = parents[node]!;
+                parents[node] = null;
+                break;
             }
             checkedPaths.UnionWith(path);
         }
@@ -290,11 +294,6 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         return agents = roots.AsReadOnly();
     }
 
-    static TerminalRef? ParentOf(Agent row)
-    {
-        var parent = row.Terminal.Report.Parent;
-        if (parent?.IndexOf('/') is >= 0 and var slash && (parent[..slash] == row.Machine.Name || parent[..slash] == row.Machine.Id))
-            parent = parent[(slash + 1)..];
-        return LiveTerminal.IsLocal(parent) ? new(row.Target.MachineId, row.Machine.AddressOf(parent!)) : null;
-    }
+    static TerminalRef? ParentOf(Agent row) => row.Machine.ParentAddress(row.Terminal.Report.Parent) is { } address
+        ? new(row.Target.MachineId, address) : null;
 }

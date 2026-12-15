@@ -29,7 +29,7 @@ function IsExpanded($machine) {
 function CheckLocalOrder {
     $items = (FindId Spaces-core-local).FindAll('Children', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
     $names = ($items | ForEach-Object { $_.Current.Name }) -join ', '
-    if ($names -cne 'Archive, Work, Personal, Unassigned') { throw "Wrong saved space order: $names" }
+    if ($names -cne 'Archive, Work, Personal, Tools') { throw "Wrong saved space order: $names" }
 }
 function CheckNoAttachButtons {
     foreach ($id in 'Attach','ConnectionButton','Disconnect') { if (FindId $id) { throw "Obsolete control: $id" } }
@@ -203,11 +203,11 @@ Invoke-SmokeFixture -BeforeConnect {
     CommitTerminal $localWork t74
     CheckNoAttachButtons
 
-    # Remember non-first tabs independently, including the null space ID and two cores with identical sp1/t74/t76 IDs.
-    SelectSpace core-local Unassigned $unassigned t77
-    CommitTerminal $unassigned t78
+    # Remember non-first tabs independently, including two cores with identical sp1/t74/t76 IDs.
+    SelectSpace core-local Tools $tools t77
+    CommitTerminal $tools t78
     SelectSpace core-local Work $localWork t74 -focusSettings:$CheckFocus
-    SelectSpace core-local Unassigned $unassigned t78
+    SelectSpace core-local Tools $tools t78
     SelectSpace core-local Archive @{} # The active viewer must detach, without attaching a neighbor.
     SelectSpace core-studio Work $remoteWork core-studio/t76
     SelectSpace core-local Work $localWork t74

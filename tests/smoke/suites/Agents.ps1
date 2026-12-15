@@ -91,13 +91,16 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     # All six rows must be visible together for the inset and indentation checks.
     ResizeFixtureInDips 1200 800
     $state.supportsLabel = $true
+    $state.layouts = [hashtable]::Synchronized(@{})
     $state.extraTargets = @{
         t75 = @{ address='t75'; state='live'; title='π - ScopeJobs'; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp2'} }
         t76 = @{ address='t76'; name='work sibling'; state='live'; status=@{app='pi'; state='working'}; labels=@{'porchlight.space'='sp1'} }
-        t77 = @{ address='t77'; name='loose first'; state='live'; status=@{app='codex'; state='blocked'; kind='permission'}; status_ms=1 }
-        t78 = @{ address='t78'; name='loose second'; state='live'; parent='t99'; status=@{app='pi'; state='blocked'}; status_ms=2 }
+        t77 = @{ address='t77'; name='build logs'; state='live'; status=@{app='codex'; state='blocked'; kind='permission'}; status_ms=1 }
+        t78 = @{ address='t78'; name='test logs'; state='live'; parent='t99'; status=@{app='pi'; state='blocked'}; status_ms=2 }
+        t90 = @{ address='t90'; state='live'; status=@{app='pi'; state='blocked'} }
+        t91 = @{ address='t91'; state='live'; parent='t90'; status=@{app='pi'; state='working'} }
         'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; turn=7; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp1'; 'porchlight.seen'='6'} }
-        'core-studio/t85' = @{ address='studio/t85'; name='worker'; state='live'; parent='t76'; status=@{app='codex'; state='blocked'; kind='question'}; labels=@{'porchlight.space'='sp1'} }
+        'core-studio/t85' = @{ address='studio/t85'; name='worker'; state='live'; parent='core-studio/t76'; status=@{app='codex'; state='blocked'; kind='question'} }
     }
 } -Test {
     [void](WaitFor 'two top-level agents need attention while browsing Spaces' { (FindId AgentsMode).Current.Name -ceq 'Agents, 2 need attention' })
@@ -115,7 +118,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     }
     $rows = WaitFor 'agent rows' { AgentButtons }
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
-    if ($rows[0].Current.Name -cne 'Needs input: Permission, loose first, Codex, Local · Unassigned' -or
+    if ($rows[0].Current.Name -cne 'Needs input: Permission, build logs, Codex, Local · Tools' -or
         $rows[2].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or
         $rows[3].Current.Name -cne 'Needs input: Question, worker, Codex, studio · Work') { throw "Wrong agent descriptions: $($rows.Current.Name)" }
     # UIA exposes the clipped viewport while the newly visible sidebar is being arranged.
@@ -143,7 +146,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     ResizeFixtureInDips 1200 800
     [void](WaitFor 'visible attention count of two' { (VisibleBadge).Current.Name -ceq '2' })
     $state.catalogEdit.SetResult('agent-resumed')
-    $afterResume = $order[1,2,3,4,0,5] -join ','
+    $afterResume = $order[1,2,3,0,4,5] -join ','
     [void](WaitFor 'resumed agent moves below Done and badge updates' {
         (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1' -and ((AgentButtons).Current.AutomationId -join ',') -ceq $afterResume
     })
@@ -197,19 +200,28 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     if (!$agentsMode.Current.IsSelected) { throw 'Refocusing the mounted agent left Agents mode' }
     SelectMode SpacesMode
     CheckScope core-studio Work $remoteWork core-studio/t85
+    $saved = $state.layouts['core-studio'].value.spaces[0].terminals
+    if (($saved -join ',') -cne 't74,t76') { throw "Expected only the direct tabs in Work, got $saved" }
     if ((Pattern MachineGroup-core-studio ([ExpandCollapsePattern]::Pattern)).Current.ExpandCollapseState -ne 'Expanded') { throw 'Jump did not expand the machine' }
+    CommitTerminal $remoteWork core-studio/t74
+    CommitTerminal $remoteWork core-studio/t85
     SelectSpace core-local Work $localWork t74
     SelectSpace core-studio Work $remoteWork core-studio/t85 # Remember the jumped-to child, not the first sibling.
     SelectMode AgentsMode
-    $stale = Pattern $parentId ([InvokePattern]::Pattern)
-    $state.catalogEdit.SetResult('agent-vanished')
-    [void](WaitFor 'parent gone, child remains' { !(FindId $parentId) -and (FindId $childId) })
+    $stale = Pattern AgentRow-core-local-t77 ([InvokePattern]::Pattern)
+    SendCatalogEdit finish-terminal t77
+    [void](WaitFor 'local agent left the roster' { !(FindId AgentRow-core-local-t77) })
     $stale.Invoke() # A click carrying the old identity, after the catalog changed. No attach/detach authorized.
     [void](WaitFor 'stale-target notice without replacing the pane' {
         (FindId Status).Current.Name -ceq 'That terminal is no longer available.' -and (PaneMatches core-studio/t85 $remoteWork['core-studio/t85'])
     })
     (Pattern $childId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'refocusing the live child clears the stale-target notice' { StatusHidden })
+    $state.expectDetach = $true
+    $state.catalogEdit.SetResult('agent-vanished')
+    [void](WaitFor 'lost parent removes its child and detaches without selecting the surviving tab' {
+        !(FindId $parentId) -and !(FindId $childId) -and (PaneMatches $null '') -and (TabsMatch @($remoteWork['core-studio/t74']) '')
+    })
     SelectMode SpacesMode
     $state.catalogEdit.SetResult('disconnect')
     [void](WaitFor 'disconnected machine browser is disabled' { !(FindId MachineBrowser).Current.IsEnabled })
@@ -233,7 +245,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.extraTargets = @{}
     foreach ($n in 100..111) {
         $id = "t$n"
-        $state.extraTargets[$id] = @{ address=$id; state='live'; status=@{app='codex'; state='blocked'} }
+        $state.extraTargets[$id] = @{ address=$id; state='live'; labels=@{'porchlight.space'='sp4'}; status=@{app='codex'; state='blocked'} }
     }
 } -Test {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0

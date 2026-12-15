@@ -17,7 +17,7 @@ public class KillTests
         var connecting = p.Open();
         await p.Hello(machines: true, kill: true, docs: docs); await ListMachines(p);
         await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80,
-            terminals = new[] { Peer.Target(Local), Peer.Target(Remote) } });
+            terminals = new[] { Peer.Owned(Local), Peer.Owned(Remote) } });
         return await connecting.WaitAsync(Limit);
     }
 
@@ -79,6 +79,8 @@ public class KillTests
         s.RefreshMachines(); await ListMachines(p, state: "unreachable"); await p.Fence();
         await Reject(Remote, RemoteId);
         s.RefreshMachines(); await ListMachines(p, id: "replacement"); await p.Fence();
+        Assert.AreEqual(Local, s.Terminals.Single().Address);
+        await p.TerminalEvent(81, Remote, "created", Peer.Owned(Remote));
         Assert.IsTrue(s.Terminals.Any(t => t.Address == Remote)); // Same displayed address, different machine.
         await Reject(Remote, RemoteId); await p.Fence();
     }

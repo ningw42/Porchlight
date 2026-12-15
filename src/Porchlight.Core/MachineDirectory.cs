@@ -10,15 +10,19 @@ public sealed record Machine(string Id, string Name, string State, bool IsLocal)
     internal string AddressOf(string localId) => IsLocal ? localId : $"{Name}/{localId}";
     internal string RouteOf(string localId) => IsLocal ? localId : $"{Id}/{localId}";
     internal string? RouteAlias => IsLocal ? null : Name;
+    internal string? ParentAddress(string? parent)
+    {
+        if (parent?.IndexOf('/') is >= 0 and var slash && (parent[..slash] == Name || parent[..slash] == Id))
+            parent = parent[(slash + 1)..];
+        return LiveTerminal.IsLocal(parent) ? AddressOf(parent!) : null;
+    }
     public string DisplayName => IsLocal ? "Local" : Name;
     public override string ToString() => DisplayName;
 }
 
-public sealed record TerminalSpace(string? Id, string DisplayName)
+public sealed record TerminalSpace(string Id, string DisplayName)
 {
     internal string? Folder { get; init; }
-    public static TerminalSpace Unassigned { get; } = new(null, "Unassigned");
-    internal static TerminalSpace FromLabel(string? id) => id == null ? Unassigned : new(id, id);
     public override string ToString() => DisplayName;
 }
 
@@ -38,7 +42,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
         var saved = LayoutSpaces.GetValueOrDefault(machine.Id) ?? [];
         var ids = saved.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
         var unsaved = On(machine).Select(t => t.Space).Where(s => ids.Add(s.Id))
-            .OrderBy(s => s.Id == null).ThenBy(s => s.Id, StringComparer.Ordinal);
+            .OrderBy(s => s.Id, StringComparer.Ordinal);
         return [.. saved, .. unsaved];
     }
     public bool AwaitingLayout(Machine machine) => machine.Available && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
@@ -53,7 +57,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     }
 
     public IReadOnlyList<LiveTerminal> TerminalsIn(Machine machine, TerminalSpace space) => TabsInSpace(machine, space.Id);
-    internal LiveTerminal[] TabsInSpace(Machine machine, string? spaceId) =>
+    internal LiveTerminal[] TabsInSpace(Machine machine, string spaceId) =>
         On(machine).Where(t => t.Space.Id == spaceId).ToArray();
 
     internal static IReadOnlyList<Machine> ReadMachines(CoreIdentity gateway, JsonElement? listing)

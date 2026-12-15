@@ -10,7 +10,9 @@ namespace Porchlight.Core.Tests;
 sealed class Peer : IDisposable
 {
     internal const string Address = "t74", Studio = "core-studio";
-    internal static object Target(string id = Address) => new { address = id, state = "live", name = "fixture" };
+    internal static object Target(string id = Address, object? labels = null) => new { address = id, state = "live", name = "fixture", labels };
+    internal static readonly object Labels = new Dictionary<string, string> { ["porchlight.space"] = "work" };
+    internal static object Owned(string id = Address) => Target(id, Labels);
     readonly NamedPipeServerStream pipe;
     readonly CancellationTokenSource deadline;
     readonly string pipeName;
@@ -85,7 +87,7 @@ sealed class Peer : IDisposable
         await pipe.WriteAsync(b, deadline.Token);
     }
     internal Task Reply(int id, object result) => Write(0,0,JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc="2.0",id,result }));
-    internal Task Subscribe() => Reply(2,new {channel=9, seq=80, terminals=new[]{Target(),Target("other/t10")} });
+    internal Task Subscribe() => Reply(2,new {channel=9, seq=80, terminals=new[]{Owned(),Owned("other/t10")} });
     internal Task Attached(int id, uint channel=4, string address=Address, bool auto=true) =>
         Reply(id,new { channel, terminal=Target(address), automatic_input=auto });
     internal Task Refuse(int id, string? kind = null, string message = "Target no longer available")
@@ -164,10 +166,10 @@ sealed class Peer : IDisposable
         var task = Open(); await Hello(auto);
         await Call("events.subscribe"); await Subscribe(); return await task;
     }
-    internal async Task<TerminalAttachment> Attach(CoreSession s, Action<char[]> consume)
+    internal async Task<TerminalAttachment> Attach(CoreSession s, Action<char[]> consume, string address = Address, string? machineId = null)
     {
-        var lease = s.Attach(Address,24,80,consume,s.Identity.Id);
-        await Attached((await Request("terminal.attach")).Id);
+        var lease = s.Attach(address,24,80,consume,machineId ?? s.Identity.Id);
+        await Attached((await Request("terminal.attach")).Id, address: address);
         Assert.IsTrue(await lease.Accepted.WaitAsync(deadline.Token)); return lease;
     }
     internal async Task Detach(TerminalAttachment lease, uint channel)

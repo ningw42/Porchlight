@@ -115,14 +115,14 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckRemovedSpace core-studio Work sp1
 
     # Removal, then refusal: the close never completed, so the remaining tab doesn't take over.
-    SelectSpace core-local Unassigned $unassigned t77 # [t77 t78]
-    CloseTab $unassigned t77 -Now finished
-    $label = $unassigned.t77; $unassigned.Remove('t77')
-    [void](WaitFor 'removed tab keeps its viewer until the core answers' { (TabsMatch $unassigned.Values '') -and (PaneMatches t77 $label) })
+    SelectSpace core-local Tools $tools t77 # [t77 t78]
+    CloseTab $tools t77 -Now finished
+    $label = $tools.t77; $tools.Remove('t77')
+    [void](WaitFor 'removed tab keeps its viewer until the core answers' { (TabsMatch $tools.Values '') -and (PaneMatches t77 $label) })
     SendCatalogEdit close-refuse
     SendCatalogEdit stream-end t77 @{reason='holder_lost'}
     [void](WaitFor 'refused close followed by stream loss leaves an empty pane' {
-        (PaneMatches $null '') -and (TabsMatch $unassigned.Values '') -and (SidebarStatus) -ceq 'Terminal stream lost; no program exit confirmed.'
+        (PaneMatches $null '') -and (TabsMatch $tools.Values '') -and (SidebarStatus) -ceq 'Terminal stream lost; no program exit confirmed.'
     })
 
     # A new shell committed before the closed tab's removal keeps the viewer; t76 never takes over.
@@ -142,16 +142,16 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckScope core-local Next $localWork t79 # [t76 t79]
 
     # A layout move to another space while the close is pending: the viewer follows its terminal,
-    # but the confirmed close only revokes it. Unassigned's t78 never takes over.
+    # but the confirmed close only revokes it. The other tab in Tools never takes over.
     CommitTerminal $localWork t76
     CloseTab $localWork t76 -Now @()
-    SendCatalogEdit unassign-t76
-    $unassigned.t76 = $localWork.t76; $localWork.Remove('t76')
-    CheckScope core-local Unassigned $unassigned t76 # [t76 t78]
+    SendCatalogEdit move-t76
+    $tools.t76 = $localWork.t76; $localWork.Remove('t76')
+    CheckScope core-local Tools $tools t76 # [t78 t76]
     $state.expectDetach = $true
     SendCatalogEdit close-finished,close-accept
-    $unassigned.Remove('t76')
-    CheckScope core-local Unassigned $unassigned $null
+    $tools.Remove('t76')
+    CheckScope core-local Tools $tools $null
 
     # A refused kill arriving after stream loss cannot overwrite the disconnect notice, even
     # though this terminal is still catalogued. Removal of the last tab must keep that notice.

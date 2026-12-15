@@ -32,7 +32,9 @@ public sealed partial class CoreSession : IAsyncDisposable
     MachineDirectory directory = new([], []);
     readonly TimeProvider time;
     ITimer? machinePoll;
-    bool refreshingMachines, supportsDocuments, supportsCheckout, supportsLabel;
+    bool supportsDocuments, supportsCheckout, supportsLabel;
+    ulong publishedSeq, machinesConfirmedThrough;
+    ulong? machineListRequestedAt;
     // Odd IDs are unique user actions, allocated under gate.
     // Even IDs >= 6 remain reader-owned metadata requests.
     int nextActionId = 3, nextMetadataId = 6;
@@ -57,7 +59,16 @@ public sealed partial class CoreSession : IAsyncDisposable
     public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
     readonly AgentLedger ledger;
     public IReadOnlyList<Agent> Agents { get { lock (gate) return ledger.Agents(directory); } }
-    public void Watch(TerminalRef? watched) { lock (gate) if (!closing && !finished) ledger.Watch(watched); }
+    public void Watch(TerminalRef? watched)
+    {
+        lock (gate)
+        {
+            if (Stopping) return;
+            // A queued activation can outlive both CLOSE and the lease it was watching.
+            if (watched == null || active is { Channel: not 0, Detaching: false } lease && lease.Target == watched)
+                ledger.Watch(watched);
+        }
+    }
     public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
     public CoreIdentity Identity { get; private set; } = null!;
     public Task<SessionEnd> Completion => ended.Task;
@@ -149,6 +160,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (f.Kind != Kind.Data) throw new InvalidDataException();
         var sub = Wire.Result(f.Bytes, 2, "events.subscribe");
         events = Wire.Channel(sub); catalog.Snapshot(sub);
+        machinesConfirmedThrough = catalog.Sequence;
         if (supportsDocuments) RefreshDocuments(); // Queued until negotiation ends; covers snapshot and early events.
         UpdateCatalog(); // Establish the subscription baseline before replaying early live events.
         foreach (var e in early)
@@ -189,9 +201,10 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         lock (gate)
         {
-            if (!SupportsMachineList || refreshingMachines || Stopping) return;
+            if (!SupportsMachineList || machineListRequestedAt != null || Stopping) return;
             CancelMachinePoll();
-            refreshingMachines = true;
+            // Only observations predating this request can be confirmed by its reply.
+            machineListRequestedAt = publishedSeq;
             Enqueue(MachineListRequest());
         }
     }
@@ -267,7 +280,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (active != null) throw new CoreException("Detach the current viewer before attaching another pane.");
             string route = RequireTerminalRoute(address, expectedMachineId);
             int id = NextActionId();
-            active = new(this, id, address, expectedMachineId, consume);
+            active = new(this, id, new(expectedMachineId, address), consume);
             ArmDeadline(active, detach: false);
             Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.attach", new { terminal = route, rows, cols, history = 2000, observe = false })));
             return active;
@@ -420,7 +433,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 {
                     // A confirmed stream exit can precede catalog removal. Publish its withdrawal
                     // before any pane-completion callback can reveal the outgoing terminal's card.
-                    if (end.Kind == EndKind.Exited) ledger.PaneExited(new(lease.MachineId, lease.Address));
+                    if (end.Kind == EndKind.Exited) ledger.PaneExited(lease.Target);
                     FinishAttachment(lease, end);
                     if (closing) return new(EndKind.Detached, "Detached.");
                 }
@@ -450,12 +463,15 @@ public sealed partial class CoreSession : IAsyncDisposable
         var previous = machines;
         lock (gate)
         {
-            if (!refreshingMachines) throw new InvalidDataException();
+            if (machineListRequestedAt == null) throw new InvalidDataException();
             machines = MachineDirectory.ReadMachines(Identity, Wire.Result(reply, MachineListId, "machine.list"));
         }
         bool changed = !previous.SequenceEqual(machines);
         if (changed)
         {
+            // Retire the prior binding, not full records buffered since the last confirmed listing.
+            foreach (var old in previous)
+                if (!old.IsLocal && !machines.Any(m => m.Name == old.Name && m.Id == old.Id)) catalog.RetireRoute(old.Name, machinesConfirmedThrough);
             if (supportsDocuments)
             {
                 foreach (var old in previous.Except(machines).Where(m => m.Available)) RetireLayout(old);
@@ -465,7 +481,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
         lock (gate)
         {
-            refreshingMachines = false;
+            machinesConfirmedThrough = machineListRequestedAt.Value;
+            machineListRequestedAt = null;
             ScheduleMachinePoll();
         }
         if (changed) CatalogChanged?.Invoke();
@@ -506,10 +523,10 @@ public sealed partial class CoreSession : IAsyncDisposable
                 return false;
             }
             var ch = Wire.Channel(result);
-            string address = lease.Address;
+            string address = lease.Target.Address;
             var alias = LiveTerminal.AliasOf(address);
             if (ch == events || result.GetProperty("terminal").GetProperty("address").GetString() != address ||
-                !machines.Any(m => m.Id == lease.MachineId && m.Available && m.RouteAlias == alias))
+                !machines.Any(m => m.Id == lease.Target.MachineId && m.Available && m.RouteAlias == alias))
                 throw new CoreException("Unexpected attach channel or terminal identity. Reconnect and reselect.");
             lease.Accept(ch, helloAuto && Wire.Flag(result, "automatic_input"));
             if (lease.Detaching) Queue(lease.Writes, new(ch, Kind.Close, [])); // still on its original detach deadline
@@ -521,6 +538,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     // Only the reader (or Run after joining it) can release the slot and its renderer.
     void FinishAttachment(TerminalAttachment lease, SessionEnd end)
     {
+        ledger.Watch(null);
         ClearDeadline(); active = null; lease.Finish(end);
     }
 
@@ -543,6 +561,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         if (lease.Detaching) return;
         lease.Detaching = true;
+        ledger.Watch(null); // The reader stops rendering before the UI receives the detach acknowledgment.
         ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));

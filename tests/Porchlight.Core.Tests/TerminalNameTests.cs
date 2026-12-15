@@ -10,8 +10,8 @@ public class TerminalNameTests
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([
-            new { address = "t1", state = "live", argv = new[] { @"C:\bin\pwsh.exe" }, title = "OSC is not the program" },
-            new { address = "studio/t1", state = "live", foreground = new { argv = new[] { "/bin/tig" } } }], docs: false, remote: true);
+            new { address = "t1", state = "live", labels = Peer.Labels, argv = new[] { @"C:\bin\pwsh.exe" }, title = "OSC is not the program" },
+            new { address = "studio/t1", state = "live", labels = Peer.Labels, foreground = new { argv = new[] { "/bin/tig" } } }], docs: false, remote: true);
         string Title(string address = "t1") => s.Terminals.Single(t => t.Address == address).Title;
         Assert.AreEqual("pwsh", Title()); Assert.AreEqual("Git Changes", Title("studio/t1"));
         await p.TerminalEvent(81, "t1", "foreground", new { name = "ignored", argv = new[] { @"C:\Tools\LAZYGIT.EXE" } });
@@ -25,7 +25,7 @@ public class TerminalNameTests
     public async Task RootAgentReportEnablesTheLiveTitleAndClearingItRestoresTheCurrentProgram()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([new { address = "t1", state = "live", argv = new[] { "bash" },
+        await using var s = await p.OpenSnapshot([new { address = "t1", state = "live", labels = Peer.Labels, argv = new[] { "bash" },
             status = new { app = "claude-code", title = "Not the terminal title" }, title = "✳ Fix tests" }], docs: false);
         string Title() => s.Terminals.Single().Title;
         Assert.AreEqual("Fix tests", Title());
@@ -55,7 +55,7 @@ public class TerminalNameTests
     public async Task FiltersAgentTitlesLikeDefaultTabStrip(string title, string expected)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([new { address = "t1", state = "live", status = new { app = "claude" }, title }], docs: false);
+        await using var s = await p.OpenSnapshot([new { address = "t1", state = "live", labels = Peer.Labels, status = new { app = "claude" }, title }], docs: false);
         Assert.AreEqual(expected, s.Terminals.Single().Title);
     }
 

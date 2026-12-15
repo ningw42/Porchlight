@@ -26,6 +26,39 @@ public class LayoutReconciliationTests
     }
 
     [TestMethod]
+    public async Task OnlyDirectTabsAreSavedAndTheirLastExitPrunesEvenWithLiveDescendants()
+    {
+        using var p = new Peer();
+        object Child(string address) => new { address, state = "live", parent = "t8", cwd = "/Child" };
+        await using var s = await p.OpenSnapshot([Child("t2"),
+            new { address = "t8", state = "live", labels = Peer.Labels, cwd = "/Project" }, Peer.Owned("t9")],
+            docs: true, save: true, terminalGet: true);
+        await p.ReplyLayout();
+        int save = await Save(p, 1, [Peer.Space("work", "/Project", "t8", "t9")]);
+        await p.Reply(save, new { version = 2 });
+        await p.TerminalEvent(81, "t1", "created", Child("t1"));
+        var local = s.Directory.Machines.Single();
+        var space = s.Directory.SpacesFor(local).Single();
+        Assert.AreEqual("Project", space.DisplayName);
+        CollectionAssert.AreEqual(new[] { "t8", "t9", "t2", "t1" }, s.Directory.TerminalsIn(local, space).Select(t => t.Address).ToArray());
+
+        int seq = 81, version = 2;
+        async Task End(string address, params object[] remaining)
+        {
+            int bytes = await p.WriteTerminalEvent(++seq, address, "finished", null);
+            int probe = await Probe(p, address); await p.Credit(9, bytes);
+            await p.Reply(probe, new { reason = "exited" });
+            int write = await Save(p, version, remaining);
+            await p.Reply(write, new { version = ++version });
+            await p.Fence();
+        }
+        await End("t9", Peer.Space("work", "/Project", "t8"));
+        await End("t8");
+        Assert.IsEmpty(s.Directory.SpacesFor(local));
+        Assert.IsEmpty(s.Terminals);
+    }
+
+    [TestMethod]
     [DataRow("live"), DataRow("holder_lost"), DataRow("server_stop"), DataRow("host_shutdown")]
     [DataRow("signaled"), DataRow("stopped_by_restart"), DataRow("spawn_pending"), DataRow(null)]
     [DataRow("unknown"), DataRow("unavailable"), DataRow("machine_unknown")]

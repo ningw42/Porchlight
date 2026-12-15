@@ -14,16 +14,15 @@ public sealed class TerminalAttachment : IAsyncDisposable
     readonly Decoder decoder = Encoding.UTF8.GetDecoder();
     Action<char[]>? consume;
 
-    internal TerminalAttachment(CoreSession session, int requestId, string address, string machineId, Action<char[]> consume)
+    internal TerminalAttachment(CoreSession session, int requestId, TerminalRef target, Action<char[]> consume)
     {
-        this.session = session; RequestId = requestId; Address = address; MachineId = machineId; this.consume = consume;
+        this.session = session; RequestId = requestId; Target = target; this.consume = consume;
     }
 
     // Mutated under the session gate. Only the pipe reader calls Decode; Finish runs
     // on that reader, or after it has been joined on connection loss.
     internal int RequestId { get; }
-    internal string Address { get; }
-    internal string MachineId { get; }
+    internal TerminalRef Target { get; }
     internal uint Channel { get; private set; }
     internal bool Detaching { get; set; }
     bool closeIssued;

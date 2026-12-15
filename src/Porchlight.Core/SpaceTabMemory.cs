@@ -3,7 +3,7 @@ namespace Porchlight.Core;
 // Owned by one viewer window. Keep IDs, not tab indexes, captions, or live attachments.
 public sealed class SpaceTabMemory
 {
-    readonly Dictionary<(string CoreId, string? SpaceId), string> lastTab = new();
+    readonly Dictionary<(string CoreId, string SpaceId), string> lastTab = new();
 
     public void Remember(Machine machine, TerminalSpace space, string address) =>
         lastTab[(machine.Id, space.Id)] = LiveTerminal.LocalIdOf(address);

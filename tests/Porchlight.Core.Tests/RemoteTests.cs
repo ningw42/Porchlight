@@ -17,8 +17,8 @@ public class RemoteTests
         await p.Hello(machines: true);
         await p.Call("machine.list"); await Machines(p, Machine(), Machine("empty", "other"), Machine("away", "absent", "needs_login"));
         await p.Call("events.subscribe");
-        await p.Reply(2, new { channel = 9, seq = 80, terminals = new[] { Peer.Target(Local), Peer.Target(Remote),
-            Peer.Target("away/t1"), Peer.Target("ghost/t1"), Peer.Target("studio/nested/t4") } });
+        await p.Reply(2, new { channel = 9, seq = 80, terminals = new[] { Peer.Owned(Local), Peer.Owned(Remote),
+            Peer.Owned("away/t1"), Peer.Owned("ghost/t1"), Peer.Owned("studio/nested/t4") } });
         return await open;
     }
 
@@ -109,7 +109,7 @@ public class RemoteTests
     public async Task ClosingWithScheduledOrPendingPollDoesNotWaitForMachines(bool pending)
     {
         using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await OpenConnecting(p, clock, terminals: [Peer.Target()]);
+        await using var s = await OpenConnecting(p, clock, terminals: [Peer.Owned()]);
         await p.Attach(s, _ => { });
         if (pending) await ExpectMachinePoll(p, clock);
         var close = s.DisposeAsync(); await p.Expect(4, 2);

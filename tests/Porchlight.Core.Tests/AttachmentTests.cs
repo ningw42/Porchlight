@@ -27,8 +27,7 @@ public class AttachmentTests
         CollectionAssert.AreEqual("a"u8.ToArray(), await p.Expect(4, exit ? (byte)0 : (byte)6));
         await p.Write(4, 0, [(byte)'A', 0xe2]); await p.Credit(4, 2); // unfinished UTF-8 scalar belongs to A
 
-        byte[] created = "{\"method\":\"event\",\"params\":{\"seq\":81,\"type\":\"created\",\"terminal\":\"t8\",\"data\":{\"address\":\"t8\",\"state\":\"live\"}}}\n"u8.ToArray();
-        await p.Write(9, 0, created); await p.Credit(9, created.Length);
+        await p.TerminalEvent(81, "t8", "created", Peer.Owned("t8"));
         if (exit)
         {
             await p.Write(4, 2, "{\"reason\":\"exited\",\"exit_code\":0}"u8.ToArray());

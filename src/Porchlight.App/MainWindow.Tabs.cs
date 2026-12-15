@@ -64,7 +64,7 @@ public sealed partial class MainWindow
     void RevokeViewer()
     {
         var retiring = connection;
-        SelectTerminal(null);
+        ClearSelection();
         if (retiring != null) _ = ShowRetiredExit(retiring, revision, selectionIntent);
     }
 
@@ -76,10 +76,16 @@ public sealed partial class MainWindow
 
     // Explicit navigation starts a new selection lifetime. A stream end only releases the viewer;
     // its selection can still hand off when the catalog catches up.
-    void SelectTerminal(TerminalRef? target, string? spaceId = null, HandoffFocus focus = HandoffFocus.FromSelection)
+    void SelectTerminal(TerminalRef target, string spaceId, HandoffFocus focus = HandoffFocus.FromSelection)
     {
-        TrackSelection(target == null ? null : new(target, spaceId));
+        TrackSelection(new(target, spaceId));
         RequestViewer(target, focus);
+    }
+
+    void ClearSelection()
+    {
+        TrackSelection(null);
+        RequestViewer(null);
     }
 
     void CreateSpaceRequested(MachineSpaceGroup group) => _ = CreateShell(group.Machine, null);

@@ -9,8 +9,8 @@ public sealed record TabHandoff(TerminalRef? Neighbor, HandoffFocus Focus = Hand
 // One selection's lifetime, including the interval after its stream ends but before its tab disappears.
 public sealed class SelectedTabExit
 {
-    readonly TerminalRef target;
-    sealed class Placement(string? spaceId) { public readonly string? SpaceId = spaceId; }
+    internal TerminalRef Target { get; }
+    sealed class Placement(string spaceId) { public readonly string SpaceId = spaceId; }
     volatile Placement? latest;
     Placement shown;
     int? slot;
@@ -18,24 +18,26 @@ public sealed class SelectedTabExit
     bool follow = true;
     bool Pending => killPending || killAccepted || streamExited || slot.HasValue;
 
-    public SelectedTabExit(TerminalRef target, string? spaceId)
+    public SelectedTabExit(TerminalRef target, string spaceId)
     {
-        this.target = target;
+        Target = target;
         latest = shown = new(spaceId);
     }
 
     (Machine? Owner, TerminalSpace? LiveSpace) Locate(MachineDirectory catalog)
     {
-        var owner = catalog.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
-        return (owner, owner == null ? null : catalog.StartupSpace(owner, target.Address));
+        var owner = catalog.Machines.FirstOrDefault(m => m.Id == Target.MachineId && m.Available);
+        return (owner, owner == null ? null : catalog.StartupSpace(owner, Target.Address));
     }
+
+    internal void RevokePlacement() => latest = null;
 
     // A move and removal can arrive in one frame. Retain the last live placement through removal;
     // even a move away and back gets a fresh identity.
-    internal void ObservePlacement(MachineDirectory catalog)
+    internal void ObservePlacement(MachineDirectory directory)
     {
-        var (owner, space) = Locate(catalog);
-        if (owner == null) latest = null;
+        var (owner, space) = Locate(directory);
+        if (owner == null) RevokePlacement();
         else if (space != null && (latest is not { } last || last.SpaceId != space.Id))
             latest = new(space.Id);
     }
@@ -83,7 +85,7 @@ public sealed class SelectedTabExit
             if (placement != null && placement.SpaceId == liveSpace.Id) shown = placement;
             return null;
         }
-        slot ??= outgoing.ToList().IndexOf(target);
+        slot ??= outgoing.ToList().IndexOf(Target);
         SuppressFollowForCreation();
         if (owner == null || placement != shown) follow = false;
         if (!streamExited && !killAccepted) return null;
