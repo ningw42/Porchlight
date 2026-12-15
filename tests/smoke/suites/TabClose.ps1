@@ -202,3 +202,41 @@ Invoke-SmokeFixture -BeforeConnect {
         (TabsMatch @() '') -and (PaneMatches $null '') -and (SidebarStatus) -ceq 'Program killed.'
     })
 }
+
+# Changing focus during the kill wait is just as deliberate as during the next attach.
+if ($CheckFocus) {
+    Invoke-SmokeFixture -BeforeConnect {
+        $state.layouts = [hashtable]::Synchronized(@{})
+    } -Test {
+        SelectSpace core-local Personal $personal t75
+        $state.expectDetach = $true
+        CloseTab $personal t75 -Now finished
+        CheckRemovedSpace core-local Personal sp2
+        $button = FindId SettingsButton
+        $button.SetFocus()
+        [void](WaitFor 'Settings button focused before acceptance' { $button.Current.HasKeyboardFocus })
+        AuthorizeAttach t77
+        SendCatalogEdit close-accept
+        CheckScope core-local Tools $tools t77
+        if (!$button.Current.HasKeyboardFocus) { throw 'Late kill acceptance stole focus from Settings button' }
+    }
+}
+
+# A rejected in-flight attachment is not the acknowledgment of our own detach.
+Invoke-SmokeFixture -BeforeConnect {
+    $state.layouts = [hashtable]::Synchronized(@{})
+} -Test {
+    $state.holdAttach = $true; AuthorizeAttach t75
+    (SpacePattern core-local Personal).Select()
+    [void](WaitFor 'Personal attachment pending' { !$state.holdAttach })
+    CloseTab $personal t75 -Now finished
+    [void](WaitFor 'pruned before attach grant or kill acceptance' { !(SpaceItem core-local Personal) -and (TabsMatch @() '') })
+    SendCatalogEdit refuse-attach
+    [void](WaitFor 'refusal notice from retired attachment' { (SidebarStatus) -like 'Core refused the attachment.*' })
+    SendCatalogEdit close-accept
+    SendCatalogEdit finish-terminal t77
+    [void](WaitFor 'background removal processed after kill acceptance' {
+        $toolsSpace = $state.layouts['core-local'].value.spaces | Where-Object id -CEQ sp4
+        ($toolsSpace.terminals -join ',') -ceq 't78' -and (PaneMatches $null '') -and (TabsMatch @() '')
+    })
+}

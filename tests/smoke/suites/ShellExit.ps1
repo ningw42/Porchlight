@@ -129,3 +129,20 @@ Invoke-SmokeFixture -BeforeConnect {
         !(FindId AppearanceCategory $settings).Current.HasKeyboardFocus) { throw 'Space handoff moved focus out of Settings' }
     CloseSettings $settings
 }
+
+# First saved placement wins. Personal retains Work's duplicate t74 after its own last exit.
+Invoke-SmokeFixture -BeforeConnect {
+    $state.layouts = [hashtable]::Synchronized(@{})
+    $state.duplicatePlacement = $true
+} -Test {
+    SelectSpace core-local Personal $personal t75
+    StreamFirst $personal t75 6
+    SendCatalogEdit finish-terminal t75
+    [void](WaitFor 'Personal retained only the duplicate saved tab' {
+        $saved = $state.layouts['core-local'].value.spaces | Where-Object id -CEQ sp2
+        ($saved.terminals -join ',') -ceq 't74' -and (SpacePattern core-local Personal).Current.IsSelected
+    })
+    SendCatalogEdit finish-terminal t74
+    CheckRemovedSpace core-local Personal sp2
+    if ((FindId Status).Current.Name -cne 'Program exited (code 6).') { throw 'Background prune replaced exit notice' }
+}

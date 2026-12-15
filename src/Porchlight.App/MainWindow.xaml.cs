@@ -391,6 +391,10 @@ public sealed partial class MainWindow : Window
             var handoff = enterSpace ? null : selectedExit?.Reconcile(catalog, stripDirectory);
             if (handoff?.EnterSpace is { } neighbor)
             {
+                // A delayed × must not adopt a control the user focused while waiting for the kill or prune.
+                if (handoff.Focus == HandoffFocus.FromSelection && viewerHost.SafeFocusMarker() is { } current &&
+                    current != closeFocus && current != releasedPaneFocus && !ReferenceEquals(current, PaneHost) && current != TerminalTabs.SelectedItem)
+                    handoff = handoff with { Focus = HandoffFocus.None };
                 space = neighbor;
                 viewerNotice = null;
                 enterSpace = true;

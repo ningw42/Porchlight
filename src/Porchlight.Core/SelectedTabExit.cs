@@ -4,7 +4,7 @@ public enum HandoffFocus { None, FromPane, FromSelection }
 public sealed record TabHandoff(TerminalRef? Neighbor, HandoffFocus Focus = HandoffFocus.None, TerminalSpace? EnterSpace = null)
 {
     public static TabHandoff Revoke { get; } = new(Neighbor: null);
-    public static TabHandoff Release { get; } = new(Neighbor: null) { Pending = true };
+    public static TabHandoff ReleaseViewerAndWait { get; } = new(Neighbor: null) { Pending = true };
     public bool Pending { get; private init; }
 }
 
@@ -12,12 +12,16 @@ public sealed record TabHandoff(TerminalRef? Neighbor, HandoffFocus Focus = Hand
 public sealed class SelectedTabExit
 {
     internal TerminalRef Target { get; }
-    sealed class Placement(string spaceId) { public readonly string SpaceId = spaceId; }
+    sealed class Placement(string spaceId)
+    {
+        public readonly string SpaceId = spaceId;
+        public volatile MachineDirectory? LastWithSpace;
+    }
     volatile Placement? latest;
     bool observedEmpty; // Reader only; a recovery can be pruned again before the next repaint.
     Placement shown;
     int? slot;
-    string[]? spaceNeighbors;
+    MachineDirectory? outgoingSpaceOrder;
     bool killPending, killAccepted, streamExited, paneFocused, done;
     bool follow = true;
     bool Pending => killPending || killAccepted || streamExited || slot.HasValue;
@@ -45,14 +49,18 @@ public sealed class SelectedTabExit
         else if (space != null)
         {
             if (observedEmpty || latest?.SpaceId != space.Id) latest = new(space.Id);
+            latest.LastWithSpace = directory;
             observedEmpty = false;
         }
         else if (latest is { } last)
         {
             bool occupied = directory.On(owner).Any(t => t.Space.Id == last.SpaceId);
             if (!occupied) observedEmpty = true;
-            if (observedEmpty && !directory.PendingPrunes.Contains((owner.Id, last.SpaceId)) &&
-                directory.SpacesFor(owner).Any(s => s.Id == last.SpaceId)) RevokePlacement();
+            if (directory.SpacesFor(owner).Any(s => s.Id == last.SpaceId))
+            {
+                if (observedEmpty && !directory.PendingPrunes.Contains((owner.Id, last.SpaceId))) RevokePlacement();
+                else last.LastWithSpace = directory;
+            }
         }
     }
 
@@ -87,7 +95,7 @@ public sealed class SelectedTabExit
         if (!streamExited && !killAccepted) done = true;
     }
 
-    // Capture identities, not the vacated row index: the same update can remove other rows above it.
+    // Search by identity, not the vacated row index: one update can remove other rows above it.
     string[] Neighbors(MachineDirectory outgoing, Machine machine)
     {
         var ids = outgoing.SpacesFor(machine).Select(s => s.Id).ToArray();
@@ -100,7 +108,7 @@ public sealed class SelectedTabExit
         if (done) return null;
         var placement = latest;
         var (owner, liveSpace) = Locate(catalog);
-        if (liveSpace != null && spaceNeighbors == null)
+        if (liveSpace != null && outgoingSpaceOrder == null)
         {
             if (Pending && (shown.SpaceId != liveSpace.Id || placement != shown)) follow = false;
             if (placement != null && placement.SpaceId == liveSpace.Id) shown = placement;
@@ -118,12 +126,13 @@ public sealed class SelectedTabExit
         var tabs = catalog.TabsInSpace(owner, shown.SpaceId);
         bool removed = tabs.Length == 0 && !catalog.SpacesFor(owner).Any(s => s.Id == shown.SpaceId);
         bool checking = catalog.PendingPrunes.Contains((owner.Id, shown.SpaceId));
-        if (removed) spaceNeighbors ??= Neighbors(outgoing, owner);
-        else if (checking) spaceNeighbors = Neighbors(catalog, owner);
-        else if (spaceNeighbors != null || tabs.Length == 0) follow = false;
+        // The strip supplies the last displayed order; the reader can see a newer order before pruning.
+        if (removed) outgoingSpaceOrder ??= outgoing;
+        else if (checking) outgoingSpaceOrder = catalog;
+        else if (outgoingSpaceOrder != null || tabs.Length == 0) follow = false;
 
-        if (!streamExited && !killAccepted) return removed ? TabHandoff.Release : null;
-        if (checking && follow) return TabHandoff.Release;
+        if (!streamExited && !killAccepted) return removed ? TabHandoff.ReleaseViewerAndWait : null;
+        if (checking && follow) return TabHandoff.ReleaseViewerAndWait;
         done = true;
         if (!follow || slot < 0) return TabHandoff.Revoke;
         var focus = killPending || killAccepted ? HandoffFocus.FromSelection :
@@ -131,9 +140,9 @@ public sealed class SelectedTabExit
         if (tabs.Length != 0)
             return new(new(owner.Id, tabs[Math.Min(slot.Value, tabs.Length - 1)].Address), focus);
 
-        if (spaceNeighbors == null) return TabHandoff.Revoke;
+        if (outgoingSpaceOrder == null) return TabHandoff.Revoke;
         var live = catalog.On(owner).ToLookup(t => t.Space.Id);
-        foreach (var id in spaceNeighbors)
+        foreach (var id in Neighbors(shown.LastWithSpace ?? outgoingSpaceOrder, owner))
             if (live[id].FirstOrDefault() is { } terminal) return new(null, focus, terminal.Space);
         return TabHandoff.Revoke;
     }

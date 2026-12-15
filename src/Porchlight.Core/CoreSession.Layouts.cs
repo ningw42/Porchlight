@@ -166,8 +166,7 @@ public sealed partial class CoreSession
             }
             slot.Retained.Add(localId);
             // A recovering tab settles an empty space without changing the saved document.
-            var space = slot.Projection!.Locate(localId, null).SpaceId;
-            if (space != null && directory.PendingPrunes.Contains((slot.Machine.Id, space)))
+            if (directory.PendingPrunes.Any(p => p.MachineId == slot.Machine.Id && current.Document.SavedTabs(p.SpaceId).Contains(localId)))
             {
                 PublishCatalog();
                 return true;
@@ -219,14 +218,15 @@ public sealed partial class CoreSession
         if (changed) next = Project();
         if (supportsTerminalGet)
         {
-            foreach (var slot in slots.Values.Where(s => s.Document != null))
+            foreach (var slot in slots.Values)
             {
+                if (slot.Document is not { } doc) continue;
                 var machine = slot.Machine;
                 var occupied = next.On(machine).Select(t => t.Space.Id).ToHashSet();
-                foreach (var id in slot.Retained)
-                    if (slot.Projection!.Locate(id, null).SpaceId is { } retained) occupied.Add(retained);
-                foreach (var id in slot.Projection!.OrderedIds)
-                    if (!occupied.Contains(id)) next.PendingPrunes.Add((machine.Id, id));
+                bool Unresolved(string id) => !slot.Retained.Contains(id) && !IsLiveOrLaunching(machine, id);
+                foreach (var id in doc.Projection.OrderedIds)
+                    if (!occupied.Contains(id) && doc.SavedTabs(id).All(Unresolved))
+                        next.PendingPrunes.Add((machine.Id, id));
             }
         }
         lock (gate)

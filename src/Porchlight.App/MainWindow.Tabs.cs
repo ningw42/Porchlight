@@ -9,6 +9,7 @@ public sealed partial class MainWindow
     // Reuse headers from at most one displaced strip; never cache a space's membership or a viewer.
     TabViewItem[] shownTabs = [], previousStrip = [];
     SelectedTabExit? selectedExit;
+    object? closeFocus;
 
     // Keep the native tab (and keyboard focus) when only the foreground title changes.
     // Neither a display name nor a position in the strip identifies a terminal.
@@ -70,6 +71,7 @@ public sealed partial class MainWindow
 
     void TrackSelection(SelectedTabExit? next)
     {
+        closeFocus = null;
         selectedExit = next;
         session?.TrackSelection(next);
     }
@@ -146,7 +148,11 @@ public sealed partial class MainWindow
             session is not { SupportsKill: true } gateway || selectedMachine?.Id != target.MachineId || selectedSpace == null) return;
         tab.IsClosable = false;
         var close = requested == target ? selectedExit : null;
-        close?.BeginKill();
+        if (close != null)
+        {
+            closeFocus = viewerHost.SafeFocusMarker();
+            close.BeginKill();
+        }
         bool CanShowFeedback() => !closing && session == gateway && shownTabs.Contains(tab) &&
             (close == null || close == selectedExit && requested == target);
         try

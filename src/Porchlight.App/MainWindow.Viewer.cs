@@ -162,10 +162,10 @@ public sealed partial class MainWindow
     {
         await Task.Yield(); // Finish publishing the empty strip even if CLOSE already arrived.
         var end = await retiring.Completion;
-        if (end.Kind == EndKind.Detached || version != revision || intent != selectionIntent ||
-            closing || session == null || createIntent == intent) return;
+        if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
+        if (end.DetachAcknowledged && selectedExit == null) return;
         ShowStatus(viewerNotice = end.Message);
-        if (selectedExit == null) return;
+        if (selectedExit == null || end.DetachAcknowledged) return;
         selectedExit.StreamEnded(end.Kind, focused);
         RefreshList(session);
     }

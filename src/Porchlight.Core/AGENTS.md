@@ -27,7 +27,7 @@
 
 # Spaces and tabs
 
-- Under the session gate, `CoreSession.TrackSelection` installs or clears the window’s `SelectedTabExit`. Each catalog revision publishes its last live placement there before repaint; only that volatile placement crosses threads. All handoff decisions belong to the window thread.
+- Under the session gate, `CoreSession.TrackSelection` installs or clears the window’s `SelectedTabExit`. Each catalog revision publishes the last live placement and the last directory containing its space before repaint; only these volatile references cross threads. All handoff decisions belong to the window thread.
 - For a confirmed exit, prefer the tab at the vacated slot, then the last tab. Only if the space disappears, search surviving IDs below it then above it in the outgoing sidebar order. Skip empty spaces and never cross machines.
 - Distinguish an empty space awaiting dead-tab checks from a retained one. Settling with a retained or live tab cancels a space handoff even when another catalog revision overtakes the repaint.
 - Project the catalog without attaching. Each machine owns a `porchlight` document. Route document requests by stable machine ID for remotes and omit `on` for Local.

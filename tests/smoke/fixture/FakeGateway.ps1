@@ -60,6 +60,7 @@ $layouts['core-local'] = @{ version=1; value=@{ schema=1; spaces=@(
     @{ id='sp4'; folder='/Tools'; terminals=@('t77','t78') }
     if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; folder="/bench-$g"; terminals=@() } } }
 ) } }
+if ($state.duplicatePlacement) { $layouts['core-local'].value.spaces[2].terminals += 't74' }
 $layouts['core-studio'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/work/Work'; terminals=@('t74') }) } }
 $layouts['core-dialing'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/Saved on dialing'; terminals=@('t70') }) } }
 $targets = @{
@@ -119,6 +120,12 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             'release-probe' {
                 WriteFrame 0 0 $heldProbeReply
                 $heldProbeReply = $null
+            }
+            'refuse-attach' {
+                if (!$heldAttachReply) { throw 'No held attachment to refuse' }
+                $refusal = @{ jsonrpc='2.0'; id=$heldAttachId; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
+                WriteFrame 0 0 ($utf8.GetBytes($refusal))
+                $active = 0; $state.activeAddress = $null; $heldAttachReply = $null
             }
             'grant-attach' {
                 WriteFrame 0 0 $heldAttachReply
@@ -302,6 +309,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             $state.columns = $request.params.cols; $state.rows = $request.params.rows
             $result = @{ channel=$active; terminal=$targets[$address] }
             if ($state.holdAttach) {
+                $heldAttachId = $request.id
                 $heldAttachReply = Reply $request.id $result
                 $state.holdAttach = $false
                 continue messages
