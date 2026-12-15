@@ -28,15 +28,16 @@ function OpenSettings([switch]$WaitForActivation) {
     $settings
 }
 
-function HitTestedSettingsTitleBar($settings) {
+function HitTestedSettingsTitleBar($settings, [Nullable[int]]$TopEdgeY = $null) {
     $window = [IntPtr]$settings.Current.NativeWindowHandle
     $titleBar = FindId SettingsTitleBar $settings
     if (!$titleBar -or $titleBar.Current.Name -cne $settings.Current.Name) { return }
     $bar = $titleBar.Current.BoundingRectangle
     if ($bar.IsEmpty) { return }
-    $x = $bar.Left + $bar.Width / 2
-    $y = $bar.Top + $bar.Height / 2
+    $x = [int]($bar.Left + $bar.Width / 2)
+    $y = [int]($bar.Top + $bar.Height / 2)
     if ([PorchlightChrome]::Hit($window, $x, $y) -ne 2) { return } # HTCAPTION
+    if ($null -ne $TopEdgeY -and [PorchlightChrome]::Hit($window, $x, $TopEdgeY) -ne 2) { return }
     $scale = [PorchlightChrome]::GetDpiForWindow($window) / 96.0
     $drag = NewScreenRect ($x - 24 * $scale) ($y - 6 * $scale) (48 * $scale) (12 * $scale)
 
@@ -47,10 +48,13 @@ function HitTestedSettingsTitleBar($settings) {
     $rects = [ordered]@{}
     foreach ($id in $hits.Keys) {
         $r = (FindId $id $settings).Current.BoundingRectangle
-        if (!$r -or $r.IsEmpty -or [PorchlightChrome]::Hit($window, $r.Left + $r.Width / 2, $r.Top + $r.Height / 2) -ne $hits[$id]) { return }
+        if (!$r -or $r.IsEmpty) { return }
+        $cx = [int]($r.Left + $r.Width / 2)
+        if ([PorchlightChrome]::Hit($window, $cx, [int]($r.Top + $r.Height / 2)) -ne $hits[$id]) { return }
+        if ($null -ne $TopEdgeY -and [PorchlightChrome]::Hit($window, $cx, $TopEdgeY) -ne $hits[$id]) { return }
         $rects[$id] = $r
     }
-    [pscustomobject]@{ Bounds = $bar; Drag = $drag; Buttons = $rects }
+    [pscustomobject]@{ Bounds = $bar; Drag = $drag; Center = [Drawing.Point]::new($x, $y); Buttons = $rects }
 }
 
 function SelectSettingsPage($settings, $name) {

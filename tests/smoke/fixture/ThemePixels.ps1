@@ -84,11 +84,8 @@ function NewThemeSample([bool]$owned, [string]$reason, $rect, [double]$median = 
     }
 }
 
-function MeasureThemeRegion([IntPtr]$ownerHwnd, [Parameter(Mandatory)]$rect) {
-    if ($rect.Width -lt 4 -or $rect.Height -lt 2) {
-        return NewThemeSample $false "rect too small ($($rect.Width)x$($rect.Height))" $rect
-    }
-    $result = Invoke-OwnedScreenCapture $rect {
+function ReadOwnedWindowPixels([IntPtr]$ownerHwnd, [Parameter(Mandatory)]$rect) {
+    Invoke-OwnedScreenCapture $rect {
         $occ = [IntPtr]::Zero; $bx = 0; $by = 0
         if (![PorchlightSmoke.ScreenPixels]::VerifyRectAllPixelsOwned($ownerHwnd, $rect.X, $rect.Y, $rect.Width, $rect.Height, [ref]$occ, [ref]$bx, [ref]$by)) {
             "at ($bx,$by) by HWND $occ (expected $ownerHwnd)"
@@ -100,12 +97,24 @@ function MeasureThemeRegion([IntPtr]$ownerHwnd, [Parameter(Mandatory)]$rect) {
         $pixels = [int[]]::new($rect.Width * $rect.Height)
         try { [Runtime.InteropServices.Marshal]::Copy($bits.Scan0, $pixels, 0, $pixels.Length) }
         finally { $bmp.UnlockBits($bits) }
-        $median = 0.0; $min = 0.0; $max = 0.0
-        [PorchlightSmoke.ScreenPixels]::SummarizeLuma($pixels, [ref]$median, [ref]$min, [ref]$max)
-        NewThemeSample $true '' $rect $median $min $max
+        [pscustomobject]@{ Owned = $true; Reason = ''; Pixels = $pixels }
     }
+}
+
+function SummarizeThemePixels([int[]]$pixels, $rect = $null) {
+    EnsureScreenPixelHelpers
+    $median = 0.0; $min = 0.0; $max = 0.0
+    [PorchlightSmoke.ScreenPixels]::SummarizeLuma($pixels, [ref]$median, [ref]$min, [ref]$max)
+    NewThemeSample $true '' $rect $median $min $max
+}
+
+function MeasureThemeRegion([IntPtr]$ownerHwnd, [Parameter(Mandatory)]$rect) {
+    if ($rect.Width -lt 4 -or $rect.Height -lt 2) {
+        return NewThemeSample $false "rect too small ($($rect.Width)x$($rect.Height))" $rect
+    }
+    $result = ReadOwnedWindowPixels $ownerHwnd $rect
     if (!$result.Owned) { return NewThemeSample $false $result.Reason $rect }
-    $result
+    SummarizeThemePixels $result.Pixels $rect
 }
 
 function Test-SurfacePolarity($sample, [ValidateSet('Light','Dark')]$expected, [switch]$requireGlyphContrast) {

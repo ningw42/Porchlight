@@ -30,6 +30,7 @@ public sealed partial class MainWindow
     {
         if (!AppWindowTitleBar.IsCustomizationSupported()) return;
         ExtendsContentIntoTitleBar = true;
+        TitleBarFrame.Attach(this);
         // The system offers 32 or 48 DIPs, not the restored strip's 40. Draw the buttons
         // in that row but register their real caption roles for native input and Snap Layouts.
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;

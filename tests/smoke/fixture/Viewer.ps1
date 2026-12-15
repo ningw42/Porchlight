@@ -1,27 +1,40 @@
 using namespace System.Windows.Automation
 using namespace System.IO.Pipes
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 # Query the fixture HWND's non-client hit test; don't move the mouse or send clicks to the desktop.
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class PorchlightChrome {
+    [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32", SetLastError=true)] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32")] public static extern uint MapVirtualKey(uint code, uint mapType);
+    [DllImport("user32")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32")] static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32", EntryPoint="GetWindowLongW")] static extern int GetWindowLong32(IntPtr hwnd, int index);
+
     public static void Resize(IntPtr hwnd, int w, int h) {
         // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
         if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, w, h, 0x16)) throw new System.ComponentModel.Win32Exception();
     }
-    [DllImport("user32")] public static extern uint MapVirtualKey(uint code, uint mapType);
-    [DllImport("user32")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32")] static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    public static bool HasMaximizeBox(IntPtr hwnd) => (GetWindowLong32(hwnd, -16) & 0x00010000) != 0;
+    static IntPtr PackPoint(int x, int y) => (IntPtr)(uint)((x & 0xffff) | ((y & 0xffff) << 16));
+
     public static int Hit(IntPtr hwnd, int x, int y) =>
-        (int)SendMessage(hwnd, 0x0084, IntPtr.Zero, (IntPtr)((x & 0xffff) | (y << 16)));
+        (int)SendMessage(hwnd, 0x0084, IntPtr.Zero, PackPoint(x, y));
+
+    public static void DoubleClickCaption(IntPtr hwnd, int x, int y) {
+        int hit = Hit(hwnd, x, y);
+        if (hit != 2) throw new InvalidOperationException($"Expected HTCAPTION (2) at ({x},{y}), got {hit}.");
+        if (!PostMessage(hwnd, 0x00A3, (IntPtr)hit, PackPoint(x, y))) throw new System.ComponentModel.Win32Exception();
+    }
 }
 '@
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 . "$PSScriptRoot/../Find-TerminalItem.ps1"
 
 function FindId($id, $within = $root) {
@@ -99,16 +112,18 @@ function StatusHidden {
     $status = FindId Status
     !$status -or $status.Current.IsOffscreen
 }
-function CaptionFits($expectedHeight) {
+function CaptionFits($expectedHeight, [Nullable[int]]$TopEdgeY = $null) {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $row = (FindId AppTitleBar).Current.BoundingRectangle
     if (!$row -or $row.IsEmpty -or [Math]::Abs($row.Height / $scale - $expectedHeight) -gt 1) { return $false }
-    # Check the visual bounds AND the native hit at the bottom of each button, not just its center.
+    # Check the visual bounds, bottom hit, and (when requested) exact top-edge hit of each button.
     $roles = @{ Minimize=8; Maximize=9; Close=20 }
     foreach ($id in $roles.Keys) {
         $r = (FindId $id).Current.BoundingRectangle
-        if (!$r -or $r.IsEmpty -or [Math]::Abs($r.Top - $row.Top) -gt 1 -or [Math]::Abs($r.Bottom - $row.Bottom) -gt 1 -or
-            [PorchlightChrome]::Hit($hwnd, $r.Left + $r.Width / 2, $r.Bottom - 2 * $scale) -ne $roles[$id]) { return $false }
+        if (!$r -or $r.IsEmpty -or [Math]::Abs($r.Top - $row.Top) -gt 1 -or [Math]::Abs($r.Bottom - $row.Bottom) -gt 1) { return $false }
+        $cx = [int]($r.Left + $r.Width / 2)
+        if ([PorchlightChrome]::Hit($hwnd, $cx, $r.Bottom - 2 * $scale) -ne $roles[$id]) { return $false }
+        if ($null -ne $TopEdgeY -and [PorchlightChrome]::Hit($hwnd, $cx, $TopEdgeY) -ne $roles[$id]) { return $false }
     }
     return $true
 }

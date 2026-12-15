@@ -19,21 +19,26 @@ if ($MeasureSwitchTabs -and ($CheckSidebarPixels -or $PSBoundParameters.Contains
 $exePath = (Get-Item -LiteralPath $Exe).FullName
 . "$PSScriptRoot/fixture/Viewer.ps1"
 . "$PSScriptRoot/fixture/NotificationRegistration.ps1"
-Assert-NotificationRegistrationUnchanged $exePath {
-    if ($MeasureSwitchTabs) {
-        & "$PSScriptRoot/suites/SwitchBenchmark.ps1"
-    } else {
-        if ($CheckSidebarPixels -and 'SidebarPixels' -notin $Suite) { $Suite += 'SidebarPixels' }
-        $expanded = foreach ($name in $Suite) {
-            if ($name -eq 'Settings') {
-                'SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence'
-                if ($CheckFocus) { 'SettingsFocus' }
-            } else { $name }
-        }
-        foreach ($name in $expanded | Select-Object -Unique -CaseInsensitive) {
-            Write-Host "Running smoke suite: $name"
-            & "$PSScriptRoot/suites/$name.ps1"
-            Write-Host "Passed: $name"
+$oldThreadDpi = [PorchlightChrome]::SetThreadDpiAwarenessContext([IntPtr](-4))
+try {
+    Assert-NotificationRegistrationUnchanged $exePath {
+        if ($MeasureSwitchTabs) {
+            & "$PSScriptRoot/suites/SwitchBenchmark.ps1"
+        } else {
+            if ($CheckSidebarPixels -and 'SidebarPixels' -notin $Suite) { $Suite += 'SidebarPixels' }
+            $expanded = foreach ($name in $Suite) {
+                if ($name -eq 'Settings') {
+                    'SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence'
+                    if ($CheckFocus) { 'SettingsFocus' }
+                } else { $name }
+            }
+            foreach ($name in $expanded | Select-Object -Unique -CaseInsensitive) {
+                Write-Host "Running smoke suite: $name"
+                & "$PSScriptRoot/suites/$name.ps1"
+                Write-Host "Passed: $name"
+            }
         }
     }
+} finally {
+    [void][PorchlightChrome]::SetThreadDpiAwarenessContext($oldThreadDpi)
 }

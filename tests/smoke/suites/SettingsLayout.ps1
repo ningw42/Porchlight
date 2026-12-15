@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/WindowFrame.ps1"
 
 function SegmentedRowIs($picker, [string[]]$expected) {
     if (!$picker -or $picker.Current.IsOffscreen) { return $false }
@@ -346,17 +347,84 @@ function CheckBehaviorSwitchesLeavePreviewAlone($settings, $text) {
     $blink.Toggle()
 }
 
+function Test-SettingsAppearanceTitleBar($settings, [Nullable[int]]$TopEdgeY = $null) {
+    $chrome = HitTestedSettingsTitleBar $settings $TopEdgeY
+    if (!$chrome) { return }
+    $nav = (FindId Categories $settings).Current.BoundingRectangle
+    $heading = (FindId AppearancePageHeading $settings).Current.BoundingRectangle
+    if (!$nav -or $nav.IsEmpty -or !$heading -or $heading.IsEmpty -or
+        $nav.Top -lt $chrome.Bounds.Bottom -or $heading.Top -lt $chrome.Bounds.Bottom) { return }
+    foreach ($r in $chrome.Buttons.Values) { if ($r.Bottom -gt $nav.Top) { return } }
+    $chrome
+}
+
 function CheckAppearanceTitleBar($settings) {
     [void](WaitFor 'extended Settings title bar with a native drag region above navigation and Appearance' {
-        $chrome = HitTestedSettingsTitleBar $settings
-        if (!$chrome) { return }
-        $nav = (FindId Categories $settings).Current.BoundingRectangle
-        $heading = (FindId AppearancePageHeading $settings).Current.BoundingRectangle
-        if (!$nav -or $nav.IsEmpty -or !$heading -or $heading.IsEmpty -or
-            $nav.Top -lt $chrome.Bounds.Bottom -or $heading.Top -lt $chrome.Bounds.Bottom) { return }
-        foreach ($r in $chrome.Buttons.Values) { if ($r.Bottom -gt $nav.Top) { return } }
-        $true
+        [bool](Test-SettingsAppearanceTitleBar $settings)
     })
+}
+
+function InvokeSettingsCaptionButton($settings, [string]$id) {
+    (WaitFor "Settings $id caption button" { FindId $id $settings }).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+
+function InspectSettingsMaximizedChrome($settings, $monitor) {
+    $topY = $monitor.WorkArea.Top
+    $chrome = Test-SettingsAppearanceTitleBar $settings $topY
+    if (!$chrome) { return }
+    $scale = $monitor.Dpi / 96.0
+    $minLeft = [int][Math]::Floor($chrome.Buttons['Minimize'].Left)
+    $rightSpanEnd = $minLeft - [int][Math]::Ceiling(16 * $scale)
+    $spans = @(
+        [pscustomobject]@{
+            Name = 'CenterDrag'
+            Left = $chrome.Drag.Left
+            Right = $chrome.Drag.Right
+        },
+        [pscustomobject]@{
+            Name = 'RightDrag'
+            Left = $rightSpanEnd - [int][Math]::Ceiling(48 * $scale)
+            Right = $rightSpanEnd
+        }
+    )
+    $ok = [Math]::Abs($chrome.Bounds.Top - $topY) -le 1 -and
+        [Math]::Abs($chrome.Bounds.Height - 32 * $scale) -le 1.5
+    [pscustomobject]@{
+        Ok = $ok
+        Spans = $spans
+        DragTopX = $chrome.Center.X
+        Detail = "titleTop=$($chrome.Bounds.Top) titleH=$($chrome.Bounds.Height) titleBottom=$($chrome.Bounds.Bottom)"
+    }
+}
+
+function CheckSettingsMixedDpiMaximize($settings) {
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    $windowPattern = $settings.GetCurrentPattern([WindowPattern]::Pattern)
+    $contrastingMode = if ((ExpectedSystemTheme) -eq 'Light') { 'Dark' } else { 'Light' }
+    $switchedMode = !(WindowsHighContrastEnabled)
+    if ($switchedMode) { SelectColorMode $settings $contrastingMode }
+    try {
+        Invoke-MixedDpiMaximizeRoundTrip `
+            -targetHwnd $settingsHwnd `
+            -windowElement $settings `
+            -windowName 'Settings' `
+            -expectedPolarity $contrastingMode `
+            -CheckRestoredChrome { [bool](Test-SettingsAppearanceTitleBar $settings) } `
+            -PrepareRestored $null `
+            -GetRestoredDragPoint { (HitTestedSettingsTitleBar $settings).Center } `
+            -InvokeMaximizeButton { InvokeSettingsCaptionButton $settings Maximize } `
+            -InvokeRestoreButton { InvokeSettingsCaptionButton $settings Restore } `
+            -InspectMaximizedChrome { param($monitor) InspectSettingsMaximizedChrome $settings $monitor }
+
+        # Verify Settings' system Minimize button as well, then return to Normal.
+        InvokeSettingsCaptionButton $settings Minimize
+        [void](WaitFor 'Settings minimized via system button' { $windowPattern.Current.WindowVisualState -eq 'Minimized' })
+        $windowPattern.SetWindowVisualState('Normal')
+        [void](WaitFor 'Settings restored after system Minimize' { $windowPattern.Current.WindowVisualState -eq 'Normal' })
+        CheckAppearanceTitleBar $settings
+    } finally {
+        if ($switchedMode) { SelectColorMode $settings System }
+    }
 }
 
 function CheckAppearanceLayout($settings) {
@@ -386,14 +454,8 @@ function CheckAppearanceLayout($settings) {
         })
         CheckAppearanceTitleBar $settings
     }
-    $windowPattern = $settings.GetCurrentPattern([WindowPattern]::Pattern)
-    $windowPattern.SetWindowVisualState('Maximized')
-    [void](WaitFor 'maximized Settings' { $windowPattern.Current.WindowVisualState -eq 'Maximized' })
-    CheckAppearanceTitleBar $settings
-    $windowPattern.SetWindowVisualState('Normal')
-    [void](WaitFor 'restored Settings' { $windowPattern.Current.WindowVisualState -eq 'Normal' })
-    CheckAppearanceTitleBar $settings
     [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
+    CheckSettingsMixedDpiMaximize $settings
 }
 
 Invoke-SmokeFixture -BeforeConnect {

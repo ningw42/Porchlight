@@ -47,6 +47,7 @@
 - Await `SettingsStore.OpenAsync` independently of gateway connection before enabling Settings or mounting the first pane.
 - On `AppWindow.Closing`, close `SettingsWindow`, cancel the window lifetime token, await any in-progress `connecting` task and startup settings load, and await `SettingsStore.FlushAsync()` alongside teardown without passing the cancelled window lifetime token; notify the user if flush fails.
 - After `InitializeComponent()`, configure the title bar, attach the window to `AppTheme`, then `Activate()`. Settings extends its backdrop into a WinUI `TitleBar` with system caption buttons when customization is supported; the main window keeps its custom tab strip.
+- Attach `TitleBarFrame` whenever `ExtendsContentIntoTitleBar` is enabled so maximized client tops align to the active display's work area across mixed-DPI monitors without altering restored frames or the native-caption fallback.
 - `AppTheme` owns `RequestedTheme`, `AppWindowTitleBar.PreferredTheme`, and `Window.SystemBackdrop`, uses a theme- and High-Contrast-aware solid composition brush for `None` and unsupported OS fallback, and disposes/clears the active backdrop while detaching on `Window.Closed`.
 - Update `RequestedTheme` under a re-entrancy guard before reading the primary root's `ActualTheme` to resolve the terminal scheme, and place control-level `<StaticResource>` brush aliases inside `<ResourceDictionary.ThemeDictionaries>` (`Default`, `Light`, `HighContrast`) so runtime theme switches re-evaluate them.
 

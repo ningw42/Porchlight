@@ -1,6 +1,118 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/WindowFrame.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
+
+function MainWindowFooterDragPoint {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    $minRect = (FindId Minimize).Current.BoundingRectangle
+    $titleRow = (FindId AppTitleBar).Current.BoundingRectangle
+    [Drawing.Point]::new([int]($minRect.Left - 16 * $scale), [int]($titleRow.Top + $titleRow.Height / 2))
+}
+
+function InspectMainWindowMaximizedChrome($monitor, [string]$firstTabLabel) {
+    if ((FindId Maximize).Current.Name -cne 'Restore' -or $toggle.Current.ToggleState -ne 'On') { return }
+    $titleRow = (FindId AppTitleBar).Current.BoundingRectangle
+    $toggleRect = (FindId SidebarToggle).Current.BoundingRectangle
+    $tabsEl = FindId TerminalTabs
+    $tabsRect = if ($tabsEl) { $tabsEl.Current.BoundingRectangle }
+    $tabItem = if ($tabsEl) { Find-TerminalItem $tabsEl $viewer.Id $firstTabLabel }
+    $tabRect = if ($tabItem) { $tabItem.Current.BoundingRectangle }
+    $frameRect = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $minRect = (FindId Minimize).Current.BoundingRectangle
+    if (!$titleRow -or $titleRow.IsEmpty -or !$toggleRect -or $toggleRect.IsEmpty -or
+        !$tabsRect -or $tabsRect.IsEmpty -or !$tabRect -or $tabRect.IsEmpty -or
+        !$frameRect -or $frameRect.IsEmpty -or !$minRect -or $minRect.IsEmpty) { return }
+
+    $scale = $monitor.Dpi / 96.0
+    $topY = $monitor.WorkArea.Top
+    $toggleHit = [PorchlightChrome]::Hit($hwnd, [int]($toggleRect.Left + $toggleRect.Width / 2), $topY)
+    $tabHit = [PorchlightChrome]::Hit($hwnd, [int]($tabRect.Left + $tabRect.Width / 2), $topY)
+    $sidebarDragHit = [PorchlightChrome]::Hit($hwnd, [int](($toggleRect.Right + $tabsRect.Left) / 2), $topY)
+    $dragTopX = (MainWindowFooterDragPoint).X
+    $footerDragHit = [PorchlightChrome]::Hit($hwnd, $dragTopX, $topY)
+    $captionFitsTop = CaptionFits 32 -TopEdgeY $topY
+    $footerRight = [int][Math]::Floor($minRect.Left) - [int][Math]::Ceiling(8 * $scale)
+    $spans = @(
+        [pscustomobject]@{
+            Name = 'SidebarDrag'
+            Left = [int][Math]::Ceiling($toggleRect.Right + 12 * $scale)
+            Right = [int][Math]::Floor($tabsRect.Left - 12 * $scale)
+        },
+        [pscustomobject]@{
+            Name = 'FooterDrag'
+            Left = $footerRight - [int][Math]::Ceiling(40 * $scale)
+            Right = $footerRight
+        }
+    )
+    $ok = [Math]::Abs($titleRow.Top - $topY) -le 1 -and
+        [Math]::Abs($titleRow.Height - 32 * $scale) -le 1.5 -and
+        [Math]::Abs($frameRect.Top - $titleRow.Bottom) -le 1 -and
+        [Math]::Abs($toggleRect.Top - $topY) -le 1 -and
+        [Math]::Abs($tabRect.Top - $topY) -le 1 -and
+        $toggleHit -eq 1 -and $tabHit -eq 1 -and $sidebarDragHit -eq 2 -and $footerDragHit -eq 2 -and
+        $captionFitsTop -and (TabsInCaption $firstTabLabel)
+    [pscustomobject]@{
+        Ok = $ok
+        Spans = $spans
+        DragTopX = $dragTopX
+        Detail = "titleTop=$($titleRow.Top) titleH=$($titleRow.Height) toggleTop=$($toggleRect.Top) " +
+            "tabTop=$($tabRect.Top) frameTop=$($frameRect.Top) topHits=(toggle=$toggleHit,tab=$tabHit,sidebarDrag=$sidebarDragHit,footerDrag=$footerDragHit,captionFitsTop=$captionFitsTop)"
+    }
+}
+
+function EnsureOpenSidebarAndCaption([string]$firstTabLabel, [string]$stageLabel) {
+    $sidebarToggleGate = @{ Toggled = $false }
+    [void](WaitFor "$stageLabel with open sidebar and settled caption" {
+        if ($toggle.Current.ToggleState -ne 'On') {
+            if (!$sidebarToggleGate.Toggled) {
+                $toggle.Toggle()
+                $sidebarToggleGate.Toggled = $true
+            }
+            return
+        }
+        $sidebarToggleGate.Toggled = $false
+        $browser = FindId MachineBrowser
+        $browser -and !$browser.Current.IsOffscreen -and (TabsInCaption $firstTabLabel) -and (CaptionFits 40)
+    })
+}
+
+function SetMainWindowColorModeInMemory([ValidateSet('System','Light','Dark')][string]$mode) {
+    $settings = OpenSettings
+    try { SelectColorMode $settings $mode }
+    finally { CloseSettings $settings }
+}
+
+function CheckMainWindowMixedDpiMaximize {
+    $contrastingPolarity = if ((ExpectedSystemTheme) -eq 'Light') { 'Dark' } else { 'Light' }
+    $switchedMode = !(WindowsHighContrastEnabled)
+    if ($switchedMode) { SetMainWindowColorModeInMemory $contrastingPolarity }
+    try {
+        Invoke-MixedDpiMaximizeRoundTrip `
+            -targetHwnd $hwnd `
+            -windowElement $root `
+            -windowName 'MainWindow' `
+            -expectedPolarity $contrastingPolarity `
+            -CheckRestoredChrome { (CaptionFits 40) -and ((FindId Maximize).Current.Name -ceq 'Maximize') } `
+            -PrepareRestored { param($stage) EnsureOpenSidebarAndCaption $personal.t75 "MainWindow ($stage)" } `
+            -GetRestoredDragPoint { MainWindowFooterDragPoint } `
+            -InvokeMaximizeButton { (Pattern Maximize ([InvokePattern]::Pattern)).Invoke() } `
+            -InvokeRestoreButton { (Pattern Maximize ([InvokePattern]::Pattern)).Invoke() } `
+            -InspectMaximizedChrome { param($monitor) InspectMainWindowMaximizedChrome $monitor $personal.t75 } `
+            -ExerciseWhileMaximizedOnOther {
+                param($otherMonitor)
+                SelectSpace core-local Work $localWork t74
+                CommitTerminal $localWork t76
+                [void](AssertMaximizedExtendedWindow $hwnd $root $otherMonitor $contrastingPolarity 'MainWindow maximized on secondary-DPI display after tab switch' {
+                    param($mon) InspectMainWindowMaximizedChrome $mon $localWork.t74
+                })
+                SelectSpace core-local Personal $personal t75
+            }
+    } finally {
+        if ($switchedMode) { SetMainWindowColorModeInMemory System }
+    }
+}
 
 # UIA bounds include the visible feet. Anchor both sides to the close button inside the same
 # selected tab: this distinguishes aligning the fill from aligning the tip, without assuming theme colors.
@@ -63,15 +175,7 @@ Invoke-SmokeFixture -Test {
     })
 
     $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
-    foreach ($visualState in 'Maximized','Normal') {
-        (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
-        $height = if ($visualState -eq 'Maximized') { 32 } else { 40 }
-        $action = if ($visualState -eq 'Maximized') { 'Restore' } else { 'Maximize' }
-        [void](WaitFor "$visualState with a $height DIP caption and $action button" {
-            $window.Current.WindowVisualState -eq $visualState -and (FindId Maximize).Current.Name -ceq $action -and
-            (TabsInCaption $personal.t75) -and (CaptionFits $height)
-        })
-    }
+    CheckMainWindowMixedDpiMaximize
     (Pattern Minimize ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'caption minimized the window' { $window.Current.WindowVisualState -eq 'Minimized' })
     $window.SetWindowVisualState('Normal')

@@ -20,6 +20,7 @@ public sealed partial class SettingsWindow : Window
             ExtendsContentIntoTitleBar = true;
             SettingsTitleBar.Visibility = Visibility.Visible;
             SetTitleBar(SettingsTitleBar);
+            TitleBarFrame.Attach(this);
         }
         appTheme.Attach(this);
         // Give the window a focus target before the page chooses its first editor.
