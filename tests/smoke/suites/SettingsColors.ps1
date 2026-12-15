@@ -243,7 +243,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $mounted = WaitForTerminalText PaneHost $root 'Fixture t75'
     if (!$originalPane.Equals($mounted.DocumentRange.GetEnclosingElement())) { throw 'Changing schemes replaced the active terminal' }
 
-    SelectSpace core-local Unassigned $unassigned t77
+    SelectSpace core-local Tools $tools t77
     CheckColor t77 '4;1' '#ED8796' 'to mount the retained Macchiato palette'
     CheckMacchiatoResets t77 # New panes must establish the same reset defaults.
 }

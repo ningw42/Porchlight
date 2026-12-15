@@ -2,15 +2,17 @@
 
 Porchlight is a Windows desktop client for HerdR terminals. Pick a machine and space in the sidebar, then a terminal tab to see its screen and type into it. Hover over a machine header and click **+** to create a space with its first shell, or click **+** after the last tab to open another shell in the selected space.
 
-Each space takes its name from the first live tab’s Git checkout or working folder. Porchlight saves spaces and tab order separately on each machine. It doesn’t import layouts or share agent read status with HerdR’s desktop app. Terminals without a Porchlight space appear under **Unassigned**. To add an external terminal to a space, pass `--label porchlight.space=<id>` to `hc run`.
+Porchlight shows only terminals in its own spaces. It saves spaces and tab order separately on each machine and doesn’t import layouts or share agent read status with HerdR’s desktop app. To add an external terminal to a space, pass `--label porchlight.space=<id>` to `hc run`.
 
-Choose **Agents** in the sidebar to see reporting agents across machines, with those waiting for input or review first. Switching sidebar views leaves your terminal and typing alone. Select an agent to open its terminal; viewing a completed turn in the active main window marks it seen.
+Sub-agents launched from a Porchlight terminal on the same machine appear as temporary tabs at the end of its space. They disappear when their live link to that space ends. Only regular tabs are saved, and the first live regular tab’s Git checkout or working folder names the space.
+
+Choose **Agents** in the sidebar to see reporting agents across machines, with those waiting for input or review first. Switching sidebar views leaves your terminal and typing alone. Select an agent or a nested sub-agent to open its terminal; viewing a completed turn in the active main window marks it seen.
 
 When an agent in another terminal needs input or finishes, a card appears over the workspace, even when the sidebar is hidden or you’re using another app. Click the card to open that terminal, or dismiss it with **×** to keep the turn unread. While you’re away, Windows can also notify you, including about the terminal already on screen. Click a Windows notification to return to its terminal. Windows shows the app, status, machine, and space—not the terminal title.
 
 Returning to Porchlight clears its Windows notifications and leaves the cards in place. Settings counts as part of Porchlight unless the main window is minimized. A turn that finishes behind Settings stays unread until you return to its pane in the main window.
 
-Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. When the last terminal ends, the pane stays empty and shows the exit reason when available. Porchlight removes the space once HerdR confirms all its terminals have ended. Recovering or temporarily unreachable terminals keep their places. Losing the connection does not switch tabs, and a background tab ending does not interrupt the current terminal.
+Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. When the last terminal ends, the pane stays empty and shows the exit reason when available. Porchlight removes the space once HerdR confirms all its regular tabs have ended. Recovering or temporarily unreachable terminals keep their places. Losing the connection does not switch tabs, and a background tab ending does not interrupt the current terminal.
 
 ## Getting started
 
@@ -20,7 +22,7 @@ You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core
 
 - [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. Only the selected tab has an interactive pane. Closing doesn’t wait for a layout save.
 - Porchlight currently uses Windows Terminal’s `TermControl` (via `XamlToolkit.WinUI.Terminal`) for terminal emulation and rendering in both the live pane and the Settings preview.
-- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and keeps one connection to read the machine and terminal catalog and switch the pane’s attachment without reconnecting. It saves tab order and agent read status separately on each core and appends newly labelled terminals at the right edge.
+- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and keeps one connection to read the machine and terminal catalog and switch the pane’s attachment without reconnecting. It saves tab order and agent read status separately on each core and appends newly labelled terminals before temporary tabs.
 - HerdR owns the background daemon and shells and relays connections to its configured remote machines. Porchlight doesn’t open SSH sessions, and explicit `--pipe` targets never auto-start a core.
 
 ## Credits

@@ -357,7 +357,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     }
     CheckReloadedAppearance t75 # The size edits reloaded settings on the original attachment.
 
-    SelectSpace core-local Unassigned $unassigned t77
+    SelectSpace core-local Tools $tools t77
     $next = WaitForTerminalText PaneHost $root 'Fixture t77'
     $nextPane = $next.DocumentRange.GetEnclosingElement()
     [void](WaitFor 'later mount uses the edited font face and cell height' { (NativeFace $next) -ceq $face -and (TerminalRowHeight $next 'Fixture') -eq $height })

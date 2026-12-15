@@ -199,7 +199,9 @@ function CheckScope($machine, $space, $terminals, $address) {
     $label = if ($address) { $terminals[$address] } else { '' }
     [void](WaitFor "$machine / $space, tabs [$($terminals.Values -join ', ')], viewer '$address'" {
         $item = SpaceItem $machine $space
-        (StatusHidden) -and $item -and $item.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
+        # A layout move can replace the sidebar row between lookup and selection.
+        $selection = $null
+        (StatusHidden) -and $item -and $item.TryGetCurrentPattern([SelectionItemPattern]::Pattern, [ref]$selection) -and $selection.Current.IsSelected -and
             (TabsMatch $terminals.Values $label) -and (PaneMatches $address $label)
     })
     if ($machine -eq 'core-studio' -and (SpacePattern core-local Work).Current.IsSelected) { throw 'Two spaces selected' }
@@ -326,7 +328,7 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
     # Expected wire routes and their UI labels are deliberately distinct on the relayed core.
     $localWork = @{ t74='t74 · pwsh'; t76='t76 · work sibling' }
     $remoteWork = @{ 'core-studio/t74'='studio/t74 · remote twin'; 'core-studio/t76'='studio/t76 · remote sibling' }
-    $unassigned = @{ t77='t77 · loose first'; t78='t78 · loose second' }
+    $tools = @{ t77='t77 · loose first'; t78='t78 · loose second' }
     $personal = @{ t75='t75 · π - ScopeJobs' }
     # Bind before starting the viewer. One hello and one subscription on this pipe; no real core or program.
     $name = 'porchlight-smoke-' + [guid]::NewGuid().ToString('N')

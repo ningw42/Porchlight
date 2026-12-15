@@ -14,7 +14,7 @@ $python = (Get-Command python.exe -CommandType Application | Select-Object -Firs
 $prefix = '\\.\pipe\'
 if (!$Pipe.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $Pipe.Substring($prefix.Length) -notmatch '^[^/:\\]+$') { throw 'Supply the exact existing local core pipe.' }
 $nonce = [Guid]::NewGuid().ToString('N'); $name = 'pl-smoke-' + $nonce.Substring(0,16)
-$spaceId = "sp$nonce" # Exit must never hand off to another user's terminal in Unassigned.
+$spaceId = "sp$nonce" # A private space keeps both viewer launches isolated from other terminals.
 $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $Pipe.Substring($prefix.Length), 'InOut','Asynchronous,CurrentUserOnly','Identification')
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 . "$PSScriptRoot/fixture/ScreenPixels.ps1"

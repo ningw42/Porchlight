@@ -57,6 +57,7 @@ $layouts['core-local'] = @{ version=1; value=@{ schema=1; spaces=@(
     @{ id='sp3'; folder='/Archive'; terminals=@('t70') }
     @{ id='sp1'; folder=$HOME; terminals=@('t74') }
     @{ id='sp2'; folder='/Personal'; terminals=@() }
+    @{ id='sp4'; folder='/Tools'; terminals=@('t77','t78') }
     if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; folder="/bench-$g"; terminals=@() } } }
 ) } }
 $layouts['core-studio'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/work/Work'; terminals=@('t74') }) } }
@@ -141,13 +142,13 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             'agent-resumed' {
                 WriteEvent @{ type='status'; terminal='t77'; data=@{status=@{app='codex'; state='working'}} }
             }
-            'unassign-t76' {
-                # Saved placement wins over labels, so the other client must release both.
-                $targets.t76.labels = @{}
-                WriteEvent @{ type='labels'; terminal='t76'; data=@{labels=@{}} }
+            'move-t76' {
+                # Simulate another window moving a saved tab. The document wins over its original label.
                 $local = $layouts['core-local']
                 $work = $local.value.spaces | Where-Object id -CEQ sp1
+                $tools = $local.value.spaces | Where-Object id -CEQ sp4
                 $work.terminals = @($work.terminals | Where-Object { $_ -cne 't76' })
+                $tools.terminals += 't76'
                 $local.version++
                 WriteEvent @{ type='doc'; data=@{name='porchlight'} }
             }

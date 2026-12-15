@@ -80,6 +80,6 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # A program can override its cursor, but its choice must not carry over to another pane.
     CheckLiveCursor t75 Blinking Underscore -programBlinks
-    SelectSpace core-local Unassigned $unassigned t77
+    SelectSpace core-local Tools $tools t77
     CheckLiveCursor t77 Steady Underscore
 }
