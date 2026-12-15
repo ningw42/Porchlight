@@ -410,25 +410,23 @@ function WaitForBackdropOpacity([IntPtr]$targetHwnd, [scriptblock]$getRect, [Val
             [void](WaitFor "$label foreground above backing surface" {
                 [PorchlightChrome]::GetForegroundWindow() -eq $targetHwnd -or [PorchlightChrome]::SetForegroundWindow($targetHwnd)
             })
+            $pendingWhite = [ref]$null
             try {
                 [void](WaitFor "$label $expected backdrop over contrasting backing surface" {
                     $sampleRect = & $getRect $scale
                     if (!$sampleRect) { return }
 
-                    # Repainting in the same DWM frame as a prior CopyFromScreen can leave Acrylic
-                    # showing the old backing color. Wait for the next frame before each repaint.
+                    # Capture one color per poll: repainting immediately after CopyFromScreen
+                    # can leave Acrylic showing the preceding color even after DwmFlush.
                     [PorchlightSmoke.ScreenPixels]::DwmFlush()
-                    $backing.BackColor = [Drawing.Color]::White
+                    $backing.BackColor = if ($pendingWhite.Value) { [Drawing.Color]::Black } else { [Drawing.Color]::White }
                     $backing.Refresh(); [Windows.Forms.Application]::DoEvents()
                     Start-Sleep -Milliseconds 120
-                    $overWhite = MeasureThemeRegion $targetHwnd $sampleRect
-
-                    [PorchlightSmoke.ScreenPixels]::DwmFlush()
-                    $backing.BackColor = [Drawing.Color]::Black
-                    $backing.Refresh(); [Windows.Forms.Application]::DoEvents()
-                    Start-Sleep -Milliseconds 120
-                    $overBlack = MeasureThemeRegion $targetHwnd $sampleRect
-
+                    $sample = MeasureThemeRegion $targetHwnd $sampleRect
+                    if (!$pendingWhite.Value) { $pendingWhite.Value = $sample; return }
+                    $overWhite = $pendingWhite.Value; $pendingWhite.Value = $null
+                    $overBlack = $sample
+                    if (!$overWhite.Rect.Equals($overBlack.Rect)) { return }
                     $delta = if ($overWhite.Owned -and $overBlack.Owned) { [Math]::Round($overWhite.Median - $overBlack.Median, 1) } else { [double]::NaN }
                     $script:lastOpacitySample = [pscustomobject]@{
                         Expected = $expected

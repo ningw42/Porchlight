@@ -3,72 +3,101 @@ using System.Text.Json.Nodes;
 
 namespace Porchlight.Core;
 
-// Edit only spaces[] and tabs[]. Existing tab contents belong to their author.
+internal enum LayoutFailure { CannotSave, UnsupportedSchema }
+
 internal sealed class LayoutDocument
 {
+    public const string Name = "porchlight";
+    static readonly JsonSerializerOptions Strict = new() { AllowDuplicateProperties = false };
+    public ulong Version { get; private set; }
     public JsonObject Value { get; }
-    readonly Dictionary<string, JsonObject> spaces = new(StringComparer.Ordinal);
-    readonly HashSet<string> tabIds = new(StringComparer.Ordinal);
+    public SpaceLayout Projection { get; } = new();
+    // Keep the actual arrays so edits leave every other property on the original objects intact.
+    readonly Dictionary<string, JsonArray> terminalsBySpace = new(StringComparer.Ordinal);
 
-    LayoutDocument(JsonObject value) => Value = value;
+    LayoutDocument(JsonObject value, ulong version) => (Value, Version) = (value, version);
 
-    public static LayoutDocument? Open(JsonElement value)
+    public static LayoutDocument? Open(JsonElement read, out LayoutFailure? failure)
     {
-        if (value.ValueKind == JsonValueKind.Null) return new(new()); // Explicitly empty, not a missing reply.
-        if (value.ValueKind != JsonValueKind.Object) return null;
-        var doc = new LayoutDocument(JsonObject.Create(value)!);
-        try { return doc.IndexTabs() ? doc : null; }
-        catch (ArgumentException) { return null; } // Duplicate JSON property in an object we need to edit.
+        failure = LayoutFailure.CannotSave;
+        if (read.ValueKind != JsonValueKind.Object) return null;
+        JsonObject result;
+        try { result = read.Deserialize<JsonObject>(Strict)!; }
+        catch (Exception ex) when (ex is JsonException or ArgumentException) { return null; } // Duplicate properties, including in unknown fields.
+
+        if (!result.TryGetPropertyValue("value", out var node)) return null;
+        var version = Wire.Number(read, "version");
+        if (version == 0 && node == null)
+        {
+            failure = null;
+            return new(new JsonObject { ["schema"] = 1, ["spaces"] = new JsonArray() }, 0);
+        }
+        if (node is not JsonObject value || value["schema"] is not JsonValue schema ||
+            schema.GetValueKind() != JsonValueKind.Number) return null;
+        var token = schema.GetValue<JsonElement>().GetRawText();
+        if (token != "1")
+        {
+            // Only a well-formed envelope with an integer schema warrants an upgrade warning.
+            if (version.HasValue && !token.AsSpan().ContainsAny('.', 'e', 'E')) failure = LayoutFailure.UnsupportedSchema;
+            return null;
+        }
+        var doc = new LayoutDocument(value, version.GetValueOrDefault());
+        if (!doc.IndexSpaces()) return null;
+        // A valid layout can still be displayed without a usable concurrency token.
+        if (version.HasValue) failure = null;
+        return doc;
     }
 
-    bool IndexTabs()
+    public bool Acknowledge(JsonElement reply)
     {
-        if (!Value.ContainsKey("spaces")) return true;
+        if (Version == ulong.MaxValue || Wire.Number(reply, "version") != Version + 1) return false;
+        Version++;
+        return true;
+    }
+
+    bool IndexSpaces()
+    {
         if (Value["spaces"] is not JsonArray list) return false;
         foreach (var item in list)
         {
-            if (item is not JsonObject space || Id(space) is not { } id || !spaces.TryAdd(id, space)) return false;
-            if (!space.ContainsKey("tabs")) continue;
-            if (space["tabs"] is not JsonArray tabs) return false;
-            foreach (var entry in tabs)
+            if (item is not JsonObject space || StringValue(space["id"]) is not { } id ||
+                !Wire.ValidText(id) || StringValue(space["folder"]) is not { } folder ||
+                space["terminals"] is not JsonArray localIds || !terminalsBySpace.TryAdd(id, localIds)) return false;
+            Projection.AddSpace(id, folder);
+            foreach (var node in localIds)
             {
-                if (entry is not JsonObject tab) return false;
-                if (Id(tab) is { } tabId) tabIds.Add(tabId);
+                if (StringValue(node) is not { } localId || !LiveTerminal.IsLocal(localId)) return false;
+                Projection.Place(id, localId);
             }
         }
         return true;
     }
 
-    static string? Id(JsonObject obj) => obj["id"] is JsonValue v && v.TryGetValue<string>(out var id) && id.Length != 0 ? id : null;
+    static string? StringValue(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var text) ? text : null;
 
-    public SpaceLayout Project() => SpaceLayout.Read(JsonSerializer.SerializeToElement(Value));
-
-    public bool AppendUnplaced(IEnumerable<LiveTerminal> terminals, SpaceLayout layout)
+    public bool AppendUnplaced(IEnumerable<LiveTerminal> terminals)
     {
         // Input is already in strip order (snapshot ties by terminal ID, subsequent arrivals last).
-        var missing = terminals.Where(t => t.Space.Id != null && layout.Locate(t).Order == int.MaxValue)
+        var missing = terminals.Where(t => t.Space.Id != null && !Projection.IsPlaced(t))
             .GroupBy(t => t.Space.Id!).OrderBy(g => g.Key, StringComparer.Ordinal);
         bool changed = false;
         foreach (var group in missing)
         {
-            if (!spaces.TryGetValue(group.Key, out var space))
+            if (!terminalsBySpace.TryGetValue(group.Key, out var localIds))
             {
                 var lead = group.First();
-                var folder = MachineDirectory.IsMachineFolder(lead.Folder) ? lead.Folder :
+                var folder = MachineDirectory.IsMachineFolder(lead.Folder) ? lead.Folder! :
                     lead.MachineAlias == null ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : "";
-                space = new JsonObject { ["id"] = group.Key, ["name"] = "", ["folder"] = folder };
-                (Value["spaces"] ??= new JsonArray()).AsArray().Add(space);
-                spaces.Add(group.Key, space);
+                localIds = new JsonArray();
+                Value["spaces"]!.AsArray().Add(new JsonObject { ["id"] = group.Key, ["folder"] = folder, ["terminals"] = localIds });
+                terminalsBySpace.Add(group.Key, localIds);
+                Projection.AddSpace(group.Key, folder);
             }
-            var tabs = (space["tabs"] ??= new JsonArray()).AsArray();
             foreach (var terminal in group)
             {
-                var tab = terminal.TabId is { } label && !tabIds.Contains(label) ? label : $"tb{Guid.NewGuid():N}";
-                tabIds.Add(tab);
-                var address = terminal.Address[(terminal.Address.IndexOf('/') + 1)..];
-                var pane = new JsonObject { ["id"] = $"p{Guid.NewGuid():N}", ["type"] = "block", ["content"] = new JsonObject { ["terminal"] = address } };
-                tabs.Add(new JsonObject { ["id"] = tab, ["name"] = "", ["root"] = new JsonObject {
-                    ["id"] = tab, ["type"] = "row", ["children"] = new JsonArray(pane) } });
+                var localId = terminal.LocalId;
+                localIds.Add(localId);
+                Projection.Place(group.Key, localId);
             }
             changed = true;
         }

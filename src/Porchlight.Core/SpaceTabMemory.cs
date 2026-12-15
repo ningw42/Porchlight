@@ -6,7 +6,7 @@ public sealed class SpaceTabMemory
     readonly Dictionary<(string CoreId, string? SpaceId), string> lastTab = new();
 
     public void Remember(Machine machine, TerminalSpace space, string address) =>
-        lastTab[(machine.Id, space.Id)] = address[(address.IndexOf('/') + 1)..];
+        lastTab[(machine.Id, space.Id)] = LiveTerminal.LocalIdOf(address);
 
     public string? Enter(Machine machine, TerminalSpace space, IReadOnlyList<LiveTerminal> liveTabs)
     {

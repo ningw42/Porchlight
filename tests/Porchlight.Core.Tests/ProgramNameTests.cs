@@ -6,35 +6,33 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class ProgramNameTests
 {
-    static readonly ProgramNames BuiltIn = ProgramNames.Load(null);
-    static void Check(ProgramNames names, string key, string name, params string[] argv) =>
-        Assert.AreEqual(new ProgramName(key, name), names.FromArgv(JsonSerializer.SerializeToElement(new { argv })));
-
-    static ProgramNames LoadConfig(string json)
+    static async Task<string> Title(string[]? argv = null, object? foreground = null, string? app = null)
     {
-        string path = Path.GetTempFileName();
-        try { File.WriteAllText(path, json); return ProgramNames.Load(path); }
-        finally { File.Delete(path); }
+        using var p = new Peer();
+        await using var session = await p.OpenSnapshot([new { address = "t1", state = "live", argv, foreground,
+            status = app == null ? null : new { app } }], docs: false);
+        return session.Terminals.Single().Title;
     }
 
-    [TestMethod]
-    public void AgentsMatchKeysOrAliasesButUnknownReportsKeepTheirOwnName()
-    {
-        Assert.AreEqual(new ProgramName("claude", "Claude Code"), BuiltIn.Agent("CLAUDE-Code"));
-        Assert.AreEqual(new ProgramName("cursor", "Cursor"), BuiltIn.Agent("AGENT"));
-        Assert.AreEqual(new ProgramName("dsh-tui", "DeepSeek Harness"), BuiltIn.Agent("dsh-tui"));
-        Assert.AreEqual(new ProgramName("agent", "company/agent"), BuiltIn.Agent("company/agent"));
-    }
+    static async Task Check(string name, params string[] argv) => Assert.AreEqual(name, await Title(argv));
 
     [TestMethod]
-    public void LaunchAndForegroundUseExecutableNamesNotOtherArguments()
+    [DataRow("CLAUDE-Code", "Claude Code")]
+    [DataRow("AGENT", "Cursor")]
+    [DataRow("dsh-tui", "DeepSeek Harness")]
+    [DataRow("company/agent", "company/agent")]
+    public async Task AgentsMatchKeysOrAliasesButUnknownReportsKeepTheirOwnName(string app, string expected) =>
+        Assert.AreEqual(expected, await Title(app: app));
+
+    [TestMethod]
+    public async Task LaunchAndForegroundUseExecutableNamesNotOtherArguments()
     {
-        Check(BuiltIn, "lazygit", "Git Changes", @"C:\bin\--GitUI.ExE", "--path", "secret");
-        Check(BuiltIn, "lazygit", "Git Changes", "tig");
-        Check(BuiltIn, "git", "Git", "/bin/git", "lazygit");
-        Check(BuiltIn, "cursor", "Cursor", "/opt/agent");
-        Check(BuiltIn, "shell", "zsh", "/bin/-zsh");
-        Check(BuiltIn, "program", "My.Tool", @"C:\private\My.Tool.exe", "--token=private");
+        await Check("Git Changes", @"C:\bin\--GitUI.ExE", "--path", "secret");
+        await Check("Git Changes", "tig");
+        await Check("Git", "/bin/git", "lazygit");
+        await Check("Cursor", "/opt/agent");
+        await Check("zsh", "/bin/-zsh");
+        await Check("My.Tool", @"C:\private\My.Tool.exe", "--token=private");
     }
 
     [TestMethod]
@@ -43,71 +41,42 @@ public class ProgramNameTests
     [DataRow("{\"argv\":null,\"name\":\"lazygit\"}")]
     [DataRow("{\"argv\":[]}")]
     [DataRow("{\"argv\":\"lazygit\"}")]
-    public void NoArgvLeavesFallbackToTheCaller(string json)
+    public async Task MissingOrInvalidForegroundArgvFallsBackToTheShell(string json) =>
+        Assert.AreEqual("Shell", await Title(foreground: JsonSerializer.Deserialize<JsonElement>(json)));
+
+    [TestMethod]
+    public async Task InterpretersFindTheFirstKnownNonInterpreterScript()
     {
-        using var doc = JsonDocument.Parse(json);
-        Assert.IsNull(BuiltIn.FromArgv(doc.RootElement));
-        Assert.AreEqual(new ProgramName("shell", "Shell"), BuiltIn.Shell);
+        await Check("Vite", "env", "node", "--require", "/tmp/unknown.cjs", @"C:\scripts\vite.mjs", "jest");
+        await Check("pytest", "uv", "run", "pytest.py");
+        await Check("Python", "python3", "-m", "http.server");
+        await Check("Node", "node", "-vite.js", "server.js", "vite.json");
     }
 
     [TestMethod]
-    public void InterpretersFindTheFirstKnownNonInterpreterScript()
+    public async Task UnixAndFishLaunchWrappersCanNest()
     {
-        Check(BuiltIn, "vite", "Vite", "env", "node", "--require", "/tmp/unknown.cjs", @"C:\scripts\vite.mjs", "jest");
-        Check(BuiltIn, "pytest", "pytest", "uv", "run", "pytest.py");
-        Check(BuiltIn, "python", "Python", "python3", "-m", "http.server");
-        Check(BuiltIn, "node", "Node", "node", "-vite.js", "server.js", "vite.json");
-    }
-
-    [TestMethod]
-    public void UnixAndFishLaunchWrappersCanNest()
-    {
-        Check(BuiltIn, "lazygit", "Git Changes", "/bin/bash", "-ic", "\"$@\"; exec \"$0\" -i", "bash", "tig");
-        Check(BuiltIn, "vim", "Vim", "/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "zsh",
+        await Check("Git Changes", "/bin/bash", "-ic", "\"$@\"; exec \"$0\" -i", "bash", "tig");
+        await Check("Vim", "/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "zsh",
             "/bin/fish", "-lic", "command $argv[2..]; exec $argv[1] -li", "fish", "vi");
-        Check(BuiltIn, "vim", "Vim", "fish", "-ic", "command $argv[2..]; exec $argv[1] -i", "fish", "vi");
-        Check(BuiltIn, "shell", "fish", "fish", "-ic", "command $argv[2..]", "fish", "vi");
-        Check(BuiltIn, "shell", "sh", "sh", "-c", "echo tig", "sh", "tig");
+        await Check("Vim", "fish", "-ic", "command $argv[2..]; exec $argv[1] -i", "fish", "vi");
+        await Check("fish", "fish", "-ic", "command $argv[2..]", "fish", "vi");
+        await Check("sh", "sh", "-c", "echo tig", "sh", "tig");
     }
 
     [TestMethod]
-    public void PowerShellUnwrapsLiteralWordsNotGeneralCommands()
+    public async Task PowerShellUnwrapsLiteralWordsNotGeneralCommands()
     {
         const string pwsh = @"C:\Program Files\PowerShell\7\pwsh.EXE";
-        Check(BuiltIn, "lazygit", "Git Changes", pwsh, "-NoExit", "-Command", "& 'node' '/dir with spaces/tig.js' ''");
-        Check(BuiltIn, "program", "O’Brien's tool", pwsh, "-NoExit", "-Command", "& ‘O’’Brien''s tool’ 'second word'");
-        Check(BuiltIn, "shell", "pwsh", pwsh, "-NoExit", "-Command", "& 'tig'; git");
-        Check(BuiltIn, "shell", "pwsh", pwsh, "-noexit", "-Command", "& 'tig'");
-        Check(BuiltIn, "shell", "pwsh", pwsh, "-NoExit", "-Command", "& 'tig'", "extra");
+        await Check("Git Changes", pwsh, "-NoExit", "-Command", "& 'node' '/dir with spaces/tig.js' ''");
+        await Check("O’Brien's tool", pwsh, "-NoExit", "-Command", "& ‘O’’Brien''s tool’ 'second word'");
+        await Check("pwsh", pwsh, "-NoExit", "-Command", "& 'tig'; git");
+        await Check("pwsh", pwsh, "-noexit", "-Command", "& 'tig'");
+        await Check("pwsh", pwsh, "-NoExit", "-Command", "& 'tig'", "extra");
     }
 
-    [TestMethod]
-    public void OverlayMergesNamesReplacesOnlyNonemptyAliasListsAndExtendsRunners()
-    {
-        var custom = LoadConfig("""
-            {"shells":["mysh"],"interpreters":["myrunner"],"programs":{
-              "shell":{"name":"My shell"},"python3":{"name":"Project Python"},
-              "lazygit":{"name":"Changes","match":[]},"vim":{"match":["editor"]},"task":{}}}
-            """);
-        Assert.AreEqual(new ProgramName("shell", "My shell"), custom.Shell);
-        Assert.AreEqual(new ProgramName("lazygit", "Changes"), custom.Agent("gitui"));
-        Check(custom, "python3", "Project Python", "Python3.EXE"); // key wins over the Python alias
-        Check(custom, "vim", "Vim", "mysh", "-ic", "\"$@\"", "mysh", "myrunner", "/bin/editor.rb");
-        Check(custom, "program", "vi", "vi");
-        Check(custom, "shell", "mysh", "mysh");
-        Check(custom, "task", "task", "task");
-        Assert.AreEqual(new ProgramName("lazygit", "Git Changes"), BuiltIn.Agent("gitui"));
-    }
-
-    [TestMethod]
-    [DataRow("not JSON")]
-    [DataRow("""{"programs":{"vim":{"name":"Changed"},"broken":{"match":[null]}}}""")]
-    [DataRow("""{"programs":{"vim":{"name":"Changed","tint":"invalid"}}}""")]
-    public void InvalidOverlayCannotPartiallyReplaceTheBuiltInTable(string json) =>
-        Check(LoadConfig(json), "vim", "Vim", "vi");
-
-    [TestMethod, DoNotParallelize]
-    public void LoadUsesAppHomeBeforeXdgConfigHome()
+    [TestMethod, DoNotParallelize, DataRow(false), DataRow(true)]
+    public async Task ShellTitleIgnoresExternalProgramTables(bool setAppHome)
     {
         var temp = Directory.CreateTempSubdirectory();
         var app = Environment.GetEnvironmentVariable("HERDR_APP_HOME");
@@ -118,12 +87,8 @@ public class ProgramNameTests
             string xdgApp = temp.CreateSubdirectory("herdr-app").FullName;
             File.WriteAllText(Path.Combine(xdgApp, "programs.json"), """{"programs":{"shell":{"name":"XDG"}}}""");
             Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", temp.FullName);
-            Environment.SetEnvironmentVariable("HERDR_APP_HOME", temp.FullName);
-            Assert.AreEqual("App", ProgramNames.Load().Shell.Name);
-            Environment.SetEnvironmentVariable("HERDR_APP_HOME", null);
-            Assert.AreEqual("XDG", ProgramNames.Load().Shell.Name);
-            File.Delete(Path.Combine(xdgApp, "programs.json"));
-            Assert.AreEqual(BuiltIn.Shell, ProgramNames.Load().Shell);
+            Environment.SetEnvironmentVariable("HERDR_APP_HOME", setAppHome ? temp.FullName : null);
+            Assert.AreEqual("Shell", await Title());
         }
         finally
         {

@@ -71,6 +71,11 @@ internal static class Wire
 
     public static uint Channel(JsonElement reply) => reply.GetProperty("channel").GetUInt32() is > 0 and var ch
         ? ch : throw new InvalidDataException("Reserved channel.");
+    public static ulong? Number(JsonElement obj, string key) => obj.ValueKind == JsonValueKind.Object &&
+        obj.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number && field.TryGetUInt64(out var n) ? n : null;
+    public static string? Text(JsonElement obj, string key) => obj.ValueKind == JsonValueKind.Object &&
+        obj.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String && field.GetString() is { } s && ValidText(s) ? s : null;
+    public static bool ValidText(string s) => !string.IsNullOrWhiteSpace(s) && !s.Any(char.IsControl);
     public static bool Flag(JsonElement obj, string key) => obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
     public static bool Contains(JsonElement obj, string key, string value) => obj.TryGetProperty(key, out var v) &&
         v.ValueKind == JsonValueKind.Array && v.EnumerateArray().Any(e => e.GetString() == value);

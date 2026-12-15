@@ -4,8 +4,9 @@ namespace Porchlight.Core;
 
 public sealed record LiveTerminal(string Address, string? Name)
 {
+    internal const string SpaceLabel = "porchlight.space", SeenLabel = "porchlight.seen";
     internal string? Folder { get; init; }
-    internal string? TabId { get; init; }
+    internal string LocalId => LocalIdOf(Address);
     internal AgentReport Report { get; init; } = new();
     internal string Program { get; init; } = "";
     public TerminalSpace Space { get; init; } = TerminalSpace.Unassigned;
@@ -14,6 +15,7 @@ public sealed record LiveTerminal(string Address, string? Name)
     public string Label => Name == null || Name == Title ? $"{Address} · {Title}" : $"{Address} · {Name} · {Title}";
     // The gateway mirrors tN (local) and alias/tN (directly configured machine).
     public string? MachineAlias => AliasOf(Address);
+    internal static string LocalIdOf(string address) => address[(address.IndexOf('/') + 1)..];
     internal static string? AliasOf(string address) => address.IndexOf('/') is >= 0 and var slash ? address[..slash] : null;
     public override string ToString() => Label;
     internal static bool IsAddress(string? address)
@@ -32,10 +34,10 @@ public sealed record LiveTerminal(string Address, string? Name)
 internal enum CatalogEventKind { Other, Resync, Replacement, Status, Labels, Turn, Foreground, Title, Removal }
 internal readonly record struct CatalogEvent(CatalogEventKind Kind, string? Address);
 
-internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? programNames = null)
+internal sealed class TerminalCatalog
 {
-    readonly string home = viewerHome ?? ViewerHome();
-    readonly ProgramNames programs = programNames ?? ProgramNames.Load();
+    readonly string home = ViewerHome();
+    readonly ProgramNames programs = ProgramNames.Load();
     static string ViewerHome()
     {
         var userHome = Environment.GetEnvironmentVariable(OperatingSystem.IsWindows() ? "USERPROFILE" : "HOME");
@@ -49,8 +51,8 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
     {
         public string? Folder => ForegroundFolder ?? LaunchFolder;
         ProgramName Program => Agent ?? Foreground ?? Launch;
-        public LiveTerminal Describe(TerminalSpace space, string? stored) => Terminal with {
-            Space = space, Folder = Folder, Program = Program.Name, Title = TabTitles.Format(Terminal.Address, stored, Program, Agent != null, TitleCandidate)
+        public LiveTerminal Describe(TerminalSpace space) => Terminal with {
+            Space = space, Folder = Folder, Program = Program.Name, Title = TabTitles.Format(Terminal.Address, Terminal.Name, Program, Agent != null, TitleCandidate)
         };
     }
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);
@@ -72,7 +74,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
             var saved = layouts?.GetValueOrDefault(machine.Id);
             var layout = saved ?? new SpaceLayout();
             string? CheckoutFolder(string? cwd) => cwd == null || machine.IsLocal && cwd == home ? cwd : checkoutTop?.Invoke(machine, cwd) ?? cwd;
-            var names = layout.NameSpaces(address => CheckoutFolder(PaneFolder(machine, address)), home);
+            var names = layout.NameSpaces(localId => CheckoutFolder(live.GetValueOrDefault(machine.AddressOf(localId))?.Folder), home);
             if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds.Select(id => names[id]).ToArray();
 
             var tabs = terminals.Select(entry => (Entry: entry, Place: layout.Locate(entry.Terminal)))
@@ -86,17 +88,9 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
                 names.Add(id, new(id, SpaceLayout.FolderName(CheckoutFolder(first.Folder) ?? "", home)));
             }
             foreach (var (entry, place) in tabs)
-                visible.Add(entry.Describe(place.SpaceId is { } id ? names[id] : TerminalSpace.Unassigned, place.StoredName));
+                visible.Add(entry.Describe(place.SpaceId is { } id ? names[id] : TerminalSpace.Unassigned));
         }
         return new(machines, visible.AsReadOnly()) { LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null, LayoutWarning = layoutWarning };
-    }
-
-    string? PaneFolder(Machine machine, string address)
-    {
-        // Join a document only to its owning machine. Some gateways have already qualified the address.
-        if (LiveTerminal.IsLocal(address)) address = machine.AddressOf(address);
-        else if (machine.IsLocal || !address.StartsWith(machine.Name + "/", StringComparison.Ordinal)) return null;
-        return live.GetValueOrDefault(address)?.Folder;
     }
 
     public void Snapshot(JsonElement p)
@@ -114,13 +108,12 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         if (t.GetProperty("state").GetString() != "live" || (t.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String))
             return live.Remove(id!);
         t.TryGetProperty("labels", out var labels);
-        var (space, tabId) = ReadLabels(labels);
-        var item = new LiveTerminal(id!, SpaceLayout.Text(t, "name")) { Space = space, TabId = tabId,
-            Report = ReadStatus(t, new(Turn: SpaceLayout.Number(t, "turn") ?? 0, Parent: SpaceLayout.Text(t, "parent"), Seen: Seen(labels))) };
+        var item = new LiveTerminal(id!, Wire.Text(t, "name")) { Space = ReadSpace(labels),
+            Report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Parent: Wire.Text(t, "parent"), Seen: Seen(labels))) };
         t.TryGetProperty("foreground", out var fg);
         var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? previous?.GetValueOrDefault(id!, seq) ?? seq;
         var entry = new Entry(item, firstSeen, Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg),
-            Agent(t), TabTitles.Candidate(SpaceLayout.Text(t, "title")));
+            Agent(t), TabTitles.Candidate(Wire.Text(t, "title")));
         if (live.GetValueOrDefault(id!) == entry) return false;
         live[id!] = entry;
         return true;
@@ -129,24 +122,24 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
     static string? Folder(JsonElement record) => record.ValueKind == JsonValueKind.Object &&
         record.TryGetProperty("cwd", out var cwd) && cwd.ValueKind == JsonValueKind.String ? cwd.GetString() : null;
 
-    static ulong? Seen(JsonElement labels) => ulong.TryParse(SpaceLayout.Text(labels, "herdr.seen"),
+    static ulong? Seen(JsonElement labels) => ulong.TryParse(Wire.Text(labels, LiveTerminal.SeenLabel),
         System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null;
 
     static AgentReport ReadStatus(JsonElement data, AgentReport prior)
     {
         data.TryGetProperty("status", out var status);
-        AgentStatus? state = SpaceLayout.Text(status, "state") switch {
+        AgentStatus? state = Wire.Text(status, "state") switch {
             "blocked" or "error" => AgentStatus.NeedsInput, "working" => AgentStatus.Working,
             "done" or "idle" => AgentStatus.Idle, _ => null // Done is a non-busy turn that hasn't been seen.
         };
-        return prior with { State = state, StatusMs = SpaceLayout.Number(data, "status_ms"),
-            Kind = state != AgentStatus.NeedsInput ? null : SpaceLayout.Text(status, "kind") switch {
+        return prior with { State = state, StatusMs = Wire.Number(data, "status_ms"),
+            Kind = state != AgentStatus.NeedsInput ? null : Wire.Text(status, "kind") switch {
                 "permission" => InputRequest.Permission, "question" => InputRequest.Question, "auth" => InputRequest.Auth, _ => null
             } };
     }
 
     ProgramName? Agent(JsonElement data) => data.ValueKind == JsonValueKind.Object && data.TryGetProperty("status", out var status) &&
-        SpaceLayout.Text(status, "app") is { } app ? programs.Agent(app) : null;
+        Wire.Text(status, "app") is { } app ? programs.Agent(app) : null;
 
     bool Observe(CatalogEventKind kind, string address, JsonElement data)
     {
@@ -154,9 +147,9 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
         var updated = kind switch {
             CatalogEventKind.Foreground => prior with { ForegroundFolder = Folder(data), Foreground = programs.FromArgv(data) },
             CatalogEventKind.Status => prior with { Agent = Agent(data), Terminal = prior.Terminal with { Report = ReadStatus(data, prior.Terminal.Report) } },
-            CatalogEventKind.Turn when SpaceLayout.Number(data, "turn") is { } turn => prior with {
+            CatalogEventKind.Turn when Wire.Number(data, "turn") is { } turn => prior with {
                 Terminal = prior.Terminal with { Report = prior.Terminal.Report with { Turn = turn } } },
-            CatalogEventKind.Title => prior with { TitleCandidate = TabTitles.Candidate(SpaceLayout.Text(data, "title")) },
+            CatalogEventKind.Title => prior with { TitleCandidate = TabTitles.Candidate(Wire.Text(data, "title")) },
             _ => prior
         };
         if (updated == prior) return false;
@@ -166,15 +159,13 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
             (updated.Agent == null ? updated.Foreground != prior.Foreground : updated.TitleCandidate != prior.TitleCandidate);
     }
 
-    static (TerminalSpace Space, string? TabId) ReadLabels(JsonElement labels) =>
-        (TerminalSpace.FromLabel(SpaceLayout.Text(labels, "herdr.space")), SpaceLayout.Text(labels, "herdr.tab"));
+    static TerminalSpace ReadSpace(JsonElement labels) => TerminalSpace.FromLabel(Wire.Text(labels, LiveTerminal.SpaceLabel));
 
     bool Relabel(string address, JsonElement data)
     {
         if (!live.TryGetValue(address, out var prior) || !data.TryGetProperty("labels", out var labels) ||
             labels.ValueKind != JsonValueKind.Object) return false;
-        var (space, tabId) = ReadLabels(labels); // The event replaces the entire label map.
-        var terminal = prior.Terminal with { Space = space, TabId = tabId, Report = prior.Terminal.Report with { Seen = Seen(labels) } };
+        var terminal = prior.Terminal with { Space = ReadSpace(labels), Report = prior.Terminal.Report with { Seen = Seen(labels) } };
         if (terminal == prior.Terminal) return false;
         live[address] = prior with { Terminal = terminal };
         return true;
@@ -223,7 +214,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
                 var type = p.GetProperty("type").GetString();
                 if (type == "doc")
                 {
-                    if (SpaceLayout.Text(p.GetProperty("data"), "name") == "herdr-app")
+                    if (Wire.Text(p.GetProperty("data"), "name") == LayoutDocument.Name)
                     {
                         if (!p.TryGetProperty("machine", out var origin) || origin.ValueKind == JsonValueKind.Null) DocumentChanged?.Invoke(null);
                         else if (origin.ValueKind == JsonValueKind.String && MachineDirectory.ValidAlias(origin.GetString())) DocumentChanged?.Invoke(origin.GetString());
@@ -235,7 +226,7 @@ internal sealed class TerminalCatalog(string? viewerHome = null, ProgramNames? p
                 var kind = type switch {
                     "status" => CatalogEventKind.Status, "turn" => CatalogEventKind.Turn, "labels" => CatalogEventKind.Labels,
                     "foreground" => CatalogEventKind.Foreground, "title" => CatalogEventKind.Title,
-                    "created" or "restarted" when SpaceLayout.Text(data, "address") == address => CatalogEventKind.Replacement,
+                    "created" or "restarted" when Wire.Text(data, "address") == address => CatalogEventKind.Replacement,
                     "removed" or "finished" or "lost" => CatalogEventKind.Removal, _ => CatalogEventKind.Other
                 };
                 if (kind is CatalogEventKind.Status or CatalogEventKind.Turn or CatalogEventKind.Labels && data.ValueKind != JsonValueKind.Object)

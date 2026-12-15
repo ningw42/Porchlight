@@ -111,7 +111,9 @@ public class AgentSessionTests
         Assert.IsEmpty(s.DrainNotifications());
         await Send(peer, Status(7, "working"), Status(8, "done"), Turn(9, 2, "done"));
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
-        await Send(peer, Event(10, "labels", new { labels = Seen("2") }));
+        await Send(peer, Event(10, "labels", new { labels = new Dictionary<string, string> { ["herdr.seen"] = "2" } }));
+        Assert.AreEqual(AgentStatus.Done, s.Agents.Single(a => a.Target == t1).Status);
+        await Send(peer, Event(11, "labels", new { labels = Seen("2") }));
         Assert.IsNull(s.DrainNotifications().Single().Notification);
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target == t1).Status);
         await peer.Fence(); // no unsupported label RPC
@@ -122,7 +124,9 @@ public class AgentSessionTests
         var (id, args) = await p.Request("terminal.label");
         Assert.AreEqual(1, id % 2);
         Assert.AreEqual(route, args.GetProperty("terminal").GetString());
-        Assert.AreEqual(turn, args.GetProperty("labels").GetProperty("herdr.seen").GetString());
+        Assert.AreEqual(2, args.EnumerateObject().Count());
+        Assert.AreEqual(1, args.GetProperty("labels").EnumerateObject().Count());
+        Assert.AreEqual(turn, args.GetProperty("labels").GetProperty("porchlight.seen").GetString());
         return id;
     }
 
@@ -449,7 +453,7 @@ public class AgentSessionTests
     }
 
     static object Route(string state) => new { id = "stable", name = "studio", state };
-    static object Seen(object value) => new Dictionary<string, object> { ["herdr.seen"] = value };
+    static object Seen(object value) => new Dictionary<string, object> { ["porchlight.seen"] = value };
     static byte[] Turn(int seq, ulong turn, string state = "idle") => Event(seq, "turn", new { turn, state });
 
     [TestMethod]

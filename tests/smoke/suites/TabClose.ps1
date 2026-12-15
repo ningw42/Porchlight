@@ -19,9 +19,9 @@ function CloseTab($terminals, $route, [string[]]$Now = @('finished','stream','ac
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
     $state.extraTargets = @{
-        'core-studio/t75' = @{ address='studio/t75'; name='remote third'; state='live'; labels=@{'herdr.space'='sp1'} }
-        'core-studio/t77' = @{ address='studio/t77'; name='remote fourth'; state='live'; status=@{state='working'; app='pi'}; labels=@{'herdr.space'='sp1'} }
-        'core-studio/t78' = @{ address='studio/t78'; name='remote fifth'; state='live'; labels=@{'herdr.space'='sp1'} }
+        'core-studio/t75' = @{ address='studio/t75'; name='remote third'; state='live'; labels=@{'porchlight.space'='sp1'} }
+        'core-studio/t77' = @{ address='studio/t77'; name='remote fourth'; state='live'; status=@{state='working'; app='pi'}; labels=@{'porchlight.space'='sp1'} }
+        'core-studio/t78' = @{ address='studio/t78'; name='remote fifth'; state='live'; labels=@{'porchlight.space'='sp1'} }
     }
 } -Test {
     $remoteWork['core-studio/t75'] = 'studio/t75 · remote third'; $remoteWork['core-studio/t77'] = 'studio/t77 · remote fourth'

@@ -87,7 +87,7 @@ public class KillTests
     public async Task RefusalCompletesOnlyTheKillWhileOtherRpcsInterleave()
     {
         using var p = new Peer(); await using var s = await Open(p, docs: true);
-        int doc1 = (await p.Request("doc.get")).Id, doc2 = (await p.Request("doc.get")).Id;
+        int doc1 = await p.ReadDocument(), doc2 = await p.ReadDocument(RemoteId);
         var close = s.KillTerminalAsync(Remote, RemoteId);
         int killId = await ExpectKill(p, RemoteId + "/" + Local);
         var viewer = s.Attach(Local, 24, 80, _ => { }, s.Identity.Id);

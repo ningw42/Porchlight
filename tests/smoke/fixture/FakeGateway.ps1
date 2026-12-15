@@ -50,22 +50,21 @@ function PublishCreated($route, $record) {
     $targets[$route] = $record
     WriteEvent @{ type='created'; terminal=$record.address; data=$record }
 }
-$createdTabs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $createdSpaces = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-$script:eventSeq = 79; $eventChannel = 9; $nextChannel = 41; $studioSpaceName = 'Work'
+$script:eventSeq = 79; $eventChannel = 9; $nextChannel = 41; $studioFolder = '/work/Work'
 $targets = @{
-    t74 = @{ address='t74'; name='local twin'; state='live'; argv=@('pwsh.exe'); cwd='C:\fixture\launch'; foreground=@{cwd='C:\fixture\Work\src'} }
-    t75 = @{ address='t75'; title='π - ScopeJobs'; status=@{app='pi'}; state='live'; labels=@{'herdr.space'='sp2'} }
-    t76 = @{ address='t76'; name='work sibling'; state='live'; labels=@{'herdr.space'='sp1'} }
+    t74 = @{ address='t74'; state='live'; argv=@('pwsh.exe'); cwd='C:\fixture\launch'; foreground=@{cwd='C:\fixture\Work\src'} }
+    t75 = @{ address='t75'; title='π - ScopeJobs'; status=@{app='pi'}; state='live'; labels=@{'porchlight.space'='sp2'} }
+    t76 = @{ address='t76'; name='work sibling'; state='live'; labels=@{'porchlight.space'='sp1'} }
     t77 = @{ address='t77'; name='loose first'; state='live' }
     t78 = @{ address='t78'; name='loose second'; state='live' }
     'core-studio/t74' = @{ address='studio/t74'; name='remote twin'; state='live' }
-    'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; labels=@{'herdr.space'='sp1'} }
+    'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; labels=@{'porchlight.space'='sp1'} }
 }
 if ($state.extraTargets) { foreach ($route in $state.extraTargets.Keys) { $targets[$route] = $state.extraTargets[$route] } }
 foreach ($group in 1,2) { for ($i = 0; $i -lt $state.measureTabs; ++$i) {
     $id = 't{0}{1:d2}' -f $group,$i
-    $targets[$id] = @{ address=$id; name="Tab $i"; state='live'; labels=@{'herdr.space'="bench-$group"} }
+    $targets[$id] = @{ address=$id; name="Tab $i"; state='live'; labels=@{'porchlight.space'="bench-$group"} }
 } }
 $pipe.WaitForConnection()
 $reader = [IO.BinaryReader]::new($pipe, $utf8, $true)
@@ -150,7 +149,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             'insert' {
                 if ($state.activeAddress -cne 't74') { throw 'Expected the local twin during catalog insertion' }
                 # A label-only sibling sorts after the saved tabs.
-                $targets.t73 = @{ address='t73'; name='new sibling'; state='live'; labels=@{'herdr.space'='sp1'} }
+                $targets.t73 = @{ address='t73'; name='new sibling'; state='live'; labels=@{'porchlight.space'='sp1'} }
                 WriteEvent @{ type='created'; terminal='t73'; data=$targets.t73 }
                 $targets.t74.foreground = @{argv=@('C:\tools\lazygit.exe'); cwd='C:\fixture\Work\src'}
                 WriteEvent @{ type='foreground'; terminal='t74'; data=$targets.t74.foreground }
@@ -173,8 +172,8 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 WriteEvent @{ type='finished'; terminal='t76' }
                 $targets.t74.foreground = @{argv=@('pwsh.exe'); cwd='C:\fixture\Work\src'}
                 WriteEvent @{ type='foreground'; terminal='t74'; data=$targets.t74.foreground }
-                $studioSpaceName = 'Renamed Work' # Same core and space ID in the next doc.get.
-                WriteEvent @{ type='doc'; machine='studio'; data=@{name='herdr-app'} }
+                $studioFolder = '/work/Renamed Work' # Same core and space ID in the next doc.get.
+                WriteEvent @{ type='doc'; machine='studio'; data=@{name='porchlight'} }
             }
             default { throw "Unexpected fixture command: $edit" }
         }
@@ -281,11 +280,11 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             if ('argv' -in $keys -or 'line' -in $keys -or $p.keep -isnot [bool] -or !$p.keep -or
                 $p.no_parent -isnot [bool] -or !$p.no_parent) { throw 'Expected a kept, parentless default shell' }
             if (($run.on -and $p.on -cne $run.on) -or (!$run.on -and 'on' -in $keys)) { throw "Unexpected shell route: '$($p.on)'" }
-            $space = $p.labels.'herdr.space'; $tab = $p.labels.'herdr.tab'
-            if ($tab -isnot [string] -or $tab -cnotmatch '^tb[0-9a-fA-F]{32}\z' -or !$createdTabs.Add($tab)) { throw "Expected a fresh tab ID, got '$tab'" }
+            if (($p.labels.PSObject.Properties.Name -join ',') -cne 'porchlight.space') { throw 'Expected only a space label' }
+            $space = $p.labels.'porchlight.space'
             if ($run.space) {
                 if ($space -cne $run.space) { throw "Expected tab in '$($run.space)', got '$space'" }
-            } elseif ($space -isnot [string] -or $space -cnotmatch '^sp[0-9a-fA-F]{32}\z' -or !$createdSpaces.Add($space)) {
+            } elseif ($space -isnot [string] -or $space -cnotmatch '^sp[0-9a-f]{32}\z' -or !$createdSpaces.Add($space)) {
                 throw "Expected a fresh space ID, got '$space'"
             }
             $createdTerminal = @{ address=$run.address; state='live'; name='fixture shell'; cwd=$run.cwd; labels=$p.labels }
@@ -293,14 +292,15 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             if ($run.ackFirst) {
                 WriteFrame 0 0 $runReply
                 # Independent studio creation in the same space, NOT the address in the acknowledgement.
-                PublishCreated 'core-studio/t83' @{ address='studio/t83'; state='live'; name='other shell'; labels=@{'herdr.space'=$space} }
+                PublishCreated 'core-studio/t83' @{ address='studio/t83'; state='live'; name='other shell'; labels=@{'porchlight.space'=$space} }
             } else { PublishCreated $run.route $createdTerminal }
             $state.runSpace = $space
             continue messages # The suite releases the other half after observing the intermediate UI.
         }
         'terminal.label' {
             $seen = $state.expectSeen; $p = $request.params
-            if (!$seen -or $p.terminal -cne $seen.route -or $p.labels.'herdr.seen' -cne $seen.turn) { throw "Unexpected seen label: $($p.terminal) / $($p.labels.'herdr.seen')" }
+            if ('where' -in $p.PSObject.Properties.Name -or ($p.labels.PSObject.Properties.Name -join ',') -cne 'porchlight.seen') { throw 'Expected only a seen label' }
+            if (!$seen -or $p.terminal -cne $seen.route -or $p.labels.'porchlight.seen' -cne $seen.turn) { throw "Unexpected seen label: $($p.terminal) / $($p.labels.'porchlight.seen')" }
             $state.expectSeen = $null
             $result = @{}
             if ($seen.hold) {
@@ -319,25 +319,24 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             continue messages
         }
         'doc.get' {
-            if ($request.params.name -cne 'herdr-app') { throw 'Unexpected document request' }
-            $work = @{ id='sp1'; name='Work'; tabs=@(@{ root=@{ type='block'; content=@{ terminal='t74' } } }) }
+            if ($request.params.name -cne 'porchlight') { throw 'Unexpected document request' }
             $spaces = switch ($request.params.on) {
                 $null {
                     # First saved space still has a tab, but t70 is not in the live snapshot.
-                    @{ id='sp3'; name='Archive'; tabs=@(@{root=@{type='block'; content=@{terminal='t70'}}}) }
-                    @{ id='sp1'; name=''; folder=$HOME; tabs=$work.tabs }
-                    @{ id='sp2'; name='Personal'; tabs=@() }
-                    if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; name="bench-$g"; tabs=@() } } }
+                    @{ id='sp3'; folder='/Archive'; terminals=@('t70') }
+                    @{ id='sp1'; folder=$HOME; terminals=@('t74') }
+                    @{ id='sp2'; folder='/Personal'; terminals=@() }
+                    if ($state.measureTabs) { foreach ($g in 1,2) { @{ id="bench-$g"; folder="/bench-$g"; terminals=@() } } }
                 }
-                'core-studio' { $work.name = $studioSpaceName; $work.tabs[0].name = 'remote twin'; $work }
+                'core-studio' { @{ id='sp1'; folder=$studioFolder; terminals=@('t74') } }
                 'core-dialing' {
                     if (!($machines | Where-Object { $_.id -ceq 'core-dialing' -and $_.state -ceq 'connected' })) { throw 'Layout read before route connected' }
-                    @{ id='sp1'; name='Saved on dialing'; tabs=@() }
+                    @{ id='sp1'; folder='/Saved on dialing'; terminals=@() }
                 }
                 default { throw 'Unexpected document target' }
             }
-            $version = if ($request.params.on -ceq 'core-studio' -and $studioSpaceName -cne 'Work') { 2 } else { 1 }
-            $result = @{ value=@{ spaces=@($spaces | Where-Object { $_ }) }; version=$version }
+            $version = if ($request.params.on -ceq 'core-studio' -and $studioFolder -cne '/work/Work') { 2 } else { 1 }
+            $result = @{ value=@{ schema=1; spaces=@($spaces | Where-Object { $_ }) }; version=$version }
             if ($state.deferLocalLayout -and !$request.params.on) {
                 # The initial snapshot must be usable even when this optional reply is late.
                 $state.deferLocalLayout = $false; $deferredLayout = Reply $request.id $result

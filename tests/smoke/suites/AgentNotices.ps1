@@ -120,7 +120,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
         !(FindId WorkspaceStatus) -and $toggle.Current.ToggleState -eq 'Off' -and (PaneMatches t74 $localWork.t74) -and
             (FindId NoticeTitle).Current.Name -ceq 'π - ScopeJobs'
     })
-    SendAgentEvent labels t75 @{labels=@{'herdr.space'='sp2'; 'herdr.seen'='0'}}
+    SendAgentEvent labels t75 @{labels=@{'porchlight.space'='sp2'; 'porchlight.seen'='0'}}
     [void](WaitFor 'another client marking the prompt seen retracts the notice' { !(FindId ActivateNotice) })
     SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
     WaitNotice 'Codex · Needs input' 'loose first' 'Local · Unassigned'

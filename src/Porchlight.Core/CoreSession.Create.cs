@@ -25,7 +25,7 @@ public sealed partial class CoreSession
         var id = space == null ? $"sp{Guid.NewGuid():N}" : space.Id;
         var args = new Dictionary<string, object> { ["keep"] = true, ["no_parent"] = true };
         if (!machine.IsLocal) args["on"] = machine.Id;
-        if (id != null) args["labels"] = new Dictionary<string, string> { ["herdr.space"] = id, ["herdr.tab"] = $"tb{Guid.NewGuid():N}" };
+        if (id != null) args["labels"] = new Dictionary<string, string> { [LiveTerminal.SpaceLabel] = id };
         // Follow a pane only on this machine and in the target space (or when opening a new space).
         var cwd = snapshot.Terminals.FirstOrDefault(t => t.Address == sourceAddress &&
             t.MachineAlias == machine.RouteAlias && (space == null || space.Id == t.Space.Id))?.Folder;
@@ -43,7 +43,7 @@ public sealed partial class CoreSession
             reply = await RunShell(machine, space, args).ConfigureAwait(false);
         }
         if (!reply.TryGetProperty("result", out var result)) throw new CoreException("The core did not confirm the launch. Check the machine before trying again.");
-        var address = SpaceLayout.Text(result, "address");
+        var address = Wire.Text(result, "address");
         bool expectedRoute = LiveTerminal.IsAddress(address) && LiveTerminal.AliasOf(address!) == machine.RouteAlias;
         if (!expectedRoute || snapshot.Terminals.Any(t => t.Address == address))
             throw new CoreException("The core returned an unexpected terminal address. Check the machine before trying again.");
@@ -79,7 +79,7 @@ public sealed partial class CoreSession
     }
 
     static bool DefinitelyFailedToSpawn(JsonElement error) =>
-        error.TryGetProperty("data", out var data) && SpaceLayout.Text(data, "kind") == "spawn_failed" &&
+        error.TryGetProperty("data", out var data) && Wire.Text(data, "kind") == "spawn_failed" &&
         error.GetProperty("message").GetString() is { Length: > 0 } message && !message.Contains("the holder did not answer", StringComparison.Ordinal);
 
     async Task<JsonElement> RunShell(Machine machine, TerminalSpace? space, object args)
