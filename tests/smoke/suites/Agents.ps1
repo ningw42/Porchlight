@@ -221,15 +221,14 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect {
-    # Establish a wide layout at every DPI so the later resize always crosses the auto-collapse threshold.
-    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     ResizeFixtureInDips 920 700
+    $clientWidth = (GetWindowFrameGeometry $hwnd).Client.Width
     $state.emptyLabel = WaitFor 'visible Agents label in the wide sidebar before the catalog arrives' {
         $label = FindId AgentsLabel; $browser = FindId MachineBrowser; $frame = FindId WorkspaceFrame
         if (!$label -or $label.Current.IsOffscreen -or !$browser -or !$frame) { return }
         $bounds = $label.Current.BoundingRectangle
         if ($bounds.Width -gt 0 -and $bounds.Height -gt 0 -and
-            $frame.Current.BoundingRectangle.Right - $browser.Current.BoundingRectangle.Left -ge 800 * $scale) { $bounds }
+            [Math]::Abs($frame.Current.BoundingRectangle.Right - $browser.Current.BoundingRectangle.Left - $clientWidth) -le 1) { $bounds }
     }
     $state.extraTargets = @{}
     foreach ($n in 100..111) {
@@ -242,9 +241,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckSwitcherLayout (FindId MachineGroup-core-local) 12 $scale
     if (!$state.emptyLabel.Equals((FindId AgentsLabel).Current.BoundingRectangle)) { throw 'Multi-digit badge moved the Agents label' }
     $fullHeight = (VisibleBadge).Current.BoundingRectangle.Height
-    ResizeFixtureInDips 399 700
-    $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
-    [void](WaitFor 'sidebar auto-collapses after the narrow resize' { $toggle.Current.ToggleState -eq 'Off' })
+    ResizeAcrossSidebarThreshold 399 700
     $toggle.Toggle()
     [void](WaitFor 'badge shrinks in the narrow sidebar' { $b = VisibleBadge; $b -and $b.Current.BoundingRectangle.Height -lt $fullHeight })
     CheckSwitcherLayout (FindId MachineGroup-core-local) 12 $scale

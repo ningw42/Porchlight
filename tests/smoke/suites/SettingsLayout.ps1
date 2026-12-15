@@ -84,10 +84,17 @@ function CheckPreviewPointer($settings, $text) {
     # Restore focus on TerminalCategory for the subsequent Tab-skip check.
     (FindId TerminalCategory $settings).SetFocus()
 }
+function SetSettingsWidth($handle, $original, $widthDips) {
+    $work = $original.WorkArea
+    $width = [Math]::Min($work.Width, [int]($widthDips * $original.WindowDpi / 96.0))
+    $x = $work.Left + [int](($work.Width - $width) / 2)
+    SetRestoredWindowBounds $handle (NewScreenRect $x $original.Window.Top $width $original.Window.Height)
+}
+
 function CheckPreviewViewport($settings, $text, $launchHeight) {
     $window = [IntPtr]$settings.Current.NativeWindowHandle
     $scale = [PorchlightChrome]::GetDpiForWindow($window) / 96.0
-    $original = $settings.Current.BoundingRectangle
+    $original = GetWindowFrameGeometry $window
     $frame = FindId TerminalPreviewSample $settings
     $pane = $text.DocumentRange.GetEnclosingElement()
     $pageContainer = SettingsPageScrollContainer $settings
@@ -99,14 +106,15 @@ function CheckPreviewViewport($settings, $text, $launchHeight) {
     foreach ($step in (920,14),(920,32),(920,14),(550,100),(550,14),(550,128),(920,14)) {
         $width, $pt = $step
         if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
-        [PorchlightChrome]::Resize($window, $width * $scale, $original.Height)
+        $target = SetSettingsWidth $window $original $width
         $size.SetValue($pt)
         $cell = WaitFor "visible specimen, real scrollback, and end cursor at $width DIPs / $pt pt" {
             $bounds = $frame.Current.BoundingRectangle
             if ($scroll.Current.VerticalScrollPercent -gt 0) { $scroll.SetScrollPercent(-1, 0); return }
             if ($size.Current.Value -ne $pt -or $bounds.IsEmpty -or
-                [Math]::Abs($settings.Current.BoundingRectangle.Width / $scale - $width) -gt 16 -or
-                ($bounds.Width / $scale -gt 550) -ne ($width -eq 920)) { return }
+                [Math]::Abs($settings.Current.BoundingRectangle.Width - $target.Window.Width) -gt 1) { return }
+            # The preview fills the page beside the 200-DIP navigation pane, divider and two 24-DIP insets.
+            if ([Math]::Abs($target.Client.Width - $bounds.Width - 249 * $scale) -gt 2) { return }
             $sb = TerminalScrollBar $pane
             $rv = $null
             if (!$sb -or $sb.Current.IsOffscreen -or !$sb.Current.IsEnabled -or $sb.Current.BoundingRectangle.Width -le 0 -or
@@ -145,7 +153,7 @@ function CheckPreviewViewport($settings, $text, $launchHeight) {
             if ($travel -gt 0) { $scroll.SetScrollPercent(-1, [Math]::Min(100, 100 * ($cell.Span - $cell.Height) / $travel)) }
         })
     }
-    [PorchlightChrome]::Resize($window, $original.Width, $original.Height)
+    [void](SetRestoredWindowBounds $window $original.Window)
 }
 function CheckPreviewScrollbarParity($settings, $text) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
@@ -192,17 +200,17 @@ function CheckPreviewScrollbarParity($settings, $text) {
 }
 function CheckSettingsLayout($settings) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
-    $original = $settings.Current.BoundingRectangle
-    $scale = [PorchlightChrome]::GetDpiForWindow($settingsHwnd) / 96.0
+    $original = GetWindowFrameGeometry $settingsHwnd
+    $scale = $original.WindowDpi / 96.0
     $expander = [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'Microsoft.UI.Xaml.Controls.Expander')
     $fonts = [PropertyCondition]::new([AutomationElement]::NameProperty, 'Terminal fonts')
     # Exercise a narrow window and the old capped layout. UIA Resize can drop the WinUI input-site subtree.
     $narrow = 550
     $paneWidths = foreach ($width in $narrow,1150) {
-        [PorchlightChrome]::Resize($settingsHwnd, $width * $scale, $original.Height)
+        $target = SetSettingsWidth $settingsHwnd $original $width
         WaitFor "expanded Terminal navigation and font page at $width DIPs" {
             $window = $settings.Current.BoundingRectangle
-            if ([Math]::Abs($window.Width / $scale - $width) -gt 16) { return }
+            if ([Math]::Abs($window.Width - $target.Window.Width) -gt 1) { return }
             $nav = FindId Categories $settings
             if (!$nav -or $nav.Current.Name -cne 'Settings categories') { return }
             $category = FindId TerminalCategory $nav
@@ -233,7 +241,7 @@ function CheckSettingsLayout($settings) {
         if ($settings.FindFirst('Descendants', [OrCondition]::new($expander, $fonts))) { throw 'Terminal fonts are behind an expander' }
     }
     if ([Math]::Abs($paneWidths[0] - $paneWidths[1]) -gt 2 * $scale) { throw 'Settings navigation width changed on resize' }
-    [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
+    [void](SetRestoredWindowBounds $settingsHwnd $original.Window)
 
     # Verify Intense text style sits under Typography directly after OpenType features and before Cursor.
     $scroll = (SettingsPageScrollContainer $settings).Scroll
@@ -428,13 +436,12 @@ function CheckSettingsMixedDpiMaximize($settings) {
 
 function CheckAppearanceLayout($settings) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
-    $original = $settings.Current.BoundingRectangle
-    $scale = [PorchlightChrome]::GetDpiForWindow($settingsHwnd) / 96.0
+    $original = GetWindowFrameGeometry $settingsHwnd
     foreach ($width in 550,1150) {
-        [PorchlightChrome]::Resize($settingsHwnd, $width * $scale, $original.Height)
+        $target = SetSettingsWidth $settingsHwnd $original $width
         [void](WaitFor "horizontal Color mode and Backdrop rows at $width DIPs" {
             $window = $settings.Current.BoundingRectangle
-            if ([Math]::Abs($window.Width / $scale - $width) -gt 16) { return }
+            if ([Math]::Abs($window.Width - $target.Window.Width) -gt 1) { return }
             $nav = FindId Categories $settings
             $category = FindId AppearanceCategory $nav
             $modePicker = FindId ColorModePicker $settings
@@ -453,7 +460,7 @@ function CheckAppearanceLayout($settings) {
         })
         CheckAppearanceTitleBar $settings
     }
-    [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
+    [void](SetRestoredWindowBounds $settingsHwnd $original.Window)
     CheckSettingsMixedDpiMaximize $settings
 }
 

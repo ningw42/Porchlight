@@ -22,7 +22,7 @@ function Invoke-OfflineFixture(
             $null = $viewer.Handle # Keep the adopted process handle open to read its exit code after close.
             $adoptedCommandLine = $child[0].CommandLine
         }
-        $root, $hwnd, $toggle = WaitForFixtureWindow
+        . InitializeFixtureWindow
 
         & $TestAndClose
 

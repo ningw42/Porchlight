@@ -262,11 +262,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckGroupReflow $scale
     foreach ($width in 920,480) {
         # The standard catalog overflows this height with Local expanded, but fits with it collapsed.
-        ResizeFixtureInDips $width 410
         if ($width -eq 480) {
-            [void](WaitFor 'auto-collapsed narrow sidebar' { $toggle.Current.ToggleState -eq 'Off' })
+            ResizeAcrossSidebarThreshold $width 410
             $toggle.Toggle()
-        }
+        } else { ResizeFixtureInDips $width 410 }
         $browser = WaitFor 'visible machine browser' { $b = FindId MachineBrowser; if ($b -and !$b.Current.IsOffscreen) { $b } }
         $scroll = $browser.GetCurrentPattern([ScrollPattern]::Pattern)
         [void](WaitFor 'overflowing machine groups' { $scroll.Current.VerticallyScrollable })

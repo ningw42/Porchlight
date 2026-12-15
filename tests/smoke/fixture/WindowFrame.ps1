@@ -104,11 +104,11 @@ function FormatWindowFrameGeometry($geo) {
     "topGap=$($geo.TopGap) heightDelta=$($geo.HeightDelta)"
 }
 
-function AssertMainWindowLaunch([IntPtr]$handle, $window, $toggle) {
-    $geo = GetWindowFrameGeometry $handle
+function AssertMainWindowLaunch {
+    $geo = GetWindowFrameGeometry $hwnd
     $work = $geo.WorkArea
     $bounds = $geo.Window
-    $visualState = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState
+    $visualState = $root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState
     # XAML lays out the client, not the outer resize borders.
     $expected = if ($geo.Client.Width * 96 -ge 800 * $geo.WindowDpi) { 'On' } else { 'Off' }
     $sidebar = $toggle.Current.ToggleState
@@ -181,6 +181,21 @@ function ResizeFixtureInDips($width, $height) {
     [void](SetRestoredWindowBounds $hwnd (NewScreenRect $x $y $size.Width $size.Height))
 }
 
+function ResizeAcrossSidebarThreshold($width, $height) {
+    $geo = GetWindowFrameGeometry $hwnd
+    $threshold = [int][Math]::Ceiling(800 * $geo.WindowDpi / 96.0)
+    if ($geo.Client.Width -lt $threshold) {
+        # A portrait display may not fit a wide client. Prime only the transition at the threshold;
+        # all viewport checks run at the fitted sizes before and after this intermediate resize.
+        [PorchlightChrome]::Resize($hwnd, $threshold + $geo.Insets.Left + $geo.Insets.Right, $geo.Window.Height)
+    }
+    [void](WaitFor 'wide layout before auto-collapse' {
+        (FindId WorkspaceFrame).Current.BoundingRectangle.Right - $geo.Client.Left -ge $threshold
+    })
+    ResizeFixtureInDips $width $height
+    [void](WaitFor 'sidebar auto-collapsed after the narrow resize' { $toggle.Current.ToggleState -eq 'Off' })
+}
+
 function MoveRestoredWindowToOrigin([IntPtr]$targetHwnd, [Drawing.Point]$origin, $monitor) {
     # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE: let WM_DPICHANGED scale the restored frame naturally.
     if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [IntPtr]::Zero, $origin.X, $origin.Y, 0, 0, 0x0015)) {
@@ -198,11 +213,11 @@ function MoveRestoredWindowToMonitor([IntPtr]$targetHwnd, $monitor) {
     # Both the unscaled frame and the WM_DPICHANGED result must fit in both directions.
     # Leave two pixels for the natural return's DPI rounding, and record the fitted baseline before moving.
     $growth = [Math]::Max(1.0, $monitor.Dpi / $geo.WindowDpi)
-    $width = [Math]::Min($geo.WorkArea.Width, $monitor.WorkArea.Width) - 2
-    $height = [Math]::Min($geo.WorkArea.Height, $monitor.WorkArea.Height) - 2
-    $w = [Math]::Min($geo.Window.Width, [int][Math]::Floor($width / $growth))
-    $h = [Math]::Min($geo.Window.Height, [int][Math]::Floor($height / $growth))
-    $before = SetRestoredWindowBounds $targetHwnd (NewScreenRect $geo.WorkArea.Left $geo.WorkArea.Top $w $h)
+    $availableWidth = [Math]::Min($geo.WorkArea.Width, $monitor.WorkArea.Width) - 2
+    $availableHeight = [Math]::Min($geo.WorkArea.Height, $monitor.WorkArea.Height) - 2
+    $fittedWidth = [Math]::Min($geo.Window.Width, [int][Math]::Floor($availableWidth / $growth))
+    $fittedHeight = [Math]::Min($geo.Window.Height, [int][Math]::Floor($availableHeight / $growth))
+    $before = SetRestoredWindowBounds $targetHwnd (NewScreenRect $geo.WorkArea.Left $geo.WorkArea.Top $fittedWidth $fittedHeight)
     $after = MoveRestoredWindowToOrigin $targetHwnd $monitor.WorkArea.Location $monitor
     [pscustomobject]@{ Before = $before; After = $after }
 }

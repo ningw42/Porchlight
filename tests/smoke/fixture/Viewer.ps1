@@ -245,15 +245,15 @@ function New-FixtureStartInfo($name, $SettingsPath, $NotificationLog, $ChildEnvi
     $start
 }
 
-function WaitForFixtureWindow {
-    $handle = WaitFor 'viewer HWND' { $viewer.Refresh(); if ($viewer.MainWindowHandle -ne [IntPtr]::Zero) { $viewer.MainWindowHandle } }
-    $root = [AutomationElement]::FromHandle($handle)
+# Dot-source in either launcher to initialize its $root, $hwnd and $toggle.
+function InitializeFixtureWindow {
+    $hwnd = WaitFor 'viewer HWND' { $viewer.Refresh(); if ($viewer.MainWindowHandle -ne [IntPtr]::Zero) { $viewer.MainWindowHandle } }
+    $root = [AutomationElement]::FromHandle($hwnd)
     if ($root.Current.ProcessId -ne $viewer.Id) { throw 'Wrong HWND owner' }
     $toggle = Pattern SidebarToggle ([TogglePattern]::Pattern)
-    AssertMainWindowLaunch $handle $root $toggle
+    AssertMainWindowLaunch
     # The remaining fixture checks need the sidebar even on narrow displays.
     if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
-    $root, $handle, $toggle
 }
 
 # Each invocation owns its viewer, pipe, peer and mutable expectations. Suite scriptblocks
@@ -279,7 +279,7 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
         $startupTerminal = switch ($Startup) { 'Default' { 't74' } 'Select' { 't76' } 'Browse' { $null } }
         if ($startupTerminal) { AuthorizeAttach $startupTerminal }
         $viewer = [Diagnostics.Process]::Start($start)
-        $root, $hwnd, $toggle = WaitForFixtureWindow
+        . InitializeFixtureWindow
         if ($BeforeConnect) { & $BeforeConnect }
         if ($CheckFocus) {
             # Allow startup auto-selection only after the fixture owns keyboard focus, not in a background window.
