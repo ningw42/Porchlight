@@ -61,7 +61,8 @@ public static void SummarizeLuma(int[] pixels, out double median, out double min
 }
 
 function NewScreenRect([int]$x, [int]$y, [int]$w, [int]$h) {
-    [pscustomobject]@{ X = $x; Y = $y; Left = $x; Top = $y; Right = $x + $w; Bottom = $y + $h; Width = $w; Height = $h }
+    EnsureScreenPixelHelpers
+    [Drawing.Rectangle]::new($x, $y, $w, $h)
 }
 
 function WithPerMonitorDpi([scriptblock]$Action) {

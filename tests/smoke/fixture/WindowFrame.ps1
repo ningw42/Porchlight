@@ -1,10 +1,10 @@
 . "$PSScriptRoot/ThemePixels.ps1"
 
 function EnsureWindowFrameHelpers {
+    EnsureScreenPixelHelpers
     if ('PorchlightSmoke.WindowFrame' -as [type]) { return }
     Add-Type -Namespace PorchlightSmoke -Name WindowFrame -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-[StructLayout(LayoutKind.Sequential)] public struct NativePoint { public int X, Y; }
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct MonitorInfoEx {
     public int Size;
@@ -15,9 +15,8 @@ public struct MonitorInfoEx {
 }
 public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref Rect lprcMonitor, IntPtr dwData);
 
-[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
 [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
-[DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref NativePoint point);
+[DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref System.Drawing.Point point);
 [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
 [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MonitorInfoEx info);
@@ -35,10 +34,6 @@ public static System.Collections.Generic.List<IntPtr> EnumerateMonitorHandles() 
 '@
 }
 
-function ConvertFrameRect($rect) {
-    NewScreenRect $rect.Left $rect.Top ($rect.Right - $rect.Left) ($rect.Bottom - $rect.Top)
-}
-
 function ReadMonitorDetails([IntPtr]$hMonitor) {
     EnsureWindowFrameHelpers
     $info = New-Object PorchlightSmoke.WindowFrame+MonitorInfoEx
@@ -51,60 +46,50 @@ function ReadMonitorDetails([IntPtr]$hMonitor) {
         throw "Could not read monitor DPI for $($info.DeviceName)"
     }
     [pscustomobject]@{
-        Handle = $hMonitor
         DeviceName = $info.DeviceName
         IsPrimary = ($info.Flags -band 1) -ne 0
         Dpi = [int]$dpiY
         ScalePct = [int][Math]::Round($dpiY * 100.0 / 96.0)
-        Bounds = ConvertFrameRect $info.Monitor
-        WorkArea = ConvertFrameRect $info.Work
+        WorkArea = [Drawing.Rectangle]::FromLTRB($info.Work.Left, $info.Work.Top, $info.Work.Right, $info.Work.Bottom)
     }
 }
 
 function GetDesktopMonitors {
     EnsureWindowFrameHelpers
-    WithPerMonitorDpi {
-        foreach ($hMon in [PorchlightSmoke.WindowFrame]::EnumerateMonitorHandles()) {
-            ReadMonitorDetails $hMon
-        }
+    foreach ($hMon in [PorchlightSmoke.WindowFrame]::EnumerateMonitorHandles()) {
+        ReadMonitorDetails $hMon
     }
 }
 
 function GetWindowFrameGeometry([IntPtr]$targetHwnd) {
     EnsureWindowFrameHelpers
-    WithPerMonitorDpi {
-        $winRect = New-Object PorchlightSmoke.WindowFrame+Rect
-        $clientSize = New-Object PorchlightSmoke.WindowFrame+Rect
-        $origin = New-Object PorchlightSmoke.WindowFrame+NativePoint
-        if (![PorchlightSmoke.WindowFrame]::GetWindowRect($targetHwnd, [ref]$winRect) -or
-            ![PorchlightSmoke.WindowFrame]::GetClientRect($targetHwnd, [ref]$clientSize) -or
-            ![PorchlightSmoke.WindowFrame]::ClientToScreen($targetHwnd, [ref]$origin)) {
-            throw "Could not read physical window/client bounds for $targetHwnd"
+    $window = SaveWindowRect $targetHwnd
+    $clientSize = New-Object PorchlightSmoke.WindowFrame+Rect
+    $origin = [Drawing.Point]::Empty
+    if (![PorchlightSmoke.WindowFrame]::GetClientRect($targetHwnd, [ref]$clientSize) -or
+        ![PorchlightSmoke.WindowFrame]::ClientToScreen($targetHwnd, [ref]$origin)) {
+        throw "Could not read physical client bounds for $targetHwnd"
+    }
+    $client = NewScreenRect $origin.X $origin.Y $clientSize.Right $clientSize.Bottom
+    $mon = ReadMonitorDetails ([PorchlightSmoke.WindowFrame]::MonitorFromWindow($targetHwnd, 2))
+    [pscustomobject]@{
+        IsZoomed = [PorchlightSmoke.WindowFrame]::IsZoomed($targetHwnd)
+        WindowDpi = [int][PorchlightChrome]::GetDpiForWindow($targetHwnd)
+        MonitorDevice = $mon.DeviceName
+        MonitorPrimary = $mon.IsPrimary
+        MonitorDpi = $mon.Dpi
+        MonitorScalePct = $mon.ScalePct
+        WorkArea = $mon.WorkArea
+        Window = $window
+        Client = $client
+        Insets = [pscustomobject]@{
+            Left = $client.Left - $window.Left
+            Top = $client.Top - $window.Top
+            Right = $window.Right - $client.Right
+            Bottom = $window.Bottom - $client.Bottom
         }
-        $window = ConvertFrameRect $winRect
-        $client = NewScreenRect $origin.X $origin.Y $clientSize.Right $clientSize.Bottom
-        $hMon = [PorchlightSmoke.WindowFrame]::MonitorFromWindow($targetHwnd, 2)
-        $mon = ReadMonitorDetails $hMon
-        $winDpi = [int][PorchlightChrome]::GetDpiForWindow($targetHwnd)
-        [pscustomobject]@{
-            IsZoomed = [PorchlightSmoke.WindowFrame]::IsZoomed($targetHwnd)
-            WindowDpi = $winDpi
-            MonitorDevice = $mon.DeviceName
-            MonitorPrimary = $mon.IsPrimary
-            MonitorDpi = $mon.Dpi
-            MonitorScalePct = $mon.ScalePct
-            WorkArea = $mon.WorkArea
-            Window = $window
-            Client = $client
-            Insets = [pscustomobject]@{
-                Left = $client.Left - $window.Left
-                Top = $client.Top - $window.Top
-                Right = $window.Right - $client.Right
-                Bottom = $window.Bottom - $client.Bottom
-            }
-            TopGap = $client.Top - $mon.WorkArea.Top
-            HeightDelta = $client.Height - $mon.WorkArea.Height
-        }
+        TopGap = $client.Top - $mon.WorkArea.Top
+        HeightDelta = $client.Height - $mon.WorkArea.Height
     }
 }
 
@@ -118,36 +103,43 @@ function FormatWindowFrameGeometry($geo) {
     "topGap=$($geo.TopGap) heightDelta=$($geo.HeightDelta)"
 }
 
-function AssertRestoredExtendedFrame([IntPtr]$targetHwnd, [int]$expectedDpi, $expectedGeo, [string]$stageLabel, [scriptblock]$CheckChrome) {
+function WaitForWithDetail([string]$description, [scriptblock]$attempt) {
     $capture = @{ Last = '<none>' }
     try {
-        return WaitFor "$stageLabel geometry at $expectedDpi DPI" {
-            $geo = GetWindowFrameGeometry $targetHwnd
-            $capture.Last = FormatWindowFrameGeometry $geo
-            if ($geo.IsZoomed -or $geo.WindowDpi -ne $expectedDpi -or $geo.MonitorDpi -ne $expectedDpi) { return }
-            if (![PorchlightChrome]::HasMaximizeBox($targetHwnd)) { return }
-            if ($geo.Client.Top -ne $geo.Window.Top -or $geo.Insets.Left -le 0 -or $geo.Insets.Right -le 0 -or $geo.Insets.Bottom -le 0) { return }
-            if ($expectedGeo -and ($geo.Window.Left -ne $expectedGeo.Window.Left -or $geo.Window.Top -ne $expectedGeo.Window.Top -or
-                $geo.Window.Width -ne $expectedGeo.Window.Width -or $geo.Window.Height -ne $expectedGeo.Window.Height -or
-                $geo.Client.Left -ne $expectedGeo.Client.Left -or $geo.Client.Top -ne $expectedGeo.Client.Top -or
-                $geo.Client.Width -ne $expectedGeo.Client.Width -or $geo.Client.Height -ne $expectedGeo.Client.Height)) { return }
-            if (!(& $CheckChrome)) { return }
-            $geo
-        }
+        return WaitFor $description { & $attempt $capture }
     } catch {
         throw "$($_.Exception.Message) [$($capture.Last)]"
     }
 }
 
-function MoveRestoredWindowToMonitor([IntPtr]$targetHwnd, $monitor) {
-    WithPerMonitorDpi {
+function AssertRestoredExtendedFrame([IntPtr]$targetHwnd, [int]$expectedDpi, $expectedGeo, [int]$sizeTolerance, [string]$stageLabel, [scriptblock]$CheckChrome) {
+    WaitForWithDetail "$stageLabel geometry at $expectedDpi DPI" {
+        param($capture)
         $geo = GetWindowFrameGeometry $targetHwnd
-        $x = $monitor.WorkArea.Left + [Math]::Max(0, [int](($monitor.WorkArea.Width - $geo.Window.Width) / 2))
-        $y = $monitor.WorkArea.Top + [Math]::Max(0, [int](($monitor.WorkArea.Height - $geo.Window.Height) / 2))
-        # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE: let WM_DPICHANGED scale the restored frame naturally.
-        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [IntPtr]::Zero, $x, $y, 0, 0, 0x0015)) {
-            throw "Could not move restored window to $($monitor.DeviceName)"
+        $capture.Last = FormatWindowFrameGeometry $geo
+        if ($geo.IsZoomed -or $geo.WindowDpi -ne $expectedDpi -or $geo.MonitorDpi -ne $expectedDpi) { return }
+        if (![PorchlightChrome]::HasMaximizeBox($targetHwnd)) { return }
+        if ($geo.Client.Top -ne $geo.Window.Top -or $geo.Insets.Left -le 0 -or $geo.Insets.Right -le 0 -or $geo.Insets.Bottom -le 0) { return }
+        if ($expectedGeo) {
+            if ($sizeTolerance -eq 0) {
+                if ($geo.Window -ne $expectedGeo.Window -or $geo.Client -ne $expectedGeo.Client) { return }
+            } else {
+                if ($geo.Window.Location -ne $expectedGeo.Window.Location -or
+                    [Math]::Abs($geo.Window.Width - $expectedGeo.Window.Width) -gt $sizeTolerance -or
+                    [Math]::Abs($geo.Window.Height - $expectedGeo.Window.Height) -gt $sizeTolerance -or
+                    [Math]::Abs($geo.Client.Width - $expectedGeo.Client.Width) -gt $sizeTolerance -or
+                    [Math]::Abs($geo.Client.Height - $expectedGeo.Client.Height) -gt $sizeTolerance) { return }
+            }
         }
+        if (!(& $CheckChrome)) { return }
+        $geo
+    }
+}
+
+function MoveRestoredWindowToOrigin([IntPtr]$targetHwnd, [Drawing.Point]$origin, $monitor) {
+    # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE: let WM_DPICHANGED scale the restored frame naturally.
+    if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [IntPtr]::Zero, $origin.X, $origin.Y, 0, 0, 0x0015)) {
+        throw "Could not move restored window to $($monitor.DeviceName)"
     }
     WaitFor "window moved to $($monitor.DeviceName) ($($monitor.Dpi) DPI)" {
         $geo = GetWindowFrameGeometry $targetHwnd
@@ -155,105 +147,159 @@ function MoveRestoredWindowToMonitor([IntPtr]$targetHwnd, $monitor) {
     }
 }
 
-function SetRestoredWindowBounds([IntPtr]$targetHwnd, $bounds, [int]$expectedDpi) {
-    WithPerMonitorDpi {
-        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos(
-            $targetHwnd, [IntPtr]::Zero, $bounds.Left, $bounds.Top, 0, 0, 0x0015)) {
-            throw 'Could not move window back to target monitor'
-        }
+function MoveRestoredWindowToMonitor([IntPtr]$targetHwnd, $monitor) {
+    $geo = GetWindowFrameGeometry $targetHwnd
+    $x = $monitor.WorkArea.Left + [Math]::Max(0, [int](($monitor.WorkArea.Width - $geo.Window.Width) / 2))
+    $y = $monitor.WorkArea.Top + [Math]::Max(0, [int](($monitor.WorkArea.Height - $geo.Window.Height) / 2))
+    MoveRestoredWindowToOrigin $targetHwnd ([Drawing.Point]::new($x, $y)) $monitor
+}
+
+function SummarizePixelSlice([int[]]$pixels) {
+    EnsureScreenPixelHelpers
+    $med = 0.0; $min = 0.0; $max = 0.0
+    [PorchlightSmoke.ScreenPixels]::SummarizeLuma($pixels, [ref]$med, [ref]$min, [ref]$max)
+    [pscustomobject]@{ Median = [Math]::Round($med, 1); Min = [Math]::Round($min, 1); Max = [Math]::Round($max, 1) }
+}
+
+function Test-UniformSurfaceRow($rowSummary, $interiorSummary, [ValidateSet('Light','Dark')][string]$expectedPolarity) {
+    $polarityOk = if ($expectedPolarity -eq 'Light') {
+        $rowSummary.Median -ge 160 -and $rowSummary.Min -ge 140
+    } else {
+        $rowSummary.Median -le 100 -and $rowSummary.Max -le 120
     }
-    [void](WaitFor "window DPI $expectedDpi before restoring exact bounds" {
-        [int][PorchlightChrome]::GetDpiForWindow($targetHwnd) -eq $expectedDpi
-    })
-    WithPerMonitorDpi {
-        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos(
-            $targetHwnd, [IntPtr]::Zero, $bounds.Left, $bounds.Top, $bounds.Width, $bounds.Height, 0x0014)) {
-            throw 'Could not restore window bounds'
-        }
-    }
-    WaitFor "restored window bounds ($($bounds.Left),$($bounds.Top),$($bounds.Width)x$($bounds.Height)) at $expectedDpi DPI" {
-        $geo = GetWindowFrameGeometry $targetHwnd
-        if (!$geo.IsZoomed -and $geo.WindowDpi -eq $expectedDpi -and
-            $geo.Window.Left -eq $bounds.Left -and $geo.Window.Top -eq $bounds.Top -and
-            $geo.Window.Width -eq $bounds.Width -and $geo.Window.Height -eq $bounds.Height) { $geo }
+    $polarityOk -and
+        [Math]::Abs($rowSummary.Median - $interiorSummary.Median) -le 6.0 -and
+        ($rowSummary.Max - $rowSummary.Min) -le 16.0
+}
+
+function EvaluateTopRowBand([int[]]$row0, [int[]]$row1, [int[]]$interior, [ValidateSet('Light','Dark')][string]$expectedPolarity) {
+    $s0 = SummarizePixelSlice $row0
+    $s1 = SummarizePixelSlice $row1
+    $sIn = SummarizePixelSlice $interior
+    $interiorOk = if ($expectedPolarity -eq 'Light') { $sIn.Median -ge 160 } else { $sIn.Median -le 100 }
+    $row0Ok = Test-UniformSurfaceRow $s0 $sIn $expectedPolarity
+    $row1Ok = Test-UniformSurfaceRow $s1 $sIn $expectedPolarity
+    [pscustomobject]@{
+        Ok = ($interiorOk -and $row0Ok -and $row1Ok)
+        Expected = $expectedPolarity
+        Row0 = $s0
+        Row1 = $s1
+        Interior = $sIn
     }
 }
 
-function AssertMaximizedTopRowMatchesPolarity([IntPtr]$targetHwnd, [int]$spanLeft, [int]$spanRight, [int]$workTop, [string]$expectedPolarity, [string]$label) {
+function AssertTopRowBandEvaluatorSelfTest {
+    if ($script:topRowBandEvaluatorVerified) { return }
+    [int[]]$lightRow = @(for ($i = 0; $i -lt 16; $i++) { -789517 })     # 0xFFF3F3F3
+    [int[]]$darkRow = @(for ($i = 0; $i -lt 16; $i++) { -14671840 })    # 0xFF202020
+    [int[]]$lightInterior = $lightRow + $lightRow + $lightRow + $lightRow
+    [int[]]$darkInterior = $darkRow + $darkRow + $darkRow + $darkRow
+    if (!(EvaluateTopRowBand $lightRow $lightRow $lightInterior 'Light').Ok -or
+        !(EvaluateTopRowBand $darkRow $darkRow $darkInterior 'Dark').Ok) {
+        throw 'EvaluateTopRowBand rejected a clean uniform surface'
+    }
+    if ((EvaluateTopRowBand $darkRow $lightRow $lightInterior 'Light').Ok) {
+        throw 'EvaluateTopRowBand accepted a dark first row on a Light surface'
+    }
+    if ((EvaluateTopRowBand $lightRow $darkRow $darkInterior 'Dark').Ok) {
+        throw 'EvaluateTopRowBand accepted a light first row on a Dark surface'
+    }
+    $script:topRowBandEvaluatorVerified = $true
+}
+
+function SelectCursorSafeSpanX([int]$spanLeft, [int]$spanRight, [int]$sampleW, [int]$workTop, [Drawing.Point]$cursorPos, [bool]$hasCursor) {
+    $sampleX = $spanLeft
+    if ($hasCursor -and
+        $cursorPos.Y -ge $workTop - 2 -and $cursorPos.Y -le $workTop + 16 -and
+        $cursorPos.X -ge $sampleX - 4 -and $cursorPos.X -le $sampleX + $sampleW + 4) {
+        $altX = $spanRight - $sampleW
+        if ($cursorPos.X -lt $altX - 4 -or $cursorPos.X -gt $altX + $sampleW + 4) { $sampleX = $altX }
+    }
+    $sampleX
+}
+
+function CaptureTopRowBand([IntPtr]$targetHwnd, [Drawing.Rectangle]$rect, [string]$expectedPolarity) {
+    $capture = Invoke-OwnedScreenCapture $rect {
+        $occ = [IntPtr]::Zero; $bx = 0; $by = 0
+        if (![PorchlightSmoke.ScreenPixels]::VerifyRectAllPixelsOwned(
+            $targetHwnd, $rect.X, $rect.Y, $rect.Width, $rect.Height, [ref]$occ, [ref]$bx, [ref]$by)) {
+            "at ($bx,$by) by HWND $occ (expected $targetHwnd)"
+        }
+    } {
+        param($bmp)
+        $bits = $bmp.LockBits([Drawing.Rectangle]::new(0, 0, $rect.Width, $rect.Height), [Drawing.Imaging.ImageLockMode]::ReadOnly, $bmp.PixelFormat)
+        $pixels = [int[]]::new($rect.Width * $rect.Height)
+        try { [Runtime.InteropServices.Marshal]::Copy($bits.Scan0, $pixels, 0, $pixels.Length) }
+        finally { $bmp.UnlockBits($bits) }
+        $w = $rect.Width
+        [int[]]$row0 = $pixels[0..($w - 1)]
+        [int[]]$row1 = $pixels[$w..(2 * $w - 1)]
+        [int[]]$interior = $pixels[(6 * $w)..(10 * $w - 1)]
+        $eval = EvaluateTopRowBand $row0 $row1 $interior $expectedPolarity
+        [pscustomobject]@{ Owned = $true; Reason = ''; Rect = $rect; Evaluation = $eval }
+    }
+    if (!$capture.Owned) {
+        return [pscustomobject]@{ Owned = $false; Reason = $capture.Reason; Rect = $rect; Evaluation = $null }
+    }
+    $capture
+}
+
+function AssertMaximizedTopRowsMatchPolarity([IntPtr]$targetHwnd, [object[]]$spans, [int]$workTop, [string]$expectedPolarity, [string]$label) {
+    AssertTopRowBandEvaluatorSelfTest
     if (WindowsHighContrastEnabled) {
         Write-Host "Skipping $label top-row pixel check: Windows High Contrast is active."
         return
     }
-    $sampleW = [Math]::Min(32, $spanRight - $spanLeft)
-    if ($sampleW -lt 8) { throw "Title-bar drag span too narrow for $label top-row sample ($spanLeft..$spanRight)" }
-    $sampleX = $spanLeft
-    WithPerMonitorDpi {
-        $pt = [Drawing.Point]::Empty
-        if ([PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and
-            $pt.Y -ge $workTop - 2 -and $pt.Y -le $workTop + 16 -and
-            $pt.X -ge $sampleX - 4 -and $pt.X -le $sampleX + $sampleW + 4) {
-            $altX = $spanRight - $sampleW
-            if ($pt.X -lt $altX - 4 -or $pt.X -gt $altX + $sampleW + 4) { $sampleX = $altX }
-        }
-        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [intptr](-1), 0, 0, 0, 0, 0x0013)) {
-            throw "Could not bring maximized window topmost for $label"
-        }
+    if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [intptr](-1), 0, 0, 0, 0, 0x0013)) {
+        throw "Could not bring maximized window topmost for $label"
     }
-    $state = @{ Last = $null }
     try {
-        [void](WaitFor "$label top 2px row continuous ($expectedPolarity)" {
-            [PorchlightSmoke.ScreenPixels]::DwmFlush()
-            $topSample = MeasureThemeRegion $targetHwnd (NewScreenRect $sampleX $workTop $sampleW 2)
-            $innerSample = MeasureThemeRegion $targetHwnd (NewScreenRect $sampleX ($workTop + 6) $sampleW 4)
-            $state.Last = [pscustomobject]@{ Expected = $expectedPolarity; Top = $topSample; Inner = $innerSample }
-            (Test-SurfacePolarity $topSample $expectedPolarity) -and
-                (Test-SurfacePolarity $innerSample $expectedPolarity) -and
-                [Math]::Abs($topSample.Median - $innerSample.Median) -le 6.0
-        })
-    } catch {
-        $detail = if ($state.Last) { $state.Last | ConvertTo-Json -Compress -Depth 4 } else { '<none>' }
-        throw "$($_.Exception.Message) [last sample: $detail]"
-    } finally {
-        WithPerMonitorDpi {
-            [void][PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [intptr](-2), 0, 0, 0, 0, 0x0013)
+        foreach ($span in $spans) {
+            $sampleW = [Math]::Min(32, $span.Right - $span.Left)
+            if ($sampleW -lt 8) { throw "Title-bar span '$($span.Name)' too narrow for $label top-row sample ($($span.Left)..$($span.Right))" }
+            WaitForWithDetail "$label $($span.Name) row 0 and row 1 ($expectedPolarity)" {
+                param($sampleCapture)
+                $pt = [Drawing.Point]::Empty
+                $hasCursor = [PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt)
+                $sampleX = SelectCursorSafeSpanX $span.Left $span.Right $sampleW $workTop $pt $hasCursor
+                [PorchlightSmoke.ScreenPixels]::DwmFlush()
+                $band = CaptureTopRowBand $targetHwnd (NewScreenRect $sampleX $workTop $sampleW 10) $expectedPolarity
+                $sampleCapture.Last = $band | ConvertTo-Json -Compress -Depth 5
+                if ($band.Owned -and $band.Evaluation.Ok) { $band }
+            } | Out-Null
         }
+    } finally {
+        [void][PorchlightSmoke.ScreenPixels]::SetWindowPos($targetHwnd, [intptr](-2), 0, 0, 0, 0, 0x0013)
     }
 }
 
 function AssertMaximizedExtendedWindow([IntPtr]$targetHwnd, $windowElement, $monitor, [string]$expectedPolarity, [string]$stageLabel, [scriptblock]$InspectChrome) {
     $windowPattern = $windowElement.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
-    $capture = @{ Last = '<none>' }
-    $settled = $null
-    try {
-        $settled = WaitFor "$stageLabel aligned to $($monitor.DeviceName) ($($monitor.ScalePct)% / $($monitor.Dpi) DPI)" {
-            $geo = GetWindowFrameGeometry $targetHwnd
-            $vs = $windowPattern.Current.WindowVisualState
-            if ($vs -ne 'Maximized') {
-                $capture.Last = "$(FormatWindowFrameGeometry $geo) visualState=$vs"
-                return
-            }
-            # Guard against UIA coordinate virtualization on mixed-DPI displays.
-            $uiaBounds = $windowElement.Current.BoundingRectangle
-            if ($uiaBounds.IsEmpty -or [Math]::Abs($uiaBounds.Left - $geo.Window.Left) -gt 1 -or [Math]::Abs($uiaBounds.Top - $geo.Window.Top) -gt 1) {
-                $capture.Last = "$(FormatWindowFrameGeometry $geo) uiaWindow=$uiaBounds [UIA/Win32 coordinate mismatch]"
-                return
-            }
-            $probe = & $InspectChrome $geo $monitor
-            if (!$probe) {
-                $capture.Last = "$(FormatWindowFrameGeometry $geo) [awaiting chrome layout]"
-                return
-            }
-            $capture.Last = "$(FormatWindowFrameGeometry $geo) $($probe.Detail)"
-            if (!$geo.IsZoomed -or $geo.MonitorDevice -cne $monitor.DeviceName -or $geo.WindowDpi -ne $monitor.Dpi) { return }
-            if ($geo.Client.Left -ne $monitor.WorkArea.Left -or $geo.Client.Top -ne $monitor.WorkArea.Top -or
-                $geo.Client.Width -ne $monitor.WorkArea.Width -or $geo.Client.Height -ne $monitor.WorkArea.Height) { return }
-            if (![PorchlightChrome]::HasMaximizeBox($targetHwnd) -or !$probe.Ok) { return }
-            [pscustomobject]@{ Geo = $geo; SpanLeft = $probe.SpanLeft; SpanRight = $probe.SpanRight; DragTopX = $probe.DragTopX }
+    $settled = WaitForWithDetail "$stageLabel aligned to $($monitor.DeviceName) ($($monitor.ScalePct)% / $($monitor.Dpi) DPI)" {
+        param($capture)
+        $geo = GetWindowFrameGeometry $targetHwnd
+        $vs = $windowPattern.Current.WindowVisualState
+        if ($vs -ne 'Maximized') {
+            $capture.Last = "$(FormatWindowFrameGeometry $geo) visualState=$vs"
+            return
         }
-    } catch {
-        throw "$($_.Exception.Message) [$($capture.Last)]"
+        $uiaBounds = $windowElement.Current.BoundingRectangle
+        if ($uiaBounds.IsEmpty -or [Math]::Abs($uiaBounds.Left - $geo.Window.Left) -gt 1 -or [Math]::Abs($uiaBounds.Top - $geo.Window.Top) -gt 1) {
+            $capture.Last = "$(FormatWindowFrameGeometry $geo) uiaWindow=$uiaBounds [UIA/Win32 coordinate mismatch]"
+            return
+        }
+        $probe = & $InspectChrome $monitor
+        if (!$probe) {
+            $capture.Last = "$(FormatWindowFrameGeometry $geo) [awaiting chrome layout]"
+            return
+        }
+        $capture.Last = "$(FormatWindowFrameGeometry $geo) $($probe.Detail)"
+        if (!$geo.IsZoomed -or $geo.MonitorDevice -cne $monitor.DeviceName -or $geo.WindowDpi -ne $monitor.Dpi) { return }
+        if ($geo.Client -ne $monitor.WorkArea) { return }
+        if (![PorchlightChrome]::HasMaximizeBox($targetHwnd) -or !$probe.Ok) { return }
+        [pscustomobject]@{ Geo = $geo; Spans = $probe.Spans; DragTopX = $probe.DragTopX }
     }
-    AssertMaximizedTopRowMatchesPolarity $targetHwnd $settled.SpanLeft $settled.SpanRight $monitor.WorkArea.Top $expectedPolarity $stageLabel
+    AssertMaximizedTopRowsMatchPolarity $targetHwnd $settled.Spans $monitor.WorkArea.Top $expectedPolarity $stageLabel
     Write-Host "Verified $stageLabel : $(FormatWindowFrameGeometry $settled.Geo)"
     $settled
 }
@@ -272,18 +318,24 @@ function Invoke-MixedDpiMaximizeRoundTrip(
     [scriptblock]$ExerciseWhileMaximizedOnOther = $null) {
 
     $windowPattern = $windowElement.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+
+    function RestoreAndVerify([scriptblock]$restoreAction, [int]$dpi, $baselineGeo, [string]$stage) {
+        & $restoreAction
+        [void](WaitFor "$windowName restored ($stage)" { $windowPattern.Current.WindowVisualState -eq 'Normal' })
+        $verified = AssertRestoredExtendedFrame $targetHwnd $dpi $baselineGeo 0 "$windowName restored ($stage)" $CheckRestoredChrome
+        if ($PrepareRestored) { & $PrepareRestored $stage }
+        $verified
+    }
+
     $monitors = @(GetDesktopMonitors)
-    $initialGeo = AssertRestoredExtendedFrame $targetHwnd ([int][PorchlightChrome]::GetDpiForWindow($targetHwnd)) $null "initial $windowName" $CheckRestoredChrome
+    $initialGeo = AssertRestoredExtendedFrame $targetHwnd ([int][PorchlightChrome]::GetDpiForWindow($targetHwnd)) $null 0 "initial $windowName" $CheckRestoredChrome
     $homeMonitor = $monitors | Where-Object { $_.DeviceName -ceq $initialGeo.MonitorDevice } | Select-Object -First 1
     if (!$homeMonitor) { throw "Could not match $windowName monitor $($initialGeo.MonitorDevice)" }
 
-    # Maximize via caption button and restore via top-row caption double-click on the home display.
+    # Maximize via caption button and restore via exact top-row (WorkArea.Top) double-click on the home display.
     & $InvokeMaximizeButton
     $homeMax = AssertMaximizedExtendedWindow $targetHwnd $windowElement $homeMonitor $expectedPolarity "$windowName maximized on home display" $InspectMaximizedChrome
-    [PorchlightChrome]::DoubleClickCaption($targetHwnd, $homeMax.DragTopX, $homeMonitor.WorkArea.Top + 1)
-    [void](WaitFor "$windowName restored via top-row double-click on home display" { $windowPattern.Current.WindowVisualState -eq 'Normal' })
-    [void](AssertRestoredExtendedFrame $targetHwnd $homeMonitor.Dpi $initialGeo "$windowName restored on home display" $CheckRestoredChrome)
-    if ($PrepareRestored) { & $PrepareRestored 'home display' }
+    [void](RestoreAndVerify { [PorchlightChrome]::DoubleClickCaption($targetHwnd, $homeMax.DragTopX, $homeMonitor.WorkArea.Top) } $homeMonitor.Dpi $initialGeo 'home top-row double-click')
 
     $otherMonitor = $monitors | Where-Object { $_.Dpi -ne $homeMonitor.Dpi } | Select-Object -First 1
     if (!$otherMonitor) {
@@ -296,8 +348,8 @@ function Invoke-MixedDpiMaximizeRoundTrip(
 
     # Direction 1: move restored home -> other, maximize via caption double-click, run window-specific exercises, and cycle restore/maximize.
     [void](MoveRestoredWindowToMonitor $targetHwnd $otherMonitor)
-    $restoredOther = AssertRestoredExtendedFrame $targetHwnd $otherMonitor.Dpi $null "$windowName restored on secondary-DPI display" $CheckRestoredChrome
-    if ($PrepareRestored) { & $PrepareRestored 'secondary-DPI display' }
+    $restoredOther = AssertRestoredExtendedFrame $targetHwnd $otherMonitor.Dpi $null 0 "$windowName restored on secondary-DPI display" $CheckRestoredChrome
+    if ($PrepareRestored) { & $PrepareRestored 'secondary-DPI entry' }
 
     $dragOther = & $GetRestoredDragPoint
     [PorchlightChrome]::DoubleClickCaption($targetHwnd, $dragOther.X, $dragOther.Y)
@@ -307,25 +359,18 @@ function Invoke-MixedDpiMaximizeRoundTrip(
         & $ExerciseWhileMaximizedOnOther $otherMonitor
     }
 
-    & $InvokeRestoreButton
-    [void](WaitFor "$windowName restored via button on secondary-DPI display" { $windowPattern.Current.WindowVisualState -eq 'Normal' })
-    [void](AssertRestoredExtendedFrame $targetHwnd $otherMonitor.Dpi $restoredOther "$windowName restored after cycle on secondary-DPI display" $CheckRestoredChrome)
-    if ($PrepareRestored) { & $PrepareRestored 'secondary-DPI display after restore' }
+    [void](RestoreAndVerify $InvokeRestoreButton $otherMonitor.Dpi $restoredOther 'secondary-DPI button')
 
     & $InvokeMaximizeButton
     $otherMax = AssertMaximizedExtendedWindow $targetHwnd $windowElement $otherMonitor $expectedPolarity "$windowName re-maximized on secondary-DPI display" $InspectMaximizedChrome
 
-    # Direction 2: restore via top-row caption double-click, return other -> home, and verify restored + maximized geometry.
-    [PorchlightChrome]::DoubleClickCaption($targetHwnd, $otherMax.DragTopX, $otherMonitor.WorkArea.Top + 1)
-    [void](WaitFor "$windowName restored via top-row double-click before returning to home display" { $windowPattern.Current.WindowVisualState -eq 'Normal' })
-    [void](SetRestoredWindowBounds $targetHwnd $initialGeo.Window $homeMonitor.Dpi)
-    [void](AssertRestoredExtendedFrame $targetHwnd $homeMonitor.Dpi $initialGeo "$windowName returned to home display" $CheckRestoredChrome)
-    if ($PrepareRestored) { & $PrepareRestored 'home display return' }
+    # Direction 2: verify exact restoredOther on top-row double-click before moving, then move naturally back to home without overwriting size.
+    [void](RestoreAndVerify { [PorchlightChrome]::DoubleClickCaption($targetHwnd, $otherMax.DragTopX, $otherMonitor.WorkArea.Top) } $otherMonitor.Dpi $restoredOther 'secondary-DPI top-row double-click')
+    [void](MoveRestoredWindowToOrigin $targetHwnd $initialGeo.Window.Location $homeMonitor)
+    $returnedHome = AssertRestoredExtendedFrame $targetHwnd $homeMonitor.Dpi $initialGeo 2 "$windowName naturally returned to home display" $CheckRestoredChrome
+    if ($PrepareRestored) { & $PrepareRestored 'home natural return' }
 
     & $InvokeMaximizeButton
     [void](AssertMaximizedExtendedWindow $targetHwnd $windowElement $homeMonitor $expectedPolarity "$windowName re-maximized after returning to home display" $InspectMaximizedChrome)
-    & $InvokeRestoreButton
-    [void](WaitFor "$windowName restored on home display after round-trip" { $windowPattern.Current.WindowVisualState -eq 'Normal' })
-    [void](AssertRestoredExtendedFrame $targetHwnd $homeMonitor.Dpi $initialGeo "$windowName final restored geometry on home display" $CheckRestoredChrome)
-    if ($PrepareRestored) { & $PrepareRestored 'home display final' }
+    [void](RestoreAndVerify $InvokeRestoreButton $homeMonitor.Dpi $returnedHome 'home final button')
 }

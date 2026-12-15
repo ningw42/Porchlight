@@ -30,14 +30,8 @@ internal static class TitleBarFrame
     internal static void Attach(Window window)
     {
         nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        if (hwnd == 0 || !SetWindowSubclass(hwnd, Callback, SubclassId, 0)) return;
-        window.Closed += OnClosed;
-
-        void OnClosed(object sender, WindowEventArgs args)
-        {
-            window.Closed -= OnClosed;
-            RemoveWindowSubclass(hwnd, Callback, SubclassId);
-        }
+        if (hwnd != 0)
+            SetWindowSubclass(hwnd, Callback, SubclassId, 0);
     }
 
     static unsafe nint OnWindowMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint subclassId, nuint refData)
@@ -56,8 +50,7 @@ internal static class TitleBarFrame
 
         Rect proposed = *(Rect*)lParam;
         nint result = DefSubclassProc(hwnd, message, wParam, lParam);
-        uint dpi = ResolveTargetDpi(hwnd, in proposed);
-        if (dpi != 0)
+        if (TryGetTargetDpi(in proposed, out uint dpi))
         {
             int topInset = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
             int expectedTop = proposed.Top + topInset;
@@ -68,12 +61,13 @@ internal static class TitleBarFrame
         return result;
     }
 
-    static uint ResolveTargetDpi(nint hwnd, in Rect proposed)
+    static bool TryGetTargetDpi(in Rect proposed, out uint dpi)
     {
         nint monitor = MonitorFromRect(in proposed, MONITOR_DEFAULTTONEAREST);
-        if (monitor != 0 && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out _, out uint dpiY) == 0 && dpiY != 0)
-            return dpiY;
-        return GetDpiForWindow(hwnd);
+        if (monitor != 0 && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out _, out dpi) == 0 && dpi != 0)
+            return true;
+        dpi = 0;
+        return false;
     }
 
     [DllImport("comctl32.dll", ExactSpelling = true)]
@@ -96,9 +90,6 @@ internal static class TitleBarFrame
 
     [DllImport("shcore.dll", ExactSpelling = true)]
     static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    static extern uint GetDpiForWindow(nint hwnd);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     static extern int GetSystemMetricsForDpi(int index, uint dpi);
