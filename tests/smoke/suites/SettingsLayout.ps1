@@ -86,7 +86,7 @@ function CheckPreviewPointer($settings, $text) {
 }
 function SetSettingsWidth($handle, $original, $widthDips) {
     $work = $original.WorkArea
-    $width = [Math]::Min($work.Width, [int]($widthDips * $original.WindowDpi / 96.0))
+    $width = FitDipsToWorkArea $widthDips $original.WindowDpi $work.Width
     $x = $work.Left + [int](($work.Width - $width) / 2)
     SetRestoredWindowBounds $handle (NewScreenRect $x $original.Window.Top $width $original.Window.Height)
 }

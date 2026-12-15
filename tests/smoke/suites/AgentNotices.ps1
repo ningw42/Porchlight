@@ -37,7 +37,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 } -Test {
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
     ResizeAcrossSidebarThreshold 700 540
-    [void](WaitFor 'collapsed sidebar with settled terminal' { $toggle.Current.ToggleState -eq 'Off' -and !(FindId AgentRoster) -and $state.resizeCount -gt 0 })
+    [void](WaitFor 'hidden agent roster and resized terminal' { !(FindId AgentRoster) -and $state.resizeCount -gt 0 })
     if ($CheckFocus) { CheckTerminalFocus t74 }
     $term = (FindId PaneHost).FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
     $bounds = $term.Current.BoundingRectangle; $resizes = $state.resizeCount
@@ -97,7 +97,6 @@ Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
     # Keep the sidebar open beside a workspace narrower than the normal card.
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     ResizeAcrossSidebarThreshold 520 540
-    [void](WaitFor 'narrow fixture window' { $root.Current.BoundingRectangle.Width -le 521 * $scale })
     $toggle.Toggle()
     [void](WaitFor 'workspace narrower than a full notice' { (FindId WorkspaceFrame).Current.BoundingRectangle.Width -lt 344 * $scale })
     SendAgentEvent status studio/t76 @{status=@{app='pi'; state='blocked'; kind='question'}}

@@ -10,16 +10,10 @@ public static class PorchlightChrome {
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
-    [DllImport("user32", SetLastError=true)] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("user32")] public static extern uint MapVirtualKey(uint code, uint mapType);
     [DllImport("user32")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32")] static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32", EntryPoint="GetWindowLongW")] static extern int GetWindowLong32(IntPtr hwnd, int index);
-
-    public static void Resize(IntPtr hwnd, int w, int h) {
-        // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
-        if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, w, h, 0x16)) throw new System.ComponentModel.Win32Exception();
-    }
 
     public static bool HasMaximizeBox(IntPtr hwnd) => (GetWindowLong32(hwnd, -16) & 0x00010000) != 0;
     static IntPtr PackPoint(int x, int y) => (IntPtr)(uint)((x & 0xffff) | ((y & 0xffff) << 16));
@@ -243,6 +237,65 @@ function New-FixtureStartInfo($name, $SettingsPath, $NotificationLog, $ChildEnvi
     if ($null -ne $NotificationLog) { $start.ArgumentList.Add("--notification-log=$NotificationLog") } else { $start.ArgumentList.Add('--no-notifications') }
     if ($SettingsPath) { $start.ArgumentList.Add("--settings=$SettingsPath") } else { $start.ArgumentList.Add('--no-settings') }
     $start
+}
+
+function AssertMainWindowLaunch {
+    $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
+    [void](WaitForWithDetail 'restored, centered 80% launch and initial sidebar layout' {
+        param($capture)
+        $geo = GetWindowFrameGeometry $hwnd
+        $work = $geo.WorkArea
+        $bounds = $geo.Window
+        $visualState = $window.Current.WindowVisualState
+        $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+        # XAML lays out the client, not the outer resize borders.
+        $expected = if ($geo.Client.Width * 96 -ge 800 * $geo.WindowDpi) { 'On' } else { 'Off' }
+        $sidebar = $toggle.Current.ToggleState
+        $capture.Last = "$(FormatWindowFrameGeometry $geo) state=$visualState workspace=$frame sidebar=$sidebar expected=$expected"
+        if (!$frame -or $frame.IsEmpty -or [Math]::Abs($frame.Right - $geo.Client.Right) -gt 1 -or
+            $visualState -ne 'Normal' -or $geo.IsZoomed -or $geo.WindowDpi -ne $geo.MonitorDpi -or
+            [Math]::Abs($bounds.Width - 0.8 * $work.Width) -gt 1 -or [Math]::Abs($bounds.Height - 0.8 * $work.Height) -gt 1 -or
+            [Math]::Abs(($bounds.Left - $work.Left) - ($work.Right - $bounds.Right)) -gt 2 -or
+            [Math]::Abs(($bounds.Top - $work.Top) - ($work.Bottom - $bounds.Bottom)) -gt 2 -or $sidebar -ne $expected) { return }
+        Write-Verbose "Verified initial MainWindow: $($capture.Last)"
+        $true
+    })
+}
+
+function ResizeFixtureInDips($width, $height) {
+    $geo = GetWindowFrameGeometry $hwnd
+    $work = $geo.WorkArea
+    $size = FitWindowSizeInDips $work $geo.WindowDpi $width $height
+    $x = $work.Left + [int](($work.Width - $size.Width) / 2)
+    $y = $work.Top + [int](($work.Height - $size.Height) / 2)
+    [void](SetRestoredWindowBounds $hwnd (NewScreenRect $x $y $size.Width $size.Height))
+}
+
+function ResizeAcrossSidebarThreshold($width, $height) {
+    $geo = GetWindowFrameGeometry $hwnd
+    $threshold = [int][Math]::Ceiling(800 * $geo.WindowDpi / 96.0)
+    if ($geo.Client.Width -lt $threshold) {
+        # Center the intermediate frame on this monitor even if a portrait display cannot fit it.
+        $work = $geo.WorkArea
+        $wideWidth = $threshold + $geo.Insets.Left + $geo.Insets.Right
+        $x = $work.Left + [int](($work.Width - $wideWidth) / 2)
+        $flags = 0x0014 # SWP_NOZORDER | SWP_NOACTIVATE
+        if ($wideWidth -gt $work.Width) { $flags = $flags -bor 0x0400 } # SWP_NOSENDCHANGING: avoid the tracking limit.
+        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $geo.Window.Top, $wideWidth, $geo.Window.Height, $flags)) {
+            throw "Could not establish a wide layout on $($geo.MonitorDevice)"
+        }
+    }
+    [void](WaitForWithDetail 'wide layout before auto-collapse' {
+        param($capture)
+        $live = GetWindowFrameGeometry $hwnd
+        $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+        $capture.Last = "$(FormatWindowFrameGeometry $live) workspace=$frame"
+        $live.MonitorDevice -ceq $geo.MonitorDevice -and $live.WindowDpi -eq $live.MonitorDpi -and
+            $frame -and !$frame.IsEmpty -and [Math]::Abs($frame.Right - $live.Client.Right) -le 1 -and
+            ($frame.Right - $live.Client.Left) * 96 -ge 800 * $live.WindowDpi
+    })
+    ResizeFixtureInDips $width $height
+    [void](WaitFor 'sidebar auto-collapsed after the narrow resize' { $toggle.Current.ToggleState -eq 'Off' })
 }
 
 # Dot-source in either launcher to initialize its $root, $hwnd and $toggle.

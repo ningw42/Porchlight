@@ -9,7 +9,7 @@ function OpenAndCheckPlacement($viewerGeo, [ValidateSet('Center','TopLeft','Bott
     [void](WaitFor 'initial Settings page' { FindId AppearancePageHeading $settings })
     $settingsGeo = GetWindowFrameGeometry ([IntPtr]$settings.Current.NativeWindowHandle)
     $work = $viewerGeo.WorkArea
-    $size = WorkAreaSize $work $viewerGeo.WindowDpi 920 560
+    $size = FitWindowSizeInDips $work $viewerGeo.WindowDpi 920 560
     switch ($placement) {
         Center {
             $x = ($viewerGeo.Window.Left + $viewerGeo.Window.Right - $size.Width) / 2.0
@@ -67,7 +67,7 @@ Invoke-SmokeFixture -Instant -Test {
 
         # Centering over a smaller viewer in the corner would put Settings outside the work area.
         $work = $monitor.WorkArea
-        $size = WorkAreaSize $work $monitor.Dpi 840 480
+        $size = FitWindowSizeInDips $work $monitor.Dpi 840 480
         $topLeftGeo = SetRestoredWindowBounds $hwnd ([Drawing.Rectangle]::new($work.Location, $size))
         $settings = OpenAndCheckPlacement $topLeftGeo TopLeft
         CheckReactivation $settings $work

@@ -21,6 +21,13 @@ $exePath = (Get-Item -LiteralPath $Exe).FullName
 . "$PSScriptRoot/fixture/NotificationRegistration.ps1"
 $oldThreadDpi = [PorchlightChrome]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
+    $displays = @(GetDesktopMonitors)
+    if (@($displays.Dpi | Select-Object -Unique).Count -lt 2) {
+        Write-Host 'Mixed-DPI MainWindow launch coverage unavailable: all displays have the same scale.'
+    }
+    if (!($displays | Where-Object { $_.Origin.X -lt 0 -or $_.Origin.Y -lt 0 })) {
+        Write-Host 'Negative-origin MainWindow launch coverage unavailable: no display starts left of or above the primary.'
+    }
     Assert-NotificationRegistrationUnchanged $exePath {
         if ($MeasureSwitchTabs) {
             & "$PSScriptRoot/suites/SwitchBenchmark.ps1"

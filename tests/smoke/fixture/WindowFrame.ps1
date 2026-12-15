@@ -104,23 +104,6 @@ function FormatWindowFrameGeometry($geo) {
     "topGap=$($geo.TopGap) heightDelta=$($geo.HeightDelta)"
 }
 
-function AssertMainWindowLaunch {
-    $geo = GetWindowFrameGeometry $hwnd
-    $work = $geo.WorkArea
-    $bounds = $geo.Window
-    $visualState = $root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState
-    # XAML lays out the client, not the outer resize borders.
-    $expected = if ($geo.Client.Width * 96 -ge 800 * $geo.WindowDpi) { 'On' } else { 'Off' }
-    $sidebar = $toggle.Current.ToggleState
-    if ($visualState -ne 'Normal' -or $geo.IsZoomed -or $geo.WindowDpi -ne $geo.MonitorDpi -or
-        [Math]::Abs($bounds.Width - 0.8 * $work.Width) -gt 1 -or [Math]::Abs($bounds.Height - 0.8 * $work.Height) -gt 1 -or
-        [Math]::Abs(($bounds.Left - $work.Left) - ($work.Right - $bounds.Right)) -gt 2 -or
-        [Math]::Abs(($bounds.Top - $work.Top) - ($work.Bottom - $bounds.Bottom)) -gt 2 -or $sidebar -ne $expected) {
-        throw "Expected centered 80% restored launch with sidebar $expected; got $visualState sidebar $sidebar, $(FormatWindowFrameGeometry $geo)"
-    }
-    Write-Verbose "Verified initial MainWindow sidebar $sidebar, $(FormatWindowFrameGeometry $geo)"
-}
-
 function WaitForWithDetail([string]$description, [scriptblock]$attempt) {
     $capture = @{ Last = '<none>' }
     try {
@@ -165,35 +148,14 @@ function SetRestoredWindowBounds([IntPtr]$targetHwnd, [Drawing.Rectangle]$bounds
     }
 }
 
-function WorkAreaSize($work, $dpi, $widthDips, $heightDips) {
-    $scale = $dpi / 96.0
+function FitDipsToWorkArea([double]$dips, [int]$dpi, [int]$availablePixels) {
+    [Math]::Min($availablePixels, [int][Math]::Truncate($dips * $dpi / 96.0))
+}
+
+function FitWindowSizeInDips($work, $dpi, $widthDips, $heightDips) {
     [Drawing.Size]::new(
-        [Math]::Min($work.Width, [int][Math]::Truncate($widthDips * $scale)),
-        [Math]::Min($work.Height, [int][Math]::Truncate($heightDips * $scale)))
-}
-
-function ResizeFixtureInDips($width, $height) {
-    $geo = GetWindowFrameGeometry $hwnd
-    $work = $geo.WorkArea
-    $size = WorkAreaSize $work $geo.WindowDpi $width $height
-    $x = $work.Left + [int](($work.Width - $size.Width) / 2)
-    $y = $work.Top + [int](($work.Height - $size.Height) / 2)
-    [void](SetRestoredWindowBounds $hwnd (NewScreenRect $x $y $size.Width $size.Height))
-}
-
-function ResizeAcrossSidebarThreshold($width, $height) {
-    $geo = GetWindowFrameGeometry $hwnd
-    $threshold = [int][Math]::Ceiling(800 * $geo.WindowDpi / 96.0)
-    if ($geo.Client.Width -lt $threshold) {
-        # A portrait display may not fit a wide client. Prime only the transition at the threshold;
-        # all viewport checks run at the fitted sizes before and after this intermediate resize.
-        [PorchlightChrome]::Resize($hwnd, $threshold + $geo.Insets.Left + $geo.Insets.Right, $geo.Window.Height)
-    }
-    [void](WaitFor 'wide layout before auto-collapse' {
-        (FindId WorkspaceFrame).Current.BoundingRectangle.Right - $geo.Client.Left -ge $threshold
-    })
-    ResizeFixtureInDips $width $height
-    [void](WaitFor 'sidebar auto-collapsed after the narrow resize' { $toggle.Current.ToggleState -eq 'Off' })
+        (FitDipsToWorkArea $widthDips $dpi $work.Width),
+        (FitDipsToWorkArea $heightDips $dpi $work.Height))
 }
 
 function MoveRestoredWindowToOrigin([IntPtr]$targetHwnd, [Drawing.Point]$origin, $monitor) {
