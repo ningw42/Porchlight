@@ -48,6 +48,7 @@ function ReadMonitorDetails([IntPtr]$hMonitor) {
     [pscustomobject]@{
         DeviceName = $info.DeviceName
         IsPrimary = ($info.Flags -band 1) -ne 0
+        Origin = [Drawing.Point]::new($info.Monitor.Left, $info.Monitor.Top)
         Dpi = [int]$dpiY
         ScalePct = [int][Math]::Round($dpiY * 100.0 / 96.0)
         WorkArea = [Drawing.Rectangle]::FromLTRB($info.Work.Left, $info.Work.Top, $info.Work.Right, $info.Work.Bottom)

@@ -31,11 +31,17 @@ public sealed partial class SettingsWindow : Window
 
         // Size in DIPs on the viewer's monitor; AppWindow coordinates are physical pixels.
         var parent = owner.AppWindow;
-        var area = DisplayArea.GetFromWindowId(parent.Id, DisplayAreaFallback.Nearest).WorkArea;
+        var display = DisplayArea.GetFromWindowId(parent.Id, DisplayAreaFallback.Nearest);
+        var area = display.WorkArea;
         var scale = owner.Content.XamlRoot.RasterizationScale;
         int width = Math.Min((int)(920 * scale), area.Width), height = Math.Min((int)(560 * scale), area.Height);
         int x = Math.Clamp(parent.Position.X + (parent.Size.Width - width) / 2, area.X, area.X + area.Width - width);
         int y = Math.Clamp(parent.Position.Y + (parent.Size.Height - height) / 2, area.Y, area.Y + area.Height - height);
+
+        // A cross-DPI move can scale the entire rectangle again. Move the hidden window at
+        // minimum size so it stays on the target display, then set both position and size.
+        if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).DisplayId != display.DisplayId)
+            AppWindow.MoveAndResize(new RectInt32(area.X, area.Y, 1, 1));
         AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
     }
 
