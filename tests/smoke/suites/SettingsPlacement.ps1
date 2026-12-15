@@ -4,13 +4,15 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/WindowFrame.ps1"
 
 function OpenAndCheckPlacement($main) {
+    # Restoring a narrow viewer can collapse the sidebar that contains the Settings button.
     if ($toggle.Current.ToggleState -ne 'On') { $toggle.Toggle() }
     $settings = OpenSettings
     [void](WaitFor 'initial Settings page' { FindId AppearancePageHeading $settings })
     $actual = GetWindowFrameGeometry ([IntPtr]$settings.Current.NativeWindowHandle)
     $work = $main.WorkArea
-    $width = [Math]::Min($work.Width, [int](920 * $main.WindowDpi / 96))
-    $height = [Math]::Min($work.Height, [int](560 * $main.WindowDpi / 96))
+    $scale = $main.WindowDpi / 96.0
+    $width = [Math]::Min($work.Width, [int][Math]::Truncate(920 * $scale))
+    $height = [Math]::Min($work.Height, [int][Math]::Truncate(560 * $scale))
     # The maximized viewer and Settings should share a center. In the corner they share an origin.
     $x = $work.Left
     $y = $work.Top
