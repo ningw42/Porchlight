@@ -7,6 +7,7 @@
 - Keep `CoreException` strictly client-authored: never leak raw stderr, RPC errors, OS messages, version output, or terminal bytes.
 - Open only the selected, same-user local pipe. Route remote aliases through that gateway.
 - Make Local usable without waiting for remote routes. While any route is `connecting`, refresh `machine.list` one request at a time; stop when all routes settle or the session closes. Retain layouts and checkout names for unchanged available routes.
+- On alias reassignment, discard records confirmed under the old binding. Preserve newer full records: `created`, `restarted` and `missed` can precede a `machine.list` reply. A poll confirms only records published before its request.
 - Pin `terminal.run`, `terminal.attach`, `terminal.kill`, and `terminal.get` requests to the owning machine’s stable ID. Require the full terminal address to match on attach; never substitute another target.
 
 # Attachment lifetime and I/O
@@ -33,7 +34,8 @@
 - Keep one document request in flight per machine. On conflict, reapply live appends and confirmed removals to the winning layout. Close without starting reconciliation or waiting for replies.
 - With a writable layout and `terminal.get`, check missing saved IDs once per machine and ID until that route changes. Protect pending launches. Only `exited`, `killed` and `not_found` authorize removal. Drop empty spaces after appending live tabs.
 - Launch and adopt with `porchlight.space`. Append unplaced labelled terminals after saved tabs. Never replay a launch to save its position.
-- Publish only direct tabs (saved or labelled) and their live same-machine descendants. Resolve bare or name/ID-qualified parents up to 32 hops. Append descendants in memory only, after direct tabs; detach a still-live viewer when it loses ownership.
+- Publish only direct tabs (saved or labelled) and their live same-machine descendants. Resolve bare or name/ID-qualified parents up to 32 hops. Append descendants in memory only, after direct tabs.
+- If a still-live terminal loses ownership, detach its viewer and revoke its placement. Even an accepted kill cannot turn ownership loss into an exit handoff.
 - Name a space from the first live direct tab in strip order: checkout, then cwd, then the saved `folder`, then `~`. Save the initial live folder or, on Local, the user’s home if unknown.
 - Show one tab per visible terminal. Format its title from the terminal name, embedded program table and live agent title. Never read another client’s documents, labels or program overrides.
 - For checkout names, run only the fixed Git lookup on the terminal’s machine. Pass the working directory as an argument without a shell; use the reported folder if lookup is unavailable.
@@ -41,8 +43,10 @@
 # Reporting agents
 
 - Publish the agent roster against the same directory as the space tree. Only structured OSC status fields belong in the catalog; report messages and report titles never enter session state.
+- Break reporting parent cycles at a direct tab so inherited children stay nested under their parents.
 - Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
 - Drain coalesced notices oldest first by their latest notification edge, so a burst between UI updates preserves display priority.
+- Watch only the exact granted attachment. Clear the watch on detach or stream end; ignore stale activations through and after CLOSE until a new grant.
 - Watching is local and synchronous. Pin `porchlight.seen` writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
 
 # Notification routing

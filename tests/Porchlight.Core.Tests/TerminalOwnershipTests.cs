@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -127,5 +128,46 @@ public class TerminalOwnershipTests
         Assert.AreEqual("t2", child.Target.Address);
         Assert.AreEqual("t3", child.SubAgents.Single().Target.Address);
         Assert.IsEmpty(child.SubAgents.Single().SubAgents);
+    }
+
+    [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(false, true), DataRow(true, true)]
+    public async Task ReassignedAliasKeepsTheReplacementTreeThatArrivedBeforeMachineList(bool resync, bool stalePoll)
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "t1")],
+            docs: false, remote: true);
+        s.RefreshMachines();
+        int list = (await p.Request("machine.list")).Id;
+        var root = Agent("studio/t1", labels: Peer.Labels, cwd: "/Replacement");
+        var child = Agent("studio/t3", "t1");
+        if (resync)
+        {
+            byte[] missed = [.. JsonSerializer.SerializeToUtf8Bytes(new { method = "missed",
+                @params = new { seq = 84, terminals = new[] { child, root } } }), 10];
+            await p.Write(9, 0, missed); await p.Credit(9, missed.Length);
+        }
+        else
+        {
+            await p.TerminalEvent(81, "studio/t2", "removed", null);
+            await p.TerminalEvent(82, "studio/t1", "removed", null);
+            await p.TerminalEvent(83, "studio/t3", "created", child);
+            await p.TerminalEvent(84, "studio/t1", "created", root);
+        }
+        if (stalePoll)
+        {
+            // These records also predate the next request. A delayed reply to the old request
+            // cannot claim them for the original machine, even when it reports no route change.
+            await p.Reply(list, new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "connected" } } });
+            await p.Fence();
+            s.RefreshMachines();
+            list = (await p.Request("machine.list")).Id;
+        }
+        await p.Reply(list, new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+        await p.Fence();
+        var agent = s.Agents.Single();
+        Assert.AreEqual(new TerminalRef("replacement", "studio/t1"), agent.Target);
+        Assert.AreEqual("Replacement", agent.Terminal.Space.DisplayName);
+        Assert.AreEqual(new TerminalRef("replacement", "studio/t3"), agent.SubAgents.Single().Target);
+        Assert.IsEmpty(s.DrainNotifications());
     }
 }

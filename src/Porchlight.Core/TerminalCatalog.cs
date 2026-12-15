@@ -47,7 +47,7 @@ internal sealed class TerminalCatalog
     }
 
     sealed record Entry(string Address, string? Name, string? SpaceLabel, AgentReport Report,
-        ulong FirstSeen, string? LaunchFolder, string? ForegroundFolder,
+        ulong FirstSeen, ulong RecordSeq, string? LaunchFolder, string? ForegroundFolder,
         ProgramName Launch, ProgramName? Foreground, ProgramName? Agent, string? TitleCandidate)
     {
         public string? Folder => ForegroundFolder ?? LaunchFolder;
@@ -61,6 +61,7 @@ internal sealed class TerminalCatalog
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);
     readonly MemoryStream partial = new();
     ulong seq;
+    public ulong Sequence => seq;
     public event Action<string?>? TerminalChanged;
     public event Action<string?>? DocumentChanged;
     public event Action? DocumentsMissed;
@@ -115,10 +116,11 @@ internal sealed class TerminalCatalog
 
     public bool IsLive(string address) => live.ContainsKey(address);
 
-    public void ForgetRoute(string alias)
+    public void RetireRoute(string alias, ulong confirmedThrough)
     {
-        foreach (var address in live.Keys)
-            if (LiveTerminal.AliasOf(address) == alias) live.Remove(address);
+        // A replacement's full records can beat machine.list, even at the same addresses.
+        foreach (var (address, entry) in live)
+            if (entry.RecordSeq <= confirmedThrough && LiveTerminal.AliasOf(address) == alias) live.Remove(address);
     }
 
     public void Snapshot(JsonElement p)
@@ -139,7 +141,7 @@ internal sealed class TerminalCatalog
         var report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Parent: Wire.Text(t, "parent"), Seen: Seen(labels)));
         t.TryGetProperty("foreground", out var fg);
         var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? previous?.GetValueOrDefault(id!, seq) ?? seq;
-        var entry = new Entry(id!, Wire.Text(t, "name"), Wire.Text(labels, LiveTerminal.SpaceLabel), report, firstSeen,
+        var entry = new Entry(id!, Wire.Text(t, "name"), Wire.Text(labels, LiveTerminal.SpaceLabel), report, firstSeen, seq,
             Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg), Agent(t), TabTitles.Candidate(Wire.Text(t, "title")));
         if (live.GetValueOrDefault(id!) == entry) return false;
         live[id!] = entry;
