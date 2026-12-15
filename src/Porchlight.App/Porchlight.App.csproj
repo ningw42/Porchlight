@@ -28,6 +28,7 @@
     <PackageReference Include="Microsoft.Graphics.Win2D" />
     <PackageReference Include="XamlToolkit.WinUI.Terminal" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
+    <PackageReference Include="Microsoft.Windows.CsWin32" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
   </ItemGroup>
   <!-- Private smoke configuration: substitute the final shell boundary, never the control event. -->

@@ -2,20 +2,19 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Storage.FileSystem;
+using static Windows.Win32.Foundation.WIN32_ERROR;
 
 namespace Porchlight.Core;
 
+[SupportedOSPlatform("windows6.0.6000")]
 internal static class WindowsLaunch
 {
-    const int ErrorFileNotFound = 2;
-    const int ErrorPathNotFound = 3;
-    const int ErrorAccessDenied = 5;
-    const int ErrorSemTimeout = 121;
-    const int ErrorInvalidName = 123;
-    const uint InvalidFileAttributes = uint.MaxValue;
-    const uint FileAttributeDirectory = 0x10;
     const int VersionPrefixMaxBytes = 64;
 
     internal static readonly LaunchIo Io = new(
@@ -24,21 +23,8 @@ internal static class WindowsLaunch
         OpenPipeAsync,
         (path, cmd, ct) => RunHcAsync(path, cmd, ct));
 
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool WaitNamedPipeW(string lpNamedPipeName, uint nTimeOut);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool CancelIoEx(SafeHandle hFile, IntPtr lpOverlapped);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    static extern uint GetFileAttributesW(string lpFileName);
-
-    static bool IsMissingWin32Error(int error) => error is ErrorFileNotFound or ErrorPathNotFound or ErrorInvalidName;
+    static bool IsMissingWin32Error(WIN32_ERROR error) =>
+        error is ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND or ERROR_INVALID_NAME;
 
     internal static async Task<Stream?> OpenPipeAsync(CoreEndpoint endpoint, int timeoutMs, CancellationToken cancellationToken)
     {
@@ -60,15 +46,18 @@ internal static class WindowsLaunch
         {
             pipe.Dispose();
             cancellationToken.ThrowIfCancellationRequested();
-            if (WaitNamedPipeW(endpoint.Path, 1))
+            var available = PInvoke.WaitNamedPipe(endpoint.Path, 1);
+            // Win32 metadata omits SetLastError for WaitNamedPipeW. Read the OS error immediately,
+            // before even converting BOOL; the runtime's cached P/Invoke error belongs to a prior call.
+            var error = (WIN32_ERROR)Marshal.GetLastSystemError();
+            if (available)
                 throw; // Pipe exists and is available (not absent).
-            int error = Marshal.GetLastPInvokeError();
             return error switch
             {
-                ErrorFileNotFound => null, // Confirmed absent.
-                ErrorSemTimeout => throw new TimeoutException(), // Pipe exists and is busy.
-                ErrorAccessDenied => throw new UnauthorizedAccessException(),
-                _ => throw new Win32Exception(error)
+                ERROR_FILE_NOT_FOUND => null, // Confirmed absent.
+                ERROR_SEM_TIMEOUT => throw new TimeoutException(), // Pipe exists and is busy.
+                ERROR_ACCESS_DENIED => throw new UnauthorizedAccessException(),
+                _ => throw new Win32Exception((int)error)
             };
         }
         catch
@@ -235,15 +224,15 @@ internal static class WindowsLaunch
 
     static bool CheckExecutableExists(string executablePath)
     {
-        uint attrs = GetFileAttributesW(executablePath);
-        if (attrs == InvalidFileAttributes)
+        uint attrs = PInvoke.GetFileAttributes(executablePath);
+        if (attrs == PInvoke.INVALID_FILE_ATTRIBUTES)
         {
-            int err = Marshal.GetLastPInvokeError();
-            if (IsMissingWin32Error(err)) return false;
-            if (err == ErrorAccessDenied) throw new UnauthorizedAccessException();
-            throw new Win32Exception(err);
+            var error = (WIN32_ERROR)Marshal.GetLastPInvokeError();
+            if (IsMissingWin32Error(error)) return false;
+            if (error == ERROR_ACCESS_DENIED) throw new UnauthorizedAccessException();
+            throw new Win32Exception((int)error);
         }
-        return (attrs & FileAttributeDirectory) == 0;
+        return (attrs & (uint)FILE_FLAGS_AND_ATTRIBUTES.FILE_ATTRIBUTE_DIRECTORY) == 0;
     }
 
     static Process? StartProcess(string executablePath, HcCommand command)
@@ -269,12 +258,12 @@ internal static class WindowsLaunch
             }
             return process;
         }
-        catch (Win32Exception ex) when (IsMissingWin32Error(ex.NativeErrorCode))
+        catch (Win32Exception ex) when (IsMissingWin32Error((WIN32_ERROR)ex.NativeErrorCode))
         {
             process.Dispose();
             return null;
         }
-        catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorAccessDenied)
+        catch (Win32Exception ex) when ((WIN32_ERROR)ex.NativeErrorCode == ERROR_ACCESS_DENIED)
         {
             process.Dispose();
             throw new UnauthorizedAccessException();
@@ -342,14 +331,14 @@ internal static class WindowsLaunch
         TryDispose(stderrStream);
     }
 
-    static void CancelStreamIo(Stream stream)
+    static unsafe void CancelStreamIo(Stream stream)
     {
         if (stream is not FileStream fs) return;
         try
         {
             var handle = fs.SafeFileHandle;
             if (!handle.IsInvalid && !handle.IsClosed)
-                CancelIoEx(handle, IntPtr.Zero);
+                PInvoke.CancelIoEx(handle, null);
         }
         catch (ObjectDisposedException) { }
     }

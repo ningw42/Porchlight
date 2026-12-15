@@ -4,9 +4,10 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using System.Runtime.InteropServices;
 using Windows.Foundation;
 using Windows.Graphics;
+using Windows.Win32.Foundation;
+using static Windows.Win32.PInvoke;
 
 namespace Porchlight.App;
 
@@ -83,18 +84,13 @@ public sealed partial class MainWindow
     // including the cancellable WM_CLOSE path that detaches the active viewer.
     void CaptionButtonClicked(object sender, RoutedEventArgs e)
     {
-        const uint WM_SYSCOMMAND = 0x0112;
-        const int SC_MINIMIZE = 0xF020, SC_MAXIMIZE = 0xF030, SC_RESTORE = 0xF120, SC_CLOSE = 0xF060;
         var button = (Button)sender;
-        int command;
+        uint command;
         if (button == MinimizeButton) command = SC_MINIMIZE;
         else if (button == MaximizeButton) command = maximizedChrome == true ? SC_RESTORE : SC_MAXIMIZE;
         else command = SC_CLOSE;
-        PostMessageW(WinRT.Interop.WindowNative.GetWindowHandle(this), WM_SYSCOMMAND, command, 0);
+        PostMessage((HWND)WinRT.Interop.WindowNative.GetWindowHandle(this), WM_SYSCOMMAND, command, default);
     }
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    static extern bool PostMessageW(nint hwnd, uint message, nint wParam, nint lParam);
 
     void QueueRegionCheck()
     {

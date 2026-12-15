@@ -1,14 +1,11 @@
-using System.Runtime.InteropServices;
 using Microsoft.Windows.Storage;
 using Porchlight.Core.Configuration;
+using Windows.Win32;
 
 namespace Porchlight.App;
 
 internal static class SettingsHost
 {
-    [DllImport("kernel32.dll", ExactSpelling = true)]
-    static extern int GetCurrentPackageFullName(ref uint packageFullNameLength, nint packageFullName);
-
     internal static StorageRoot? Resolve(LaunchOptions options) =>
         options.Storage.Resolve(
             options.LaunchDirectory,
@@ -19,6 +16,6 @@ internal static class SettingsHost
     static int ProbePackageIdentity()
     {
         uint length = 0;
-        return GetCurrentPackageFullName(ref length, nint.Zero);
+        return (int)PInvoke.GetCurrentPackageFullName(ref length, default);
     }
 }
