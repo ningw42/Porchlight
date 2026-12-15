@@ -37,6 +37,12 @@ public sealed partial class SettingsWindow : Window
         int x = Math.Clamp(parent.Position.X + (parent.Size.Width - width) / 2, area.X, area.X + area.Width - width);
         int y = Math.Clamp(parent.Position.Y + (parent.Size.Height - height) / 2, area.Y, area.Y + area.Height - height);
         AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+
+        // Crossing displays can rescale the requested size during the move. Correct it at the
+        // destination DPI while the window is still hidden, before its first activation.
+        var size = AppWindow.Size;
+        if (size.Width != width || size.Height != height)
+            AppWindow.Resize(new SizeInt32(width, height));
     }
 
     void CategorySelected(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
