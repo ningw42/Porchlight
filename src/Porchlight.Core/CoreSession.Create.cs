@@ -19,15 +19,14 @@ public sealed partial class CoreSession
         }
     }
 
-    // No target space means a new space; Unassigned is an existing, intentionally unlabelled scope.
     async Task<LiveTerminal> CreateShell(Machine machine, TerminalSpace? space, string? sourceAddress)
     {
         var snapshot = Directory;
         if (!SupportsCreate) throw new CoreException("This core does not support terminal.run.");
-        var id = space == null ? $"sp{Guid.NewGuid():N}" : space.Id;
+        var id = space?.Id ?? $"sp{Guid.NewGuid():N}";
         var args = new Dictionary<string, object> { ["keep"] = true, ["no_parent"] = true };
         if (!machine.IsLocal) args["on"] = machine.Id;
-        if (id != null) args["labels"] = new Dictionary<string, string> { [LiveTerminal.SpaceLabel] = id };
+        args["labels"] = new Dictionary<string, string> { [LiveTerminal.SpaceLabel] = id };
         // Follow a pane only on this machine and in the target space (or when opening a new space).
         var cwd = snapshot.Terminals.FirstOrDefault(t => t.Address == sourceAddress &&
             t.MachineAlias == machine.RouteAlias && (space == null || space.Id == t.Space.Id))?.Folder;
@@ -52,7 +51,7 @@ public sealed partial class CoreSession
         return await ConfirmPlacement(machine, address!, id).ConfigureAwait(false);
     }
 
-    async Task<LiveTerminal> ConfirmPlacement(Machine machine, string address, string? spaceId)
+    async Task<LiveTerminal> ConfirmPlacement(Machine machine, string address, string spaceId)
     {
         var ready = new TaskCompletionSource<LiveTerminal>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Check()

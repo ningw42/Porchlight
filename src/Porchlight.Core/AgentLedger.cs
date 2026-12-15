@@ -290,11 +290,6 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         return agents = roots.AsReadOnly();
     }
 
-    static TerminalRef? ParentOf(Agent row)
-    {
-        var parent = row.Terminal.Report.Parent;
-        if (parent?.IndexOf('/') is >= 0 and var slash && (parent[..slash] == row.Machine.Name || parent[..slash] == row.Machine.Id))
-            parent = parent[(slash + 1)..];
-        return LiveTerminal.IsLocal(parent) ? new(row.Target.MachineId, row.Machine.AddressOf(parent!)) : null;
-    }
+    static TerminalRef? ParentOf(Agent row) => row.Machine.ParentAddress(row.Terminal.Report.Parent) is { } address
+        ? new(row.Target.MachineId, address) : null;
 }

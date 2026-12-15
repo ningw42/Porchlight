@@ -71,7 +71,7 @@ public class CheckoutRpcTests
         Assert.AreEqual("src", Name(s, "studio/t2"));
         await Checkout(p, probe, "/remote/repo"); await p.Fence();
         Assert.AreEqual("repo", Name(s, "studio/t2")); Assert.AreEqual("repo", Name(s, "studio/t3"));
-        Assert.AreEqual("Unassigned", Name(s, "t2"));
+        Assert.IsFalse(s.Terminals.Any(t => t.Address == "t2"));
 
         await p.Reply(localDoc, Peer.Layout());
         await p.Reply(remoteDoc, Peer.Layout(Space(spaceId, "t2", "t3")));

@@ -29,7 +29,7 @@ public class SpaceLayoutTests
         Assert.AreEqual("t3", dir.TerminalsIn(local, new("sp2", "Porchlight")).Single().Address);
         CollectionAssert.AreEqual(new[] { "studio/t4", "studio/t3", "studio/t1", "studio/t5" },
             dir.TerminalsIn(remote, new("sp1", "Remote work")).Select(t => t.Address).ToArray());
-        Assert.AreEqual("studio/t2", dir.TerminalsIn(remote, TerminalSpace.Unassigned).Single().Address);
+        Assert.IsNull(dir.StartupSpace(remote, "studio/t2"));
     }
 
     [TestMethod]
@@ -58,11 +58,11 @@ public class SpaceLayoutTests
         var work = new TerminalSpace("sp2", "Work");
         var personal = new TerminalSpace("sp1", "Personal");
         var saved = new Dictionary<string, TerminalSpace[]> { [Local.Id] = [archive, work, personal] };
-        var dir = new MachineDirectory([Local, Remote], [new("t1", null) { Space = personal },
-            new("t2", null) { Space = work }, new("studio/t1", null)]) { LayoutSpaces = saved };
+        var dir = new MachineDirectory([Local, Remote], [new("t1", null, personal),
+            new("t2", null, work), new("studio/t1", null, work)]) { LayoutSpaces = saved };
         Assert.AreEqual(work, dir.StartupSpace(Local, null));
         Assert.AreEqual(personal, dir.StartupSpace(Local, "t1"));
-        Assert.AreEqual(TerminalSpace.Unassigned, dir.StartupSpace(Remote, null));
+        Assert.AreEqual(work, dir.StartupSpace(Remote, null));
         Assert.IsNull(dir.StartupSpace(Local, "studio/t1")); // An explicit miss must not attach a neighbor.
         Assert.IsNull(dir.StartupSpace(Local, "t9"));
         var empty = new MachineDirectory([Local, Remote], []) { LayoutSpaces = saved };
@@ -77,16 +77,16 @@ public class SpaceLayoutTests
         await using var s = await p.OpenSnapshot([Terminal("t1", "z"), Terminal("t2"), Terminal("t3", "a"),
             Terminal("t4", "sp1"), Terminal("t5", "z")], docs: true);
         var local = s.Directory.Machines.Single();
-        void AssertRows(params string?[] expected) => CollectionAssert.AreEqual(expected,
+        void AssertRows(params string[] expected) => CollectionAssert.AreEqual(expected,
             s.Directory.SpacesFor(local).Select(space => space.Id).ToArray());
-        AssertRows("a", "sp1", "z", null);
+        AssertRows("a", "sp1", "z");
         var first = Peer.Space("sp3", "/Zulu");
         var second = Peer.Space("sp1", "/Project");
         var third = Peer.Space("sp2", "/Project");
         await p.ReplyLayout(first, second, third); await p.Fence();
-        AssertRows("sp3", "sp1", "sp2", "a", "z", null);
+        AssertRows("sp3", "sp1", "sp2", "a", "z");
         await p.Reply(await p.ChangedDocument(81), Peer.Layout(third, first, second));
-        await p.Fence(); AssertRows("sp2", "sp3", "sp1", "a", "z", null);
+        await p.Fence(); AssertRows("sp2", "sp3", "sp1", "a", "z");
     }
 
     [TestMethod]
@@ -101,6 +101,6 @@ public class SpaceLayoutTests
         await Labels(81, new Dictionary<string,string> { ["porchlight.space"] = "sp2" });
         Assert.AreEqual("sp2", Space().Id);
         await Labels(82, new { });
-        Assert.AreEqual(TerminalSpace.Unassigned, Space());
+        Assert.IsEmpty(s.Directory.SpacesFor(s.Directory.Machines.Single()));
     }
 }

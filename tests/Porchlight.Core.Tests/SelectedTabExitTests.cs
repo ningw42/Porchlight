@@ -6,9 +6,9 @@ namespace Porchlight.Core.Tests;
 public class SelectedTabExitTests
 {
     static readonly Machine Host = new("core-a", "host", "connected", true);
-    static readonly TerminalSpace Work = new("sp1", "Work");
+    static readonly TerminalSpace Work = new("sp1", "Work"), Other = new("sp2", "Other");
     static TerminalRef Tab(string id) => new(Host.Id, id);
-    static MachineDirectory Catalog(params string[] ids) => new([Host], ids.Select(id => new LiveTerminal(id, null) { Space = Work }).ToArray());
+    static MachineDirectory Catalog(params string[] ids) => new([Host], ids.Select(id => new LiveTerminal(id, null, Work)).ToArray());
 
     [TestMethod]
     [DataRow(true)]
@@ -53,7 +53,7 @@ public class SelectedTabExitTests
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.BeginKill();
-        var moved = new MachineDirectory([Host], [new("t1", null), new("t3", null), .. Catalog("t2").Terminals]);
+        var moved = new MachineDirectory([Host], [new("t1", null, Other), new("t3", null, Other), .. Catalog("t2").Terminals]);
         Assert.IsNull(exit.Reconcile(moved, [Tab("t1"), Tab("t2")]));
         exit.KillAccepted();
         Assert.AreEqual(new TabHandoff(null), exit.Reconcile(new([Host], moved.Terminals.Skip(1).ToArray()), [Tab("t1"), Tab("t3")]));
@@ -116,7 +116,7 @@ public class SelectedTabExitTests
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
         Assert.IsNull(exit.Reconcile(Catalog("t1"), [Tab("t1")]));
-        Assert.AreEqual(new TabHandoff(null), exit.Reconcile(new([Host], [new("t2", null)]), [Tab("t1")]));
+        Assert.AreEqual(new TabHandoff(null), exit.Reconcile(new([Host], [new("t2", null, Other)]), [Tab("t1")]));
     }
 
     [TestMethod]
@@ -138,7 +138,7 @@ public class SelectedTabExitTests
     public void RefusedKillAfterAMoveLeavesTheNewSpaceEligibleForTheNextExit(bool retry)
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        var moved = new MachineDirectory([Host], [new("t1", null), new("t3", null), .. Catalog("t2").Terminals]);
+        var moved = new MachineDirectory([Host], [new("t1", null, Other), new("t3", null, Other), .. Catalog("t2").Terminals]);
         exit.BeginKill();
         exit.ObservePlacement(moved);
         Assert.IsNull(exit.Reconcile(moved, [Tab("t1"), Tab("t2")])); // Refusal handler refreshes the strip first.
@@ -155,7 +155,7 @@ public class SelectedTabExitTests
     public void OvertakenLiveRepaintDoesNotDisableALaterExitInTheSettledSpace()
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        var moving = new MachineDirectory([Host], [new("t1", null)]);
+        var moving = new MachineDirectory([Host], [new("t1", null, Other)]);
         var settled = Catalog("t1", "t2");
         exit.ObservePlacement(moving);
         exit.ObservePlacement(settled);
@@ -170,7 +170,7 @@ public class SelectedTabExitTests
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.BeginKill();
-        exit.ObservePlacement(new([Host], [new("t1", null), .. Catalog("t2").Terminals]));
+        exit.ObservePlacement(new([Host], [new("t1", null, Other), .. Catalog("t2").Terminals]));
         var removed = Catalog("t2");
         exit.ObservePlacement(removed); // No UI reconciliation between the two directory revisions.
         exit.KillAccepted();

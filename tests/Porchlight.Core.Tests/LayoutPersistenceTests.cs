@@ -300,20 +300,6 @@ public class LayoutPersistenceTests
     }
 
     [TestMethod]
-    public async Task UnassignedTerminalsAndNewUnassignedShellNeverCreateALayout()
-    {
-        using var p = new Peer(); var s = await Connect(p, [Terminal("t8", "Outside", new Dictionary<string, string> { ["herdr.space"] = Work })]);
-        var local = s.Directory.Machines.Single(); await p.Reply(await p.ReadDocument(), Unwritten); await p.Fence();
-        var launch = s.CreateShellAsync(local, TerminalSpace.Unassigned);
-        var (id, args) = await p.Request("terminal.run"); Assert.IsFalse(args.TryGetProperty("labels", out _));
-        await p.Reply(id, new { address = "t1" }); await p.Credit(9, await Created(p, 81, "t1", Terminal("t1", "New")));
-        Assert.AreEqual(TerminalSpace.Unassigned, (await launch.WaitAsync(Limit)).Space);
-        Assert.AreEqual(TerminalSpace.Unassigned, s.Directory.SpacesFor(local).Single());
-        CollectionAssert.AreEqual(new[] { "t8", "t1" }, s.Directory.TerminalsIn(local, TerminalSpace.Unassigned).Select(t => t.Address).ToArray());
-        await p.Fence(); await Closed(p, s);
-    }
-
-    [TestMethod]
     public async Task RemoteAdoptionPinsStableMachineIdButStoresMachineLocalAddresses()
     {
         using var p = new Peer(); var s = await Connect(p, [Terminal("t8", "Local twin"), Terminal("studio/t9", "Outside")], remote: true);
@@ -324,7 +310,7 @@ public class LayoutPersistenceTests
         AssertSaved(save.Value, "t8");
         await p.Reply(save.Id, new { version = 1 }); await p.Fence();
         AssertShown(s, s.Directory.Machines.Single(m => !m.IsLocal), "Logs");
-        Assert.AreEqual(TerminalSpace.Unassigned, s.Terminals.Single(t => t.Address == "t8").Space);
+        Assert.AreEqual("studio/t8", s.Terminals.Single().Address);
         await Closed(p, s);
     }
 }

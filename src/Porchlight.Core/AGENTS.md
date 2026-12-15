@@ -32,9 +32,10 @@
 - Treat only `version: 0, value: null` as unwritten. Wait for a space before saving. Block writes after invalid or refused reads and non-conflict write failures until a valid read. Never project an unsupported schema; distinguish its update warning from a save failure.
 - Keep one document request in flight per machine. On conflict, reapply live appends and confirmed removals to the winning layout. Close without starting reconciliation or waiting for replies.
 - With a writable layout and `terminal.get`, check missing saved IDs once per machine and ID until that route changes. Protect pending launches. Only `exited`, `killed` and `not_found` authorize removal. Drop empty spaces after appending live tabs.
-- Launch and adopt with `porchlight.space`. Append unplaced labelled terminals at the right edge; never save `Unassigned` or replay a launch to save its position.
-- Name a space from the first live tab in strip order: checkout, then cwd, then the saved `folder`, then `~`. Save the initial live folder or, on Local, the user’s home if unknown.
-- Show one tab per live terminal. Format its title from the terminal name, embedded program table and live agent title. Never read another client’s documents, labels or program overrides.
+- Launch and adopt with `porchlight.space`. Append unplaced labelled terminals after saved tabs. Never replay a launch to save its position.
+- Publish only direct tabs (saved or labelled) and their live same-machine descendants. Resolve bare or name/ID-qualified parents up to 32 hops. Append descendants in memory only, after direct tabs; detach a still-live viewer when it loses ownership.
+- Name a space from the first live direct tab in strip order: checkout, then cwd, then the saved `folder`, then `~`. Save the initial live folder or, on Local, the user’s home if unknown.
+- Show one tab per visible terminal. Format its title from the terminal name, embedded program table and live agent title. Never read another client’s documents, labels or program overrides.
 - For checkout names, run only the fixed Git lookup on the terminal’s machine. Pass the working directory as an argument without a shell; use the reported folder if lookup is unavailable.
 
 # Reporting agents

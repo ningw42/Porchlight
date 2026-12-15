@@ -387,7 +387,7 @@ public sealed partial class MainWindow : Window
         updatingSelection = true;
         try
         {
-            bool removed = selectedSpace?.Id != null && space == null && machine is { Available: true } && !catalog.AwaitingLayout(machine);
+            bool removed = selectedSpace != null && space == null && machine is { Available: true } && !catalog.AwaitingLayout(machine);
             selectedMachine = machine; selectedSpace = space;
             ShowLayoutWarning(catalog.LayoutWarning);
             var items = machine != null && space != null ? catalog.TerminalsIn(machine, space) : [];
@@ -395,8 +395,9 @@ public sealed partial class MainWindow : Window
             {
                 // Startup, a sidebar switch or a new shell hands off the viewer; a catalog repaint
                 // switches viewers only after a confirmed exit.
-                SelectTerminal(machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } address
-                    ? new(machine.Id, address) : null, space?.Id);
+                if (machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } address)
+                    SelectTerminal(new(machine.Id, address), space.Id);
+                else ClearSelection();
             }
             // A pruned space has no handoff target, even if the kill reply or stream CLOSE is late.
             else if (removed) RevokeViewer();
@@ -524,7 +525,7 @@ public sealed partial class MainWindow : Window
     {
         var end = await s.Completion;
         if (session != s || closing) return;
-        SelectTerminal(null);
+        ClearSelection();
         session = null; startupPending = false;
         notifications?.Clear();
         ShowScope(new([], []), null, null);

@@ -213,6 +213,10 @@ public sealed partial class CoreSession
         lock (gate)
         {
             directory = next;
+            // A still-live tab that lost ownership won't send an exit. Detach without a handoff.
+            if (active is { Detaching: false } lease && catalog.IsLive(lease.Address) &&
+                !next.Terminals.Any(t => t.Address == lease.Address) && machines.Any(m => m.Available && m.Id == lease.MachineId))
+                BeginDetach(lease);
             selectedExit?.ObservePlacement(next);
             ledger.Publish(next, change);
         }

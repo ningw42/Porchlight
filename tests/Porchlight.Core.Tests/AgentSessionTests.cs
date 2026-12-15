@@ -10,7 +10,7 @@ public class AgentSessionTests
     static object Terminal(string address, string? state, string? app = "pi", ulong turn = 0, ulong? ms = null,
         string? kind = null, string? parent = null, object? labels = null) => new {
         address, state = "live", status = new { state, app, kind, msg = "private message", title = "private title" },
-        turn, status_ms = ms, parent, labels, foreground = new { argv = new[] { "tig" } }, title = "✳ Public tab"
+        turn, status_ms = ms, parent, labels = labels ?? Peer.Labels, cwd = "/Work", foreground = new { argv = new[] { "tig" } }, title = "✳ Public tab"
     };
 
     static async Task<CoreSession> Connect(Peer peer, object[] terminals, TimeProvider? clock = null, object[]? machines = null, bool actions = false)
@@ -42,7 +42,7 @@ public class AgentSessionTests
         await Send(peer, Status(1, "blocked", "question"));
         var target = new TerminalRef("peer", "t1");
         Assert.AreEqual(new AgentNotification(target, NotificationKind.NeedsInput, InputRequest.Question,
-            "Pi", "Local", "Unassigned", "Public tab"), s.DrainNotifications().Single().Notification);
+            "Pi", "Local", "Work", "Public tab"), s.DrainNotifications().Single().Notification);
         await Send(peer, Status(2, "error", "permission"));
         Assert.IsEmpty(s.DrainNotifications());
         Assert.AreEqual(InputRequest.Permission, s.Agents[0].RequestedInput);
@@ -111,7 +111,7 @@ public class AgentSessionTests
         Assert.IsEmpty(s.DrainNotifications());
         await Send(peer, Status(7, "working"), Status(8, "done"), Turn(9, 2, "done"));
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
-        await Send(peer, Event(10, "labels", new { labels = new Dictionary<string, string> { ["herdr.seen"] = "2" } }));
+        await Send(peer, Event(10, "labels", new { labels = new Dictionary<string, string> { ["porchlight.space"] = "work", ["herdr.seen"] = "2" } }));
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single(a => a.Target == t1).Status);
         await Send(peer, Event(11, "labels", new { labels = Seen("2") }));
         Assert.IsNull(s.DrainNotifications().Single().Notification);
@@ -453,7 +453,7 @@ public class AgentSessionTests
     }
 
     static object Route(string state) => new { id = "stable", name = "studio", state };
-    static object Seen(object value) => new Dictionary<string, object> { ["porchlight.seen"] = value };
+    static object Seen(object value) => new Dictionary<string, object> { ["porchlight.space"] = "work", ["porchlight.seen"] = value };
     static byte[] Turn(int seq, ulong turn, string state = "idle") => Event(seq, "turn", new { turn, state });
 
     [TestMethod]
@@ -501,7 +501,7 @@ public class AgentSessionTests
     public async Task LiveStatusWithoutTimestampOrAppUsesTheRunningProgram()
     {
         using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "working", ms: 14),
-            new { address = "t2", state = "live", argv = new[] { "pwsh.exe" } }]);
+            new { address = "t2", state = "live", labels = Peer.Labels, argv = new[] { "pwsh.exe" } }]);
         var report = new { status = new { state = "blocked" } };
         await Send(p, Event(1, "status", report), Event(2, "status", report, "t2"));
         CollectionAssert.AreEqual(new[] { "Git Changes", "pwsh" }, s.Agents.Select(a => a.App).ToArray());

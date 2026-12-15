@@ -16,7 +16,7 @@ public class CreateShellTests
         await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] {
             new { id = "remote-id", name = "studio", state = "connected" } } });
         await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals = new object[] {
-            new { address = "t74", state = "live", cwd = @"C:\local" },
+            new { address = "t74", state = "live", cwd = @"C:\local", labels = new Dictionary<string, string> { ["porchlight.space"] = "local" } },
             new { address = Remote, state = "live", foreground = new { cwd = "/remote/repo" }, labels = new Dictionary<string,string> { ["porchlight.space"] = "sp1" } } } });
         return await connecting.WaitAsync(Limit);
     }
@@ -84,16 +84,21 @@ public class CreateShellTests
     }
 
     [TestMethod]
-    public async Task UnassignedTabStaysLocalAndUnlabelled()
+    public async Task LocalTabRequiresItsSpacesIdAndLaunchLabel()
     {
         using var p = new Peer(); await using var s = await Connect(p);
         var local = s.Directory.Machines.Single(m => m.IsLocal);
-        var create = s.CreateShellAsync(local, TerminalSpace.Unassigned, "t74");
+        var space = s.Directory.SpacesFor(local).Single();
+        string spaceId = space.Id;
+        Assert.AreEqual("local", spaceId);
+        var create = s.CreateShellAsync(local, space, "t74");
         var (id, args) = await p.Request("terminal.run");
-        Assert.IsFalse(args.TryGetProperty("on", out _) || args.TryGetProperty("labels", out _));
+        Assert.IsFalse(args.TryGetProperty("on", out _));
+        var labels = args.GetProperty("labels");
+        Assert.AreEqual(spaceId, labels.GetProperty("porchlight.space").GetString());
         Assert.AreEqual(@"C:\local", args.GetProperty("cwd").GetString());
-        await p.Reply(id, new { address = "t75" }); await Created(p, "t75", new { });
-        Assert.AreEqual(TerminalSpace.Unassigned, (await create.WaitAsync(Limit)).Space);
+        await p.Reply(id, new { address = "t75" }); await Created(p, "t75", labels);
+        Assert.AreEqual(spaceId, (await create.WaitAsync(Limit)).Space.Id);
     }
 
     [TestMethod]

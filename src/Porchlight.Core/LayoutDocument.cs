@@ -107,8 +107,8 @@ internal sealed class LayoutDocument
     public bool AppendUnplaced(IEnumerable<LiveTerminal> terminals)
     {
         // Input is already in strip order (snapshot ties by terminal ID, subsequent arrivals last).
-        var missing = terminals.Where(t => t.Space.Id != null && !Projection.IsPlaced(t))
-            .GroupBy(t => t.Space.Id!).OrderBy(g => g.Key, StringComparer.Ordinal);
+        var missing = terminals.Where(t => !t.IsEphemeral && !Projection.IsPlaced(t))
+            .GroupBy(t => t.Space.Id).OrderBy(g => g.Key, StringComparer.Ordinal);
         bool changed = false;
         foreach (var group in missing)
         {

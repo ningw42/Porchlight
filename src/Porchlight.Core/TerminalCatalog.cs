@@ -2,14 +2,14 @@ using System.Text.Json;
 
 namespace Porchlight.Core;
 
-public sealed record LiveTerminal(string Address, string? Name)
+public sealed record LiveTerminal(string Address, string? Name, TerminalSpace Space)
 {
     internal const string SpaceLabel = "porchlight.space", SeenLabel = "porchlight.seen";
+    internal bool IsEphemeral { get; init; }
     internal string? Folder { get; init; }
     internal string LocalId => LocalIdOf(Address);
     internal AgentReport Report { get; init; } = new();
     internal string Program { get; init; } = "";
-    public TerminalSpace Space { get; init; } = TerminalSpace.Unassigned;
     public string Title { get; init; } = Name ?? Address;
     // The compact header is just Title. Details/automation also disambiguate identical captions.
     public string Label => Name == null || Name == Title ? $"{Address} · {Title}" : $"{Address} · {Name} · {Title}";
@@ -46,13 +46,16 @@ internal sealed class TerminalCatalog
         return profile.Length != 0 ? profile : "/";
     }
 
-    sealed record Entry(LiveTerminal Terminal, ulong FirstSeen, string? LaunchFolder, string? ForegroundFolder,
+    sealed record Entry(string Address, string? Name, string? SpaceLabel, AgentReport Report,
+        ulong FirstSeen, string? LaunchFolder, string? ForegroundFolder,
         ProgramName Launch, ProgramName? Foreground, ProgramName? Agent, string? TitleCandidate)
     {
         public string? Folder => ForegroundFolder ?? LaunchFolder;
         ProgramName Program => Agent ?? Foreground ?? Launch;
-        public LiveTerminal Describe(TerminalSpace space) => Terminal with {
-            Space = space, Folder = Folder, Program = Program.Name, Title = TabTitles.Format(Terminal.Address, Terminal.Name, Program, Agent != null, TitleCandidate)
+        public (string? SpaceId, int Order) Placement(SpaceLayout layout) => layout.Locate(LiveTerminal.LocalIdOf(Address), SpaceLabel);
+        public LiveTerminal Describe(TerminalSpace space, bool ephemeral = false) => new(Address, Name, space) {
+            IsEphemeral = ephemeral, Report = Report, Folder = Folder, Program = Program.Name,
+            Title = TabTitles.Format(Address, Name, Program, Agent != null, TitleCandidate)
         };
     }
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);
@@ -67,7 +70,7 @@ internal sealed class TerminalCatalog
     {
         var visible = new List<LiveTerminal>();
         var layoutSpaces = new Dictionary<string, TerminalSpace[]>();
-        var byMachine = live.Values.ToLookup(e => e.Terminal.MachineAlias, StringComparer.Ordinal);
+        var byMachine = live.Values.ToLookup(e => LiveTerminal.AliasOf(e.Address), StringComparer.Ordinal);
         foreach (var machine in machines.Where(m => m.Available))
         {
             var terminals = byMachine[machine.RouteAlias];
@@ -76,20 +79,38 @@ internal sealed class TerminalCatalog
             string? CheckoutFolder(string? cwd) => cwd == null || machine.IsLocal && cwd == home ? cwd : checkoutTop?.Invoke(machine, cwd) ?? cwd;
             var names = new Dictionary<string, TerminalSpace>(StringComparer.Ordinal);
 
-            var tabs = terminals.Select(entry => (Entry: entry, Place: layout.Locate(entry.Terminal)))
+            var tabs = terminals.Select(entry => (Entry: entry, Place: entry.Placement(layout)))
                 .OrderBy(t => t.Place.Order).ThenBy(t => t.Entry.FirstSeen)
                 // The machine prefix is constant here: length then ordinal is the core's numeric ID order.
-                .ThenBy(t => t.Entry.Terminal.Address.Length).ThenBy(t => t.Entry.Terminal.Address, StringComparer.Ordinal).ToArray();
-            foreach (var group in tabs.GroupBy(t => t.Place.SpaceId))
+                .ThenBy(t => t.Entry.Address.Length).ThenBy(t => t.Entry.Address, StringComparer.Ordinal).ToArray();
+            foreach (var (entry, place) in tabs)
             {
-                if (group.Key is { } id) names.Add(id, layout.DescribeSpace(id, CheckoutFolder(group.First().Entry.Folder), home));
+                if (place.SpaceId is not { } id) continue;
+                if (!names.TryGetValue(id, out var space))
+                    names[id] = space = layout.DescribeSpace(id, CheckoutFolder(entry.Folder), home);
+                visible.Add(entry.Describe(space));
             }
             if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds
                 .Select(id => names.GetValueOrDefault(id) ?? layout.DescribeSpace(id, null, home)).ToArray();
+
+            // Only direct tabs name a space. Its transient tail keeps the same first-seen and ID order.
             foreach (var (entry, place) in tabs)
-                visible.Add(entry.Describe(place.SpaceId is { } id ? names[id] : TerminalSpace.Unassigned));
+                if (place.SpaceId == null && AncestorSpace(machine, layout, entry) is { } id)
+                    visible.Add(entry.Describe(names[id], ephemeral: true));
         }
         return new(machines, visible.AsReadOnly()) { LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null, LayoutWarning = layoutWarning };
+    }
+
+    string? AncestorSpace(Machine machine, SpaceLayout layout, Entry entry)
+    {
+        // The hop bound also terminates cycles. Never use an inherited placement as a new root.
+        for (int hop = 0; hop < 32; hop++)
+        {
+            if (machine.ParentAddress(entry.Report.Parent) is not { } parent || !live.TryGetValue(parent, out var ancestor)) break;
+            entry = ancestor;
+            if (entry.Placement(layout).SpaceId is { } id) return id;
+        }
+        return null;
     }
 
     public bool IsLive(string address) => live.ContainsKey(address);
@@ -109,12 +130,11 @@ internal sealed class TerminalCatalog
         if (t.GetProperty("state").GetString() != "live" || (t.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String))
             return live.Remove(id!);
         t.TryGetProperty("labels", out var labels);
-        var item = new LiveTerminal(id!, Wire.Text(t, "name")) { Space = ReadSpace(labels),
-            Report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Parent: Wire.Text(t, "parent"), Seen: Seen(labels))) };
+        var report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Parent: Wire.Text(t, "parent"), Seen: Seen(labels)));
         t.TryGetProperty("foreground", out var fg);
         var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? previous?.GetValueOrDefault(id!, seq) ?? seq;
-        var entry = new Entry(item, firstSeen, Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg),
-            Agent(t), TabTitles.Candidate(Wire.Text(t, "title")));
+        var entry = new Entry(id!, Wire.Text(t, "name"), Wire.Text(labels, LiveTerminal.SpaceLabel), report, firstSeen,
+            Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg), Agent(t), TabTitles.Candidate(Wire.Text(t, "title")));
         if (live.GetValueOrDefault(id!) == entry) return false;
         live[id!] = entry;
         return true;
@@ -146,28 +166,26 @@ internal sealed class TerminalCatalog
         if (!live.TryGetValue(address, out var prior)) return false;
         var updated = kind switch {
             CatalogEventKind.Foreground => prior with { ForegroundFolder = Folder(data), Foreground = programs.FromArgv(data) },
-            CatalogEventKind.Status => prior with { Agent = Agent(data), Terminal = prior.Terminal with { Report = ReadStatus(data, prior.Terminal.Report) } },
+            CatalogEventKind.Status => prior with { Agent = Agent(data), Report = ReadStatus(data, prior.Report) },
             CatalogEventKind.Turn when Wire.Number(data, "turn") is { } turn => prior with {
-                Terminal = prior.Terminal with { Report = prior.Terminal.Report with { Turn = turn } } },
+                Report = prior.Report with { Turn = turn } },
             CatalogEventKind.Title => prior with { TitleCandidate = TabTitles.Candidate(Wire.Text(data, "title")) },
             _ => prior
         };
         if (updated == prior) return false;
         live[address] = updated;
         // Keep hidden observations for later (e.g. the agent clears its status); don't redraw for them.
-        return updated.Terminal != prior.Terminal || updated.Folder != prior.Folder || updated.Agent != prior.Agent ||
+        return updated.Report != prior.Report || updated.Folder != prior.Folder || updated.Agent != prior.Agent ||
             (updated.Agent == null ? updated.Foreground != prior.Foreground : updated.TitleCandidate != prior.TitleCandidate);
     }
-
-    static TerminalSpace ReadSpace(JsonElement labels) => TerminalSpace.FromLabel(Wire.Text(labels, LiveTerminal.SpaceLabel));
 
     bool Relabel(string address, JsonElement data)
     {
         if (!live.TryGetValue(address, out var prior) || !data.TryGetProperty("labels", out var labels) ||
             labels.ValueKind != JsonValueKind.Object) return false;
-        var terminal = prior.Terminal with { Space = ReadSpace(labels), Report = prior.Terminal.Report with { Seen = Seen(labels) } };
-        if (terminal == prior.Terminal) return false;
-        live[address] = prior with { Terminal = terminal };
+        var updated = prior with { SpaceLabel = Wire.Text(labels, LiveTerminal.SpaceLabel), Report = prior.Report with { Seen = Seen(labels) } };
+        if (updated == prior) return false;
+        live[address] = updated;
         return true;
     }
 

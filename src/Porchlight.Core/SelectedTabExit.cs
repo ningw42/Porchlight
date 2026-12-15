@@ -10,7 +10,7 @@ public sealed record TabHandoff(TerminalRef? Neighbor, HandoffFocus Focus = Hand
 public sealed class SelectedTabExit
 {
     readonly TerminalRef target;
-    sealed class Placement(string? spaceId) { public readonly string? SpaceId = spaceId; }
+    sealed class Placement(string spaceId) { public readonly string SpaceId = spaceId; }
     volatile Placement? latest;
     Placement shown;
     int? slot;
@@ -18,7 +18,7 @@ public sealed class SelectedTabExit
     bool follow = true;
     bool Pending => killPending || killAccepted || streamExited || slot.HasValue;
 
-    public SelectedTabExit(TerminalRef target, string? spaceId)
+    public SelectedTabExit(TerminalRef target, string spaceId)
     {
         this.target = target;
         latest = shown = new(spaceId);

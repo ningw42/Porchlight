@@ -48,14 +48,14 @@ public class SessionTests
         await p.Write(9,0,stale[..8]); await p.Subscribe(); await p.Credit(9,8);
         await using var s = await connecting;
         Assert.ThrowsExactly<CoreException>(() => s.Attach("other/t10",20,80,_=>{},s.Identity.Id));
-        var created = Line("event",new {seq=81,type="created",terminal="t8",data=Peer.Target("t8")});
+        var created = Line("event",new {seq=81,type="created",terminal="t8",data=Peer.Owned("t8")});
         byte[] rest = [..stale[8..],..created]; await p.Write(9,0,rest); await p.Credit(9,rest.Length);
         Assert.AreEqual(2,s.Terminals.Count);
         var finished = Line("event",new {seq=82,type="finished",terminal="t8"}); await p.Write(9,0,finished); await p.Credit(9,finished.Length);
         Assert.AreEqual(Peer.Address,s.Terminals.Single().Address);
-        var missed = Line("missed",new {seq=99,terminals=new[]{Peer.Target("t11")} }); await p.Write(9,0,missed); await p.Credit(9,missed.Length);
+        var missed = Line("missed",new {seq=99,terminals=new[]{Peer.Owned("t11")} }); await p.Write(9,0,missed); await p.Credit(9,missed.Length);
         Assert.AreEqual("t11",s.Terminals.Single().Address);
-        var older = Line("missed",new {seq=80,terminals=new[]{Peer.Target()} }); await p.Write(9,0,older); await p.Credit(9,older.Length);
+        var older = Line("missed",new {seq=80,terminals=new[]{Peer.Owned()} }); await p.Write(9,0,older); await p.Credit(9,older.Length);
         Assert.AreEqual("t11",s.Terminals.Single().Address);
     }
     static byte[] Line(string method,object args) => [..JsonSerializer.SerializeToUtf8Bytes(new {jsonrpc="2.0",method,@params=args}),10];

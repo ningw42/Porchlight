@@ -25,7 +25,7 @@ public class LayoutRpcTests
         var studio = s.Directory.Machines.Single(m => m.Name == "studio");
         await p.Reply(remote, Layout("Studio")); await p.Fence();
         Assert.IsFalse(s.Directory.AwaitingLayout(studio)); Assert.IsTrue(s.Directory.AwaitingLayout(localMachine));
-        Assert.AreEqual("Studio", Space("studio/t74")); Assert.AreEqual("Unassigned", Space("t74"));
+        Assert.AreEqual("Studio", Space("studio/t74")); Assert.IsEmpty(s.Directory.SpacesFor(localMachine));
         await p.Reply(local, Layout("Work")); await p.Fence();
         Assert.AreEqual("Studio", Space("studio/t74")); Assert.AreEqual("Work", Space("t74"));
 
@@ -47,7 +47,7 @@ public class LayoutRpcTests
             await p.Refuse(await p.ReadDocument()); await p.Fence();
         }
         Assert.IsFalse(s.Directory.AwaitingLayout(machine));
-        Assert.AreEqual(TerminalSpace.Unassigned, s.Directory.StartupSpace(machine, null));
+        Assert.AreEqual("work", s.Directory.StartupSpace(machine, null)?.Id);
     }
 
     [TestMethod]
@@ -63,7 +63,8 @@ public class LayoutRpcTests
         if (result == "refused") await p.Refuse(read); else await p.Reply(read, JsonElement.Parse(result));
         await p.Fence();
         Assert.IsNull(s.Directory.LayoutWarning);
-        Assert.AreEqual(placed ? "sp1" : null, s.Terminals.Single().Space.Id);
+        if (placed) Assert.AreEqual("sp1", s.Terminals.Single().Space.Id);
+        else Assert.IsEmpty(s.Terminals);
         Assert.IsFalse(s.Directory.AwaitingLayout(s.Directory.Machines.Single()));
     }
 
@@ -95,7 +96,7 @@ public class LayoutRpcTests
         int first = await p.ReadDocument();
         foreach (int seq in new[]{81,82})
         {
-            byte[] missed = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "missed", @params = new { seq, terminals = new[] { Peer.Target() } } }), 10];
+            byte[] missed = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "missed", @params = new { seq, terminals = new[] { Peer.Owned() } } }), 10];
             await p.Write(9, 0, missed); await p.Credit(9, missed.Length); // no duplicate request before reply
         }
         var lease = s.Attach(Peer.Address, 24, 80, _ => {}, s.Identity.Id);

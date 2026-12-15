@@ -11,6 +11,8 @@ sealed class Peer : IDisposable
 {
     internal const string Address = "t74", Studio = "core-studio";
     internal static object Target(string id = Address) => new { address = id, state = "live", name = "fixture" };
+    internal static readonly object Labels = new Dictionary<string, string> { ["porchlight.space"] = "work" };
+    internal static object Owned(string id = Address) => new { address = id, state = "live", name = "fixture", labels = Labels };
     readonly NamedPipeServerStream pipe;
     readonly CancellationTokenSource deadline;
     readonly string pipeName;
@@ -85,7 +87,7 @@ sealed class Peer : IDisposable
         await pipe.WriteAsync(b, deadline.Token);
     }
     internal Task Reply(int id, object result) => Write(0,0,JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc="2.0",id,result }));
-    internal Task Subscribe() => Reply(2,new {channel=9, seq=80, terminals=new[]{Target(),Target("other/t10")} });
+    internal Task Subscribe() => Reply(2,new {channel=9, seq=80, terminals=new[]{Owned(),Owned("other/t10")} });
     internal Task Attached(int id, uint channel=4, string address=Address, bool auto=true) =>
         Reply(id,new { channel, terminal=Target(address), automatic_input=auto });
     internal Task Refuse(int id, string? kind = null, string message = "Target no longer available")
