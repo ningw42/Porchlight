@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -12,7 +13,7 @@ public sealed partial class MachineSpaceGroup : UserControl
     internal Machine Machine { get; private set; } = null!;
     internal event Action<MachineSpaceGroup>? SpaceChanged;
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
-    IReadOnlyList<TerminalSpace> shownSpaces = [];
+    readonly ObservableCollection<TerminalSpace> shownSpaces = [];
     internal TerminalSpace? SelectedSpace => Spaces.SelectedItem as TerminalSpace;
 
     ToggleButton? NativeHeader { get; set; }
@@ -25,7 +26,11 @@ public sealed partial class MachineSpaceGroup : UserControl
         }
     }
 
-    public MachineSpaceGroup() => InitializeComponent();
+    public MachineSpaceGroup()
+    {
+        InitializeComponent();
+        Spaces.ItemsSource = shownSpaces;
+    }
 
     void HeaderLoaded(object sender, RoutedEventArgs e)
     {
@@ -64,9 +69,31 @@ public sealed partial class MachineSpaceGroup : UserControl
             AutomationProperties.SetName(Spaces, $"Spaces on {machine.DisplayName}");
             AutomationProperties.SetAutomationId(Spaces, $"Spaces-{machine.Id}");
         }
-        if (!shownSpaces.SequenceEqual(spaces)) Spaces.ItemsSource = shownSpaces = spaces;
-        Spaces.SelectedItem = shownSpaces.FirstOrDefault(s => s == selected);
+        ReconcileSpaces(spaces);
+        // A layout save can change Folder without changing the row or its selection.
+        Spaces.SelectedItem = shownSpaces.FirstOrDefault(s => s.Id == selected?.Id);
         Spaces.Visibility = spaces.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    void ReconcileSpaces(IReadOnlyList<TerminalSpace> spaces)
+    {
+        // Remove missing IDs first so pruning a middle row doesn't recreate everything below it.
+        var ids = spaces.Select(s => s.Id).ToHashSet();
+        for (int i = shownSpaces.Count - 1; i >= 0; --i)
+            if (!ids.Contains(shownSpaces[i].Id)) shownSpaces.RemoveAt(i);
+
+        for (int i = 0; i < spaces.Count; ++i)
+        {
+            var space = spaces[i];
+            if (i == shownSpaces.Count) shownSpaces.Add(space);
+            else if (shownSpaces[i].Id != space.Id)
+            {
+                var moved = shownSpaces.FirstOrDefault(s => s.Id == space.Id);
+                if (moved != null) shownSpaces.Remove(moved);
+                shownSpaces.Insert(i, space);
+            }
+            else if (shownSpaces[i].DisplayName != space.DisplayName) shownSpaces[i] = space;
+        }
     }
 
     void SpaceSelectionChanged(object sender, SelectionChangedEventArgs e) => SpaceChanged?.Invoke(this);
