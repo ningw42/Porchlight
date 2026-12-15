@@ -5,23 +5,17 @@ namespace Porchlight.Core;
 public sealed partial class CoreSession
 {
     public bool SupportsCreate { get; private set; }
-    Task<LiveTerminal>? creation;
-    string? launchMachineId, launchAddress;
-
-    string? AwaitingPlacement(Machine machine)
-    {
-        lock (gate) return creation is { IsCompleted: false } && launchMachineId == machine.Id ? launchAddress : null;
-    }
+    (Machine Machine, Task<LiveTerminal> Task)? creation;
 
     // Bound the whole create, not just its RPC: after an ack the placement may still be unknown.
     public Task<LiveTerminal> CreateShellAsync(Machine machine, TerminalSpace? space, string? sourceAddress = null)
     {
         lock (gate)
         {
-            if (creation is { IsCompleted: false }) return Task.FromException<LiveTerminal>(new CoreException("A shell launch is still awaiting confirmation."));
-            launchMachineId = machine.Id;
-            launchAddress = null;
-            return creation = CreateShell(machine, space, sourceAddress);
+            if (creation is { Task.IsCompleted: false }) return Task.FromException<LiveTerminal>(new CoreException("A shell launch is still awaiting confirmation."));
+            var task = CreateShell(machine, space, sourceAddress);
+            creation = (machine, task);
+            return task;
         }
     }
 
@@ -76,7 +70,7 @@ public sealed partial class CoreSession
             Check(); // Covers a catalog event that arrived before the RPC reply.
             // The core has acknowledged the launch. Its shell may already have exited, in
             // which case there will never be a live placement to select.
-            return await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
+            return await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), time, token).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {

@@ -100,7 +100,7 @@ public class CheckoutRpcTests
     {
         using var p = new Peer();
         await using var s = await Open(p, [Terminal("t1", "/chosen/first"), Terminal("t2", "/other/second"),
-            Peer.Target("t4"), Terminal("t5", "/other/known")]);
+            Terminal("t4", ""), Terminal("t5", "/other/known")]);
         await p.ReplyLayout(Space("work", "t9", "t2", "t1"), Space("unknown", "t3", "t4", "t5"));
         int first = await Probe(p, "/other/second"); // Saved order beats the snapshot; t9 is missing.
         Assert.AreEqual("second", Name(s, "t1"));

@@ -375,7 +375,16 @@ public sealed partial class CoreSession : IAsyncDisposable
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var f = await Wire.ReadAsync(reader, ct).ConfigureAwait(false);
+            var read = Wire.ReadAsync(reader, ct);
+            // A placement timeout may be the last activity on this pipe. Resume checks on the
+            // reader without cancelling or replacing its outstanding frame read.
+            if (pendingPlacement is { } pending && await Task.WhenAny(pending.Completion, read).ConfigureAwait(false) == pending.Completion)
+            {
+                pendingPlacement = null;
+                if (slots.TryGetValue(pending.Target.MachineId, out var slot) && slot.Document != null)
+                    ProbeMissing(slot);
+            }
+            var f = await read.ConfigureAwait(false);
             if (f.Channel == 0 && f.Kind == Kind.Data)
             {
                 var reply = Wire.Parse(f.Bytes);
@@ -433,7 +442,12 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     bool ObserveCatalog(CatalogEvent change, bool changed)
     {
-        if (changed || change.Kind == CatalogEventKind.Replacement) { UpdateCatalog(change); return true; }
+        // A later removal can settle a lost terminal that was already absent from the live list.
+        if (changed || change.Kind == CatalogEventKind.Replacement || supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
+        {
+            UpdateCatalog(change);
+            return true;
+        }
         lock (gate) return ledger.ObserveUnchanged(change);
     }
 
@@ -483,7 +497,9 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (mutations.Remove(id, out var call))
             {
                 // The next frame can publish this address in a layout before CreateShell resumes.
-                if (call.Method == "terminal.run" && response is { } run) launchAddress = Wire.Text(run, "address");
+                if (supportsTerminalGet && supportsLayoutWrites && call.Method == "terminal.run" && creation is { } launch &&
+                    response is { } run && Wire.Text(run, "address") is { } launched)
+                    pendingPlacement = (new(launch.Machine.Id, launched), launch.Task);
                 call.Reply.SetResult(reply);
                 return false;
             }

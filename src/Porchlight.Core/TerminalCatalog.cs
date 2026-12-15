@@ -120,8 +120,7 @@ internal sealed class TerminalCatalog
         return true;
     }
 
-    static string? Folder(JsonElement record) => record.ValueKind == JsonValueKind.Object &&
-        record.TryGetProperty("cwd", out var cwd) && cwd.ValueKind == JsonValueKind.String ? cwd.GetString() : null;
+    static string? Folder(JsonElement record) => Wire.Text(record, "cwd");
 
     static ulong? Seen(JsonElement labels) => ulong.TryParse(Wire.Text(labels, LiveTerminal.SeenLabel),
         System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null;

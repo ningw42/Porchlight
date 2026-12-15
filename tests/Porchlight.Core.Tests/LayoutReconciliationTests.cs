@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -35,7 +36,7 @@ public class LayoutReconciliationTests
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([Peer.Target("t1"), Peer.Target("studio/t3")],
-            docs: true, remote: true, save: true, get: true);
+            docs: true, remote: true, save: true, terminalGet: true);
         int local = await p.ReadDocument(), remote = await p.ReadDocument(Peer.Studio);
         await p.Reply(remote, Peer.Layout(Peer.Space("work", "/saved", "t1", "t2", "t3")));
         int first = await Probe(p, Peer.Studio + "/t1"), second = await Probe(p, Peer.Studio + "/t2");
@@ -60,7 +61,7 @@ public class LayoutReconciliationTests
         using var p = new Peer();
         var labels = new Dictionary<string, string> { ["porchlight.space"] = "work" };
         await using var s = await p.OpenSnapshot([new { address = "t3", state = "live", labels }],
-            docs: true, save: true, get: true);
+            docs: true, save: true, terminalGet: true);
         await p.ReplyLayout(Peer.Space("work", "/old"), Peer.Space("empty", "/delete"), Peer.Space("gone", "", "t1", "t2"));
         int first = await Probe(p, "t1"), second = await Probe(p, "t2");
         int initial = await Save(p, 1, [Peer.Space("work", "/old", "t3"), Peer.Space("gone", "", "t1", "t2")]);
@@ -83,7 +84,7 @@ public class LayoutReconciliationTests
     public async Task AcknowledgedLaunchProtectsOnlyItsOwnAddressUntilPlacement()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([], docs: true, remote: true, save: true, run: true, get: true);
+        await using var s = await p.OpenSnapshot([], docs: true, remote: true, save: true, run: true, terminalGet: true);
         int local = await p.ReadDocument(), remote = await p.ReadDocument(Peer.Studio);
         var studio = s.Directory.Machines.Single(m => !m.IsLocal);
         var launch = s.CreateShellAsync(studio, null);
@@ -108,7 +109,7 @@ public class LayoutReconciliationTests
     public async Task ClosingDetachesWithoutReconcilingOrWaitingForProbesAndWrites()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Target()], docs: true, save: true, get: true);
+        await using var s = await p.OpenSnapshot([Peer.Target()], docs: true, save: true, terminalGet: true);
         var active = Peer.Space("active", "", Peer.Address);
         var missing = Peer.Space("missing", "", "t1");
         var pending = Peer.Space("pending", "", "t2");
@@ -135,7 +136,7 @@ public class LayoutReconciliationTests
     public async Task ReconnectedMachineWaitsForOutstandingProbeButDiscardsItsStaleAnswer()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([], docs: true, remote: true, get: true, save: true);
+        await using var s = await p.OpenSnapshot([], docs: true, remote: true, terminalGet: true, save: true);
         async Task SetState(string state)
         {
             s.RefreshMachines();
@@ -159,7 +160,7 @@ public class LayoutReconciliationTests
     public async Task LargeStaleLayoutDoesNotOverflowTheControlQueueOrBlockLocalAttachment()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Target()], docs: true, remote: true, save: true, get: true);
+        await using var s = await p.OpenSnapshot([Peer.Target()], docs: true, remote: true, save: true, terminalGet: true);
         await p.ReplyLayout(Peer.Space("work", "", Peer.Address));
         var stale = Enumerable.Range(1000, 1500).Select(n => $"t{n}").ToArray();
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,11 +187,68 @@ public class LayoutReconciliationTests
     public async Task CleanupRequiresBothCapabilitiesAndAWritableDocument(bool get, bool save, bool versioned)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([], docs: true, get: get, save: save);
+        await using var s = await p.OpenSnapshot([], docs: true, terminalGet: get, save: save);
         var value = new { schema = 1, spaces = new[] { Peer.Space("missing", "", "t1"), Peer.Space("empty", "") } };
         await p.Reply(await p.ReadDocument(), versioned ? new { version = 1, value } : new { value });
         await p.Fence();
         Assert.AreEqual(2, s.Directory.SpacesFor(s.Directory.Machines.Single()).Count);
+    }
+
+    [TestMethod]
+    public async Task RestartAndHolderLossInvalidateAnOutstandingDeathReport()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([], docs: true, save: true, terminalGet: true);
+        await p.ReplyLayout(Peer.Space("work", "", "t1"));
+        int stale = await Probe(p, "t1");
+        await p.TerminalEvent(81, "t1", "restarted", Peer.Target("t1"));
+        await p.TerminalEvent(82, "t1", "lost", null);
+        await p.Reply(stale, new { reason = "killed" });
+        int current = await Probe(p, "t1");
+        await p.Reply(current, new { reason = "holder_lost", keep = true }); await p.Fence();
+        Assert.AreEqual("work", s.Directory.SpacesFor(s.Directory.Machines.Single()).Single().Id);
+    }
+
+    [TestMethod]
+    public async Task RemovalOfAnAlreadyLostTabRechecksItsRecoveryState()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Target("t1")], docs: true, save: true, terminalGet: true);
+        await p.ReplyLayout(Peer.Space("work", "", "t1")); await p.Fence();
+        int lost = await p.WriteTerminalEvent(81, "t1", "lost", null);
+        int probe = await Probe(p, "t1"); await p.Credit(9, lost);
+        await p.Reply(probe, new { reason = "holder_lost" }); await p.Fence();
+        int removed = await p.WriteTerminalEvent(82, "t1", "removed", null);
+        int final = await Probe(p, "t1"); await p.Credit(9, removed);
+        await Error(p, final, "not_found");
+        await Save(p, 1, []); await p.Fence();
+        Assert.IsEmpty(s.Directory.SpacesFor(s.Directory.Machines.Single()));
+    }
+
+    [TestMethod]
+    public async Task TimedOutLaunchReleasesItsSavedPlacementOnAnIdleMachine()
+    {
+        using var p = new Peer();
+        var clock = new FakeTimeProvider();
+        await using var s = await p.OpenSnapshot([], docs: true, save: true, run: true, terminalGet: true, time: clock);
+        int read = await p.ReadDocument();
+        var launch = s.CreateShellAsync(s.Directory.Machines.Single(), null);
+        var (run, args) = await p.Request("terminal.run");
+        var space = args.GetProperty("labels").GetProperty("porchlight.space").GetString()!;
+        await p.Reply(run, new { address = "t1" });
+        await p.Reply(read, Peer.Layout(Peer.Space(space, "", "t1"))); await p.Fence();
+        // The launch continuation may still be installing its timer after the reader's fence.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        while (!launch.IsCompleted)
+        {
+            clock.Advance(TimeSpan.FromSeconds(30));
+            await Task.Delay(1, deadline.Token);
+        }
+        await Assert.ThrowsExactlyAsync<CoreException>(() => launch);
+        // No intervening document or terminal change is needed to wake reconciliation.
+        await Error(p, await Probe(p, "t1").WaitAsync(TimeSpan.FromSeconds(4)), "not_found");
+        await Save(p, 1, []); await p.Fence();
+        Assert.IsEmpty(s.Directory.SpacesFor(s.Directory.Machines.Single()));
     }
 
     [TestMethod, DataRow("exited"), DataRow("killed"), DataRow("not_found")]
@@ -198,7 +256,7 @@ public class LayoutReconciliationTests
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([new { address = "t2", state = "live", cwd = "/repo/live" }],
-            docs: true, save: true, get: true);
+            docs: true, save: true, terminalGet: true);
         await p.ReplyLayout(Peer.Space("work", "/saved", "t1", "t2", "t1"), Peer.Space("gone", "/other", "t1"));
         int probe = await Probe(p, "t1"); await p.Fence();
         var local = s.Directory.Machines.Single();

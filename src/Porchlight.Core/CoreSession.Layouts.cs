@@ -22,7 +22,10 @@ public sealed partial class CoreSession
     }
     readonly Dictionary<string, LayoutSlot> slots = [];
     readonly Dictionary<int, (LayoutSlot Slot, bool Write)> documentRequests = [];
-    readonly Dictionary<int, (LayoutSlot Slot, string LocalId)> terminalRequests = [];
+    // An obsolete probe still owns its wire slot until the reply arrives.
+    sealed record TerminalProbe(LayoutSlot Slot, string LocalId) { public bool Stale; }
+    readonly Dictionary<int, TerminalProbe> terminalRequests = [];
+    (TerminalRef Target, Task<LiveTerminal> Completion)? pendingPlacement;
     bool supportsLayoutWrites, supportsTerminalGet;
 
     void RefreshDocuments()
@@ -43,11 +46,11 @@ public sealed partial class CoreSession
         if (slots.Remove(machine.Id, out var slot)) documentRequests.Remove(slot.RequestId);
     }
 
-    bool Stopping { get { lock (gate) return closing || finished || stop.IsCancellationRequested; } }
+    bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
 
     void EnqueueMetadata(Frame frame)
     {
-        lock (gate) if (!closing && !finished && !stop.IsCancellationRequested) Enqueue(frame);
+        lock (gate) if (!Stopping) Enqueue(frame);
     }
 
     void PumpDocument(LayoutSlot slot)
@@ -55,7 +58,7 @@ public sealed partial class CoreSession
         if (slot.RequestId != 0 || !slot.ReadRequested && !slot.NeedsSave) return;
         var args = new Dictionary<string, object> { ["name"] = LayoutDocument.Name };
         if (!slot.Machine.IsLocal) args["on"] = slot.Machine.Id;
-        // Refresh first: the returned document, not a stale local copy, is the base for any appends.
+        // Refresh first: replay edits on the winning document, not a stale local copy.
         bool write = !slot.ReadRequested;
         if (write)
         {
@@ -108,18 +111,25 @@ public sealed partial class CoreSession
         slot.NeedsSave = false;
     }
 
-    void ProbeMissing(LayoutSlot slot, string? launching)
+    bool IsLiveOrLaunching(Machine machine, string localId)
     {
+        var address = machine.AddressOf(localId);
+        return catalog.IsLive(address) || pendingPlacement is { Target: var target } &&
+            target.MachineId == machine.Id && target.Address == address;
+    }
+
+    void ProbeMissing(LayoutSlot slot)
+    {
+        lock (gate) if (Stopping) return;
         var machine = slot.Machine;
         // Bound bursts from long-offline layouts without tying up other machines' probes.
         var pending = terminalRequests.Values.Where(r => r.Slot.Machine.Id == machine.Id).Select(r => r.LocalId).ToHashSet();
         foreach (var localId in slot.Document!.Projection.LocalIds)
         {
             if (pending.Count >= 16) break;
-            var address = machine.AddressOf(localId);
-            if (address == launching || slot.Retained.Contains(localId) || catalog.IsLive(address) || !pending.Add(localId)) continue;
+            if (slot.Retained.Contains(localId) || IsLiveOrLaunching(machine, localId) || !pending.Add(localId)) continue;
             int id = NextMetadataId();
-            terminalRequests.Add(id, (slot, localId));
+            terminalRequests.Add(id, new(slot, localId));
             var terminal = machine.IsLocal ? localId : $"{machine.Id}/{localId}";
             EnqueueMetadata(new(0, Kind.Data, Wire.Request(id, "terminal.get", new { terminal })));
         }
@@ -128,15 +138,13 @@ public sealed partial class CoreSession
     bool AcceptTerminal(int id, JsonElement reply)
     {
         if (!terminalRequests.Remove(id, out var request)) return false;
-        if (Stopping) return true;
+        lock (gate) if (Stopping) return true;
         var (slot, localId) = request;
         var result = ActionResult(reply);
         bool ended = result is { } record ? Wire.Text(record, "reason") is "exited" or "killed" :
             reply.GetProperty("error").TryGetProperty("data", out var data) && Wire.Text(data, "kind") == "not_found";
-        var address = slot.Machine.AddressOf(localId);
         if (!slots.TryGetValue(slot.Machine.Id, out var current) || current.Document == null) return true;
-        var launching = AwaitingPlacement(current.Machine);
-        if (current == slot && !catalog.IsLive(address) && address != launching)
+        if (current == slot && !request.Stale && !IsLiveOrLaunching(slot.Machine, localId))
         {
             if (ended)
             {
@@ -147,7 +155,7 @@ public sealed partial class CoreSession
             slot.Retained.Add(localId);
         }
         // A retired route's request held the same machine/id pair until this reply.
-        ProbeMissing(current, launching);
+        ProbeMissing(current);
         return true;
     }
 
@@ -159,6 +167,12 @@ public sealed partial class CoreSession
 
     void UpdateCatalog(CatalogEvent change = default)
     {
+        foreach (var probe in terminalRequests.Values)
+        {
+            var address = probe.Slot.Machine.AddressOf(probe.LocalId);
+            if (change.Kind == CatalogEventKind.Resync || change.Address == address &&
+                change.Kind is CatalogEventKind.Replacement or CatalogEventKind.Removal) probe.Stale = true;
+        }
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warnings = supportsLayoutWrites ? string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>()) : "";
         MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null,
@@ -167,18 +181,17 @@ public sealed partial class CoreSession
         bool changed = false;
         foreach (var slot in slots.Values)
         {
-            if (Stopping) break;
+            lock (gate) if (Stopping) break;
             if (slot.Document is { } doc)
             {
                 bool edited = doc.AppendUnplaced(next.On(slot.Machine));
                 if (supportsTerminalGet)
                 {
-                    if (change.Address is { } address && LiveTerminal.AliasOf(address) == slot.Machine.RouteAlias)
+                    if (change.Kind == CatalogEventKind.Resync || change.Address is { } address && LiveTerminal.AliasOf(address) == slot.Machine.RouteAlias)
                         slot.Retained.Clear();
-                    var launching = AwaitingPlacement(slot.Machine);
-                    slot.ConfirmedDead.RemoveWhere(id => catalog.IsLive(slot.Machine.AddressOf(id)) || slot.Machine.AddressOf(id) == launching);
+                    slot.ConfirmedDead.RemoveWhere(id => IsLiveOrLaunching(slot.Machine, id));
                     edited |= doc.Prune(slot.ConfirmedDead);
-                    ProbeMissing(slot, launching);
+                    ProbeMissing(slot);
                 }
                 if (edited) slot.NeedsSave = changed = true;
             }
