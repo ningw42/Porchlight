@@ -33,13 +33,14 @@ sealed class Peer : IDisposable
         var msg = JsonDocument.Parse(line.ToArray()).RootElement;
         Assert.AreEqual("hello", msg.GetProperty("method").GetString()); Assert.IsTrue(msg.GetProperty("params").GetProperty("framed").GetBoolean());
     }
-    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false, bool save = false, bool label = false)
+    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false, bool save = false, bool label = false, bool get = false)
     {
         await ReadHelloRequestAsync();
         var methods = new List<string> { "events.subscribe", "terminal.attach" };
         if (machines) methods.Add("machine.list");
         if (docs) methods.Add("doc.get");
         if (save) methods.Add("doc.set");
+        if (get) methods.Add("terminal.get");
         if (exec) methods.Add("machine.exec");
         if (kill) methods.Add("terminal.kill");
         if (run) methods.Add("terminal.run");
@@ -108,10 +109,10 @@ sealed class Peer : IDisposable
     internal async Task<CoreSession> Open(CancellationToken token = default, TimeProvider? time = null) =>
         await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, time).ConfigureAwait(false);
     internal async Task<CoreSession> OpenSnapshot(object[] terminals, bool docs, bool remote = false,
-        bool save = false, bool run = false, bool exec = false, TimeProvider? time = null)
+        bool save = false, bool run = false, bool exec = false, TimeProvider? time = null, bool get = false)
     {
         var opening = Open(time: time);
-        await Hello(docs: docs, machines: remote, save: save, run: run, exec: exec);
+        await Hello(docs: docs, machines: remote, save: save, run: run, exec: exec, get: get);
         if (remote) await Reply((await Request("machine.list")).Id,
             new { machines = new[] { new { id = Studio, name = "studio", state = "connected" } } });
         await Reply((await Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
@@ -146,11 +147,13 @@ sealed class Peer : IDisposable
         await Credit(9, bytes);
         return id;
     }
-    internal async Task TerminalEvent(int seq, string address, string type, object? data)
+    internal async Task TerminalEvent(int seq, string address, string type, object? data) =>
+        await Credit(9, await WriteTerminalEvent(seq, address, type, data));
+    internal async Task<int> WriteTerminalEvent(int seq, string address, string type, object? data)
     {
         byte[] change = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
             seq, type, terminal = address, data } }), 10];
-        await Write(9, 0, change); await Credit(9, change.Length);
+        await Write(9, 0, change); return change.Length;
     }
     internal async Task<CoreSession> Connect(bool auto=true)
     {

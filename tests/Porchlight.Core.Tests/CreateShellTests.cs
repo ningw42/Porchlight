@@ -78,7 +78,9 @@ public class CreateShellTests
         Assert.AreEqual(@"C:\work", args.GetProperty("cwd").GetString());
         var labels = args.GetProperty("labels"); Assert.AreEqual("sp-empty", labels.GetProperty("porchlight.space").GetString());
         await Created(p, "t75", labels); await p.Reply(id, new { address = "t75" });
-        Assert.AreEqual(space, (await create.WaitAsync(Limit)).Space);
+        var placed = (await create.WaitAsync(Limit)).Space;
+        Assert.AreEqual(space.Id, placed.Id);
+        Assert.AreEqual("repo", placed.DisplayName); // The first live tab now names the space.
     }
 
     [TestMethod]

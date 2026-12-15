@@ -124,6 +124,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         SupportsCreate = Wire.Contains(h, "methods", "terminal.run");
         supportsDocuments = Wire.Contains(h, "methods", "doc.get");
         supportsLayoutWrites = supportsDocuments && Wire.Contains(h, "methods", "doc.set");
+        supportsTerminalGet = Wire.Contains(h, "methods", "terminal.get");
         supportsCheckout = supportsDocuments && Wire.Contains(h, "methods", "machine.exec");
         JsonElement? listing = null;
         if (SupportsMachineList)
@@ -388,7 +389,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                     case MachineListId: AcceptMachines(reply); break;
                     case >= 6 when id < nextMetadataId:
                         if (checkoutNames.Receive(id, reply)) PublishCatalog();
-                        else AcceptDocument(id, reply);
+                        else if (!AcceptTerminal(id, reply)) AcceptDocument(id, reply);
                         break;
                     default: throw new InvalidDataException("Unexpected RPC response.");
                 }
@@ -481,6 +482,8 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (ledger.AcceptSeen(id, response != null, out var changed)) return changed;
             if (mutations.Remove(id, out var call))
             {
+                // The next frame can publish this address in a layout before CreateShell resumes.
+                if (call.Method == "terminal.run" && response is { } run) launchAddress = Wire.Text(run, "address");
                 call.Reply.SetResult(reply);
                 return false;
             }

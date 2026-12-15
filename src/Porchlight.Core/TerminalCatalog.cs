@@ -74,8 +74,7 @@ internal sealed class TerminalCatalog
             var saved = layouts?.GetValueOrDefault(machine.Id);
             var layout = saved ?? new SpaceLayout();
             string? CheckoutFolder(string? cwd) => cwd == null || machine.IsLocal && cwd == home ? cwd : checkoutTop?.Invoke(machine, cwd) ?? cwd;
-            var names = layout.NameSpaces(localId => CheckoutFolder(live.GetValueOrDefault(machine.AddressOf(localId))?.Folder), home);
-            if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds.Select(id => names[id]).ToArray();
+            var names = new Dictionary<string, TerminalSpace>(StringComparer.Ordinal);
 
             var tabs = terminals.Select(entry => (Entry: entry, Place: layout.Locate(entry.Terminal)))
                 .OrderBy(t => t.Place.Order).ThenBy(t => t.Entry.FirstSeen)
@@ -83,15 +82,17 @@ internal sealed class TerminalCatalog
                 .ThenBy(t => t.Entry.Terminal.Address.Length).ThenBy(t => t.Entry.Terminal.Address, StringComparer.Ordinal).ToArray();
             foreach (var group in tabs.GroupBy(t => t.Place.SpaceId))
             {
-                if (group.Key is not { } id || names.ContainsKey(id)) continue;
-                var first = group.First().Entry;
-                names.Add(id, new(id, SpaceLayout.FolderName(CheckoutFolder(first.Folder) ?? "", home)));
+                if (group.Key is { } id) names.Add(id, layout.NameSpace(id, CheckoutFolder(group.First().Entry.Folder), home));
             }
+            if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds
+                .Select(id => names.GetValueOrDefault(id) ?? layout.NameSpace(id, null, home)).ToArray();
             foreach (var (entry, place) in tabs)
                 visible.Add(entry.Describe(place.SpaceId is { } id ? names[id] : TerminalSpace.Unassigned));
         }
         return new(machines, visible.AsReadOnly()) { LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null, LayoutWarning = layoutWarning };
     }
+
+    public bool IsLive(string address) => live.ContainsKey(address);
 
     public void Snapshot(JsonElement p)
     {

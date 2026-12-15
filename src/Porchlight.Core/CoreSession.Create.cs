@@ -6,6 +6,12 @@ public sealed partial class CoreSession
 {
     public bool SupportsCreate { get; private set; }
     Task<LiveTerminal>? creation;
+    string? launchMachineId, launchAddress;
+
+    string? AwaitingPlacement(Machine machine)
+    {
+        lock (gate) return creation is { IsCompleted: false } && launchMachineId == machine.Id ? launchAddress : null;
+    }
 
     // Bound the whole create, not just its RPC: after an ack the placement may still be unknown.
     public Task<LiveTerminal> CreateShellAsync(Machine machine, TerminalSpace? space, string? sourceAddress = null)
@@ -13,6 +19,8 @@ public sealed partial class CoreSession
         lock (gate)
         {
             if (creation is { IsCompleted: false }) return Task.FromException<LiveTerminal>(new CoreException("A shell launch is still awaiting confirmation."));
+            launchMachineId = machine.Id;
+            launchAddress = null;
             return creation = CreateShell(machine, space, sourceAddress);
         }
     }

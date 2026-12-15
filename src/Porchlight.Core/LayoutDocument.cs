@@ -75,6 +75,35 @@ internal sealed class LayoutDocument
 
     static string? StringValue(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var text) ? text : null;
 
+    // Run after appends so a newly adopted tab keeps its space (and any unknown fields) intact.
+    public bool Prune(IReadOnlySet<string> ended)
+    {
+        bool changed = false;
+        var spaces = Value["spaces"]!.AsArray();
+        for (int i = spaces.Count - 1; i >= 0; i--)
+        {
+            var spaceId = spaces[i]!["id"]!.GetValue<string>();
+            var terminals = terminalsBySpace[spaceId];
+            if (ended.Count != 0)
+            {
+                for (int j = terminals.Count - 1; j >= 0; j--)
+                {
+                    var id = terminals[j]!.GetValue<string>();
+                    if (!ended.Contains(id)) continue;
+                    terminals.RemoveAt(j);
+                    Projection.Unplace(id);
+                    changed = true;
+                }
+            }
+            if (terminals.Count != 0) continue;
+            spaces.RemoveAt(i);
+            terminalsBySpace.Remove(spaceId);
+            Projection.RemoveSpace(spaceId);
+            changed = true;
+        }
+        return changed;
+    }
+
     public bool AppendUnplaced(IEnumerable<LiveTerminal> terminals)
     {
         // Input is already in strip order (snapshot ties by terminal ID, subsequent arrivals last).

@@ -96,15 +96,16 @@ public class CheckoutRpcTests
     }
 
     [TestMethod]
-    public async Task OnlyTheFirstTerminalOfEachSpaceIsProbed()
+    public async Task OnlyTheFirstLiveTerminalInStripOrderCanNameEachSpace()
     {
         using var p = new Peer();
         await using var s = await Open(p, [Terminal("t1", "/chosen/first"), Terminal("t2", "/other/second"),
             Peer.Target("t4"), Terminal("t5", "/other/known")]);
-        await p.ReplyLayout(Space("work", "t1", "t2"), Space("unknown", "t4", "t5"));
-        int first = await Probe(p, "/chosen/first"); // No foreground: use the first terminal's launch cwd.
-        await Checkout(p, first, "/chosen"); await p.Fence();
-        Assert.AreEqual("chosen", Name(s, "t1")); Assert.AreEqual("chosen", Name(s, "t2"));
+        await p.ReplyLayout(Space("work", "t9", "t2", "t1"), Space("unknown", "t3", "t4", "t5"));
+        int first = await Probe(p, "/other/second"); // Saved order beats the snapshot; t9 is missing.
+        Assert.AreEqual("second", Name(s, "t1"));
+        await Checkout(p, first, "/other"); await p.Fence();
+        Assert.AreEqual("other", Name(s, "t1")); Assert.AreEqual("other", Name(s, "t2"));
         Assert.AreEqual("layout-folder", Name(s, "t5"));
     }
 

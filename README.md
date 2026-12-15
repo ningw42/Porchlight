@@ -2,7 +2,7 @@
 
 Porchlight is a Windows desktop client for HerdR terminals. Pick a machine and space in the sidebar, then a terminal tab to see its screen and type into it. Hover over a machine header and click **+** to create a space with its first shell, or click **+** after the last tab to open another shell in the selected space.
 
-Porchlight saves spaces and tab order separately on each machine. It doesn’t import layouts or share agent read status with HerdR’s desktop app. Terminals without a Porchlight space appear under **Unassigned**. To add an external terminal to a space, pass `--label porchlight.space=<id>` to `hc run`.
+Each space takes its name from the first live tab’s Git checkout or working folder. Porchlight saves spaces and tab order separately on each machine. It doesn’t import layouts or share agent read status with HerdR’s desktop app. Terminals without a Porchlight space appear under **Unassigned**. To add an external terminal to a space, pass `--label porchlight.space=<id>` to `hc run`.
 
 Choose **Agents** in the sidebar to see reporting agents across machines, with those waiting for input or review first. Switching sidebar views leaves your terminal and typing alone. Select an agent to open its terminal; viewing a completed turn in the active main window marks it seen.
 
@@ -10,7 +10,7 @@ When an agent in another terminal needs input or finishes, a card appears over t
 
 Returning to Porchlight clears its Windows notifications and leaves the cards in place. Settings counts as part of Porchlight unless the main window is minimized. A turn that finishes behind Settings stays unread until you return to its pane in the main window.
 
-Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. If the space is empty, the pane stays empty and shows the exit reason when available. Losing the connection does not switch tabs, and a background tab ending does not interrupt the current terminal.
+Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. When the last terminal ends, the pane stays empty and shows the exit reason when available. Porchlight removes the space once HerdR confirms all its terminals have ended. Recovering or temporarily unreachable terminals keep their places. Losing the connection does not switch tabs, and a background tab ending does not interrupt the current terminal.
 
 ## Getting started
 
