@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/ThemePixels.ps1"
 
 function SegmentedRowIs($picker, [string[]]$expected) {
     if (!$picker -or $picker.Current.IsOffscreen) { return $false }
@@ -359,6 +360,137 @@ function CheckAppearanceTitleBar($settings) {
     })
 }
 
+function SettingsCaptionDragPoint($settings) {
+    $bar = (FindId SettingsTitleBar $settings).Current.BoundingRectangle
+    [pscustomobject]@{
+        X = [int]($bar.Left + $bar.Width / 2)
+        Y = [int]($bar.Top + $bar.Height / 2)
+    }
+}
+
+function AssertRestoredSettingsFrame($settings, [int]$expectedDpi, $expectedGeo = $null, [string]$stageLabel = 'restored Settings') {
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    AssertRestoredExtendedFrame $settingsHwnd $expectedDpi $expectedGeo $stageLabel { [bool](HitTestedSettingsTitleBar $settings) }
+}
+
+function AssertMaximizedSettingsOnMonitor($settings, $monitor, [string]$stageLabel) {
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    $windowPattern = $settings.GetCurrentPattern([WindowPattern]::Pattern)
+    $capture = @{ Last = '<none>' }
+    $settled = $null
+    try {
+        $settled = WaitFor "$stageLabel aligned to $($monitor.DeviceName) ($($monitor.ScalePct)% / $($monitor.Dpi) DPI)" {
+            $geo = GetWindowFrameGeometry $settingsHwnd
+            $vs = $windowPattern.Current.WindowVisualState
+            if ($vs -ne 'Maximized') {
+                $capture.Last = "$(FormatWindowFrameGeometry $geo) visualState=$vs"
+                return
+            }
+            $chrome = HitTestedSettingsTitleBar $settings
+            $nav = (FindId Categories $settings).Current.BoundingRectangle
+            $heading = (FindId AppearancePageHeading $settings).Current.BoundingRectangle
+            if (!$chrome -or !$nav -or $nav.IsEmpty -or !$heading -or $heading.IsEmpty) {
+                $capture.Last = "$(FormatWindowFrameGeometry $geo) [awaiting Settings chrome/UIA]"
+                return
+            }
+            $topY = $monitor.WorkArea.Top + 1
+            $dragCenterX = [int]($chrome.Bounds.Left + $chrome.Bounds.Width / 2)
+            $dragTopHit = [PorchlightChrome]::Hit($settingsHwnd, $dragCenterX, $topY)
+            $roles = @{ Minimize = 8; Restore = 9; Close = 20 }
+            $buttonHitsOk = [PorchlightChrome]::HasMaximizeBox($settingsHwnd)
+            $buttonHits = [ordered]@{}
+            foreach ($id in $roles.Keys) {
+                $r = $chrome.Buttons[$id]
+                if (!$r -or $r.IsEmpty) { $buttonHitsOk = $false; break }
+                $cx = [int]($r.Left + $r.Width / 2)
+                $htTop = [PorchlightChrome]::Hit($settingsHwnd, $cx, $topY)
+                $htMid = [PorchlightChrome]::Hit($settingsHwnd, $cx, [int]($r.Top + $r.Height / 2))
+                $buttonHits[$id] = "$htTop/$htMid"
+                if ($htTop -ne $roles[$id] -or $htMid -ne $roles[$id]) { $buttonHitsOk = $false }
+                if ($r.Bottom -gt $nav.Top) { $buttonHitsOk = $false }
+            }
+            $capture.Last = "$(FormatWindowFrameGeometry $geo) titleTop=$($chrome.Bounds.Top) titleBottom=$($chrome.Bounds.Bottom) " +
+                "navTop=$($nav.Top) headingTop=$($heading.Top) topHits=(drag=$dragTopHit,buttons=$($buttonHits | ConvertTo-Json -Compress))"
+
+            if (!$geo.IsZoomed -or $geo.MonitorDevice -cne $monitor.DeviceName -or $geo.WindowDpi -ne $monitor.Dpi) { return }
+            if ($geo.Client.Left -ne $monitor.WorkArea.Left -or $geo.Client.Top -ne $monitor.WorkArea.Top -or
+                $geo.Client.Width -ne $monitor.WorkArea.Width -or $geo.Client.Height -ne $monitor.WorkArea.Height) { return }
+            if ([Math]::Abs($chrome.Bounds.Top - $monitor.WorkArea.Top) -gt 1 -or
+                $nav.Top -lt $chrome.Bounds.Bottom -or $heading.Top -lt $chrome.Bounds.Bottom) { return }
+            if ($dragTopHit -ne 2 -or !$buttonHitsOk) { return }
+            [pscustomobject]@{ Geo = $geo; Chrome = $chrome }
+        }
+    } catch {
+        throw "$($_.Exception.Message) [$($capture.Last)]"
+    }
+    $spanLeft = [int][Math]::Floor($settled.Chrome.Drag.Left)
+    $spanRight = [int][Math]::Floor($settled.Chrome.Drag.Right)
+    AssertMaximizedTopRowContinuous $settingsHwnd $spanLeft $spanRight $monitor.WorkArea.Top $stageLabel
+    Write-Host "Verified $stageLabel : $(FormatWindowFrameGeometry $settled.Geo)"
+    $settled.Geo
+}
+
+function CheckSettingsMixedDpiMaximize($settings) {
+    $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
+    $windowPattern = $settings.GetCurrentPattern([WindowPattern]::Pattern)
+    $monitors = @(GetDesktopMonitors)
+    $initialGeo = AssertRestoredSettingsFrame $settings ([int][PorchlightChrome]::GetDpiForWindow($settingsHwnd)) -stageLabel 'initial Settings'
+    $homeMonitor = $monitors | Where-Object { $_.DeviceName -ceq $initialGeo.MonitorDevice } | Select-Object -First 1
+    if (!$homeMonitor) { throw "Could not match Settings monitor $($initialGeo.MonitorDevice)" }
+
+    # Maximize and restore on the home display, confirming system caption controls and preserved restored geometry.
+    $windowPattern.SetWindowVisualState('Maximized')
+    [void](AssertMaximizedSettingsOnMonitor $settings $homeMonitor 'Settings maximized on home display')
+    $dragHome = SettingsCaptionDragPoint $settings
+    [PorchlightChrome]::DoubleClickCaption($settingsHwnd, $dragHome.X, $dragHome.Y)
+    [void](WaitFor 'Settings restored via caption double-click on home display' { $windowPattern.Current.WindowVisualState -eq 'Normal' })
+    [void](AssertRestoredSettingsFrame $settings $homeMonitor.Dpi $initialGeo 'Settings restored on home display')
+
+    $otherMonitor = $monitors | Where-Object { $_.Dpi -ne $homeMonitor.Dpi } | Select-Object -First 1
+    if (!$otherMonitor) {
+        Write-Host "Mixed-DPI Settings coverage unavailable: $($monitors.Count) display(s) all at $($homeMonitor.Dpi) DPI ($($homeMonitor.ScalePct)%). Single-DPI maximized alignment verified."
+        return
+    }
+
+    Write-Host ("Testing Settings across mixed-DPI displays: home=$($homeMonitor.DeviceName)($($homeMonitor.ScalePct)%/$($homeMonitor.Dpi)dpi,work=$($homeMonitor.WorkArea.Left),$($homeMonitor.WorkArea.Top),$($homeMonitor.WorkArea.Width)x$($homeMonitor.WorkArea.Height)) " +
+        "<-> other=$($otherMonitor.DeviceName)($($otherMonitor.ScalePct)%/$($otherMonitor.Dpi)dpi,work=$($otherMonitor.WorkArea.Left),$($otherMonitor.WorkArea.Top),$($otherMonitor.WorkArea.Width)x$($otherMonitor.WorkArea.Height))")
+
+    # Force opposite Porchlight polarity relative to Windows app mode so any exposed native caption contrasts sharply.
+    $contrastingMode = if ((ExpectedSystemTheme) -eq 'Light') { 'Dark' } else { 'Light' }
+    SelectColorMode $settings $contrastingMode
+    try {
+        # Direction 1: move restored home -> other, maximize via caption double-click, and cycle restore/maximize.
+        [void](MoveRestoredWindowToMonitor $settingsHwnd $otherMonitor)
+        $restoredOther = AssertRestoredSettingsFrame $settings $otherMonitor.Dpi -stageLabel 'Settings restored on secondary-DPI display'
+
+        $dragOther = SettingsCaptionDragPoint $settings
+        [PorchlightChrome]::DoubleClickCaption($settingsHwnd, $dragOther.X, $dragOther.Y)
+        [void](AssertMaximizedSettingsOnMonitor $settings $otherMonitor 'Settings maximized on secondary-DPI display (double-click)')
+
+        $windowPattern.SetWindowVisualState('Normal')
+        [void](WaitFor 'Settings restored on secondary-DPI display' { $windowPattern.Current.WindowVisualState -eq 'Normal' })
+        [void](AssertRestoredSettingsFrame $settings $otherMonitor.Dpi $restoredOther 'Settings restored after cycle on secondary-DPI display')
+
+        $windowPattern.SetWindowVisualState('Maximized')
+        [void](AssertMaximizedSettingsOnMonitor $settings $otherMonitor 'Settings re-maximized on secondary-DPI display')
+
+        # Direction 2: restore via caption double-click, return other -> home, and verify restored + maximized geometry.
+        $dragMaxOther = SettingsCaptionDragPoint $settings
+        [PorchlightChrome]::DoubleClickCaption($settingsHwnd, $dragMaxOther.X, $dragMaxOther.Y)
+        [void](WaitFor 'Settings restored via double-click before returning to home display' { $windowPattern.Current.WindowVisualState -eq 'Normal' })
+        [void](SetRestoredWindowBounds $settingsHwnd $initialGeo.Window $homeMonitor.Dpi)
+        [void](AssertRestoredSettingsFrame $settings $homeMonitor.Dpi $initialGeo 'Settings returned to home display')
+
+        $windowPattern.SetWindowVisualState('Maximized')
+        [void](AssertMaximizedSettingsOnMonitor $settings $homeMonitor 'Settings re-maximized after returning to home display')
+        $windowPattern.SetWindowVisualState('Normal')
+        [void](WaitFor 'Settings restored on home display after round-trip' { $windowPattern.Current.WindowVisualState -eq 'Normal' })
+        [void](AssertRestoredSettingsFrame $settings $homeMonitor.Dpi $initialGeo 'Settings final restored geometry on home display')
+    } finally {
+        SelectColorMode $settings System
+    }
+}
+
 function CheckAppearanceLayout($settings) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
     $original = $settings.Current.BoundingRectangle
@@ -386,14 +518,8 @@ function CheckAppearanceLayout($settings) {
         })
         CheckAppearanceTitleBar $settings
     }
-    $windowPattern = $settings.GetCurrentPattern([WindowPattern]::Pattern)
-    $windowPattern.SetWindowVisualState('Maximized')
-    [void](WaitFor 'maximized Settings' { $windowPattern.Current.WindowVisualState -eq 'Maximized' })
-    CheckAppearanceTitleBar $settings
-    $windowPattern.SetWindowVisualState('Normal')
-    [void](WaitFor 'restored Settings' { $windowPattern.Current.WindowVisualState -eq 'Normal' })
-    CheckAppearanceTitleBar $settings
     [PorchlightChrome]::Resize($settingsHwnd, $original.Width, $original.Height)
+    CheckSettingsMixedDpiMaximize $settings
 }
 
 Invoke-SmokeFixture -BeforeConnect {
