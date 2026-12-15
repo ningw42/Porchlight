@@ -87,7 +87,7 @@ if (!$env:HC_TERMINAL_SOCKET) { throw 'Pass the exact local Windows core pipe to
 pwsh -NoProfile -File .\tests\smoke\RealAttach.ps1 -Pipe $env:HC_TERMINAL_SOCKET
 ```
 
-Outside a HerdR terminal, pass the exact local pipe to `-Pipe`. Prefer a disposable core: Porchlight can save the fixture’s space in a writable HerdR layout. The test creates a uniquely named and labelled `pl-smoke-*` program and verifies it is the only tab in its space; it does not accept an existing terminal ID. Leave both successive viewer windows alone. If interrupted, the fixture expires after three minutes. Verify the printed name, label, and original core before removing a leftover finished record.
+Outside a HerdR terminal, pass the exact local pipe to `-Pipe`. Prefer a disposable core: Porchlight can save the fixture’s space in the core’s `porchlight` document. The test creates a uniquely named `pl-smoke-*` program with a private `porchlight.space` label and verifies it is the only tab in its space; it does not accept an existing terminal ID. Leave both successive viewer windows alone. If interrupted, the fixture expires after three minutes. Verify the printed name, label, and original core before removing a leftover finished record.
 
 Both real-core scripts default to the build for your OS architecture. Add `-Platform ARM64` or `-Platform x64` to select another output, and `-Configuration Release` to test Release instead of Debug.
 

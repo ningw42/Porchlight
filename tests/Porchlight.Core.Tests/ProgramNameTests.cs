@@ -6,16 +6,9 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class ProgramNameTests
 {
-    static readonly ProgramNames BuiltIn = ProgramNames.Load(null);
+    static readonly ProgramNames BuiltIn = ProgramNames.Load();
     static void Check(ProgramNames names, string key, string name, params string[] argv) =>
         Assert.AreEqual(new ProgramName(key, name), names.FromArgv(JsonSerializer.SerializeToElement(new { argv })));
-
-    static ProgramNames LoadConfig(string json)
-    {
-        string path = Path.GetTempFileName();
-        try { File.WriteAllText(path, json); return ProgramNames.Load(path); }
-        finally { File.Delete(path); }
-    }
 
     [TestMethod]
     public void AgentsMatchKeysOrAliasesButUnknownReportsKeepTheirOwnName()
@@ -81,33 +74,8 @@ public class ProgramNameTests
         Check(BuiltIn, "shell", "pwsh", pwsh, "-NoExit", "-Command", "& 'tig'", "extra");
     }
 
-    [TestMethod]
-    public void OverlayMergesNamesReplacesOnlyNonemptyAliasListsAndExtendsRunners()
-    {
-        var custom = LoadConfig("""
-            {"shells":["mysh"],"interpreters":["myrunner"],"programs":{
-              "shell":{"name":"My shell"},"python3":{"name":"Project Python"},
-              "lazygit":{"name":"Changes","match":[]},"vim":{"match":["editor"]},"task":{}}}
-            """);
-        Assert.AreEqual(new ProgramName("shell", "My shell"), custom.Shell);
-        Assert.AreEqual(new ProgramName("lazygit", "Changes"), custom.Agent("gitui"));
-        Check(custom, "python3", "Project Python", "Python3.EXE"); // key wins over the Python alias
-        Check(custom, "vim", "Vim", "mysh", "-ic", "\"$@\"", "mysh", "myrunner", "/bin/editor.rb");
-        Check(custom, "program", "vi", "vi");
-        Check(custom, "shell", "mysh", "mysh");
-        Check(custom, "task", "task", "task");
-        Assert.AreEqual(new ProgramName("lazygit", "Git Changes"), BuiltIn.Agent("gitui"));
-    }
-
-    [TestMethod]
-    [DataRow("not JSON")]
-    [DataRow("""{"programs":{"vim":{"name":"Changed"},"broken":{"match":[null]}}}""")]
-    [DataRow("""{"programs":{"vim":{"name":"Changed","tint":"invalid"}}}""")]
-    public void InvalidOverlayCannotPartiallyReplaceTheBuiltInTable(string json) =>
-        Check(LoadConfig(json), "vim", "Vim", "vi");
-
-    [TestMethod, DoNotParallelize]
-    public void LoadUsesAppHomeBeforeXdgConfigHome()
+    [TestMethod, DoNotParallelize, DataRow(false), DataRow(true)]
+    public async Task ShellTitleIgnoresExternalProgramTables(bool setAppHome)
     {
         var temp = Directory.CreateTempSubdirectory();
         var app = Environment.GetEnvironmentVariable("HERDR_APP_HOME");
@@ -118,12 +86,14 @@ public class ProgramNameTests
             string xdgApp = temp.CreateSubdirectory("herdr-app").FullName;
             File.WriteAllText(Path.Combine(xdgApp, "programs.json"), """{"programs":{"shell":{"name":"XDG"}}}""");
             Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", temp.FullName);
-            Environment.SetEnvironmentVariable("HERDR_APP_HOME", temp.FullName);
-            Assert.AreEqual("App", ProgramNames.Load().Shell.Name);
-            Environment.SetEnvironmentVariable("HERDR_APP_HOME", null);
-            Assert.AreEqual("XDG", ProgramNames.Load().Shell.Name);
-            File.Delete(Path.Combine(xdgApp, "programs.json"));
-            Assert.AreEqual(BuiltIn.Shell, ProgramNames.Load().Shell);
+            Environment.SetEnvironmentVariable("HERDR_APP_HOME", setAppHome ? temp.FullName : null);
+            using var p = new Peer();
+            var open = p.Open();
+            await p.Hello();
+            await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 1, terminals = new[] {
+                new { address = "t1", state = "live" } } });
+            await using var session = await open;
+            Assert.AreEqual("Shell", session.Terminals.Single().Title);
         }
         finally
         {

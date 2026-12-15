@@ -12,7 +12,8 @@ public sealed partial class CoreSession
         public LayoutDocument? Document;
         public ulong Version;
         public int RequestId;
-        public bool NeedsSave, ReadRequested, Blocked;
+        public bool NeedsSave, ReadRequested;
+        public LayoutFailure? Failure;
     }
     readonly Dictionary<string, LayoutSlot> slots = [];
     readonly Dictionary<int, (LayoutSlot Slot, bool Write)> documentRequests = [];
@@ -44,7 +45,7 @@ public sealed partial class CoreSession
     void PumpDocument(LayoutSlot slot)
     {
         if (slot.RequestId != 0 || !slot.ReadRequested && !slot.NeedsSave) return;
-        var args = new Dictionary<string, object> { ["name"] = "herdr-app" };
+        var args = new Dictionary<string, object> { ["name"] = LayoutDocument.Name };
         if (!slot.Machine.IsLocal) args["on"] = slot.Machine.Id;
         // Refresh first: the returned document, not a stale local copy, is the base for any appends.
         bool write = !slot.ReadRequested;
@@ -68,30 +69,27 @@ public sealed partial class CoreSession
         var result = ActionResult(reply);
         if (request.Write)
         {
-            if (result is { } ack && SpaceLayout.Number(ack, "version") is { } next && next == slot.Version + 1)
+            if (result is { } ack && Wire.Number(ack, "version") is { } next && next == slot.Version + 1)
                 slot.Version = next; // The in-memory document can already include more tabs.
             else if (reply.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data) &&
-                SpaceLayout.Text(data, "kind") == "conflict")
+                Wire.Text(data, "kind") == "conflict")
                 slot.ReadRequested = true;
             else BlockWrites(slot);
         }
         else if (result is { } read)
         {
             JsonElement value = read.ValueKind == JsonValueKind.Object && read.TryGetProperty("value", out var v) ? v : default;
-            slot.Projection = SpaceLayout.Read(value); // Display is independent of permission/ability to edit.
+            var version = Wire.Number(read, "version");
+            var document = LayoutDocument.Open(value, version, out slot.Failure);
+            slot.Projection = document?.Projection ?? new();
+            slot.Document = supportsLayoutWrites && slot.Failure == null ? document : null;
+            slot.Version = version.GetValueOrDefault();
             slot.NeedsSave = false;
-            if (supportsLayoutWrites)
-            {
-                var version = SpaceLayout.Number(read, "version");
-                slot.Document = version.HasValue ? LayoutDocument.Open(value) : null;
-                slot.Version = version.GetValueOrDefault();
-                slot.Blocked = slot.Document == null;
-            }
         }
         else
         {
             if (!slot.ReadRequested) slot.Projection ??= new(); // Release startup without discarding a previous projection.
-            if (supportsLayoutWrites) BlockWrites(slot);
+            BlockWrites(slot);
         }
         if (supportsCheckout) checkoutNames.MarkRouteChanged(slot.Machine.RouteAlias);
         PublishCatalog();
@@ -99,7 +97,7 @@ public sealed partial class CoreSession
 
     static void BlockWrites(LayoutSlot slot)
     {
-        slot.Blocked = true;
+        slot.Failure = LayoutFailure.CannotSave;
         slot.Document = null;
         slot.NeedsSave = false;
     }
@@ -113,17 +111,19 @@ public sealed partial class CoreSession
     void UpdateCatalog(CatalogEvent change = default)
     {
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
-        var warning = slots.Values.FirstOrDefault(s => s.Blocked) is { } blocked ? $"{blocked.Machine.DisplayName}: tab order can't be saved." : null;
+        var blocked = slots.Values.FirstOrDefault(s => s.Failure != null);
+        var warning = blocked?.Failure switch {
+            LayoutFailure.UnsupportedSchema => $"{blocked.Machine.DisplayName}: space layout uses an unsupported version. Update Porchlight to save changes.",
+            LayoutFailure.CannotSave => $"{blocked.Machine.DisplayName}: tab order can't be saved.",
+            _ => null
+        };
         MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null, supportsCheckout ? checkoutNames.Lookup : null, warning);
         var next = Project();
         bool changed = false;
         foreach (var slot in slots.Values)
         {
-            if (slot.Document != null && slot.Document.AppendUnplaced(next.On(slot.Machine), slot.Projection!))
-            {
-                layouts[slot.Machine.Id] = slot.Projection = slot.Document.Project();
+            if (slot.Document != null && slot.Document.AppendUnplaced(next.On(slot.Machine)))
                 slot.NeedsSave = changed = true;
-            }
             PumpDocument(slot);
         }
         if (changed) next = Project();

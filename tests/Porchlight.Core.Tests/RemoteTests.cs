@@ -43,7 +43,7 @@ public class RemoteTests
         var dialing = Machine("away", "second", "connecting");
         await using var s = await OpenConnecting(p, clock, [Machine(state: "connecting"), dialing], metadata: true);
         var local = s.Directory.Machines.Single(m => m.IsLocal);
-        var layout = new { version = 1, value = new { spaces = new[] { new { id = "sp1", name = "Saved", tabs = Array.Empty<object>() } } } };
+        var layout = new { version = 1, value = new { schema = 1, spaces = new[] { Peer.Space("sp1", "/Saved") } } };
         await p.Reply((await p.Request("doc.get")).Id, layout); await p.Fence();
         Assert.AreEqual("Saved", s.Directory.SpacesFor(local).Single().DisplayName);
         Assert.AreEqual("connecting", s.Directory.Machines.Single(m => m.Id == Id).State);
@@ -64,10 +64,9 @@ public class RemoteTests
     {
         using var p = new Peer(); var clock = new FakeTimeProvider();
         var local = new { address = Local, state = "live", cwd = "/repo/src" };
-        var remote = new { address = Remote, state = "live", labels = new Dictionary<string, string> { ["herdr.space"] = "sp1" } };
+        var remote = new { address = Remote, state = "live", labels = new Dictionary<string, string> { ["porchlight.space"] = "sp1" } };
         await using var s = await OpenConnecting(p, clock, metadata: true, terminals: [local]);
-        var tab = new { root = new { type = "block", content = new { terminal = Local } } };
-        await p.Reply((await p.Request("doc.get")).Id, new { version = 1, value = new { spaces = new[] { new { id = "sp1", tabs = new[] { tab } } } } });
+        await p.Reply((await p.Request("doc.get")).Id, new { version = 1, value = new { schema = 1, spaces = new[] { Peer.Space("sp1", "", Local) } } });
         await p.Reply((await p.Request("machine.exec")).Id, new { code = 0, stdout = Convert.ToBase64String("/repo\nmain\n"u8) });
         await p.Fence(); Assert.AreEqual("repo", s.Terminals.Single().Space.DisplayName);
         int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
@@ -88,7 +87,7 @@ public class RemoteTests
         await p.Fence(); // Neither a remote write before its read, nor a redundant Local lookup.
         Assert.AreEqual(1, changes); Assert.AreEqual("repo", s.Terminals.Single(t => t.Address == Local).Space.DisplayName);
         Assert.IsTrue(s.Directory.AwaitingLayout(s.Directory.Machines.Single(m => !m.IsLocal)));
-        await p.Reply(read, new { version = 7, value = new { spaces = new[] { new { id = "sp1", name = "Studio" } } } });
+        await p.Reply(read, new { version = 7, value = new { schema = 1, spaces = new[] { Peer.Space("sp1", "/Studio") } } });
         var (save, write) = await p.Request("doc.set"); Assert.AreEqual(Id, write.GetProperty("on").GetString());
         Assert.AreEqual(7, write.GetProperty("version").GetInt32());
         await p.Reply(save, new { version = 8 }); await p.Fence();

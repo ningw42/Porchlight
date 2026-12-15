@@ -27,13 +27,13 @@
 # Spaces and tabs
 
 - Under the session gate, `CoreSession.TrackSelection` installs or clears the window’s `SelectedTabExit`. Each catalog revision publishes its last live placement there before repaint; only that volatile placement crosses threads. All handoff decisions belong to the window thread.
-- Project the catalog without attaching. Space IDs are machine-local. Saved membership wins over labels; use the first saved placement of each address, preferring machine-local keys over qualified keys.
-- Seed each machine’s tab order from its loaded `herdr-app` document. Within saved tabs show ordinary blocks depth first, then floats. Append unplaced labelled terminals at startup and new arrivals at the right edge; `Unassigned` is never a saved space.
-- Save new positions immediately, with one versioned document request per machine. On conflict, read the accepted layout and append live terminals still missing from it. Close without waiting for layout writes; reconnect adopts any positions not saved.
-- Show readable layout order even if editing is blocked. Append to the shared tab arrays without interpreting or replacing existing tab contents.
-- Launch shells through `terminal.run` with [HerdR’s adoption labels](https://github.com/herdrdev/herdr-app/blob/v0.1.18/defaults/AGENTS.md#L143-L155); saving a position must never replay a launch.
-- An unnamed [saved space](https://github.com/herdrdev/herdr-app/blob/v0.1.18/src/model.rs#L268-L280) uses its first ordinary pane’s checkout or cwd, then its saved folder. A provisional labelled space is also unnamed: use the first effective member in strip order, not the label ID. Save its live folder or, on Local, the user’s home if no folder is known.
-- Show one tab per live terminal using HerdR’s [tab naming](https://github.com/herdrdev/herdr-app/blob/v0.1.18/defaults/mods/tabs/main.js#L14-L28) rules.
+- Project the catalog without attaching. Each machine owns a `porchlight` document. Route document requests by stable machine ID for remotes and omit `on` for Local.
+- Keep the wire schema in `LayoutDocument`. In schema 1, array order determines sidebar and tab order. Require unique machine-local space IDs and bare local addresses in `terminals[]`. First saved placement wins over duplicates and labels. Preserve unknown properties in place.
+- Treat only `version: 0, value: null` as unwritten. Wait for a space before saving. Block writes after invalid or refused reads and non-conflict write failures until a valid read. Never project an unsupported schema; distinguish its update warning from a save failure.
+- Keep one document request in flight per machine. On conflict, read the winning layout and append live terminals still missing from it. Close without waiting for writes; reconnect adopts unsaved positions.
+- Launch and adopt with `porchlight.space`. Append unplaced labelled terminals at the right edge; never save `Unassigned` or replay a launch to save its position.
+- Name a saved space from the first saved terminal’s checkout or cwd, then its initial `folder`. For a provisional space use the first effective member in strip order. Save its live folder or, on Local, the user’s home if unknown.
+- Show one tab per live terminal. Format its title from the terminal name, embedded program table and live agent title. Never read another client’s documents, labels or program overrides.
 - For checkout names, run only the fixed Git lookup on the terminal’s machine. Pass the working directory as an argument without a shell; use the reported folder if lookup is unavailable.
 
 # Reporting agents
@@ -41,7 +41,7 @@
 - Publish the agent roster against the same directory as the space tree. Only structured OSC status fields belong in the catalog; report messages and report titles never enter session state.
 - Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
 - Drain coalesced notices oldest first by their latest notification edge, so a burst between UI updates preserves display priority.
-- Watching is local and synchronous. Pin shared seen-label writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
+- Watching is local and synchronous. Pin `porchlight.seen` writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
 
 # Notification routing
 

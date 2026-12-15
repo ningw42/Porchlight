@@ -233,7 +233,6 @@ function CommitTerminal($terminals, $address) {
 
 function New-FixtureStartInfo($name, $SettingsPath, $NotificationLog, $ChildEnvironment) {
     $start = [Diagnostics.ProcessStartInfo]::new($exePath); $start.UseShellExecute = $false
-    $start.Environment['HERDR_APP_HOME'] = Join-Path ([IO.Path]::GetTempPath()) $name # private, no programs.json overrides
     foreach ($key in $ChildEnvironment.Keys) {
         if ($null -eq $ChildEnvironment[$key]) { [void]$start.Environment.Remove($key) }
         else { $start.Environment[$key] = $ChildEnvironment[$key] }
@@ -255,7 +254,7 @@ function WaitForFixtureWindow {
 # run in this scope chain so UI helpers always address this viewer and its authorized channel.
 function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptblock]$BeforeConnect, [switch]$Instant, [switch]$PaintCells, [string[]]$FontArguments = @(), [hashtable]$ChildEnvironment = @{}, [string]$SettingsPath, $NotificationLog = $null) {
     # Expected wire routes and their UI labels are deliberately distinct on the relayed core.
-    $localWork = @{ t74='t74 · local twin · pwsh'; t76='t76 · work sibling' }
+    $localWork = @{ t74='t74 · pwsh'; t76='t76 · work sibling' }
     $remoteWork = @{ 'core-studio/t74'='studio/t74 · remote twin'; 'core-studio/t76'='studio/t76 · remote sibling' }
     $unassigned = @{ t77='t77 · loose first'; t78='t78 · loose second' }
     $personal = @{ t75='t75 · π - ScopeJobs' }

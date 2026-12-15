@@ -189,7 +189,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # The local startup choice is independent of studio's t76. Browse left no remembered tab.
     SelectSpace core-local Work $localWork ($startupTerminal ?? 't74')
     if ($startupTerminal -ceq 't76') { CommitTerminal $localWork t74 }
-    $localWork.t74 = 't74 · local twin · Git Changes'; $localWork.t73 = 't73 · new sibling'
+    $localWork.t74 = 't74 · Git Changes'; $localWork.t73 = 't73 · new sibling'
     $state.catalogEdit.SetResult('insert')
     CheckScope core-local Work $localWork t74 # Inserted t73 and renamed t74; no new viewer.
     $strip = FindId TerminalTabs
@@ -216,7 +216,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $state.catalogEdit.SetResult('finish-hidden')
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76 # Same viewer through the sidebar rename.
     # Drop finished t76 and use the first saved tab, t74 (not the label-only t73).
-    $localWork.Remove('t76'); $localWork.t74 = 't74 · local twin · pwsh'
+    $localWork.Remove('t76'); $localWork.t74 = 't74 · pwsh'
     SelectSpace core-local Work $localWork t74
     SelectSpace core-studio 'Renamed Work' $remoteWork core-studio/t76
     CommitTerminal $remoteWork core-studio/t74
@@ -255,7 +255,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # Event first: a new sidebar space can appear before the run acknowledgement, without selecting it.
     $localDraft = @{ t81='t81 · fixture shell' }
     ClickCreate Local t81 'C:/fixture/Local Draft'
-    [void](WaitFor 'local space named for its first pane cwd' { SpaceItem core-local 'Local Draft' })
+    [void](WaitFor 'local space named for its first terminal cwd' { SpaceItem core-local 'Local Draft' })
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
     $state.catalogEdit.SetResult('confirm-create')
     CheckScope core-local 'Local Draft' $localDraft t81

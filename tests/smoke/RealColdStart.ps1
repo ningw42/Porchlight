@@ -27,8 +27,7 @@ $session = "pl-cold-$nonce"
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "porchlight-coldstart-$nonce"
 $xdgConfig = Join-Path $scratch 'config'
 $xdgState = Join-Path $scratch 'state'
-$appHome = Join-Path $scratch 'app'
-New-Item -ItemType Directory -Path $xdgConfig, $xdgState, $appHome -Force | Out-Null
+New-Item -ItemType Directory -Path $xdgConfig, $xdgState -Force | Out-Null
 
 $user = -join (($env:USERNAME ?? '').ToCharArray() | Where-Object { [char]::IsAsciiLetterOrDigit($_) })
 $pipeName = "herdr-core-$user-$session.sock"
@@ -119,7 +118,6 @@ try {
     $psi = [Diagnostics.ProcessStartInfo]::new($exe)
     $psi.UseShellExecute = $false
     Set-ScratchEnvironment $psi.Environment
-    $psi.Environment['HERDR_APP_HOME'] = $appHome
     $psi.ArgumentList.Add('--browse')
     $psi.ArgumentList.Add('--no-settings')
     $psi.ArgumentList.Add('--no-notifications')

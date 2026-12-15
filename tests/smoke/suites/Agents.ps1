@@ -90,12 +90,12 @@ $Startup = 'Browse'
 Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.supportsLabel = $true
     $state.extraTargets = @{
-        t75 = @{ address='t75'; state='live'; title='π - ScopeJobs'; status=@{app='pi'; state='idle'}; labels=@{'herdr.space'='sp2'} }
-        t76 = @{ address='t76'; name='work sibling'; state='live'; status=@{app='pi'; state='working'}; labels=@{'herdr.space'='sp1'} }
+        t75 = @{ address='t75'; state='live'; title='π - ScopeJobs'; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp2'} }
+        t76 = @{ address='t76'; name='work sibling'; state='live'; status=@{app='pi'; state='working'}; labels=@{'porchlight.space'='sp1'} }
         t77 = @{ address='t77'; name='loose first'; state='live'; status=@{app='codex'; state='blocked'; kind='permission'}; status_ms=1 }
         t78 = @{ address='t78'; name='loose second'; state='live'; parent='t99'; status=@{app='pi'; state='blocked'}; status_ms=2 }
-        'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; turn=7; status=@{app='pi'; state='idle'}; labels=@{'herdr.space'='sp1'; 'herdr.seen'='6'} }
-        'core-studio/t85' = @{ address='studio/t85'; name='worker'; state='live'; parent='t76'; status=@{app='codex'; state='blocked'; kind='question'}; labels=@{'herdr.space'='sp1'} }
+        'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; turn=7; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp1'; 'porchlight.seen'='6'} }
+        'core-studio/t85' = @{ address='studio/t85'; name='worker'; state='live'; parent='t76'; status=@{app='codex'; state='blocked'; kind='question'}; labels=@{'porchlight.space'='sp1'} }
     }
 } -Test {
     [void](WaitFor 'two top-level agents need attention while browsing Spaces' { (FindId AgentsMode).Current.Name -ceq 'Agents, 2 need attention' })

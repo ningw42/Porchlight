@@ -17,7 +17,7 @@ public class CreateShellTests
             new { id = "remote-id", name = "studio", state = "connected" } } });
         await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals = new object[] {
             new { address = "t74", state = "live", cwd = @"C:\local" },
-            new { address = Remote, state = "live", foreground = new { cwd = "/remote/repo" }, labels = new Dictionary<string,string> { ["herdr.space"] = "sp1" } } } });
+            new { address = Remote, state = "live", foreground = new { cwd = "/remote/repo" }, labels = new Dictionary<string,string> { ["porchlight.space"] = "sp1" } } } });
         return await connecting.WaitAsync(Limit);
     }
 
@@ -41,10 +41,10 @@ public class CreateShellTests
         if (newSpace) Assert.IsFalse(args.TryGetProperty("cwd", out _)); // Current pane is on a different machine.
         else Assert.AreEqual("/remote/repo", args.GetProperty("cwd").GetString());
         var labels = args.GetProperty("labels");
-        var spaceId = labels.GetProperty("herdr.space").GetString();
+        var spaceId = labels.GetProperty("porchlight.space").GetString();
         if (newSpace) StringAssert.Matches(spaceId!, new("^sp[0-9a-f]{32}$"));
         else Assert.AreEqual("sp1", spaceId);
-        StringAssert.Matches(labels.GetProperty("herdr.tab").GetString()!, new("^tb[0-9a-f]{32}$"));
+        Assert.AreEqual(1, labels.EnumerateObject().Count());
         const string address = "studio/t75";
         if (ackFirst) await p.Reply(id, new { address });
         await Created(p, "t75", labels); // The local twin is never confirmation, in either delivery order.
@@ -63,8 +63,8 @@ public class CreateShellTests
         var open = p.Open();
         await p.Hello(run: true, docs: true); await p.Call("events.subscribe"); await p.Subscribe();
         var s = await open;
-        await p.Reply((await p.Request("doc.get")).Id, new { version = 5, value = new { spaces = new[] {
-            new { id = "sp-empty", name = "Work", folder = @"C:\work", tabs = Array.Empty<object>() } } } });
+        await p.Reply((await p.Request("doc.get")).Id, new { version = 5, value = new { schema = 1, spaces = new[] {
+            new { id = "sp-empty", folder = @"C:\work", terminals = Array.Empty<string>() } } } });
         await p.Fence(); return s;
     }
 
@@ -76,7 +76,7 @@ public class CreateShellTests
         var create = s.CreateShellAsync(local, space, "t74"); // The current pane is outside this space.
         var (id, args) = await p.Request("terminal.run");
         Assert.AreEqual(@"C:\work", args.GetProperty("cwd").GetString());
-        var labels = args.GetProperty("labels"); Assert.AreEqual("sp-empty", labels.GetProperty("herdr.space").GetString());
+        var labels = args.GetProperty("labels"); Assert.AreEqual("sp-empty", labels.GetProperty("porchlight.space").GetString());
         await Created(p, "t75", labels); await p.Reply(id, new { address = "t75" });
         Assert.AreEqual(space, (await create.WaitAsync(Limit)).Space);
     }

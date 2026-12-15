@@ -2,6 +2,8 @@
 
 Porchlight is a Windows desktop client for HerdR terminals. Pick a machine and space in the sidebar, then a terminal tab to see its screen and type into it. Hover over a machine header and click **+** to create a space with its first shell, or click **+** after the last tab to open another shell in the selected space.
 
+Porchlight saves spaces and tab order separately on each machine. It doesn’t import layouts or share agent read status with HerdR’s desktop app. Terminals without a Porchlight space appear under **Unassigned**. To add an external terminal to a space, pass `--label porchlight.space=<id>` to `hc run`.
+
 Choose **Agents** in the sidebar to see reporting agents across machines, with those waiting for input or review first. Switching sidebar views leaves your terminal and typing alone. Select an agent to open its terminal; viewing a completed turn in the active main window marks it seen.
 
 When an agent in another terminal needs input or finishes, a card appears over the workspace, even when the sidebar is hidden or you’re using another app. Click the card to open that terminal, or dismiss it with **×** to keep the turn unread. While you’re away, Windows can also notify you, including about the terminal already on screen. Click a Windows notification to return to its terminal. Windows shows the app, status, machine, and space—not the terminal title.
@@ -16,8 +18,8 @@ You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core
 
 ## Architecture
 
-- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. It restores the saved tab order and appends unplaced terminals and new tabs at the right edge. Porchlight saves new positions in the background. Closing doesn’t wait for a save; the next Porchlight connection places any live tabs still missing from the layout. Only the selected tab has an interactive pane.
-- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and keeps one connection to read the machine and terminal catalog and switch the pane’s attachment without reconnecting.
+- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. Only the selected tab has an interactive pane. Closing doesn’t wait for a layout save.
+- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and keeps one connection to read the machine and terminal catalog and switch the pane’s attachment without reconnecting. It stores tab order in the `porchlight` document on each core, appends newly labelled terminals at the right edge, and saves viewed turns in `porchlight.seen`.
 - HerdR owns the background daemon and shells and relays connections to its configured remote machines. Porchlight doesn’t open SSH sessions, and explicit `--pipe` targets never auto-start a core.
 
 ## Credits

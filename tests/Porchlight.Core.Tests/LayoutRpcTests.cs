@@ -6,8 +6,8 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class LayoutRpcTests
 {
-    static object Layout(string name) => new { value = new { spaces = new[] { new { id = "sp1", name,
-        tabs = new[] { new { root = new { type = "block", content = new { terminal = Peer.Address } } } } } } } };
+    static object Layout(string folder) => new { version = 1, value = new { schema = 1, spaces = new[] {
+        new { id = "sp1", folder, terminals = new[] { Peer.Address } } } } };
 
     static async Task<int> ReadDocument(Peer p, string? on = null)
     {
@@ -15,7 +15,7 @@ public class LayoutRpcTests
         var call = doc.RootElement;
         Assert.AreEqual("doc.get", call.GetProperty("method").GetString());
         var args = call.GetProperty("params");
-        Assert.AreEqual("herdr-app", args.GetProperty("name").GetString());
+        Assert.AreEqual("porchlight", args.GetProperty("name").GetString());
         if (on == null) Assert.IsFalse(args.TryGetProperty("on", out _));
         else Assert.AreEqual(on, args.GetProperty("on").GetString());
         int id = call.GetProperty("id").GetInt32(); Assert.IsTrue(id >= 5); return id;
@@ -42,8 +42,11 @@ public class LayoutRpcTests
         await p.Reply(local, Layout("Work")); await p.Fence();
         Assert.AreEqual("Studio", Space("studio/t74")); Assert.AreEqual("Work", Space("t74"));
 
-        byte[] change = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
+        byte[] unrelated = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
             seq = 81, type = "doc", machine = "studio", data = new { name = "herdr-app" } } }), 10];
+        await p.Write(9, 0, unrelated); await p.Credit(9, unrelated.Length); await p.Fence();
+        byte[] change = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
+            seq = 82, type = "doc", machine = "studio", data = new { name = "porchlight" } } }), 10];
         await p.Write(9, 0, change);
         int refresh = await ReadDocument(p, "core-studio"); await p.Credit(9, change.Length);
         await p.Reply(refresh, Layout("Updated")); await p.Fence();

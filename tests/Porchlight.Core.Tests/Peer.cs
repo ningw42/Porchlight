@@ -107,6 +107,18 @@ sealed class Peer : IDisposable
     }
     internal async Task<CoreSession> Open(CancellationToken token = default, TimeProvider? time = null) =>
         await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, time).ConfigureAwait(false);
+    internal async Task<CoreSession> OpenWithLayouts(object[] terminals, bool remote = false)
+    {
+        var opening = Open();
+        await Hello(docs: true, machines: remote);
+        if (remote) await Reply((await Request("machine.list")).Id,
+            new { machines = new[] { new { id = "core-studio", name = "studio", state = "connected" } } });
+        await Reply((await Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
+        return await opening.WaitAsync(TimeSpan.FromSeconds(4));
+    }
+    internal static object Space(string id, string folder, params string[] terminals) => new { id, folder, terminals };
+    internal async Task ReplyLayout(params object[] spaces) =>
+        await Reply((await Request("doc.get")).Id, new { version = 1, value = new { schema = 1, spaces } });
     internal async Task<CoreSession> Connect(bool auto=true)
     {
         var task = Open(); await Hello(auto);

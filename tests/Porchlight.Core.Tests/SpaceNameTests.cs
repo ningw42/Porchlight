@@ -56,99 +56,33 @@ public class SpaceNameTests
     }
 
     [TestMethod]
-    public void IdenticallyNumberedLocalAndRemotePanesAreNamedFromTheirOwnMachine()
+    public async Task LocalAndRemoteTwinsUseTheirOwnForegroundFolderAndHomeFallback()
     {
-        var catalog = new TerminalCatalog(viewerHome: @"C:\Users\me");
-        catalog.Snapshot(Wire.Parse("""
-          {"seq":1,"terminals":[{"state":"live","address":"t1","cwd":"C:\\Users\\me"},
-                                 {"state":"live","address":"studio/t1","cwd":"/src/remote-project"}]}
-          """u8.ToArray()));
-        var layout = SpaceLayout.Read(Wire.Parse("""
-          {"spaces":[{"id":"s","folder":"/fallback/saved","tabs":[{"root":{"id":"pane","type":"block","content":{"terminal":"t1"}}}]},
-                     {"id":"empty","folder":"C:\\Users\\me"}]}
-          """u8.ToArray()));
-        var local = new Machine("a", "localhost", "connected", true);
-        var remote = new Machine("b", "studio", "connected", false);
-        var directory = catalog.Directory([local, remote], new Dictionary<string,SpaceLayout> { ["a"] = layout, ["b"] = layout });
-        var localSpaces = directory.SpacesFor(local);
-        Assert.AreEqual(2, localSpaces.Count);
-        Assert.IsTrue(localSpaces.All(s => s.DisplayName == "~"));
-        Assert.AreEqual("~", directory.Terminals.Single(t => t.Address == "t1").Space.DisplayName);
-        Assert.AreEqual("remote-project", directory.Terminals.Single(t => t.Address == "studio/t1").Space.DisplayName);
+        using var p = new Peer();
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        await using var s = await p.OpenWithLayouts([
+            new { address = "t1z", state = "live", foreground = new { cwd = @"C:\Repos\Eureka" } },
+            new { address = "studio/t1z", state = "live", foreground = new { cwd = "/repos/Remote" } },
+            new { address = "t2", state = "live", cwd = home }], remote: true);
+        var work = Peer.Space("s", home, "t1z");
+        await p.ReplyLayout(work, Peer.Space("empty", home), Peer.Space("home", "/saved", "t2"));
+        await p.ReplyLayout(work); await p.Fence();
+        var local = s.Directory.Machines.Single(m => m.IsLocal);
+        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
+        CollectionAssert.AreEqual(new[] { "Eureka", "~", "~" }, s.Directory.SpacesFor(local).Select(x => x.DisplayName).ToArray());
+        Assert.AreEqual("t1z", s.Directory.TerminalsIn(local, s.Directory.SpacesFor(local).First()).Single().Address);
+        Assert.AreEqual("Remote", s.Directory.SpacesFor(remote).Single().DisplayName);
     }
 
     [TestMethod]
-    public void FirstEffectiveMemberNamesAProvisionalSpaceEvenWithoutATabLabel()
+    public async Task FirstEffectiveMemberNamesAProvisionalSpaceAfterSavedPlacementWins()
     {
-        var catalog = new TerminalCatalog();
-        catalog.Snapshot(Wire.Parse("""
-          {"seq":1,"terminals":[
-            {"state":"live","address":"t3","cwd":"/later","labels":{"herdr.space":"team"}},
-            {"state":"live","address":"t1","cwd":"/moved","labels":{"herdr.space":"team","herdr.tab":"old"}},
-            {"state":"live","address":"t2","cwd":"/repo/src","labels":{"herdr.space":"team"}}]}
-          """u8.ToArray()));
-        var local = new Machine("a", "host", "connected", true);
-        var layouts = new Dictionary<string, SpaceLayout> { [local.Id] = SpaceLayout.Read(Wire.Parse("""
-          {"spaces":[{"id":"other","name":"Moved","tabs":[{"root":{"type":"block","content":{"terminal":"t1"}}}]}]}
-          """u8.ToArray())) };
-        List<string> probes = [];
-        MachineDirectory Project() => catalog.Directory([local], layouts, (_, cwd) => { probes.Add(cwd); return "/repo"; });
-        var dir = Project();
-        Assert.AreEqual("Moved", dir.Terminals.Single(t => t.Address == "t1").Space.DisplayName);
-        Assert.AreEqual("repo", dir.Terminals.Single(t => t.Address == "t2").Space.DisplayName);
-        CollectionAssert.AreEqual(new[] { "/repo/src" }, probes);
-        probes.Clear();
-
-        // Adding a tab label does not change the first member or provisional name.
-        byte[] relabel = [.."""{"method":"event","params":{"seq":2,"type":"labels","terminal":"t3","data":{"labels":{"herdr.space":"team","herdr.tab":"new"}}}}"""u8, 10];
-        Assert.IsTrue(catalog.Consume(relabel));
-        dir = Project();
-        CollectionAssert.AreEqual(new[] { "/repo/src" }, probes);
-        CollectionAssert.AreEqual(new[] { "t2", "t3" }, dir.Terminals.Where(t => t.Space.DisplayName == "repo").Select(t => t.Address).ToArray());
-    }
-
-    [TestMethod]
-    public void LetterInTerminalIdDoesNotHideThePaneOrFallBackToTheSavedHome()
-    {
-        var catalog = new TerminalCatalog(viewerHome: @"C:\Users\me");
-        catalog.Snapshot(Wire.Parse("""
-          {"seq":1,"terminals":[{"state":"live","address":"t1z","foreground":{"cwd":"C:\\Repos\\Eureka"}},
-                                 {"state":"live","address":"studio/t1z","foreground":{"cwd":"/repos/Remote"}}]}
-          """u8.ToArray()));
-        var layout = SpaceLayout.Read(Wire.Parse("""
-          {"spaces":[{"id":"s","folder":"C:\\Users\\me","tabs":[{"root":{"type":"block","content":{"terminal":"t1z"}}}]}]}
-          """u8.ToArray()));
-        var local = new Machine("local", "host", "connected", true);
-        var remote = new Machine("other", "studio", "connected", false);
-        var directory = catalog.Directory([local, remote], new Dictionary<string,SpaceLayout> { [local.Id] = layout, [remote.Id] = layout });
-        var space = directory.SpacesFor(local).Single();
-        Assert.AreEqual("Eureka", space.DisplayName);
-        Assert.AreEqual("t1z", directory.TerminalsIn(local, space).Single().Address);
-        Assert.AreEqual("Remote", directory.SpacesFor(remote).Single().DisplayName);
-    }
-
-    [TestMethod]
-    public void NameUsesFirstTerminalInTabAndTreeOrder_NotActivePaneFloatOrFirstKnownFolder()
-    {
-        var layout = SpaceLayout.Read(Wire.Parse("""
-          {"spaces":[{"id":"s","folder":"/saved/project","tabs":[
-            {"root":{"type":"block","content":{"mod":"dashboard"},"floating":[{"content":{"terminal":"t9"}}]}},
-            {"root":{"type":"stack","active":"p2","children":[
-              {"type":"row","children":[{"type":"block","id":"p1","hidden":true,"content":{"terminal":"t1"}}]},
-              {"type":"block","id":"p2","content":{"terminal":"t2"}}]}},
-            {"root":{"type":"block","content":{"terminal":"t3"}}}]},
-            {"id":"explicit","name":"Chosen","tabs":[{"root":{"type":"block","content":{"terminal":"t4"}}}]},
-            {"id":"empty"}]}
-          """u8.ToArray()));
-        string? firstFolder = null;
-        Dictionary<string,TerminalSpace> Names() => layout.NameSpaces(address => {
-            Assert.AreEqual("t1", address, "Do not inspect a later pane or one in an explicitly named space");
-            return firstFolder;
-        }, "/home/me");
-        Assert.AreEqual("project", Names()["s"].DisplayName);
-        firstFolder = "/home/me"; Assert.AreEqual("~", Names()["s"].DisplayName);
-        firstFolder = "/repos/linked-checkout"; Assert.AreEqual("linked-checkout", Names()["s"].DisplayName);
-        Assert.AreEqual("Chosen", Names()["explicit"].DisplayName);
-        Assert.AreEqual("~", Names()["empty"].DisplayName);
+        using var p = new Peer();
+        var labels = new Dictionary<string, string> { ["porchlight.space"] = "team" };
+        object Terminal(string address, string cwd) => new { address, state = "live", cwd, labels };
+        await using var s = await p.OpenWithLayouts([Terminal("t3", "/later"), Terminal("t1", "/moved"), Terminal("t2", "/repo/src")]);
+        await p.ReplyLayout(Peer.Space("other", "", "t1")); await p.Fence();
+        Assert.AreEqual("moved", s.Terminals.Single(t => t.Address == "t1").Space.DisplayName);
+        CollectionAssert.AreEqual(new[] { "t2", "t3" }, s.Terminals.Where(t => t.Space.DisplayName == "src").Select(t => t.Address).ToArray());
     }
 }

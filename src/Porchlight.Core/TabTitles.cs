@@ -3,14 +3,13 @@ using System.Text;
 
 namespace Porchlight.Core;
 
-// Herdr's default tabs mod, applied to one terminal rather than to the lead pane of a split.
 internal static class TabTitles
 {
-    public static string Format(string address, string? stored, ProgramName program, bool agent, string? candidate)
+    public static string Format(string address, string? name, ProgramName program, bool agent, string? candidate)
     {
-        if (agent && (stored == null || stored == program.Name) && candidate != null && candidate != address &&
+        if (agent && (name == null || name == program.Name) && candidate != null && candidate != address &&
             candidate != program.Name && candidate.ToLowerInvariant() != program.Key) return candidate;
-        return stored ?? program.Name;
+        return name ?? program.Name;
     }
 
     // Keep only a possible display title (not status.title, screen contents or a spinning frame).
