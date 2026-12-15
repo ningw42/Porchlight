@@ -235,15 +235,16 @@ public class NotificationCenterTests
     [TestMethod]
     public void ChimeFollowsAllCardsAndPrecedesReentrantDelivery()
     {
-        List<string> events = [];
+        var prompt = Done with { Kind = NotificationKind.NeedsInput };
+        List<(int CardsShown, NotificationKind Kind)> chimes = [];
         card.OnShow = notice =>
         {
-            events.Add(notice.Target.MachineId);
-            if (notice == Done) center.SetPresence(true, null, [Arrival(Done with { Kind = NotificationKind.NeedsInput })]);
+            if (notice == Done) center.SetPresence(true, null, [Arrival(prompt)]);
         };
-        system.OnChime = kind => events.Add(kind.ToString());
+        system.OnChime = kind => chimes.Add((card.Shown.Count, kind));
         center.SetPresence(true, null, [Arrival(Done), Arrival(Remote)]);
-        CollectionAssert.AreEqual(new[] { "local", "remote", "Done", "local", "NeedsInput" }, events);
+        CollectionAssert.AreEqual(new[] { (Done, true), (Remote, true), (prompt, true) }, card.Shown);
+        CollectionAssert.AreEqual(new[] { (2, NotificationKind.Done), (3, NotificationKind.NeedsInput) }, chimes);
     }
 
     [TestMethod]

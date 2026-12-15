@@ -4,6 +4,9 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
 function Read-NotificationLog { Get-Content -LiteralPath $log | ConvertFrom-Json }
+function Read-RecordedToast($address) {
+    Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq $address }
+}
 
 $Startup = 'Default'
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-notices-' + [guid]::NewGuid().ToString('N'))
@@ -35,16 +38,17 @@ try {
         $window.SetWindowVisualState('Minimized')
         [void](WaitFor 'main window minimized with Settings still active' { $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
         SendAgentEvent status t74 @{status=@{app='codex'; state='idle'}}
-        [void](WaitFor 'toast for the rendered terminal' { Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq 't74' -and $_.kind -ceq 'Done' } })
+        $rendered = WaitFor 'toast for the rendered terminal' { Read-RecordedToast t74 }
+        if ($rendered.kind -cne 'Done') { throw 'Expected a completion for the rendered terminal' }
         if ((FindId NoticeTitle).Current.Name -cne 'build logs' -or (FindId NoticeOverflow)) { throw 'Rendered terminal appeared in the card stack' }
         SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}}
-        $entry = WaitFor 'flushed background prompt' { Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq 't75' } }
+        $entry = WaitFor 'flushed background prompt' { Read-RecordedToast t75 }
         if ($entry.machineId -cne 'core-local' -or $entry.kind -cne 'NeedsInput' -or
             $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {
             throw 'Wrong background notification for the local prompt'
         }
         $state.catalogEdit.SetResult('background-turn')
-        $done = WaitFor 'flushed remote completion' { Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq 'studio/t76' } }
+        $done = WaitFor 'flushed remote completion' { Read-RecordedToast 'studio/t76' }
         if ($done.machineId -cne 'core-studio' -or $done.kind -cne 'Done' -or
             $null -ne $done.requestedInput -or $done.app -cne 'Pi' -or $done.machineName -cne 'studio' -or $done.spaceName -cne 'Work') {
             throw 'Wrong background notification for the remote completion'
