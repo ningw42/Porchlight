@@ -15,9 +15,6 @@ public class LayoutReconciliationTests
         return id;
     }
 
-    static Task Error(Peer p, int id, string kind) => p.Write(0, 0, JsonSerializer.SerializeToUtf8Bytes(new {
-        jsonrpc = "2.0", id, error = new { code = -32000, message = "fixture", data = new { kind } } }));
-
     static async Task<int> Save(Peer p, int version, object[] spaces, string? on = null)
     {
         var (id, args) = await p.Request("doc.set");
@@ -41,7 +38,7 @@ public class LayoutReconciliationTests
         await p.Reply(remote, Peer.Layout(Peer.Space("work", "/saved", "t1", "t2", "t3")));
         int first = await Probe(p, Peer.Studio + "/t1"), second = await Probe(p, Peer.Studio + "/t2");
         await p.Reply(local, Peer.Layout(Peer.Space("work", "/here", "t1"))); await p.Fence(); // Still in flight.
-        if (outcome is "unavailable" or "machine_unknown") await Error(p, first, outcome);
+        if (outcome is "unavailable" or "machine_unknown") await p.Refuse(first, outcome);
         else await p.Reply(first, new { state = outcome == "live" ? "live" : "finished", keep = true,
             reason = outcome == "live" ? null : outcome });
         await p.Reply(second, new { reason = "exited" });
@@ -65,11 +62,11 @@ public class LayoutReconciliationTests
         await p.ReplyLayout(Peer.Space("work", "/old"), Peer.Space("empty", "/delete"), Peer.Space("gone", "", "t1", "t2"));
         int first = await Probe(p, "t1"), second = await Probe(p, "t2");
         int initial = await Save(p, 1, [Peer.Space("work", "/old", "t3"), Peer.Space("gone", "", "t1", "t2")]);
-        await p.Reply(first, new { reason = "exited" }); await Error(p, second, "not_found"); await p.Fence();
+        await p.Reply(first, new { reason = "exited" }); await p.Refuse(second, "not_found"); await p.Fence();
         await p.Reply(initial, new { version = 2 });
         int prune = await Save(p, 2, [Peer.Space("work", "/old", "t3")]);
         await p.TerminalEvent(81, "t2", "restarted", Peer.Target("t2"));
-        await Error(p, prune, "conflict");
+        await p.Refuse(prune, "conflict");
         var winner = new { schema = 1, spaces = new[] { Peer.Space("gone", "", "t1"),
             Peer.Space("work", "/winner", "t2", "t1", "t4") } };
         await p.Reply(await p.ReadDocument(), new { version = 3, value = winner });
@@ -149,7 +146,7 @@ public class LayoutReconciliationTests
         await SetState("unreachable"); await p.Fence();
         await SetState("connected"); await p.Reply(await p.ReadDocument(Peer.Studio), layout);
         await p.Fence(); // No duplicate request, even after reconnecting to the same machine ID.
-        await Error(p, retired, "not_found");
+        await p.Refuse(retired, "not_found");
         int current = await Probe(p, Peer.Studio + "/t1");
         await p.TerminalEvent(81, "studio/t1", "restarted", Peer.Target("studio/t1"));
         await p.Reply(current, new { reason = "killed" }); await p.Fence();
@@ -220,7 +217,7 @@ public class LayoutReconciliationTests
         await p.Reply(probe, new { reason = "holder_lost" }); await p.Fence();
         int removed = await p.WriteTerminalEvent(82, "t1", "removed", null);
         int final = await Probe(p, "t1"); await p.Credit(9, removed);
-        await Error(p, final, "not_found");
+        await p.Refuse(final, "not_found");
         await Save(p, 1, []); await p.Fence();
         Assert.IsEmpty(s.Directory.SpacesFor(s.Directory.Machines.Single()));
     }
@@ -246,7 +243,7 @@ public class LayoutReconciliationTests
         }
         await Assert.ThrowsExactlyAsync<CoreException>(() => launch);
         // No intervening document or terminal change is needed to wake reconciliation.
-        await Error(p, await Probe(p, "t1").WaitAsync(TimeSpan.FromSeconds(4)), "not_found");
+        await p.Refuse(await Probe(p, "t1").WaitAsync(TimeSpan.FromSeconds(4)), "not_found");
         await Save(p, 1, []); await p.Fence();
         Assert.IsEmpty(s.Directory.SpacesFor(s.Directory.Machines.Single()));
     }
@@ -262,7 +259,7 @@ public class LayoutReconciliationTests
         var local = s.Directory.Machines.Single();
         Assert.AreEqual("live", s.Directory.SpacesFor(local).First().DisplayName);
         Assert.AreEqual(2, s.Directory.SpacesFor(local).Count);
-        if (outcome == "not_found") await Error(p, probe, outcome);
+        if (outcome == "not_found") await p.Refuse(probe, outcome);
         else await p.Reply(probe, new { state = "finished", reason = outcome });
         int save = await Save(p, 1, [Peer.Space("work", "/saved", "t2")]);
         await p.Reply(save, new { version = 2 }); await p.Fence();

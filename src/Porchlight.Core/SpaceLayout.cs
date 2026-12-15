@@ -15,7 +15,7 @@ internal sealed class SpaceLayout
     public void RemoveSpace(string spaceId) => folders.Remove(spaceId);
     public void Unplace(string localId) => placements.Remove(localId);
 
-    public TerminalSpace NameSpace(string id, string? liveFolder, string home)
+    public TerminalSpace DescribeSpace(string id, string? liveFolder, string home)
     {
         var saved = folders.GetValueOrDefault(id);
         return new(id, FolderName(liveFolder ?? saved ?? "", home)) { Folder = string.IsNullOrEmpty(saved) ? null : saved };

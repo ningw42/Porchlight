@@ -37,7 +37,7 @@ public sealed partial class CoreSession
         if (!string.IsNullOrEmpty(cwd)) args["cwd"] = cwd;
 
         var reply = await RunShell(machine, space, args).ConfigureAwait(false);
-        if (reply.TryGetProperty("error", out var error) && !string.IsNullOrEmpty(cwd) && cwd != home && DefinitelyFailedToSpawn(error))
+        if (!string.IsNullOrEmpty(cwd) && cwd != home && DefinitelyFailedToSpawn(reply))
         {
             // The followed folder can disappear. Retry once at home, with the same placement,
             // only when the holder definitely failed (never on a timeout or unknown outcome).
@@ -80,9 +80,9 @@ public sealed partial class CoreSession
         finally { CatalogChanged -= Check; }
     }
 
-    static bool DefinitelyFailedToSpawn(JsonElement error) =>
-        error.TryGetProperty("data", out var data) && Wire.Text(data, "kind") == "spawn_failed" &&
-        error.GetProperty("message").GetString() is { Length: > 0 } message && !message.Contains("the holder did not answer", StringComparison.Ordinal);
+    static bool DefinitelyFailedToSpawn(JsonElement reply) =>
+        ErrorKind(reply) == "spawn_failed" && reply.GetProperty("error").GetProperty("message").GetString() is { Length: > 0 } message &&
+        !message.Contains("the holder did not answer", StringComparison.Ordinal);
 
     async Task<JsonElement> RunShell(Machine machine, TerminalSpace? space, object args)
     {

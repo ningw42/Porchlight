@@ -46,8 +46,6 @@ public sealed partial class CoreSession
         if (slots.Remove(machine.Id, out var slot)) documentRequests.Remove(slot.RequestId);
     }
 
-    bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
-
     void EnqueueMetadata(Frame frame)
     {
         lock (gate) if (!Stopping) Enqueue(frame);
@@ -80,9 +78,7 @@ public sealed partial class CoreSession
         var result = ActionResult(reply);
         if (request.Write)
         {
-            if (reply.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data) &&
-                Wire.Text(data, "kind") == "conflict")
-                slot.ReadRequested = true;
+            if (ErrorKind(reply) == "conflict") slot.ReadRequested = true;
             else if (result is not { } ack || !slot.Document!.Acknowledge(ack)) BlockWrites(slot);
             else if (!slot.NeedsSave) slot.ConfirmedDead.Clear(); // No unsaved prunes left to replay.
         }
@@ -111,6 +107,24 @@ public sealed partial class CoreSession
         slot.NeedsSave = false;
     }
 
+    // Under gate, before releasing the launch reply: the next frame can already place this ID.
+    void ProtectPendingPlacement(JsonElement run)
+    {
+        if (supportsTerminalGet && supportsLayoutWrites && creation is { } launch && Wire.Text(run, "address") is { } address)
+            pendingPlacement = (new(launch.Machine.Id, address), launch.Task);
+    }
+
+    // A placement timeout may be the last activity on this pipe. Resume checks on the
+    // reader without cancelling or replacing its outstanding frame read.
+    async Task ResumeProbesAfterLaunchAsync(Task read)
+    {
+        if (pendingPlacement is not { } pending ||
+            await Task.WhenAny(pending.Completion, read).ConfigureAwait(false) != pending.Completion) return;
+        pendingPlacement = null;
+        if (slots.TryGetValue(pending.Target.MachineId, out var slot) && slot.Document != null)
+            ProbeMissing(slot);
+    }
+
     bool IsLiveOrLaunching(Machine machine, string localId)
     {
         var address = machine.AddressOf(localId);
@@ -130,8 +144,7 @@ public sealed partial class CoreSession
             if (slot.Retained.Contains(localId) || IsLiveOrLaunching(machine, localId) || !pending.Add(localId)) continue;
             int id = NextMetadataId();
             terminalRequests.Add(id, new(slot, localId));
-            var terminal = machine.IsLocal ? localId : $"{machine.Id}/{localId}";
-            EnqueueMetadata(new(0, Kind.Data, Wire.Request(id, "terminal.get", new { terminal })));
+            EnqueueMetadata(new(0, Kind.Data, Wire.Request(id, "terminal.get", new { terminal = machine.RouteOf(localId) })));
         }
     }
 
@@ -141,8 +154,7 @@ public sealed partial class CoreSession
         lock (gate) if (Stopping) return true;
         var (slot, localId) = request;
         var result = ActionResult(reply);
-        bool ended = result is { } record ? Wire.Text(record, "reason") is "exited" or "killed" :
-            reply.GetProperty("error").TryGetProperty("data", out var data) && Wire.Text(data, "kind") == "not_found";
+        bool ended = result is { } record ? Wire.Text(record, "reason") is "exited" or "killed" : ErrorKind(reply) == "not_found";
         if (!slots.TryGetValue(slot.Machine.Id, out var current) || current.Document == null) return true;
         if (current == slot && !request.Stale && !IsLiveOrLaunching(slot.Machine, localId))
         {

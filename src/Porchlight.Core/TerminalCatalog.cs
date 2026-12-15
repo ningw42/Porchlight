@@ -82,10 +82,10 @@ internal sealed class TerminalCatalog
                 .ThenBy(t => t.Entry.Terminal.Address.Length).ThenBy(t => t.Entry.Terminal.Address, StringComparer.Ordinal).ToArray();
             foreach (var group in tabs.GroupBy(t => t.Place.SpaceId))
             {
-                if (group.Key is { } id) names.Add(id, layout.NameSpace(id, CheckoutFolder(group.First().Entry.Folder), home));
+                if (group.Key is { } id) names.Add(id, layout.DescribeSpace(id, CheckoutFolder(group.First().Entry.Folder), home));
             }
             if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds
-                .Select(id => names.GetValueOrDefault(id) ?? layout.NameSpace(id, null, home)).ToArray();
+                .Select(id => names.GetValueOrDefault(id) ?? layout.DescribeSpace(id, null, home)).ToArray();
             foreach (var (entry, place) in tabs)
                 visible.Add(entry.Describe(place.SpaceId is { } id ? names[id] : TerminalSpace.Unassigned));
         }

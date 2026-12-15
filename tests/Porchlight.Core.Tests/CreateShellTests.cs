@@ -209,7 +209,7 @@ public class CreateShellTests
         var machine = s.Directory.Machines.Single(); var space = s.Directory.SpacesFor(machine).Single(x => x.Id == "sp-empty");
         var launch = s.CreateShellAsync(machine, space);
         var (id, args) = await p.Request("terminal.run"); Assert.AreEqual(@"C:\work", args.GetProperty("cwd").GetString());
-        await p.Write(0, 0, JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id, error = new { code = -32000, message, data = new { kind } } }));
+        await p.Refuse(id, kind, message);
         if (retry)
         {
             var (retryId, retryArgs) = await p.Request("terminal.run"); Assert.AreNotEqual(id, retryId);
@@ -229,8 +229,7 @@ public class CreateShellTests
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
         var launch = s.CreateShellAsync(remote, s.Directory.SpacesFor(remote).Single(), Remote);
         var (id, args) = await p.Request("terminal.run");
-        async Task MissingFolder(int call) => await p.Write(0, 0, JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id = call,
-            error = new { code = -32000, message = "missing working directory", data = new { kind = "spawn_failed" } } }));
+        Task MissingFolder(int call) => p.Refuse(call, "spawn_failed", "missing working directory");
         await MissingFolder(id);
         var (retry, home) = await p.Request("terminal.run");
         Assert.AreEqual("/remote/repo", args.GetProperty("cwd").GetString()); Assert.IsFalse(home.TryGetProperty("cwd", out _));

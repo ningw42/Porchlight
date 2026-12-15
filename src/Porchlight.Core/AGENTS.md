@@ -7,7 +7,7 @@
 - Keep `CoreException` strictly client-authored: never leak raw stderr, RPC errors, OS messages, version output, or terminal bytes.
 - Open only the selected, same-user local pipe. Route remote aliases through that gateway.
 - Make Local usable without waiting for remote routes. While any route is `connecting`, refresh `machine.list` one request at a time; stop when all routes settle or the session closes. Retain layouts and checkout names for unchanged available routes.
-- Pin launch, attach and kill requests to the selected machine’s stable ID. Require the full terminal address to match on attach; never substitute another target.
+- Pin `terminal.run`, `terminal.attach`, `terminal.kill`, and `terminal.get` requests to the owning machine’s stable ID. Require the full terminal address to match on attach; never substitute another target.
 
 # Attachment lifetime and I/O
 
