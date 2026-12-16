@@ -11,6 +11,87 @@ public class AttachmentTests
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
     [TestMethod]
+    public async Task VisitedRootsAndOneChildStreamIndependentlyAndCloseTogether()
+    {
+        using var p = new Peer();
+        const string remote = "studio/t74";
+        var child = new { address = "t6", state = "live", parent = Peer.Address };
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8"), Peer.Owned(remote), child], docs: false, remote: true);
+        var local = s.Attach(Peer.Address, 24, 80, _ => { }, s.Identity.Id);
+        int received = 0;
+        var background = s.Attach(remote, 30, 90, chars => received += chars.Length, Peer.Studio);
+        var other = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id);
+        var card = s.Attach("t6", 24, 80, _ => { }, s.Identity.Id, AttachmentRole.Auxiliary);
+        var first = await p.Request("terminal.attach");
+        var second = await p.Request("terminal.attach");
+        Assert.AreEqual(Peer.Studio + "/t74", second.Args.GetProperty("terminal").GetString());
+        var third = await p.Request("terminal.attach");
+        var fourth = await p.Request("terminal.attach");
+        Assert.ThrowsExactly<CoreException>(() => s.Attach(remote, 24, 80, _ => { }, Peer.Studio));
+        await p.Attached(third.Id, 6, "t8", auto: false);
+        await p.Attached(fourth.Id, 7, "t6");
+        await p.Attached(second.Id, 5, remote);
+        await p.Attached(first.Id);
+        foreach (var lease in new[] { local, background, other, card }) Assert.IsTrue(await lease.Accepted.WaitAsync(Limit));
+
+        byte[] block = new byte[16 * 1024];
+        for (int i = 0; i < 33; ++i)
+        {
+            await p.Write(5, 0, block); await p.Credit(5, block.Length);
+            if (i == 16)
+            {
+                await p.Write(4, 0, "ok"u8.ToArray()); await p.Credit(4, 2);
+                await p.Fence();
+            }
+        }
+        Assert.AreEqual(33 * block.Length, received);
+        background.Input("r"u8, synchronousReply: true); other.Input("u"u8);
+        local.Focus(true); card.Resize(20, 70);
+        CollectionAssert.AreEqual("r"u8.ToArray(), await p.Expect(5, 6));
+        CollectionAssert.AreEqual("u"u8.ToArray(), await p.Expect(6, 0));
+        CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(4, 4));
+        CollectionAssert.AreEqual(new byte[] { 70, 0, 20, 0 }, await p.Expect(7, 3));
+
+        var shutdown = s.DisposeAsync().AsTask();
+        for (uint ch = 4; ch <= 7; ++ch) Assert.IsEmpty(await p.Expect(ch, 2));
+        for (uint ch = 7; ch >= 4; --ch) await p.Write(ch, 2, []);
+        await shutdown.WaitAsync(Limit);
+    }
+
+    [TestMethod]
+    public async Task BlockedBackgroundRendererDoesNotDelayGrantsSiblingCreditOrCatalogEvents()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var output = new StringBuilder();
+        var hidden = await p.Attach(s, chars => {
+            entered.TrySetResult();
+            if (!release.Wait(Limit)) throw new TimeoutException();
+            output.Append(chars);
+        });
+        await p.Write(4, 0, "first"u8.ToArray()); await entered.Task.WaitAsync(Limit);
+        var sibling = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id);
+        try
+        {
+            await p.Write(4, 0, "second"u8.ToArray());
+            await p.Attached((await p.Request("terminal.attach")).Id, 5, "t8");
+            Assert.IsTrue(await sibling.Accepted.WaitAsync(TimeSpan.FromSeconds(2)));
+            await p.Write(5, 0, [65]); await p.Credit(5, 1);
+            await p.TerminalEvent(81, "t10", "created", Peer.Owned("t10"));
+            Assert.IsTrue(s.Terminals.Any(t => t.Address == "t10"));
+            await p.Write(4, 2, "{\"reason\":\"exited\"}"u8.ToArray());
+            await p.Fence();
+            Assert.IsFalse(hidden.Completion.IsCompleted);
+        }
+        finally { release.Set(); }
+        Assert.AreEqual(EndKind.Exited, (await hidden.Completion.WaitAsync(Limit)).Kind);
+        Assert.AreEqual("firstsecond", output.ToString());
+        await p.Detach(sibling, 5);
+    }
+
+    [TestMethod]
     public async Task TwoViewsOfLocalAndRemoteTwinsKeepIndependentStreamsOnOnePipe()
     {
         using var p = new Peer();
@@ -63,48 +144,54 @@ public class AttachmentTests
         await p.ExpectEnd();
     }
 
-    [TestMethod, DataRow(true), DataRow(false)]
-    public async Task LateGrantOrAckAfterTimeoutCannotDisturbTheOtherChannel(bool granted)
+    [TestMethod, DataRow(true, AttachmentRole.Workspace), DataRow(false, AttachmentRole.Workspace),
+        DataRow(true, AttachmentRole.Auxiliary), DataRow(false, AttachmentRole.Auxiliary)]
+    public async Task LateGrantOrAckAfterTimeoutCannotDisturbTheOtherChannel(bool granted, AttachmentRole role)
     {
         var clock = new FakeTimeProvider();
         using var p = new Peer();
         var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
         var text = new StringBuilder();
-        var auxiliary = s.Attach("t8", 24, 80, c => text.Append(c), s.Identity.Id, AttachmentRole.Auxiliary);
+        var expiring = s.Attach("t8", 24, 80, c => text.Append(c), s.Identity.Id, role);
         int id = (await p.Request("terminal.attach")).Id;
         var workspace = await p.Attach(s, _ => { }); // granting this cannot disarm the other timer
         if (granted)
         {
-            await p.Attached(id, 7, "t8"); Assert.IsTrue(await auxiliary.Accepted);
-            _ = auxiliary.DisposeAsync(); Assert.IsEmpty(await p.Expect(7, 2));
+            await p.Attached(id, 7, "t8"); Assert.IsTrue(await expiring.Accepted);
+            _ = expiring.DisposeAsync(); Assert.IsEmpty(await p.Expect(7, 2));
         }
-        else auxiliary.Input("discard"u8);
+        else expiring.Input("discard"u8);
         clock.Advance(TimeSpan.FromSeconds(granted ? 2 : 10));
-        Assert.AreEqual(EndKind.Disconnected, (await auxiliary.Completion.WaitAsync(Limit)).Kind);
-        Assert.AreEqual(granted, await auxiliary.Accepted);
+        Assert.AreEqual(EndKind.Disconnected, (await expiring.Completion.WaitAsync(Limit)).Kind);
+        Assert.AreEqual(granted, await expiring.Accepted);
+        Assert.ThrowsExactly<CoreException>(() => s.Attach("t8", 30, 90, _ => { }, s.Identity.Id, role));
         workspace.Input("live"u8); CollectionAssert.AreEqual("live"u8.ToArray(), await p.Expect(4, 0));
         if (!granted) { await p.Attached(id, 7, "t8"); Assert.IsEmpty(await p.Expect(7, 2)); }
         await p.Write(7, 0, "late"u8.ToArray()); await p.Write(7, 2, []); await p.Fence();
         Assert.AreEqual("", text.ToString());
-        var next = s.Attach("t8", 30, 90, _ => { }, s.Identity.Id, AttachmentRole.Auxiliary);
+        var next = s.Attach("t8", 30, 90, _ => { }, s.Identity.Id, role);
         await p.Attached((await p.Request("terminal.attach")).Id, 7, "t8"); Assert.IsTrue(await next.Accepted);
         await p.Detach(next, 7); await p.Detach(workspace, 4); await s.DisposeAsync();
     }
 
-    [TestMethod, DataRow(true), DataRow(false)]
-    public async Task LosingOwnershipOrExecutionRouteClosesOnlyTheAffectedLease(bool offline)
+    public enum Loss { Offline, Reassigned, Unplaced }
+
+    [TestMethod, DataRow(Loss.Offline, AttachmentRole.Workspace), DataRow(Loss.Reassigned, AttachmentRole.Workspace),
+        DataRow(Loss.Unplaced, AttachmentRole.Workspace), DataRow(Loss.Offline, AttachmentRole.Auxiliary), DataRow(Loss.Unplaced, AttachmentRole.Auxiliary)]
+    public async Task LosingOwnershipOrExecutionRouteClosesOnlyTheAffectedLease(Loss loss, AttachmentRole role)
     {
         using var p = new Peer();
         const string remote = "studio/t74";
         await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned(remote)], docs: false, remote: true);
         var workspace = await p.Attach(s, _ => { });
-        var auxiliary = s.Attach(remote, 24, 80, _ => { }, Peer.Studio, AttachmentRole.Auxiliary);
-        await p.Attached((await p.Request("terminal.attach")).Id, 7, remote); Assert.IsTrue(await auxiliary.Accepted);
-        if (offline)
+        var cached = s.Attach(remote, 24, 80, _ => { }, Peer.Studio, role);
+        await p.Attached((await p.Request("terminal.attach")).Id, 7, remote); Assert.IsTrue(await cached.Accepted);
+        if (loss != Loss.Unplaced)
         {
             s.RefreshMachines();
             await p.Reply((await p.Request("machine.list")).Id, new {
-                machines = new[] { new { id = Peer.Studio, name = "studio", state = "unreachable" } }
+                machines = new[] { new { id = loss == Loss.Offline ? Peer.Studio : "replacement", name = "studio",
+                    state = loss == Loss.Offline ? "unreachable" : "connected" } }
             });
             await p.Write(4, 0, "live"u8.ToArray());
             Assert.IsEmpty(await p.Expect(7, 2)); await p.Credit(4, 4);
@@ -114,7 +201,7 @@ public class AttachmentTests
             int bytes = await p.WriteTerminalEvent(81, remote, "labels", new { labels = new { } });
             Assert.IsEmpty(await p.Expect(7, 2)); await p.Credit(9, bytes);
         }
-        await p.Write(7, 2, []); Assert.IsTrue((await auxiliary.Completion.WaitAsync(Limit)).IsLocalDetach);
+        await p.Write(7, 2, []); Assert.IsTrue((await cached.Completion.WaitAsync(Limit)).IsLocalDetach);
         workspace.Input("live"u8); CollectionAssert.AreEqual("live"u8.ToArray(), await p.Expect(4, 0));
         await p.Detach(workspace, 4);
     }

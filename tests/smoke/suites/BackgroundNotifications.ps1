@@ -16,6 +16,10 @@ try {
         ActivateFixtureWindow
         $state.supportsRun = $true
     } -Test {
+        # Both later prompts must come from already-attached, hidden Roots.
+        SelectSpace core-local Tools $tools t77
+        SelectSpace core-local Personal $personal t75
+        SelectSpace core-local Work $localWork t74
         SendAgentEvent status t74 @{status=@{app='codex'; state='blocked'}}
         [void](WaitFor 'watched prompt in the roster badge' { (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' })
         if ((FindId ActivateNotice) -or (Get-Content -LiteralPath $log)) { throw 'Notified for the watched terminal' }
@@ -75,7 +79,6 @@ try {
         ActivateFixtureWindow
         if (![Automation]::Compare($button, (FindId ActivateNotice))) { throw 'Activation replaced the displayed card' }
 
-        AuthorizeAttach t75
         $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
         [void](WaitFor 'original card opens its exact terminal without unmaximizing' {
             $window.Current.WindowVisualState -eq 'Maximized' -and [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -and (PaneMatches t75 $personal.t75)

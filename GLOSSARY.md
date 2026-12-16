@@ -8,8 +8,12 @@ Porchlight is a Windows desktop client for persistent HerdR terminals. These ter
 A running program and its persistent terminal state on the owning machine. It exists whether zero, one, or several viewers are attached.
 _Avoid_: Tab, pane, surface
 
+**Root**:
+A terminal session with no parent. A Root can occupy a workspace tab; its descendants appear in Backstage.
+_Avoid_: Tab, parent terminal
+
 **Attachment**:
-A viewer’s temporary byte-stream connection to a terminal session. Closing or switching panes ends the attachment without ending the session.
+A viewer’s temporary byte-stream connection to a terminal session. An attachment can stay open while its terminal view is hidden. Ending it does not end the session.
 _Avoid_: Session
 
 **Terminal surface**:

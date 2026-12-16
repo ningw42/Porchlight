@@ -52,7 +52,7 @@ if (!$env:HC_TERMINAL_SOCKET) { throw 'Supply the exact local core pipe instead.
 & $app "--pipe=$env:HC_TERMINAL_SOCKET" --browse
 ```
 
-If a connection fails, check the selected core or remote route in HerdR, then reopen Porchlight. Prefer one interactive viewer per terminal: another viewer can change the program’s grid size. If a remote route drops, keystrokes may be lost; switch away and back to reattach.
+Switching tabs reuses a live workspace view; it does not reconnect. If a remote route drops, keystrokes may be lost. Check the route in HerdR and select the terminal again once it’s available. If the gateway disconnected, reopen Porchlight. Prefer one interactive viewer per terminal: another viewer can change the program’s grid size.
 
 Reattaching shows the program’s current screen, not a transcript. Ctrl+C copies selected text; with no selection it goes to the program. To copy plain text as soon as you release a mouse selection, turn on **Settings → Terminal → Copy on selection**. The text stays selected, and right-click pastes. With the switch off (the default), right-click copies an active selection instead.
 

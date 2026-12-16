@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
+. "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
 
 function CheckCard($route) {
     [void](WaitFor "card attachment on $route" { $state.auxiliary.activeAddress -ceq $route })
@@ -184,6 +185,35 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     InvokeButton AgentRow-core-local-t74
     CheckTerminalFocus t74
     if (FindId BackstageCard) { throw 'Explicit navigation left the card open' }
+}
+
+# V visited Roots stay mounted while all descendants share one renderer and one wire slot.
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{}
+    foreach ($n in 81..100) {
+        $state.extraTargets["t$n"] = @{address="t$n"; name="child $n"; state='live'; parent='t74'}
+    }
+    $state.auxiliary = [hashtable]::Synchronized(@{resizeCount=0})
+    ActivateFixtureWindow
+} -Test {
+    CommitTerminal $localWork t76
+    CommitTerminal $localWork t74
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+    foreach ($n in 81..88) {
+        if ($n -eq 81) { InvokeButton SpaceBackstage }
+        else { $state.auxiliary.expectDetach = $true; InvokeButton CardSwitcher }
+        [void](WaitFor 'switcher open' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+        (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue("child $n")
+        [void](WaitFor 'one matching child' { @(Results).Count -eq 1 })
+        $state.auxiliary.nextTerminal = "t$n"
+        SendFixtureKey $root Enter
+        CheckCard "t$n"
+        if ([ViewerRendererThreads]::Count($viewer) -ne 3) { throw 'Expected two retained Roots and one Backstage renderer' }
+    }
+    $state.auxiliary.expectDetach = $true
+    InvokeButton DismissBackstage
+    CheckTerminalFocus t74
+    [void](WaitFor 'only the two retained Roots after dismissal' { !$state.auxiliary.activeAddress -and [ViewerRendererThreads]::Count($viewer) -eq 2 })
 }
 
 # Only the live target's origin can supply a missing placement. Neither an

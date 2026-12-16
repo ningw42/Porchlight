@@ -240,7 +240,7 @@ function CheckReloadedAppearance($address) {
 
 function PopulateLiveScrollback($address) {
     # Fill two screens on this attachment, leaving the fixture marker visible at the bottom.
-    $rows = WaitFor "$address grid height" { if ($state.activeAddress -ceq $address) { $state.rows } }
+    $rows = WaitFor "$address grid height" { if ($state.activeAddress -ceq $address) { $state.roots[$address].rows } }
     $history = "Scrollback`r`n" * (2 * $rows)
     CursorProbe $address "`e[H`e[2J`e[3J`e[H${history}Fixture $address`r`n" '' 'to populate live scrollback history'
 }
@@ -248,36 +248,37 @@ function PopulateLiveScrollback($address) {
 function CheckLiveScrollbarCycle($settings, $liveText, $address) {
     $livePane = $liveText.DocumentRange.GetEnclosingElement()
     PopulateLiveScrollback $address
+    $grid = $state.roots[$address]
     [void](WaitForScrollbarGutter $livePane $true 'live (initial Visible)' -requireScrollback)
 
     $visibleCols = WaitFor 'settled Visible column count' {
-        $c = $state.columns; if ($c -gt 0) { $c }
+        $c = $grid.columns; if ($c -gt 0) { $c }
     }
 
     # Cycle Visible -> Always -> Visible -> Hidden -> Visible -> Hidden -> Always on the original pane,
     # verifying native gutter toggling, scrollback retention, and 16-DIP column widening/restoration.
     SelectScrollbarVisibility $settings Always
     [void](WaitForScrollbarGutter $livePane $true 'live (Always)' -requireScrollback)
-    if ($state.columns -ne $visibleCols) { throw "Expected Visible/Always column count $visibleCols, got $($state.columns)" }
+    if ($grid.columns -ne $visibleCols) { throw "Expected Visible/Always column count $visibleCols, got $($grid.columns)" }
 
     SelectScrollbarVisibility $settings Visible
     [void](WaitForScrollbarGutter $livePane $true 'live (Visible again)' -requireScrollback)
 
     SelectScrollbarVisibility $settings Hidden
     [void](WaitForScrollbarGutter $livePane $false 'live (Hidden)')
-    [void](WaitFor "reclaimed 16-DIP gutter widens live grid beyond $visibleCols columns" { $state.columns -gt $visibleCols })
+    [void](WaitFor "reclaimed 16-DIP gutter widens live grid beyond $visibleCols columns" { $grid.columns -gt $visibleCols })
 
     SelectScrollbarVisibility $settings Visible
     [void](WaitForScrollbarGutter $livePane $true 'live (Hidden -> Visible preserves scrollback)' -requireScrollback)
-    [void](WaitFor "Hidden -> Visible restores $visibleCols columns" { $state.columns -eq $visibleCols })
+    [void](WaitFor "Hidden -> Visible restores $visibleCols columns" { $grid.columns -eq $visibleCols })
 
     SelectScrollbarVisibility $settings Hidden
     [void](WaitForScrollbarGutter $livePane $false 'live (Hidden before Always)')
-    [void](WaitFor "Hidden again widens live grid beyond $visibleCols columns" { $state.columns -gt $visibleCols })
+    [void](WaitFor "Hidden again widens live grid beyond $visibleCols columns" { $grid.columns -gt $visibleCols })
 
     SelectScrollbarVisibility $settings Always
     [void](WaitForScrollbarGutter $livePane $true 'live (Hidden -> Always)' -requireScrollback)
-    [void](WaitFor "Hidden -> Always restores $visibleCols columns" { $state.columns -eq $visibleCols })
+    [void](WaitFor "Hidden -> Always restores $visibleCols columns" { $grid.columns -eq $visibleCols })
 }
 
 Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Code, Consolas', '--ss01=1') -Test {

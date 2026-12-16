@@ -34,12 +34,12 @@ function CheckMouseSelection($address, $word, [bool]$enabled) {
     # Distinguish paste from copying the selection again. The peer rejects any unsolicited input.
     if ($enabled) {
         [Windows.Clipboard]::SetText('P')
-        $state.expectInputByte = [byte][char]'P'
-    }
+        $state.roots[$address].expectInputByte = [byte][char]'P'
+            }
     $null = Read-Host 'Right-click the highlighted selection once in the fixture. Return here and press Enter'
     [void](WaitFor 'right-click cleared the selection' { !$text.GetSelection()[0].GetText(-1) })
     if ($enabled) {
-        [void](WaitFor 'right-click pasted the clipboard marker' { $null -eq $state.expectInputByte })
+        [void](WaitFor 'right-click pasted the clipboard marker' { $null -eq $state.roots[$address].expectInputByte })
     } elseif ([Windows.Clipboard]::GetText() -cne $word) { throw 'Right-click did not copy the selection' }
 }
 
@@ -101,9 +101,9 @@ function CheckCopyShortcuts($address) {
         if ([Windows.Clipboard]::GetText() -cne 'KEYBOARD') { throw "$keys did not copy the selection" }
     }
     [Windows.Clipboard]::SetText('P')
-    $state.expectInputByte = [byte][char]'P'
+    $state.roots[$address].expectInputByte = [byte][char]'P'
     $null = Read-Host 'Press Ctrl+V in the fixture pane, then return here and press Enter'
-    [void](WaitFor 'Ctrl+V pasted the clipboard marker' { $null -eq $state.expectInputByte })
+    [void](WaitFor 'Ctrl+V pasted the clipboard marker' { $null -eq $state.roots[$address].expectInputByte })
 }
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-selection-' + [guid]::NewGuid())

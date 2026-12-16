@@ -12,7 +12,7 @@ public sealed record SessionEnd(EndKind Kind, string Message)
     public bool IsLocalDetach { get; private init; }
 }
 
-/// One existing pipe and catalog, with one workspace and one auxiliary viewer lease.
+/// One existing pipe and catalog, with one lease per visited workspace terminal and one auxiliary slot.
 /// Connection loss, unlike the end of a terminal stream, requires a new session.
 public sealed partial class CoreSession : IAsyncDisposable
 {
@@ -26,8 +26,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     readonly Outbox control = new();
     long writeOrder;
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    readonly List<TerminalAttachment> attachments = new(2);
-    TerminalAttachment? rendering;
+    readonly List<TerminalAttachment> attachments = [];
     uint events;
     string? fault;
     bool helloAuto, closing, finished;
@@ -70,9 +69,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             if (Stopping) return;
             // A queued activation can outlive both CLOSE and the lease it was watching.
-            if (watched == null || !attachments.Exists(a => a.Role == AttachmentRole.Auxiliary && !a.Detaching) &&
-                attachments.Exists(a => a.Role == AttachmentRole.Workspace && a.Channel != 0 && !a.Detaching && a.Target == watched))
-                ledger.Watch(watched);
+            bool eligible = watched != null && !attachments.Exists(a => a.Role == AttachmentRole.Auxiliary && !a.Detaching) &&
+                attachments.Exists(a => a.Role == AttachmentRole.Workspace && a.Channel != 0 && !a.Detaching && a.Target == watched);
+            ledger.Watch(eligible ? watched : null);
         }
     }
     public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
@@ -289,10 +288,12 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             CheckConnected();
             if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role));
-            if (attachments.Exists(a => a.Role == role)) throw new CoreException("Detach the current viewer before replacing it.");
+            var target = new TerminalRef(expectedMachineId, address);
+            if (attachments.Exists(a => a.Role == role && (role == AttachmentRole.Auxiliary || a.Target == target)))
+                throw new CoreException("Detach the current viewer before replacing it.");
             string route = RequireTerminalRoute(address, expectedMachineId, role);
             int id = NextActionId();
-            var lease = new TerminalAttachment(this, id, new(expectedMachineId, address), consume, role);
+            var lease = new TerminalAttachment(this, id, target, consume, role);
             attachments.Add(lease);
             if (role == AttachmentRole.Auxiliary) ledger.Watch(null);
             ArmDeadline(lease, detach: false);
@@ -395,6 +396,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         // after closing its underlying PipeStream can throw while forwarding Flush.
         try { await Task.WhenAll(r, w).ConfigureAwait(false); } catch { /* end above is authoritative */ }
         DisposePipe();
+        Task[] renderers;
+        lock (gate) renderers = attachments.Select(a => a.Renderer).OfType<Task>().ToArray();
+        await Task.WhenAll(renderers).ConfigureAwait(false);
         lock (gate)
         {
             control.Clear();
@@ -449,38 +453,76 @@ public sealed partial class CoreSession : IAsyncDisposable
                 continue;
             }
 
-            TerminalAttachment lease;
-            bool detaching;
+            SessionEnd end;
             lock (gate)
             {
-                lease = OnChannel(f.Channel) ?? throw new InvalidDataException("Unexpected stream channel.");
-                detaching = lease.Detaching;
-                if (f.Kind == Kind.Close) { ClearDeadline(lease); lease.Detaching = true; lease.Writes.Clear(); }
-                else if (!detaching) rendering = lease;
+                var lease = OnChannel(f.Channel) ?? throw new InvalidDataException("Unexpected stream channel.");
+                if (f.Kind == Kind.Data)
+                {
+                    if (!lease.Detaching && f.Bytes.Length != 0) QueueRender(lease, f);
+                    continue;
+                }
+                if (f.Kind != Kind.Close) throw new InvalidDataException();
+                ClearDeadline(lease);
+                end = lease.WireEnd = lease.Closed(f.Bytes);
+                if (end.Kind == EndKind.Exited)
+                {
+                    // Withdraw the notice before completion, but flush the decoder after all preceding DATA.
+                    ledger.PaneExited(lease.Target);
+                    if (!lease.Detaching) QueueRender(lease, new(f.Channel, Kind.Close, []));
+                }
+                if (!lease.Detaching) ledger.Unwatch(lease.Target);
+                lease.Detaching = true;
+                lease.Writes.Clear();
+                if (lease.Renderer == null) FinishAttachment(lease, end);
+                if (closing && !PipeNeeded()) return new(EndKind.Detached, "Detached.");
             }
-            if (f.Kind == Kind.Close)
+            if (end.Kind == EndKind.Exited) CatalogChanged?.Invoke();
+        }
+    }
+
+    // One ordered drain per busy lease. The remote credit window bounds the bytes
+    // retained per renderer; the pipe reader never waits for a native callback.
+    void QueueRender(TerminalAttachment lease, Frame frame)
+    {
+        if ((lease.PendingBytes += frame.Bytes.Length) > Wire.Window) throw new InvalidDataException("Exceeded terminal credit.");
+        lease.Output.Enqueue(frame);
+        lease.Renderer ??= Task.Run(() => Render(lease));
+    }
+
+    void Render(TerminalAttachment lease)
+    {
+        while (true)
+        {
+            Frame frame;
+            lock (gate)
             {
-                var end = lease.Closed(f.Bytes, detaching);
+                if (!lease.Output.TryDequeue(out frame))
+                {
+                    lease.Renderer = null;
+                    if (lease.WireEnd is { } end) FinishAttachment(lease, end);
+                    else if (lease.EarlyEnd is { } early) lease.Finish(early);
+                    return;
+                }
+            }
+            try { lease.Decode(frame.Bytes, flush: frame.Kind == Kind.Close); }
+            catch (Exception)
+            {
                 lock (gate)
                 {
-                    // A confirmed stream exit can precede catalog removal. Publish its withdrawal
-                    // before any pane-completion callback can reveal the outgoing terminal's card.
-                    if (end.Kind == EndKind.Exited) ledger.PaneExited(lease.Target);
-                    FinishAttachment(lease, end);
-                    if (closing && !PipeNeeded()) return new(EndKind.Detached, "Detached.");
+                    lease.Output.Clear();
+                    if (!lease.Detaching && !Stopping)
+                    {
+                        BeginDetach(lease);
+                        RetireRenderer(lease, new(EndKind.Disconnected, "Could not render terminal output. Reselect it to reconnect."));
+                    }
                 }
-                if (end.Kind == EndKind.Exited) CatalogChanged?.Invoke();
                 continue;
             }
-            if (f.Kind != Kind.Data) throw new InvalidDataException();
-            if (detaching) continue; // terminal output can cross our CLOSE on the wire
-            lease.Decode(f.Bytes, flush: false); // synchronous consumption, never under gate
             lock (gate)
             {
-                rendering = null;
-                if (lease.EarlyEnd is { } early) lease.Finish(early);
-                else if (!lease.Detaching && !finished && f.Bytes.Length != 0 && FitsOrRetire(lease, sizeof(uint)))
-                    Queue(lease.Writes, Wire.Credit(f));
+                lease.PendingBytes -= frame.Bytes.Length;
+                if (!lease.Detaching && !Stopping && FitsOrRetire(lease, sizeof(uint))) Queue(lease.Writes, Wire.Credit(frame));
             }
         }
     }
@@ -545,7 +587,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         if (channel != 0)
             foreach (var lease in attachments)
-                if (lease.Channel == channel) return lease;
+                if (lease.Channel == channel && lease.WireEnd == null) return lease;
         return null;
     }
 
@@ -589,13 +631,12 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
     }
 
-    // Only the reader (or Run after joining it) can release the wire slot.
+    // Release only after both the wire and the last renderer callback are done.
     void FinishAttachment(TerminalAttachment lease, SessionEnd end)
     {
-        if (lease.Role == AttachmentRole.Workspace) ledger.Watch(null);
         ClearDeadline(lease); attachments.Remove(lease); lease.Writes.Clear(); lease.Finish(end);
         // A timed-out slot was reserved only to protect a surviving viewer.
-        if (!Stopping && !PipeNeeded() && attachments.Find(a => a.Deadline == null)?.EarlyEnd is { } stranded)
+        if (!Stopping && !PipeNeeded() && attachments.Find(a => a.Deadline == null && a.WireEnd == null && a.EarlyEnd != null)?.EarlyEnd is { } stranded)
         {
             fault ??= stranded.Message;
             stop.Cancel();
@@ -605,7 +646,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     void RetireRenderer(TerminalAttachment lease, SessionEnd end)
     {
         lease.EarlyEnd ??= end;
-        if (rendering != lease) lease.Finish(lease.EarlyEnd);
+        if (lease.Renderer == null) lease.Finish(lease.EarlyEnd);
     }
 
     static void ClearDeadline(TerminalAttachment lease) { lease.Deadline?.Dispose(); lease.Deadline = null; }
@@ -639,7 +680,8 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         if (lease.Detaching) return;
         lease.Detaching = true;
-        if (lease.Role == AttachmentRole.Workspace) ledger.Watch(null);
+        lease.Output.Clear();
+        ledger.Unwatch(lease.Target);
         ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));
@@ -653,7 +695,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     // Pending grants need the pipe during normal operation, but never delay shutdown.
     bool PipeNeeded(TerminalAttachment? except = null) =>
-        attachments.Exists(a => a != except && a.EarlyEnd == null && (!closing || a.Channel != 0));
+        attachments.Exists(a => a != except && a.WireEnd == null && a.EarlyEnd == null && (!closing || a.Channel != 0));
 
     public ValueTask DisposeAsync()
     {

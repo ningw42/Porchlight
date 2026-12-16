@@ -20,7 +20,8 @@ internal sealed partial class PaneConnection : ITerminalConnection
     readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     TerminalAttachment? attachment;
-    bool releasing, covered;
+    bool releasing, covered, hidden;
+    (int Rows, int Cols) sent;
     int rows = 30, cols = 80;
 
     internal PaneConnection(CoreSession session, TerminalRef target, AttachmentRole role, TerminalOptions initial)
@@ -30,6 +31,10 @@ internal sealed partial class PaneConnection : ITerminalConnection
     }
 
     internal Task<bool> Ready => ready.Task;
+    internal bool Retiring
+    {
+        get { lock (gate) return releasing || attachment is { Detaching: true } or { Completion.IsCompleted: true }; }
+    }
     internal Task<SessionEnd> Completion => ended.Task;
     public Guid SessionId { get; } = Guid.NewGuid();
     public ConnectionState State { get; private set; } = ConnectionState.NotConnected;
@@ -49,6 +54,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
                 // TermControl has installed its output handler and initialized the renderer.
                 // No native work runs inline here, nor can the first DATA beat the initial mode.
                 _ = ObserveLocal(output.StartAsync());
+                sent = (rows, cols);
                 attachment = stream = session.Attach(target.Address, rows, cols, output.Render, target.MachineId, role);
             }
             bool ok = await stream.Accepted;
@@ -71,7 +77,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
     internal void SetCursorBlink(bool enabled) => _ = ObserveLocal(output.SetCursorBlinkAsync(enabled));
 
     // An optional idle paint on a retiring renderer must not end the session (or
-    // throw on the UI thread). Remote render failures still reach the pipe reader.
+    // throw on the UI thread). A remote render failure retires only its lease.
     static async Task ObserveLocal(Task attempt)
     {
         try { await attempt.ConfigureAwait(false); }
@@ -94,7 +100,19 @@ internal sealed partial class PaneConnection : ITerminalConnection
     public void Resize(uint r, uint c)
     {
         if (r is 0 or > ushort.MaxValue || c is 0 or > ushort.MaxValue) return;
-        lock (gate) { rows = (int)r; cols = (int)c; if (!releasing) attachment?.Resize(rows, cols); }
+        lock (gate) { rows = (int)r; cols = (int)c; SendSize(); }
+    }
+    internal void SetHidden(bool value)
+    {
+        lock (gate) { hidden = value; SendSize(); }
+    }
+    // Settings and DPI can change the native grid even outside layout. Publish
+    // only the settled size on reveal; never let a hidden view claim the session’s grid.
+    void SendSize()
+    {
+        if (hidden || releasing || attachment == null || sent == (rows, cols)) return;
+        attachment.Resize(rows, cols);
+        sent = (rows, cols);
     }
     internal void SetCovered(bool value)
     {

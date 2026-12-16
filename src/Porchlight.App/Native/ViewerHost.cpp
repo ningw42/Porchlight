@@ -115,7 +115,13 @@ extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host) noexc
 
 extern "C" __declspec(dllexport) HRESULT __stdcall SetViewerEnabled(void* host, int enabled) noexcept
 {
-    try { hostBorder(host).Child().as<term::TermControl>().IsEnabled(enabled != 0); return S_OK; }
+    try
+    {
+        auto control = hostBorder(host).Child().as<term::TermControl>();
+        control.IsTabStop(enabled != 0);
+        control.IsEnabled(enabled != 0);
+        return S_OK;
+    }
     catch (...) { return winrt::to_hresult(); }
 }
 

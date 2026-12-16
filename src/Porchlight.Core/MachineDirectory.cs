@@ -49,6 +49,12 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     public bool AwaitingLayout(Machine machine, string? address = null) => machine.Available && ExpectsLayouts &&
         (address == null ? !LayoutSpaces.ContainsKey(machine.Id) : PendingPlacements.Contains(new(machine.Id, address)));
 
+    public (Machine? Owner, TerminalSpace? Space) LocateRoot(TerminalRef target)
+    {
+        var owner = Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
+        return (owner, owner == null ? null : StartupSpace(owner, target.Address));
+    }
+
     public TerminalSpace? StartupSpace(Machine machine, string? address)
     {
         var live = On(machine);

@@ -166,7 +166,9 @@
 
       <Grid x:Name="WorkspaceFrame" Grid.Column="1" AutomationProperties.Name="Terminal workspace"
             Background="{ThemeResource TabViewItemHeaderBackgroundSelected}">
-        <Border x:Name="PaneHost" />
+        <Border x:Name="PaneHost">
+          <Grid x:Name="WorkspaceViews" />
+        </Border>
         <Grid x:Name="BackstageLayer" Visibility="Collapsed" RowDefinitions="6*,88*,6*" ColumnDefinitions="6*,88*,6*">
           <Grid.Resources>
             <ResourceDictionary>

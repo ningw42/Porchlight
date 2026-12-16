@@ -6,12 +6,12 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
-    // Reuse headers from at most one displaced strip; never cache a space's membership or a viewer.
+    // Reuse headers from at most one displaced strip; never cache a space's membership.
     TabViewItem[] shownTabs = [], previousStrip = [];
     SelectedTabExit? selectedExit;
     object? closeFocus;
 
-    bool CloseHasFocus => closeFocus != null && viewerHost.SafeFocusMarker() == closeFocus;
+    bool CloseHasFocus => closeFocus != null && WorkspaceFocus() == closeFocus;
 
     TabHandoff? ReconcileExit(MachineDirectory catalog)
     {
@@ -19,9 +19,9 @@ public sealed partial class MainWindow
         if (card != null && handoff != null) return handoff with { Focus = HandoffFocus.None };
         // A delayed × must not adopt a control the user focused while waiting for the kill or prune.
         if (handoff?.Focus != HandoffFocus.FromSelection) return handoff;
-        var current = viewerHost.SafeFocusMarker();
+        var current = WorkspaceFocus();
         return current == null || current == closeFocus || current == releasedPaneFocus ||
-            ReferenceEquals(current, PaneHost) || current == TerminalTabs.SelectedItem
+            ReferenceEquals(current, viewerHost?.Host) || current == TerminalTabs.SelectedItem
             ? handoff : handoff with { Focus = HandoffFocus.None };
     }
 
@@ -61,8 +61,14 @@ public sealed partial class MainWindow
         }
         // Only reflect the requested viewer. A refresh (including the selected terminal's exit) never picks one here.
         TerminalTabs.SelectedItem = selected;
-        if (selected != null && !string.IsNullOrEmpty(AutomationProperties.GetName(PaneHost)))
-            AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(selected));
+        UpdatePaneName();
+    }
+
+    // A warm view can be ready before the new strip; a cold grant arrives after it.
+    void UpdatePaneName()
+    {
+        if (TerminalTabs.SelectedItem is TabViewItem { Tag: TerminalRef target } tab && target == viewed)
+            AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 
     void FollowExitedTab(TabHandoff handoff)
@@ -76,11 +82,7 @@ public sealed partial class MainWindow
         else
         {
             if (!handoff.Pending) TrackSelection(null);
-            if (requested == null) return;
-            var retiring = viewerHost.Mounted;
-            bool focused = mainActive && retiring != null && FocusedViewer() == retiring;
-            RequestViewer(null);
-            if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused);
+            ReleaseSelection();
         }
     }
 
@@ -166,7 +168,7 @@ public sealed partial class MainWindow
         var close = requested == target ? selectedExit : null;
         if (close != null)
         {
-            closeFocus = viewerHost.SafeFocusMarker();
+            closeFocus = WorkspaceFocus();
             close.BeginKill();
         }
         bool CanShowFeedback() => !closing && session == gateway && shownTabs.Contains(tab) &&

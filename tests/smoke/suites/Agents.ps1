@@ -5,9 +5,9 @@ using namespace System.Windows.Automation
 function CheckTyping($route) {
     if (!$CheckFocus) { return }
     CheckTerminalFocus $route
-    $state.expectInputByte = 13
+    $state.roots[$route].expectInputByte = 13
     SendFixtureKey $root Enter
-    [void](WaitFor 'first key on the same terminal channel' { $null -eq $state.expectInputByte })
+    [void](WaitFor 'first key on the same terminal channel' { $null -eq $state.roots[$route].expectInputByte })
 }
 
 function VisibleBadge {
@@ -70,7 +70,7 @@ Invoke-SmokeFixture -Test {
     if (!$startupTerminal) { CommitTerminal $localWork t74 }
     $route = $state.activeAddress
     $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
-    $resizes = $state.resizeCount
+    $resizes = $state.roots[$route].resizeCount
     SelectMode AgentsMode
     [void](WaitFor 'empty agent roster' {
         (FindId AgentRoster) -and (FindId AgentEmpty).Current.Name -ceq 'No active agents' -and !(FindId MachineBrowser)
@@ -79,7 +79,7 @@ Invoke-SmokeFixture -Test {
     CheckTyping $route
     SelectMode SpacesMode
     CheckScope core-local Work $localWork $route
-    if ($state.resizeCount -ne $resizes -or !$frame.Equals((FindId WorkspaceFrame).Current.BoundingRectangle)) {
+    if ($state.roots[$route].resizeCount -ne $resizes -or !$frame.Equals((FindId WorkspaceFrame).Current.BoundingRectangle)) {
         throw 'Changing sidebar mode resized the terminal'
     }
     CheckTyping $route
