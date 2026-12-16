@@ -10,12 +10,6 @@ public sealed record Machine(string Id, string Name, string State, bool IsLocal)
     internal string AddressOf(string localId) => IsLocal ? localId : $"{Name}/{localId}";
     internal string RouteOf(string localId) => IsLocal ? localId : $"{Id}/{localId}";
     internal string? RouteAlias => IsLocal ? null : Name;
-    internal string? ParentAddress(string? parent)
-    {
-        if (parent?.IndexOf('/') is >= 0 and var slash && (parent[..slash] == Name || parent[..slash] == Id))
-            parent = parent[(slash + 1)..];
-        return LiveTerminal.IsLocal(parent) ? AddressOf(parent!) : null;
-    }
     public string DisplayName => IsLocal ? "Local" : Name;
     public override string ToString() => DisplayName;
 }
@@ -30,6 +24,9 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
 {
     public IReadOnlyList<Machine> Machines { get; } = machines;
     public IReadOnlyList<LiveTerminal> Terminals { get; } = terminals;
+    public IReadOnlyList<BackstageTerminal> Backstage { get; internal set; } = [];
+    internal bool Contains(string address, AttachmentRole role) => Terminals.Any(t => t.Address == address) ||
+        role == AttachmentRole.Auxiliary && Backstage.Any(t => t.Address == address);
     public string? LayoutWarning { get; internal init; }
     internal bool ExpectsLayouts { get; init; }
     internal IReadOnlySet<(string MachineId, string SpaceId)> PendingPrunes { get; init; } = new HashSet<(string, string)>();

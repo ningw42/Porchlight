@@ -163,31 +163,28 @@ public class AgentSessionTests
     }
 
     [TestMethod]
-    public async Task AChildRegainingOwnershipDuringDetachDoesNotMarkAnUnrenderedTurnSeen()
+    public async Task RemoteBackstageIsUnsupervisedAndStaysAttachedWhenItsLocalOriginExits()
     {
         using var p = new Peer();
-        var child = Terminal(Peer.Address, "working", parent: "t1", labels: new { });
-        await using var s = await Connect(p, [Peer.Owned("t1"), child], actions: true);
-        var lease = await p.Attach(s, _ => { });
-        var target = new TerminalRef(s.Identity.Id, Peer.Address);
+        const string child = "studio/t74";
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal(child, "working", parent: "t1")],
+            machines: [new { id = Peer.Studio, name = "studio", state = "connected" }], actions: true);
+        var target = s.Agents.Single().Backstage.Single().Target;
+        var lease = s.Attach(target.Address, 24, 80, _ => { }, target.MachineId, AttachmentRole.Auxiliary);
+        var (request, args) = await p.Request("terminal.attach");
+        Assert.AreEqual("core-studio/t74", args.GetProperty("terminal").GetString());
+        await p.Attached(request, address: child);
+        Assert.IsTrue(await lease.Accepted);
         s.Watch(target);
-        await p.Reply(await Label(p, Peer.Address, "0"), new { });
-        int bytes = await p.WriteTerminalEvent(1, "t1", "finished", null);
-        Assert.IsEmpty(await p.Expect(4, 2));
-        await p.Credit(9, bytes);
-        await p.TerminalEvent(2, Peer.Address, "turn", new { turn = 1 });
-        await p.TerminalEvent(3, "t1", "restarted", Peer.Owned("t1"));
-        s.Watch(target); // A stale UI activation while the CLOSE acknowledgment is outstanding.
-        await p.Fence();
-        await p.Write(4, 2, []);
-        Assert.AreEqual(EndKind.Detached, (await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
-        s.Watch(target); // CLOSE completed, but the old renderer has not finished shutting down.
-        await p.Fence();
-        s.Watch(null);
-        var reopened = await p.Attach(s, _ => { });
-        s.Watch(target);
-        await p.Reply(await Label(p, Peer.Address, "1"), new { });
-        await p.Detach(reopened, 4);
+        await Send(p, Status(1, "blocked", terminal: child), Event(2, "finished", null), Event(3, "removed", null));
+        Assert.IsEmpty(s.Agents);
+        Assert.IsEmpty(s.DrainNotifications());
+        var survivor = s.Directory.Backstage.Single();
+        Assert.IsNull(survivor.Space);
+        Assert.IsTrue(survivor.Origin.IsLocal);
+        Assert.AreEqual(target, survivor.Target);
+        await p.Fence(); // No seen write or CLOSE.
+        await p.Detach(lease, 4);
     }
 
     [TestMethod]
@@ -273,7 +270,7 @@ public class AgentSessionTests
             Terminal("t1", "blocked"), Terminal("t2", "working", parent: "t1") } }));
         clock.Advance(TimeSpan.FromSeconds(1)); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(21, "blocked", terminal: "t2"), Event(22, "removed", null), Status(23, "done", terminal: "t2"));
-        Assert.AreEqual("t2", s.Agents.Single().Target.Address); Assert.IsEmpty(s.DrainNotifications());
+        Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(24, "blocked", terminal: "t2")); Assert.IsEmpty(s.DrainNotifications()); // orphan never notifies
     }
 
@@ -625,26 +622,18 @@ public class AgentSessionTests
     }
 
     [TestMethod]
-    public async Task CyclicParentReportsStayReachableOnceWithoutNotifying()
+    public async Task CyclicParentReportsNeverAppearOrNotify()
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working", parent: "t1"), Terminal("t2", "working", parent: "t3"),
             Terminal("t3", "working", parent: "peer/t2"), Terminal("t4", "working", parent: "t3")]);
         await Send(p, Status(1, "blocked"), Status(2, "blocked", terminal: "t2"));
-        var visited = new HashSet<string>();
-        void Visit(Agent agent)
-        {
-            Assert.IsTrue(visited.Add(agent.Target.Address), "Each agent must be reachable exactly once.");
-            if (agent.Target.Address == "t3") Assert.IsTrue(agent.SubAgents.Any(a => a.Target.Address == "t4"));
-            foreach (var child in agent.SubAgents) Visit(child);
-        }
-        foreach (var root in s.Agents) Visit(root);
-        CollectionAssert.AreEquivalent(new[] { "t1", "t2", "t3", "t4" }, visited.ToArray());
+        Assert.IsEmpty(s.Agents);
         Assert.IsEmpty(s.DrainNotifications());
     }
 
     [TestMethod]
-    public async Task RosterOrdersAttentionByAgeAndNestsOnlyUnderTheSameMachine()
+    public async Task RosterOrdersRootAttentionByAgeAndIncludesBackstageShortcuts()
     {
         using var peer = new Peer();
         await using var s = await Connect(peer, [Terminal("t1", "working", ms: 8), Terminal("t2", "working", ms: 1), Terminal("t8", "working", parent: "test/t1"),
@@ -653,10 +642,11 @@ public class AgentSessionTests
             Terminal("studio/t1", "idle"), Terminal("studio/t2", "working", parent: "t1"),
             Terminal("studio/t3", "blocked", parent: "studio/t1"), Terminal("studio/t4", "working", parent: "t9")],
             machines: [new { id = "remote", name = "studio", state = "connected" }]);
-        CollectionAssert.AreEqual(new[] { "t5", "t3", "t4", "t7", "t6", "t1", "t2", "studio/t4", "studio/t1" },
+        CollectionAssert.AreEqual(new[] { "t5", "t3", "t4", "t7", "t6", "t1", "t2", "studio/t1" },
             s.Agents.Select(a => a.Target.Address).ToArray());
-        Assert.AreEqual("t8", s.Agents.Single(a => a.Target.Address == "t1").SubAgents.Single().Target.Address);
-        CollectionAssert.AreEqual(new[] { "studio/t3", "studio/t2" }, s.Agents[^1].SubAgents.Select(a => a.Target.Address).ToArray());
+        CollectionAssert.AreEqual(new[] { "studio/t2", "t8" },
+            s.Agents.Single(a => a.Target.Address == "t1").Backstage.Select(t => t.Address).ToArray());
+        Assert.AreEqual("studio/t3", s.Agents[^1].Backstage.Single().Address);
     }
 
     [TestMethod]

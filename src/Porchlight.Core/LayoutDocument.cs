@@ -79,7 +79,7 @@ internal sealed class LayoutDocument
     public IEnumerable<string> SavedTabs(string spaceId) => terminalsBySpace[spaceId].Select(id => id!.GetValue<string>());
 
     // Run after appends so a newly adopted tab keeps its space (and any unknown fields) intact.
-    public bool Prune(IReadOnlySet<string> ended)
+    public bool Prune(Func<string, bool> remove, bool pruneEmpty)
     {
         bool changed = false;
         var spaces = Value["spaces"]!.AsArray();
@@ -87,16 +87,14 @@ internal sealed class LayoutDocument
         {
             var spaceId = spaces[i]!["id"]!.GetValue<string>();
             var terminals = terminalsBySpace[spaceId];
-            if (ended.Count != 0)
+            if (!pruneEmpty && terminals.Count == 0) continue;
+            for (int j = terminals.Count - 1; j >= 0; j--)
             {
-                for (int j = terminals.Count - 1; j >= 0; j--)
-                {
-                    var id = terminals[j]!.GetValue<string>();
-                    if (!ended.Contains(id)) continue;
-                    terminals.RemoveAt(j);
-                    Projection.Unplace(id);
-                    changed = true;
-                }
+                var id = terminals[j]!.GetValue<string>();
+                if (!remove(id)) continue;
+                terminals.RemoveAt(j);
+                Projection.Unplace(id);
+                changed = true;
             }
             if (terminals.Count != 0) continue;
             spaces.RemoveAt(i);
@@ -110,7 +108,7 @@ internal sealed class LayoutDocument
     public bool AppendUnplaced(IEnumerable<LiveTerminal> terminals)
     {
         // Input is already in strip order (snapshot ties by terminal ID, subsequent arrivals last).
-        var missing = terminals.Where(t => !t.IsEphemeral && !Projection.IsPlaced(t))
+        var missing = terminals.Where(t => !Projection.IsPlaced(t))
             .GroupBy(t => t.Space.Id).OrderBy(g => g.Key, StringComparer.Ordinal);
         bool changed = false;
         foreach (var group in missing)

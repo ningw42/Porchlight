@@ -12,7 +12,7 @@
 
 # Attachment lifetime and I/O
 
-- The gateway session owns the catalog and one workspace and one auxiliary attachment. Pin each to its execution machine ID. Match grants by request ID and streams by unique channel; each owns its decoder, ordered write queue, credits and deadlines.
+- The gateway session owns the catalog and at most two concurrent attachments (workspace tab and Backstage card), multiplexed by channel and pinned to each terminal’s execution machine ID. Each attachment owns its decoder and bounded queue of ordered writes; session shutdown detaches both. Match grants by request ID and streams by unique channel.
 - Send both CLOSEs before waiting on shutdown. While another viewer needs the pipe, retire a timed-out renderer but reserve its slot until refusal or CLOSE; discard late data and close late grants without replaying input.
 - Credit original bytes only after the decoder and renderer accept them, not on pipe read.
 - Coalesce pending program clipboard writes per pane. Check authorization at UI delivery; an explicit user copy supersedes earlier queued text.
@@ -36,20 +36,22 @@
 - Treat only `version: 0, value: null` as unwritten. Wait for a space before saving. Block writes after invalid or refused reads and non-conflict write failures until a valid read. Never project an unsupported schema; distinguish its update warning from a save failure.
 - Keep one document request in flight per machine. On conflict, reapply live appends and confirmed removals to the winning layout. Close without starting reconciliation or waiting for replies.
 - With a writable layout and `terminal.get`, check missing saved IDs once per machine and ID until that route changes. Protect pending launches. Only `exited`, `killed` and `not_found` authorize removal. Drop empty spaces after appending live tabs.
-- Launch and adopt with `porchlight.space`. Append unplaced labelled terminals after saved tabs. Never replay a launch to save its position.
-- Publish only direct tabs (saved or labelled) and their live same-machine descendants. Resolve bare or name/ID-qualified parents up to 32 hops. Append descendants in memory only, after direct tabs.
+- Launch with `no_parent: true` and `porchlight.space`; adopt only parentless (`parent == null`) labelled roots after saved tabs. Never replay a launch to save its position.
+- Walk every terminal’s `parent` chain cycle-safely across `live`, `finished`, and session-seen records (including cross-machine `parent` links) to its `parent == null` origin. Ignore cyclic, missing, offline-origin, or unplaced-origin trees.
+- Partition owned live terminals on available machines strictly by `parent`: `parent == null` is a root tab in its explicit space; `parent != null` is always Backstage, even if it carries `porchlight.space` or a stale saved ID. Never persist Backstage terminals or count them toward space naming, dead-tab pruning, or space handoff.
+- Attribute each live Backstage terminal once to its origin root’s finest surviving container on the origin’s machine: under the live root tab in its space, else under `Closed Terminals` in that space while it remains in `SpacesFor`, else in the origin machine’s Machine Backstage. Collapse `finished` intermediate hops in published paths while routing each terminal’s attachment and locality by its own execution machine.
 - If a still-live terminal loses ownership, detach its viewer and revoke its placement. Even an accepted kill cannot turn ownership loss into an exit handoff.
-- Name a space from the first live direct tab in strip order: checkout, then cwd, then the saved `folder`, then `~`. Save the initial live folder or, on Local, the user’s home if unknown.
-- Show one tab per visible terminal. Format its title from the terminal name, embedded program table and live agent title. Never read another client’s documents, labels or program overrides.
+- Name a space from the first live root tab in strip order: checkout, then cwd, then the saved `folder`, then `~`. Save the initial live folder or, on Local, the user’s home if unknown.
+- Show one tab per live root terminal. Format every terminal title from the terminal name, embedded program table and live agent title. Never read another client’s documents, labels or program overrides.
 - For checkout names, run only the fixed Git lookup on the terminal’s machine. Pass the working directory as an argument without a shell; use the reported folder if lookup is unavailable.
 
 # Reporting agents
 
 - Publish the agent roster against the same directory as the space tree. Only structured OSC status fields belong in the catalog; report messages and report titles never enter session state.
-- Break reporting parent cycles at a direct tab so inherited children stay nested under their parents.
+- Publish only root (`parent == null`) reporting terminals as flat `Agents` rows, attention counts, notifications, and `porchlight.seen` targets. Expose each root agent’s live Backstage descendants as a shortcut slice without supervising them.
 - Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
 - Drain coalesced notices oldest first by their latest notification edge, so a burst between UI updates preserves display priority.
-- Watch only the exact granted, uncovered workspace attachment. Clear the watch on auxiliary request, workspace detach or stream end. Ignore stale activations while covered or detaching; uncovering alone never sets a watch.
+- Watch only the exact granted workspace-tab attachment while uncovered. Clear the watch on Backstage card open, detach, or stream end; ignore stale activations through and after CLOSE until a new grant. Uncovering alone never sets a watch.
 - Watching is local and synchronous. Pin `porchlight.seen` writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
 
 # Notification routing

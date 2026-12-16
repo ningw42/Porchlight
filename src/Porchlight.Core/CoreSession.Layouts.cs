@@ -5,11 +5,12 @@ namespace Porchlight.Core;
 public sealed partial class CoreSession
 {
     // Reader-owned after negotiation. Only one get OR set is outstanding per machine.
-    sealed class LayoutSlot(Machine machine)
+    sealed class LayoutSlot(Machine machine, bool supportsWrites)
     {
         public readonly Machine Machine = machine;
         public SpaceLayout? Projection;
-        public LayoutDocument? Document;
+        public LayoutDocument? Layout;
+        public LayoutDocument? Writable => supportsWrites && Failure == null ? Layout : null;
         public int RequestId;
         public bool NeedsSave, ReadRequested;
         public LayoutFailure? Failure;
@@ -36,7 +37,7 @@ public sealed partial class CoreSession
 
     void RequestDocument(Machine machine)
     {
-        if (!slots.TryGetValue(machine.Id, out var slot)) slots.Add(machine.Id, slot = new(machine));
+        if (!slots.TryGetValue(machine.Id, out var slot)) slots.Add(machine.Id, slot = new(machine, supportsLayoutWrites));
         slot.ReadRequested = true;
         PumpDocument(slot);
     }
@@ -60,8 +61,8 @@ public sealed partial class CoreSession
         bool write = !slot.ReadRequested;
         if (write)
         {
-            args["version"] = slot.Document!.Version;
-            args["value"] = slot.Document.Value;
+            args["version"] = slot.Writable!.Version;
+            args["value"] = slot.Writable.Value;
             slot.NeedsSave = false;
         }
         else slot.ReadRequested = false;
@@ -79,7 +80,7 @@ public sealed partial class CoreSession
         if (request.Write)
         {
             if (ErrorKind(reply) == "conflict") slot.ReadRequested = true;
-            else if (result is not { } ack || !slot.Document!.Acknowledge(ack)) BlockWrites(slot);
+            else if (result is not { } ack || !slot.Writable!.Acknowledge(ack)) BlockWrites(slot);
             else if (!slot.NeedsSave) slot.ConfirmedDead.Clear(); // No unsaved prunes left to replay.
         }
         else if (result is { } read)
@@ -88,7 +89,7 @@ public sealed partial class CoreSession
             slot.Projection = document?.Projection ?? new();
             slot.Retained.Clear();
             slot.ConfirmedDead.IntersectWith(slot.Projection.LocalIds);
-            slot.Document = supportsLayoutWrites && slot.Failure == null ? document : null;
+            slot.Layout = document;
             slot.NeedsSave = false;
         }
         else
@@ -103,7 +104,6 @@ public sealed partial class CoreSession
     static void BlockWrites(LayoutSlot slot)
     {
         slot.Failure = LayoutFailure.CannotSave;
-        slot.Document = null;
         slot.NeedsSave = false;
     }
 
@@ -121,7 +121,7 @@ public sealed partial class CoreSession
         if (pendingPlacement is not { } pending ||
             await Task.WhenAny(pending.Completion, read).ConfigureAwait(false) != pending.Completion) return;
         pendingPlacement = null;
-        if (slots.TryGetValue(pending.Target.MachineId, out var slot) && slot.Document != null)
+        if (slots.TryGetValue(pending.Target.MachineId, out var slot) && slot.Writable != null)
             ProbeMissing(slot);
     }
 
@@ -141,7 +141,7 @@ public sealed partial class CoreSession
         var machine = slot.Machine;
         // Bound bursts from long-offline layouts without tying up other machines' probes.
         var pending = terminalRequests.Values.Where(r => r.Slot.Machine.Id == machine.Id).Select(r => r.LocalId).ToHashSet();
-        foreach (var localId in slot.Document!.Projection.LocalIds)
+        foreach (var localId in slot.Writable!.Projection.LocalIds)
         {
             if (pending.Count >= 16) break;
             if (!NeedsProbe(slot, localId) || !pending.Add(localId)) continue;
@@ -158,7 +158,7 @@ public sealed partial class CoreSession
         var (slot, localId) = request;
         var result = ActionResult(reply);
         bool ended = result is { } record ? Wire.Text(record, "reason") is "exited" or "killed" : ErrorKind(reply) == "not_found";
-        if (!slots.TryGetValue(slot.Machine.Id, out var current) || current.Document == null) return true;
+        if (!slots.TryGetValue(slot.Machine.Id, out var current) || current.Writable == null) return true;
         if (current == slot && !request.Stale && !IsLiveOrLaunching(slot.Machine, localId))
         {
             if (ended)
@@ -169,7 +169,7 @@ public sealed partial class CoreSession
             }
             slot.Retained.Add(localId);
             // A recovering tab settles an empty space without changing the saved document.
-            if (directory.PendingPrunes.Any(p => p.MachineId == slot.Machine.Id && current.Document.SavedTabs(p.SpaceId).Contains(localId)))
+            if (directory.PendingPrunes.Any(p => p.MachineId == slot.Machine.Id && current.Writable.SavedTabs(p.SpaceId).Contains(localId)))
             {
                 PublishCatalog();
                 return true;
@@ -204,7 +204,8 @@ public sealed partial class CoreSession
         foreach (var slot in slots.Values)
         {
             lock (gate) if (Stopping) break;
-            if (slot.Document is { } doc)
+            bool IsChild(string id) => catalog.IsChild(slot.Machine.AddressOf(id));
+            if (slot.Writable is { } doc)
             {
                 bool edited = doc.AppendUnplaced(next.On(slot.Machine));
                 if (supportsTerminalGet)
@@ -212,11 +213,13 @@ public sealed partial class CoreSession
                     if (change.Kind == CatalogEventKind.Resync || change.Address is { } address && LiveTerminal.AliasOf(address) == slot.Machine.RouteAlias)
                         slot.Retained.Clear();
                     slot.ConfirmedDead.RemoveWhere(id => IsLiveOrLaunching(slot.Machine, id));
-                    edited |= doc.Prune(slot.ConfirmedDead);
-                    ProbeMissing(slot);
                 }
+                // Known descendants are never tabs, even without terminal.get.
+                edited |= doc.Prune(id => slot.ConfirmedDead.Contains(id) || IsChild(id), supportsTerminalGet);
+                if (supportsTerminalGet) ProbeMissing(slot);
                 if (edited) slot.NeedsSave = changed = true;
             }
+            else if (slot.Layout != null) changed |= slot.Layout.Prune(IsChild, pruneEmpty: false);
             PumpDocument(slot);
         }
         if (changed) next = Project();
@@ -224,7 +227,7 @@ public sealed partial class CoreSession
         {
             foreach (var slot in slots.Values)
             {
-                if (slot.Document is not { } doc) continue;
+                if (slot.Writable is not { } doc) continue;
                 var machine = slot.Machine;
                 var occupied = next.On(machine).Select(t => t.Space.Id).ToHashSet();
                 foreach (var id in doc.Projection.OrderedIds)
@@ -243,13 +246,13 @@ public sealed partial class CoreSession
                 else selectedExit.ObservePlacement(directory);
             }
             foreach (var lease in attachments)
-                if (Disowned(lease.Target)) BeginDetach(lease);
+                if (Disowned(lease.Target, lease.Role)) BeginDetach(lease);
             ledger.Publish(next, change);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
     }
 
     // Reader under gate. A still-live tab losing ownership isn't an exit, even after an accepted kill.
-    bool Disowned(TerminalRef target) => AvailableMachine(target.MachineId, target.Address) == null ||
-        catalog.IsLive(target.Address) && !directory.Terminals.Any(t => t.Address == target.Address);
+    bool Disowned(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) => AvailableMachine(target.MachineId, target.Address) == null ||
+        catalog.IsLive(target.Address) && !directory.Contains(target.Address, role);
 }

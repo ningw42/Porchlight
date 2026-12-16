@@ -1,6 +1,6 @@
 # Porchlight
 
-Porchlight is a Windows desktop client for persistent HerdR terminals. These terms separate what keeps running on a machine from what a viewer connects and draws.
+Porchlight is a Windows desktop client for persistent HerdR terminals. These terms separate what keeps running on a machine from how a viewer organizes, connects, and draws it.
 
 ## Language
 
@@ -19,3 +19,7 @@ _Avoid_: Session, terminal control, view
 **Terminal view**:
 The UI-framework control that hosts a terminal surface inside a window or pane.
 _Avoid_: Surface, session
+
+**Backstage**:
+The unsupervised pickers and overlay card for live descendant terminal sessions spawned from Porchlight’s root workspace terminals, outside the tab strip and agent roster.
+_Avoid_: Unassigned, temporary tabs, sub-agent rows

@@ -23,7 +23,8 @@ Run `-Suite SpaceRows` to check that adding, pruning, or renaming a space preser
 
 ### Agents and notifications
 
-- `Agents` checks switcher alignment, the attention badge, the roster, exact jumps, and shared seen labels. Selecting an unlabelled child must open its temporary tab in the parent’s space and mark it seen without saving the tab. Losing the parent must detach that child. A completion behind Settings must stay unread until the main window regains focus.
+- `Agents` checks switcher alignment, the attention badge, the root-only roster, exact jumps, and shared seen labels. A completion behind Settings must stay unread until the main window regains focus.
+- `Backstage` uses the foreground fixture window to exercise all three stacks, ancestor search, keyboard selection, cross-space and cross-machine visits, and `--select`. It checks both live views across sidebar resizing, covered completion and handoff, scope changes, final output, and dismissal without reattaching. For a manual keyboard check, use a shell with word movement and verify that Alt+Left moves in the card rather than navigating.
 - `AgentNotices` checks card priority, collapsed-sidebar visibility, dismissal, exact and stale jumps, and withdrawal when a slow attachment becomes ready behind Settings.
 - `BackgroundNotifications` checks silence for the viewed terminal, one `NeedsInput` chime for another terminal while Settings is active, and only toasts while minimized. Restoring behind Settings clears toasts, a delayed tab creation reveals the previous pane’s unread alert, and the original prompt card still opens its terminal—all without another chime.
 

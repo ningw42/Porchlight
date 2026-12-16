@@ -330,16 +330,27 @@ public sealed partial class MainWindow : Window
         }
         if (startupPending)
         {
-            // Space order and membership can change with the first layout reply. Wait only for
-            // this machine, not for checkout names or other machines, before committing a viewer.
-            if (machine != null && catalog.AwaitingLayout(machine) && !useAvailableLayout)
+            // A mirrored child can be placed by its origin's doc.get rather
+            // than its own. Don't commit to an unplaced or stale labelled root.
+            var start = machine == null ? null : catalog.StartupSpace(machine, options.Select);
+            var child = catalog.Backstage.FirstOrDefault(t => t.Address == options.Select && t.Machine == machine);
+            bool awaiting = child != null ? catalog.AwaitingLayout(child.Origin) :
+                machine != null && (catalog.AwaitingLayout(machine) || options.Select != null && start == null &&
+                    catalog.Machines.Any(catalog.AwaitingLayout));
+            if (awaiting && !useAvailableLayout)
             {
                 if (initial) _ = FinishStartupIfLayoutIsLate(s);
                 ShowScope(catalog, machine, null);
                 return;
             }
             startupPending = false;
-            var start = machine == null ? null : catalog.StartupSpace(machine, options.Select);
+            if (child != null)
+            {
+                viewerNotice = null;
+                ShowScope(catalog, child.Origin, child.Space, enterSpace: !options.Browse);
+                if (!options.Browse) OpenCard(child.Target, new(child.Origin.Id, child.Space?.Id));
+                return;
+            }
             viewerNotice = machine == null ? "The requested machine is not available." :
                 machine.Available && options.Select != null && start == null ? "The requested terminal is not live on this machine." : null;
             if (!options.Browse && start != null && options.Select is { } exact)
@@ -393,7 +404,10 @@ public sealed partial class MainWindow : Window
             else if (handoff != null) FollowExitedTab(handoff);
             ShowTerminalTabs(machine, items);
             stripDirectory = catalog;
+            SpaceBackstage.Display("Space", space == null ? 0 : catalog.Backstage.Count(t =>
+                t.Origin.Id == machine?.Id && t.Space?.Id == space.Id));
             SyncWatchAndSidebar(catalog);
+            RefreshBackstage(catalog);
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
@@ -413,6 +427,8 @@ public sealed partial class MainWindow : Window
             {
                 group = new MachineSpaceGroup();
                 group.SpaceChanged += SpaceChanged;
+                group.SpaceInvoked += DismissCard;
+                group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
                 rows.Insert(i, group);
             }
@@ -421,6 +437,7 @@ public sealed partial class MainWindow : Window
                 rows.Remove(group);
                 rows.Insert(i, group);
             }
+            group.Stack.Display("Machine", catalog.Backstage.Count(t => t.Origin.Id == m.Id && t.Space == null));
             group.Display(m, catalog.SpacesFor(m), m.Id == selectedMachine?.Id ? selectedSpace : null);
         }
         while (rows.Count > machines.Count) rows.RemoveAt(rows.Count - 1);
@@ -437,6 +454,7 @@ public sealed partial class MainWindow : Window
         var space = machine != null && group.SelectedSpaceId is { } id ? catalog.SpacesFor(machine).FirstOrDefault(s => s.Id == id) : null;
         ++selectionIntent; startupPending = false; viewerNotice = null;
         ShowScope(catalog, machine, space, enterSpace: true);
+        DismissCard();
     }
 
     void SyncTerminalOptions()
@@ -486,11 +504,13 @@ public sealed partial class MainWindow : Window
         spaceTabs.Remember(machine, space, target.Address);
         if (requested == target)
         {
+            DismissCard();
             if (selectedExit != null) selectedExit.CreatingShell = false;
             return;
         }
         viewerNotice = null;
         SelectTerminal(target, space.Id);
+        DismissCard();
     }
 
     void SelectionStatus()

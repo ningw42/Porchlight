@@ -16,6 +16,7 @@ public sealed partial class MainWindow
     TabHandoff? ReconcileExit(MachineDirectory catalog)
     {
         var handoff = selectedExit?.Reconcile(catalog, stripDirectory);
+        if (card != null && handoff != null) return handoff with { Focus = HandoffFocus.None };
         // A delayed × must not adopt a control the user focused while waiting for the kill or prune.
         if (handoff?.Focus != HandoffFocus.FromSelection) return handoff;
         var current = viewerHost.SafeFocusMarker();
@@ -40,6 +41,7 @@ public sealed partial class MainWindow
             if (!existing.TryGetValue(target, out var tab))
             {
                 tab = new TabViewItem { Tag = target, IsClosable = session?.SupportsKill == true, MaxWidth = 240 };
+                tab.Tapped += (_, _) => DismissCard();
                 AutomationProperties.SetAutomationId(tab, $"TerminalTab-{terminal.Address}");
             }
             next[i] = tab;
@@ -113,6 +115,7 @@ public sealed partial class MainWindow
     async Task CreateShell(Machine machine, TerminalSpace? space)
     {
         if (closing || createIntent.HasValue || !machine.Available || session is not { SupportsCreate: true } gateway) return;
+        DismissCard();
         var intent = ++selectionIntent;
         createIntent = intent;
         var origin = selectedExit;

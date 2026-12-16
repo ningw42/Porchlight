@@ -1,14 +1,16 @@
 <Button x:Class="Porchlight.App.AgentRow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Porchlight.App"
     Style="{StaticResource SubtleButtonStyle}" Padding="4,3,6,3" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
   <Grid ColumnDefinitions="3,*" ColumnSpacing="6">
     <Border x:Name="CurrentMark" Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="2" Visibility="Collapsed" />
     <StackPanel Grid.Column="1">
-      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" MinHeight="22">
         <FontIcon x:Name="StatusIcon" FontSize="14" />
         <TextBlock x:Name="TitleText" Grid.Column="1" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
         <TextBlock x:Name="AppText" Grid.Column="2" MaxWidth="84" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+        <local:BackstageStack x:Name="StackButton" Grid.Column="2" Height="22" Opacity="0" IsHitTestVisible="False" />
       </Grid>
       <TextBlock x:Name="PromptText" Style="{ThemeResource CaptionTextBlockStyle}" />
       <TextBlock x:Name="ContextText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />

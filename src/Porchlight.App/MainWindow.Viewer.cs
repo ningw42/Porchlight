@@ -159,7 +159,7 @@ public sealed partial class MainWindow
             if (!Current()) return;
             selectedExit?.StreamEnded(end.Kind, mainActive && FocusedViewer() == bridge);
             RequestViewer(null);
-            ClearTerminalSelection(end.Message);
+            ClearTerminalSelection(card == null ? end.Message : "");
             RefreshList(gateway);
         }
     }
@@ -172,7 +172,7 @@ public sealed partial class MainWindow
         var end = await retiring.Completion;
         if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
         if (end.IsLocalDetach) return;
-        ShowStatus(viewerNotice = end.Message);
+        if (card == null) ShowStatus(viewerNotice = end.Message);
         if (selectedExit == null) return;
         selectedExit.StreamEnded(end.Kind, focused);
         RefreshList(session);
@@ -222,12 +222,15 @@ public sealed partial class MainWindow
             if (view != auxiliary || closing) return false;
             var directory = gateway.Directory;
             var machine = directory.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
-            if (session != gateway || machine == null || directory.StartupSpace(machine, target.Address) == null)
+            bool backstage = host == BackstageHost;
+            if (session != gateway || machine == null || (backstage
+                ? !directory.Backstage.Any(t => t.Target == target)
+                : directory.StartupSpace(machine, target.Address) == null))
                 throw new CoreException("That terminal or machine is no longer available.");
             view.Activate(mainActive);
             var bridge = MountViewer(view, gateway, target, machine.IsLocal, AttachmentRole.Auxiliary);
-            if (!await bridge.Ready || bridge.Completion.IsCompleted || view != auxiliary || closing) return false;
-            if (mainActive && viewerHost.SafeFocusMarker() == focusAfterCover) view.Focus();
+            if (!await bridge.Ready || view != auxiliary || closing) return false;
+            if (mainActive && !bridge.Completion.IsCompleted && (backstage || viewerHost.SafeFocusMarker() == focusAfterCover)) view.Focus();
             focusAfterCover = new object();
             opened = true;
             _ = ObserveEnd();
@@ -235,13 +238,19 @@ public sealed partial class MainWindow
 
             async Task ObserveEnd()
             {
-                await bridge.Completion;
-                if (view == auxiliary) await CloseAuxiliaryAsync();
+                var end = await bridge.Completion;
+                if (view != auxiliary || closing) return;
+                if (backstage) CardEnded(end);
+                else await CloseAuxiliaryAsync();
             }
         }
         finally
         {
-            if (!opened && view == auxiliary) await CloseAuxiliaryAsync();
+            if (!opened && view == auxiliary)
+            {
+                if (host == BackstageHost) DismissCard();
+                else await CloseAuxiliaryAsync();
+            }
         }
     }
 
@@ -252,7 +261,7 @@ public sealed partial class MainWindow
         focusAfterCover = new object();
         auxiliary = null;
         if (view.Mounted != null) releasingAuxiliary = view.DismissAsync();
-        if (!closing)
+        if (!closing && card == null)
         {
             viewerHost.SetInteractive(true);
             SyncWatchAndSidebar();

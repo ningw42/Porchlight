@@ -22,6 +22,11 @@ function WriteEvent($e) {
     WriteFrame $eventChannel 0 ($utf8.GetBytes("$event`n"))
 }
 function EndStream($route, $end) {
+    if ($auxiliary -and $state.auxiliary.activeAddress -ceq $route) {
+        WriteFrame $auxiliary 2 ($utf8.GetBytes(($end | ConvertTo-Json -Compress)))
+        $script:auxiliary = 0; $state.auxiliary.activeAddress = $null
+        return
+    }
     if (!$active -or $state.activeAddress -cne $route -or $holdingClose) { throw "No attached stream for $route" }
     WriteFrame $active 2 ($utf8.GetBytes(($end | ConvertTo-Json -Compress)))
     $script:active = 0; $state.activeAddress = $null
@@ -106,6 +111,8 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     while ([Threading.Tasks.Task]::WhenAny($state.catalogEdit.Task, $read).GetAwaiter().GetResult() -ne $read) {
         $edit = $state.catalogEdit.Task.Result
         $exitSignal = $state.exitSignal; $state.exitSignal = $null
+        # Snapshot the event before allowing the next command to replace its payload.
+        $agentEvent = $state.agentEvent
         $state.catalogEdit = [Threading.Tasks.TaskCompletionSource[string]]::new()
         switch ($edit) {
             { $_ -in 'confirm-create','confirm-after-navigation' } {
@@ -155,7 +162,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 $targets.Remove('core-studio/t76')
                 WriteEvent @{ type='removed'; terminal='studio/t76' }
             }
-            'agent-event' { WriteEvent $state.agentEvent }
+            'agent-event' { WriteEvent $agentEvent }
             'agent-resumed' {
                 WriteEvent @{ type='status'; terminal='t77'; data=@{status=@{app='codex'; state='working'}} }
             }
@@ -318,7 +325,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         }
         'terminal.attach' {
             $address = $request.params.terminal
-            $view = if ($active -and !$auxiliary -and $state.auxiliary.nextTerminal -ceq $address) { $state.auxiliary }
+            $view = if (!$auxiliary -and $state.auxiliary.nextTerminal -ceq $address) { $state.auxiliary }
                 elseif (!$active) { $state }
                 else { throw "Attach to $address before empty CLOSE acknowledgement on channel $active" }
             if (!$subscribed -or !$view.nextTerminal -or $address -cne $view.nextTerminal -or !$targets.ContainsKey($address)) {

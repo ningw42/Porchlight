@@ -88,7 +88,7 @@ Invoke-SmokeFixture -Test {
 # Browse has a selected space but no viewed terminal, even when --select names a reporting agent.
 $Startup = 'Browse'
 Invoke-SmokeFixture -Instant -BeforeConnect {
-    # All six rows must be visible together for the inset and indentation checks.
+    # All six root rows must be visible together for the inset checks.
     ResizeFixtureInDips 1200 800
     $state.supportsLabel = $true
     $state.layouts = [hashtable]::Synchronized(@{})
@@ -97,6 +97,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         t76 = @{ address='t76'; name='work sibling'; state='live'; status=@{app='pi'; state='working'}; labels=@{'porchlight.space'='sp1'} }
         t77 = @{ address='t77'; name='build logs'; state='live'; status=@{app='codex'; state='blocked'; kind='permission'}; status_ms=1 }
         t78 = @{ address='t78'; name='test logs'; state='live'; parent='t99'; status=@{app='pi'; state='blocked'}; status_ms=2 }
+        t80 = @{ address='t80'; state='live'; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp2'} }
+        t81 = @{ address='t81'; state='live'; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp2'} }
         t90 = @{ address='t90'; state='live'; status=@{app='pi'; state='blocked'} }
         t91 = @{ address='t91'; state='live'; parent='t90'; status=@{app='pi'; state='working'} }
         'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; turn=7; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp1'; 'porchlight.seen'='6'} }
@@ -111,7 +113,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $agentsMode = Pattern AgentsMode ([SelectionItemPattern]::Pattern)
     $roster = FindId AgentRoster
     $parentId = 'AgentRow-core-studio-studio/t76'; $childId = 'AgentRow-core-studio-studio/t85'
-    $order = 'AgentRow-core-local-t77','AgentRow-core-local-t78',$parentId,$childId,'AgentRow-core-local-t76','AgentRow-core-local-t75'
+    $order = 'AgentRow-core-local-t77',$parentId,'AgentRow-core-local-t76','AgentRow-core-local-t75','AgentRow-core-local-t80','AgentRow-core-local-t81'
     function AgentButtons {
         $roster.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) |
             Where-Object { $_.Current.AutomationId -like 'AgentRow-*' }
@@ -119,8 +121,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $rows = WaitFor 'agent rows' { AgentButtons }
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
     if ($rows[0].Current.Name -cne 'Needs input: Permission, build logs, Codex, Local · Tools' -or
-        $rows[2].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or
-        $rows[3].Current.Name -cne 'Needs input: Question, worker, Codex, studio · Work') { throw "Wrong agent descriptions: $($rows.Current.Name)" }
+        $rows[1].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or (FindId $childId)) { throw "Wrong agent descriptions: $($rows.Current.Name)" }
     # UIA exposes the clipped viewport while the newly visible sidebar is being arranged.
     [void](WaitFor 'settled agent rows with 16-DIP sidebar insets' {
         $viewport = $roster.Current.BoundingRectangle
@@ -131,7 +132,6 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         }
         $true
     })
-    if ($rows[3].Current.BoundingRectangle.Left -le $rows[2].Current.BoundingRectangle.Left) { throw 'Child row is not indented' }
     CheckSwitcherLayout $rows[0] 2 $scale
     ResizeFixtureInDips 920 380
     $scroll = $roster.GetCurrentPattern([ScrollPattern]::Pattern)
@@ -146,7 +146,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     ResizeFixtureInDips 1200 800
     [void](WaitFor 'visible attention count of two' { (VisibleBadge).Current.Name -ceq '2' })
     $state.catalogEdit.SetResult('agent-resumed')
-    $afterResume = $order[1,2,3,0,4,5] -join ','
+    $afterResume = $order[1,0,2,3,4,5] -join ','
     [void](WaitFor 'resumed agent moves below Done and badge updates' {
         (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1' -and ((AgentButtons).Current.AutomationId -join ',') -ceq $afterResume
     })
@@ -173,55 +173,29 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     ActivateFixtureWindow
     [void](WaitFor 'only main window activation marks the mounted turn seen' { !$state.expectSeen -and (FindId $parentId).Current.Name -clike 'Idle,*' })
     CloseSettings $settings
-    $state.expectSeen = @{ route='core-studio/t85'; turn='0' }
-    AuthorizeAttach core-studio/t85
-    (Pattern $childId ([InvokePattern]::Pattern)).Invoke()
-    $remoteWork['core-studio/t85'] = 'studio/t85 · worker'
-    [void](WaitFor 'exact child remains highlighted in Agents' {
-        $agentsMode.Current.IsSelected -and (PaneMatches core-studio/t85 $remoteWork['core-studio/t85']) -and !$state.expectSeen -and (FindId $childId).Current.ItemStatus -ceq 'Current terminal'
-    })
-    if ($CheckFocus) {
-        CheckTerminalFocus core-studio/t85
-        # First select the parent tab, then invoke its row while the gateway withholds the attach grant.
-        $state.holdAttach = $true
-        AuthorizeAttach core-studio/t76
-        (Find-TerminalItem (FindId TerminalTabs) $viewer.Id $remoteWork['core-studio/t76']).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
-        [void](WaitFor 'pending remote attach' { $state.activeAddress -ceq 'core-studio/t76' })
-        (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
-        $state.catalogEdit.SetResult('grant-attach')
-        CheckTerminalFocus core-studio/t76
-        AuthorizeAttach core-studio/t85
-        (Pattern $childId ([InvokePattern]::Pattern)).Invoke()
-        CheckTerminalFocus core-studio/t85
-    }
     (FindId SettingsButton).SetFocus()
-    (Pattern $childId ([InvokePattern]::Pattern)).Invoke() # No second attach or seen write authorized.
-    if ($CheckFocus) { CheckTerminalFocus core-studio/t85 }
+    (Pattern $parentId ([InvokePattern]::Pattern)).Invoke() # No second attach or seen write authorized.
+    if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
     if (!$agentsMode.Current.IsSelected) { throw 'Refocusing the mounted agent left Agents mode' }
     SelectMode SpacesMode
-    CheckScope core-studio Work $remoteWork core-studio/t85
+    CheckScope core-studio Work $remoteWork core-studio/t76
     $saved = $state.layouts['core-studio'].value.spaces[0].terminals
     if (($saved -join ',') -cne 't74,t76') { throw "Expected only the direct tabs in Work, got $saved" }
     if ((Pattern MachineGroup-core-studio ([ExpandCollapsePattern]::Pattern)).Current.ExpandCollapseState -ne 'Expanded') { throw 'Jump did not expand the machine' }
     CommitTerminal $remoteWork core-studio/t74
-    CommitTerminal $remoteWork core-studio/t85
+    CommitTerminal $remoteWork core-studio/t76
     SelectSpace core-local Work $localWork t74
-    SelectSpace core-studio Work $remoteWork core-studio/t85 # Remember the jumped-to child, not the first sibling.
+    SelectSpace core-studio Work $remoteWork core-studio/t76 # Remember the jumped-to root, not the first sibling.
     SelectMode AgentsMode
     $stale = Pattern AgentRow-core-local-t77 ([InvokePattern]::Pattern)
     SendCatalogEdit finish-terminal t77
     [void](WaitFor 'local agent left the roster' { !(FindId AgentRow-core-local-t77) })
     $stale.Invoke() # A click carrying the old identity, after the catalog changed. No attach/detach authorized.
     [void](WaitFor 'stale-target notice without replacing the pane' {
-        (FindId Status).Current.Name -ceq 'That terminal is no longer available.' -and (PaneMatches core-studio/t85 $remoteWork['core-studio/t85'])
+        (FindId Status).Current.Name -ceq 'That terminal is no longer available.' -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76'])
     })
-    (Pattern $childId ([InvokePattern]::Pattern)).Invoke()
-    [void](WaitFor 'refocusing the live child clears the stale-target notice' { StatusHidden })
-    $state.expectDetach = $true
-    $state.catalogEdit.SetResult('agent-vanished')
-    [void](WaitFor 'lost parent removes its child and detaches without selecting the surviving tab' {
-        !(FindId $parentId) -and !(FindId $childId) -and (PaneMatches $null '') -and (TabsMatch @($remoteWork['core-studio/t74']) '')
-    })
+    (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
+    [void](WaitFor 'refocusing the live root clears the stale-target notice' { StatusHidden })
     SelectMode SpacesMode
     $state.catalogEdit.SetResult('disconnect')
     [void](WaitFor 'disconnected machine browser is disabled' { !(FindId MachineBrowser).Current.IsEnabled })

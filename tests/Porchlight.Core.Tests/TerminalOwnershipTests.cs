@@ -32,81 +32,106 @@ public class TerminalOwnershipTests
     }
 
     [TestMethod]
-    public async Task QualifiedDescendantsShareTheirSavedAncestorsSpaceAfterAllDirectTabs()
+    public async Task OnlyParentlessOwnedTerminalsBecomeTabsOrSupervisedAgents()
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([
-            Agent("t8", labels: Peer.Labels, cwd: "/Local"), Agent("t1", "studio/t8"),
-            Agent("studio/t10", "t8", cwd: "/Child"), Agent("studio/t3", "core-studio/t9"),
-            Agent("studio/t9", "studio/t10"), Agent("studio/t8", cwd: "/Project"),
-            Agent("studio/t7", "peer/t8"), Agent("studio/t6", "t6"),
-            Agent("studio/t4", "t5"), Agent("studio/t5", "studio/t4")
+            Agent("t1", labels: Peer.Labels), Agent("t2", "t1", Peer.Labels),
+            Agent("t3"), Agent("t4", "t3", Peer.Labels), Agent("t5", "t6", Peer.Labels),
+            Agent("t7", "t7", Peer.Labels), Agent("t8", " ", Peer.Labels)
+        ], docs: false);
+        Assert.AreEqual("t1", s.Terminals.Single().Address);
+        Assert.AreEqual("t1", s.Agents.Single().Target.Address);
+    }
+
+    [TestMethod]
+    public async Task MirroredChildrenUseGatewayAddressesAndCollapseFinishedIntermediateHops()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([
+            Agent("t8", labels: Peer.Labels, cwd: "/Local"), Agent("studio/t8", cwd: "/Remote"),
+            Agent("studio/t10", "t8", Peer.Labels), Agent("studio/t3", "core-studio/t9"),
+            new { address = "studio/t9", state = "finished", parent = "studio/t10" },
+            Agent("t1", "studio/t8"), Agent("studio/t7", "peer/t8"), Agent("t4", "unknown/t8")
         ], docs: true, remote: true, save: true);
         await p.ReplyLayout(Peer.Space("work", "", "t8"));
         await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(Peer.Space("work", "/Saved", "t8")));
         await p.Fence();
-        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        var space = s.Directory.SpacesFor(remote).Single();
-        Assert.AreEqual("Project", space.DisplayName);
-        CollectionAssert.AreEqual(new[] { "t8", "studio/t8", "studio/t3", "studio/t9", "studio/t10" },
-            s.Terminals.Select(t => t.Address).ToArray());
-        var root = s.Agents.Single(a => a.Machine == remote);
-        var child = root.SubAgents.Single();
-        var grandchild = child.SubAgents.Single();
-        var leaf = grandchild.SubAgents.Single();
-        Assert.AreEqual(("studio/t8", "studio/t10", "studio/t9", "studio/t3"),
-            (root.Target.Address, child.Target.Address, grandchild.Target.Address, leaf.Target.Address));
-        Assert.AreSame(space, leaf.Terminal.Space);
-        Assert.AreSame(space, s.Directory.StartupSpace(remote, "studio/t3"));
+        var directory = s.Directory;
+        var local = directory.Machines.Single(m => m.IsLocal);
+        var remote = directory.Machines.Single(m => !m.IsLocal);
+        Assert.AreEqual(4, directory.Backstage.Count);
+        var leaf = directory.Backstage.Single(t => t.Address == "studio/t3");
+        Assert.AreEqual(new TerminalRef(Peer.Studio, "studio/t3"), leaf.Target);
+        Assert.AreSame(local, leaf.Origin);
+        Assert.AreSame(directory.SpacesFor(local).Single(), leaf.Space);
+        Assert.AreEqual("t8", leaf.Root?.Address);
+        Assert.AreEqual("studio/t10", leaf.Parent?.Address);
+        Assert.IsNull(leaf.Parent?.Parent);
+        Assert.AreSame(remote, directory.Backstage.Single(t => t.Address == "t1").Origin);
+        CollectionAssert.AreEqual(new[] { "studio/t7", "studio/t10", "studio/t3" },
+            s.Agents.Single(a => a.Machine == local).Backstage.Select(t => t.Address).ToArray());
     }
 
     [TestMethod]
-    public async Task TheHopLimitCountsFromTheLastDirectAncestorNotAnInheritedTab()
+    public async Task AReadOnlyLayoutContainingOnlyDescendantsCannotSupplyASurvivingSpace()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([
+            new { address = "t1", state = "finished", labels = Peer.Labels }, Agent("t2", "t1", Peer.Labels)
+        ], docs: true);
+        await p.ReplyLayout(Peer.Space("work", "/Work", "t2"), Peer.Space("empty", "/Empty"));
+        await p.Fence();
+        Assert.AreEqual("empty", s.Directory.SpacesFor(s.Directory.Machines.Single()).Single().Id);
+        Assert.IsNull(s.Directory.Backstage.Single().Space);
+    }
+
+    [TestMethod]
+    public async Task DeepLineageSurvivesRemovalWithoutPromotingALabelledChild()
     {
         using var p = new Peer();
         var chain = Enumerable.Range(2, 33).Select(n => Agent($"t{n}", $"t{n - 1}"));
         await using var s = await p.OpenSnapshot([Agent("t1", labels: Peer.Labels), .. chain], docs: false);
-        var local = s.Directory.Machines.Single();
-        Assert.AreEqual("work", s.Directory.StartupSpace(local, "t33")?.Id);
-        Assert.IsNull(s.Directory.StartupSpace(local, "t34"));
-
+        Assert.AreEqual("t34", s.Agents.Single().Backstage.Last().Address);
         await p.TerminalEvent(81, "t2", "labels", new { labels = new Dictionary<string, string> { ["porchlight.space"] = "other" } });
-        Assert.AreEqual("other", s.Directory.StartupSpace(local, "t34")?.Id);
-        await p.TerminalEvent(82, "t2", "lost", null);
+        await p.TerminalEvent(82, "t2", "removed", null);
+        var children = s.Agents.Single().Backstage;
+        Assert.AreEqual(32, children.Count);
+        Assert.AreEqual("t3", children[0].Address);
+        Assert.IsNull(children[0].Parent);
+        Assert.AreEqual("work", children[^1].Space?.Id);
         Assert.AreEqual("t1", s.Terminals.Single().Address);
-        Assert.IsEmpty(s.Agents.Single().SubAgents);
     }
 
-    [TestMethod, DataRow(false, false), DataRow(false, true), DataRow(true, false), DataRow(true, true)]
-    public async Task LosingTheLiveParentDetachesItsStillRunningChildWithoutAHandoff(bool killAccepted, bool otherSpace)
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task DisconnectOfEitherMachineRetiresTheCardButNotTheWorkspace(bool remoteOrigin)
     {
         using var p = new Peer();
-        var survivor = otherSpace ? Agent("t2", labels: new Dictionary<string, string> { ["porchlight.space"] = "other" }) : Peer.Owned("t2");
-        await using var s = await p.OpenSnapshot([Peer.Owned("t1"), survivor, Agent(Peer.Address, "t1")], docs: false);
-        var target = new TerminalRef(s.Identity.Id, Peer.Address);
-        var selection = new SelectedTabExit(target, "work");
-        s.TrackSelection(selection);
-        var before = s.Directory;
-        if (killAccepted) { selection.BeginKill(); selection.KillAccepted(); }
-        var lease = await p.Attach(s, _ => { });
-        int bytes = await p.WriteTerminalEvent(81, "t1", "finished", null);
-        Assert.IsEmpty(await p.Expect(4, 2));
-        await p.Write(4, 2, []);
-        await p.Credit(9, bytes);
-        Assert.AreEqual(EndKind.Detached, (await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
-        Assert.AreEqual("t2", s.Terminals.Single().Address);
-        selection.StreamEnded(EndKind.Detached, paneFocused: false);
-        Assert.AreEqual(killAccepted ? TabHandoff.Revoke : null, selection.Reconcile(s.Directory, before));
-        await p.Fence();
+        string parent = remoteOrigin ? "studio/t8" : "t8", child = remoteOrigin ? "t9" : "studio/t9";
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Agent(parent, labels: Peer.Labels), Agent(child, parent)],
+            docs: false, remote: true);
+        var workspace = await p.Attach(s, _ => { });
+        var target = s.Directory.Backstage.Single().Target;
+        var card = s.Attach(child, 24, 80, _ => { }, target.MachineId, AttachmentRole.Auxiliary);
+        await p.Attached((await p.Request("terminal.attach")).Id, channel: 5, address: child);
+        Assert.IsTrue(await card.Accepted);
+        s.RefreshMachines();
+        await p.Reply((await p.Request("machine.list")).Id,
+            new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "unreachable" } } });
+        Assert.IsEmpty(await p.Expect(5, 2));
+        await p.Write(5, 2, []);
+        Assert.AreEqual(EndKind.Detached, (await card.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
+        Assert.IsEmpty(s.Directory.Backstage);
+        await p.Detach(workspace, 4);
     }
 
     [TestMethod]
     public async Task ReassignedAliasDoesNotInheritThePreviousMachinesLiveTree()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "t1")],
+        await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")],
             docs: false, remote: true);
-        Assert.AreEqual("studio/t2", s.Agents.Single().SubAgents.Single().Target.Address);
+        Assert.AreEqual("studio/t2", s.Agents.Single().Backstage.Single().Target.Address);
         s.RefreshMachines();
         await p.Reply((await p.Request("machine.list")).Id,
             new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
@@ -114,34 +139,30 @@ public class TerminalOwnershipTests
         Assert.IsEmpty(s.Terminals);
         await p.TerminalEvent(81, "studio/t1", "created", Agent("studio/t1", labels: Peer.Labels));
         Assert.AreEqual("studio/t1", s.Terminals.Single().Address);
-        Assert.IsEmpty(s.Agents.Single().SubAgents);
+        Assert.IsEmpty(s.Agents.Single().Backstage);
     }
 
     [TestMethod]
-    public async Task AReportingCycleKeepsTheDirectAncestorAboveItsTemporaryChildren()
+    public async Task LabelsCannotMakeACycleOwned()
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([
             Agent("t1", "t3", Peer.Labels), Agent("t2", "t1"), Agent("t3", "t2")
         ], docs: false);
-        var root = s.Agents.Single();
-        Assert.AreEqual("t1", root.Target.Address);
-        var child = root.SubAgents.Single();
-        Assert.AreEqual("t2", child.Target.Address);
-        Assert.AreEqual("t3", child.SubAgents.Single().Target.Address);
-        Assert.IsEmpty(child.SubAgents.Single().SubAgents);
+        Assert.IsEmpty(s.Agents);
+        Assert.IsEmpty(s.Directory.Backstage);
     }
 
     [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(false, true), DataRow(true, true)]
     public async Task ReassignedAliasKeepsTheReplacementTreeThatArrivedBeforeMachineList(bool resync, bool stalePoll)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "t1")],
+        await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")],
             docs: false, remote: true);
         s.RefreshMachines();
         int list = (await p.Request("machine.list")).Id;
         var root = Agent("studio/t1", labels: Peer.Labels, cwd: "/Replacement");
-        var child = Agent("studio/t3", "t1");
+        var child = Agent("studio/t3", "studio/t1");
         if (resync)
         {
             byte[] missed = [.. JsonSerializer.SerializeToUtf8Bytes(new { method = "missed",
@@ -169,7 +190,7 @@ public class TerminalOwnershipTests
         var agent = s.Agents.Single();
         Assert.AreEqual(new TerminalRef("replacement", "studio/t1"), agent.Target);
         Assert.AreEqual("Replacement", agent.Terminal.Space.DisplayName);
-        Assert.AreEqual(new TerminalRef("replacement", "studio/t3"), agent.SubAgents.Single().Target);
+        Assert.AreEqual(new TerminalRef("replacement", "studio/t3"), agent.Backstage.Single().Target);
         Assert.IsEmpty(s.DrainNotifications());
     }
 }

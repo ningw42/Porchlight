@@ -10,8 +10,10 @@ namespace Porchlight.App;
 
 public sealed partial class MachineSpaceGroup : UserControl
 {
+    internal BackstageStack Stack => StackButton;
     internal Machine Machine { get; private set; } = null!;
     internal event Action<MachineSpaceGroup>? SpaceChanged;
+    internal event Action? SpaceInvoked;
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
     readonly ObservableCollection<TerminalSpace> shownSpaces = [];
     internal string? SelectedSpaceId => (Spaces.SelectedItem as TerminalSpace)?.Id;
@@ -30,6 +32,8 @@ public sealed partial class MachineSpaceGroup : UserControl
     {
         InitializeComponent();
         Spaces.ItemsSource = shownSpaces;
+        Spaces.IsItemClickEnabled = true;
+        Spaces.ItemClick += (_, e) => { if (e.ClickedItem == Spaces.SelectedItem) SpaceInvoked?.Invoke(); };
     }
 
     void HeaderLoaded(object sender, RoutedEventArgs e)
@@ -52,6 +56,7 @@ public sealed partial class MachineSpaceGroup : UserControl
         if (Machine != machine)
         {
             Machine = machine;
+            AutomationProperties.SetAutomationId(StackButton, $"MachineBackstage-{machine.Id}");
             AutomationProperties.SetName(CreateSpaceButton, $"Create space on {machine.DisplayName}");
             MachineName.Text = machine.DisplayName;
             StateLabel.Text = machine.State.Replace('_', ' ');

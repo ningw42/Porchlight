@@ -1,0 +1,151 @@
+using namespace System.Windows.Automation
+
+. "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
+
+function CheckCard($route) {
+    $control = (WaitForTerminalText BackstageCard $root "Fixture $route").DocumentRange.GetEnclosingElement()
+    [void](WaitFor "focused card on $route over a covered workspace" {
+        $control.Current.HasKeyboardFocus -and $state.auxiliary.focusedAddress -ceq $route -and !$state.focusedAddress -and !$original.Current.IsEnabled
+    })
+    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $bounds = (FindId BackstageCard).Current.BoundingRectangle
+    if ([Math]::Abs($bounds.Width - .88 * $frame.Width) -gt 2 -or [Math]::Abs($bounds.Height - .88 * $frame.Height) -gt 2 -or
+        [Math]::Abs($bounds.Left + $bounds.Right - $frame.Left - $frame.Right) -gt 2 -or
+        [Math]::Abs($bounds.Top + $bounds.Bottom - $frame.Top - $frame.Bottom) -gt 2) { throw "Card $bounds should be centered at 88% of $frame" }
+}
+
+function InvokeButton($id) { (Pattern $id ([InvokePattern]::Pattern)).Invoke() }
+
+function Results {
+    $list = FindId Results
+    if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
+}
+
+$Startup = 'Default'
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{
+        'core-studio/t85' = @{ address='studio/t85'; name='worker'; state='live'; parent='t74'; cwd='/build'; status=@{app='codex'; state='blocked'} }
+    }
+} -Test {
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+    [void](WaitFor 'one child on Space stack' { (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 1' })
+    $original.SetFocus()
+    ActivateFixtureWindow
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'single-item picker before attaching' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results)[0].Current.Name -like 'worker, studio/t85*' })
+    if (FindId BackstageCard) { throw 'A single item bypassed the picker' }
+    SendFixtureKey $root Escape
+    CheckTerminalFocus t74
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    $state.auxiliary = $aux = [hashtable]::Synchronized(@{ nextTerminal='core-studio/t85'; resizeCount=0 })
+    SendFixtureKey $root Enter
+    CheckCard core-studio/t85
+    if ((FindId CardSwitcher).Current.Name -notlike '*studio*') { throw 'Missing remote execution cue' }
+    $aux.expectInputByte = 27
+    SendFixtureKey $root Escape
+    [void](WaitFor 'Escape passes through to the card' { $null -eq $aux.expectInputByte })
+    ToggleSidebarWithViewer
+    CheckCard core-studio/t85
+    $aux.expectDetach = $true
+    InvokeButton DismissBackstage
+    CheckTerminalFocus t74
+    if (!$original.Current.IsEnabled -or !$original.Current.HasKeyboardFocus) { throw 'Dismissal replaced the covered viewer' }
+}
+
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    $state.layouts = [hashtable]::Synchronized(@{})
+    $state.extraTargets = @{
+        t75 = @{address='t75'; name='Personal agent'; state='live'; labels=@{'porchlight.space'='sp2'}; status=@{app='pi'; state='working'}}
+        t83 = @{address='t83'; name='Review'; state='live'; parent='t75'}
+        t84 = @{address='t84'; name='Trace'; state='finished'; parent='t83'}
+        t85 = @{address='t85'; name='Shell'; state='live'; parent='t84'; cwd='/somewhere'; labels=@{'porchlight.space'='sp1'}}
+        t86 = @{address='t86'; name='Helper'; state='live'; parent='t75'}
+    }
+} -Test {
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+    $original.SetFocus()
+    ActivateFixtureWindow
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    $row = WaitFor 'agent in Personal' { FindId AgentRow-core-local-t75 }
+    $row.SetFocus()
+    InvokeButton AgentBackstage-core-local-t75
+    [void](WaitFor 'agent picker for all live descendants' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
+    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('ReVieW')
+    [void](WaitFor 'filter by live ancestor, omitting the finished hop' { @(Results).Count -eq 2 -and @(Results)[1].Current.Name -like 'Shell, t85*' })
+    $state.auxiliary = $aux = [hashtable]::Synchronized(@{ nextTerminal='t85'; resizeCount=0; holdAttach=$true })
+    SendFixtureKey $root DownArrow
+    SendFixtureKey $root Enter
+    [void](WaitFor 'pending card attach without switching Spaces' { !$aux.holdAttach -and !$original.Current.IsEnabled -and (FindId Crumb-t75) -and (FindId Crumb-t83) -and !(FindId Crumb-t84) })
+    SendAgentEvent status t74 @{status=@{state='working'}}
+    [void](WaitFor 'covered root working' { (FindId AgentRow-core-local-t74).Current.Name -like 'Working,*' })
+    SendAgentEvent status t74 @{status=@{state='idle'}}
+    SendAgentEvent turn t74 @{turn=1}
+    [void](WaitFor 'covered completion is unread with foreground notice above veil' { (FindId AgentRow-core-local-t74).Current.Name -like 'Done,*' -and (FindId ActivateNotice) })
+    SendCatalogEdit grant-attach
+    CheckCard t85
+    SendAgentEvent status t75 @{status=$null}
+    [void](WaitFor 'Agent shortcut disappears' { !(FindId AgentRow-core-local-t75) })
+    InvokeButton CardSwitcher
+    [void](WaitFor 'switcher steps down to grouped Space scope' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
+    SendFixtureKey $root Escape
+    CheckCard t85
+    SendCatalogEdit finish-terminal t75
+    [void](WaitFor 'closed Space steps down without replay' { !(FindId Crumb-t75) -and (FindId Crumb-t83) -and !($state.layouts['core-local'].value.spaces.id -contains 'sp2') })
+    CheckCard t85
+    $aux.expectDetach = $true
+    $aux.nextTerminal = 't83'
+    InvokeButton Crumb-t83
+    CheckCard t83
+    SendCatalogEdit finish-terminal t83
+    SendCatalogEdit stream-end t83 @{reason='exited'; exit_code=7}
+    [void](WaitFor 'exit banner' { (FindId ExitMessage).Current.Name -eq 'Program exited (code 7).' })
+    [void](WaitForTerminalText BackstageCard $root 'Fixture t83')
+    if ($original.Current.IsEnabled -or $state.focusedAddress) { throw 'Exit redirected input to the workspace' }
+    InvokeButton DismissExit
+    CheckTerminalFocus t74
+    [void](WaitFor 'dismissal watches the same workspace' { (FindId AgentRow-core-local-t74).Current.Name -like 'Idle,*' -and !(FindId ActivateNotice) })
+    (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
+    [void](WaitFor 'remaining two children on Machine stack' { (FindId MachineBackstage-core-local).Current.Name -ceq 'Machine Backstage, 2' })
+    InvokeButton MachineBackstage-core-local
+    [void](WaitFor 'machine picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
+    $aux.nextTerminal = 't85'
+    SendFixtureKey $root Enter
+    CheckCard t85
+    $aux.expectDetach = $true
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    InvokeButton AgentRow-core-local-t74
+    CheckTerminalFocus t74
+    if (FindId BackstageCard) { throw 'Explicit navigation left the card open' }
+}
+
+Invoke-SmokeFixture -SelectBackstage 'studio/t85' -BeforeConnect {
+    $state.layouts = [hashtable]::Synchronized(@{})
+    $state.extraTargets = @{
+        'core-studio/t85' = @{address='studio/t85'; name='helper'; state='live'; parent='t74'}
+    }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='core-studio/t85'; resizeCount=0})
+    (FindId SidebarToggle).SetFocus()
+    ActivateFixtureWindow
+} -Test {
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+    CheckCard core-studio/t85
+    AuthorizeAttach t76
+    SendCatalogEdit finish-terminal,stream-end t74 @{reason='exited'; exit_code=0}
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t76').DocumentRange.GetEnclosingElement()
+    CheckCard core-studio/t85
+    if (FindId Crumb-t74) { throw 'Exited root is still in the breadcrumb' }
+    InvokeButton CardSwitcher
+    [void](WaitFor 'Closed Terminals group after handoff' {
+        (FindId BackstageSearch).Current.HasKeyboardFocus -and (FindId Results).FindFirst('Descendants',[PropertyCondition]::new([AutomationElement]::NameProperty,'Closed Terminals'))
+    })
+    SendFixtureKey $root Escape
+    CheckCard core-studio/t85
+    AuthorizeAttach t75
+    SendCatalogEdit stream-end,finish-terminal t76 @{reason='exited'; exit_code=0}
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t75').DocumentRange.GetEnclosingElement()
+    CheckCard core-studio/t85
+    $state.auxiliary.expectDetach = $true
+    InvokeButton DismissBackstage
+    CheckTerminalFocus t75
+}

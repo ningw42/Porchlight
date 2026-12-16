@@ -47,11 +47,15 @@
         <VisualState x:Name="ActionRevealed">
           <VisualState.StateTriggers>
             <StateTrigger IsActive="{x:Bind NativeHeader.IsPointerOver, Mode=OneWay}" />
+            <StateTrigger IsActive="{x:Bind StackButton.IsPointerOver, Mode=OneWay}" />
+            <StateTrigger IsActive="{x:Bind KeyboardFocused(StackButton.FocusState), Mode=OneWay}" />
             <StateTrigger IsActive="{x:Bind CreateSpaceButton.IsPointerOver, Mode=OneWay}" />
             <StateTrigger IsActive="{x:Bind KeyboardFocused(NativeHeader.FocusState), Mode=OneWay}" />
             <StateTrigger IsActive="{x:Bind KeyboardFocused(CreateSpaceButton.FocusState), Mode=OneWay}" />
           </VisualState.StateTriggers>
           <VisualState.Setters>
+            <Setter Target="StackButton.Opacity" Value="1" />
+            <Setter Target="StackButton.IsHitTestVisible" Value="True" />
             <Setter Target="CreateSpaceButton.Opacity" Value="1" />
             <Setter Target="CreateSpaceButton.IsHitTestVisible" Value="True" />
           </VisualState.Setters>
@@ -81,12 +85,15 @@
           <TextBlock x:Name="MachineName" Style="{ThemeResource BodyStrongTextBlockStyle}" Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" />
           <TextBlock x:Name="StateLabel" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </StackPanel>
-        <Button x:Name="CreateSpaceButton" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}"
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
+          <local:BackstageStack x:Name="StackButton" Height="32" Opacity="0" IsHitTestVisible="False" />
+          <Button x:Name="CreateSpaceButton" Style="{StaticResource SubtleButtonStyle}"
                 Width="32" Height="32" Padding="0" VerticalAlignment="Center" Visibility="Collapsed" IsEnabled="False"
                 Opacity="0" IsHitTestVisible="False" ToolTipService.ToolTip="Create space"
                 AutomationProperties.Name="Create space" Click="CreateSpaceClicked">
           <FontIcon Glyph="&#xE710;" FontSize="14" />
-        </Button>
+          </Button>
+        </StackPanel>
       </Grid>
     </Expander.Header>
     <ListView x:Name="Spaces" Margin="4" SelectionMode="Single" SelectionChanged="SpaceSelectionChanged"
