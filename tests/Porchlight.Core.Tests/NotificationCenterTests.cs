@@ -15,6 +15,21 @@ public class NotificationCenterTests
     public NotificationCenterTests() => center = new(card, system);
 
     [TestMethod]
+    public void SilentPromptsStayVisibleAndLetAnAudibleCompletionChime()
+    {
+        var prompt = Remote with { Kind = NotificationKind.NeedsInput };
+        center.SetOptions(new(true, new(true, NotificationSound.None), new(true, NotificationSound.Mail)));
+        center.SetPresence(true, null, [Arrival(prompt)]);
+        Assert.IsEmpty(system.Chimes);
+        Assert.AreEqual((prompt, true), card.Shown.Single());
+        center.SetPresence(true, null, [Arrival(Local), Arrival(prompt)]);
+        Assert.AreEqual(NotificationSound.Mail, system.Chimes.Single());
+        center.SetPresence(false, null, [Arrival(prompt), Arrival(Local)]);
+        CollectionAssert.AreEqual(new[] { NotificationSound.None, NotificationSound.Mail }, system.Sounds);
+        CollectionAssert.AreEqual(new[] { prompt, Local }, system.Shown);
+    }
+
+    [TestMethod]
     [DataRow(true, true, false, false)]
     [DataRow(true, false, true, false)]
     [DataRow(false, true, false, true)]
@@ -32,16 +47,16 @@ public class NotificationCenterTests
         Assert.IsEmpty(system.Visible);
         Assert.AreEqual(showToast ? 1 : 0, system.Clears);
         Assert.HasCount(showCard ? 1 : 0, card.Shown);
-        if (foreground && showCard) Assert.AreEqual(NotificationKind.Done, system.Chimes.Single());
+        if (foreground && showCard) Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
         else Assert.IsEmpty(system.Chimes);
     }
 
     [TestMethod]
-    [DataRow(NotificationKind.Done, NotificationKind.Done, NotificationKind.Done)]
-    [DataRow(NotificationKind.Done, NotificationKind.NeedsInput, NotificationKind.NeedsInput)]
-    [DataRow(NotificationKind.NeedsInput, NotificationKind.Done, NotificationKind.NeedsInput)]
-    [DataRow(NotificationKind.NeedsInput, NotificationKind.NeedsInput, NotificationKind.NeedsInput)]
-    public void ForegroundBatchChimesOnceWithPromptsFirst(NotificationKind first, NotificationKind second, NotificationKind expected)
+    [DataRow(NotificationKind.Done, NotificationKind.Done, NotificationSound.Default)]
+    [DataRow(NotificationKind.Done, NotificationKind.NeedsInput, NotificationSound.Reminder)]
+    [DataRow(NotificationKind.NeedsInput, NotificationKind.Done, NotificationSound.Reminder)]
+    [DataRow(NotificationKind.NeedsInput, NotificationKind.NeedsInput, NotificationSound.Reminder)]
+    public void ForegroundBatchChimesOnceWithPromptsFirst(NotificationKind first, NotificationKind second, NotificationSound expected)
     {
         center.SetPresence(true, null, [Arrival(Local with { Kind = first }), Arrival(Remote with { Kind = second })]);
         Assert.AreEqual(expected, system.Chimes.Single());
@@ -54,12 +69,12 @@ public class NotificationCenterTests
         var prompt = Remote with { Kind = NotificationKind.NeedsInput };
         center.SetPresence(true, Remote.Target, [Arrival(Local), Arrival(prompt)]);
         Assert.AreEqual((Local, true), card.Shown.Single());
-        Assert.AreEqual(NotificationKind.Done, system.Chimes.Single());
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
 
         center.SetPresence(true, null, [new(Local.Target, null)]);
         Assert.AreEqual((prompt, false), card.Shown.Last());
         card.Dismiss(prompt.Target);
-        Assert.AreEqual(NotificationKind.Done, system.Chimes.Single());
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
     }
 
     [TestMethod]
@@ -76,7 +91,7 @@ public class NotificationCenterTests
         CollectionAssert.AreEqual(new[] { (Local, true), (Remote, false), (prompt, false) }, card.Shown);
         Assert.IsEmpty(card.Withdrawals);
         CollectionAssert.AreEqual(new[] { Remote, prompt }, system.Shown);
-        Assert.AreEqual(NotificationKind.Done, system.Chimes.Single());
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
         Assert.IsEmpty(system.Withdrawals);
         Assert.AreEqual(1, system.Clears);
     }
@@ -91,7 +106,7 @@ public class NotificationCenterTests
         Assert.IsEmpty(system.Chimes);
         center.SetPresence(true, null, [Arrival(Remote)]);
         Assert.AreEqual((Remote, true), card.Shown.Last());
-        Assert.AreEqual(NotificationKind.Done, system.Chimes.Single());
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
     }
 
     [TestMethod]
@@ -184,7 +199,7 @@ public class NotificationCenterTests
         center.Activated += (target, fromBackground) => clicks.Add((target, fromBackground));
         center.SetPresence(true, Local.Target, [Arrival(Remote)]);
         Assert.AreEqual(Remote.Target, card.Visible.Single());
-        Assert.AreEqual(NotificationKind.Done, system.Chimes.Single());
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
 
         card.Activate(Remote.Target);
 
@@ -192,7 +207,7 @@ public class NotificationCenterTests
         Assert.IsEmpty(card.Visible);
         Assert.IsEmpty(system.Withdrawals);
         Assert.AreEqual(0, system.Clears);
-        Assert.AreEqual(NotificationKind.Done, system.Chimes.Single());
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
     }
 
     [TestMethod]
@@ -254,15 +269,15 @@ public class NotificationCenterTests
     public void ChimeFollowsAllCardsAndPrecedesReentrantDelivery()
     {
         var prompt = Local with { Kind = NotificationKind.NeedsInput };
-        List<(int CardsShown, NotificationKind Kind)> chimes = [];
+        List<(int CardsShown, NotificationSound Sound)> chimes = [];
         card.OnShow = notice =>
         {
             if (notice == Local) center.SetPresence(true, null, [Arrival(prompt)]);
         };
-        system.OnChime = kind => chimes.Add((card.Shown.Count, kind));
+        system.OnChime = sound => chimes.Add((card.Shown.Count, sound));
         center.SetPresence(true, null, [Arrival(Local), Arrival(Remote)]);
         CollectionAssert.AreEqual(new[] { (Local, true), (Remote, true), (prompt, true) }, card.Shown);
-        CollectionAssert.AreEqual(new[] { (2, NotificationKind.Done), (3, NotificationKind.NeedsInput) }, chimes);
+        CollectionAssert.AreEqual(new[] { (2, NotificationSound.Default), (3, NotificationSound.Reminder) }, chimes);
     }
 
     [TestMethod]
@@ -386,11 +401,112 @@ public class NotificationCenterTests
         center.SetPresence(true, Local.Target);
         center.Clear();
         await center.DisposeAsync();
-        Assert.AreEqual(NotificationKind.Done, system.Chimes.Single());
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
         Assert.IsEmpty(system.Shown);
         Assert.IsEmpty(system.Withdrawals);
         Assert.AreEqual(0, system.Clears);
         Assert.AreEqual(1, system.Disposals);
+    }
+
+    [TestMethod]
+    [DataRow(false, true, true)]
+    [DataRow(true, false, true)]
+    [DataRow(true, true, false)]
+    public async Task InitialRulesSuppressOnlyDisabledArrivalsAcrossChannels(bool master, bool prompts, bool completions)
+    {
+        var prompt = Remote with { Kind = NotificationKind.NeedsInput };
+        var options = new NotificationOptions(master, new(prompts, NotificationSound.IM), new(completions, NotificationSound.SMS));
+        var cards = new Card();
+        var os = new SystemChannel();
+        await using var filtered = new NotificationCenter(cards, os, options);
+        filtered.SetPresence(true, null, [Arrival(Local), Arrival(prompt)]);
+        filtered.SetPresence(false, null, [Arrival(Local), Arrival(prompt)]);
+        filtered.SetOptions(NotificationOptions.Default);
+        filtered.SetPresence(true, null);
+        if (!master)
+        {
+            Assert.IsEmpty(cards.Shown);
+            Assert.IsEmpty(os.Shown);
+            Assert.IsEmpty(os.Chimes);
+            Assert.IsEmpty(cards.Withdrawals);
+            return;
+        }
+        var expected = prompts ? prompt : Local;
+        var sound = prompts ? NotificationSound.IM : NotificationSound.SMS;
+        CollectionAssert.AreEqual(new[] { (expected, true), (expected, false) }, cards.Shown);
+        Assert.AreEqual(expected, os.Shown.Single());
+        Assert.AreEqual(sound, os.Sounds.Single());
+        Assert.AreEqual(sound, os.Chimes.Single());
+    }
+
+    [TestMethod]
+    public void DisallowedCompletionRetractsTheSupersededPromptBeforeItCanBeRevealed()
+    {
+        center.SetOptions(NotificationOptions.Default with { Done = new(false, NotificationSound.Mail) });
+        center.SetPresence(false, Local.Target, [Arrival(Local with { Kind = NotificationKind.NeedsInput })]);
+        center.SetPresence(false, null, [Arrival(Local)]);
+        Assert.IsEmpty(card.Shown);
+        Assert.AreEqual(Local.Target, card.Withdrawals.Single());
+        Assert.AreEqual(Local.Target, system.Withdrawals.Single());
+        Assert.IsEmpty(system.Visible);
+    }
+
+    [TestMethod]
+    public void TighteningWhileAwayClearsHiddenCardsAndToastsButSoundChangesAndReenablingAreProspective()
+    {
+        var prompt = Remote with { Kind = NotificationKind.NeedsInput };
+        center.SetPresence(false, Local.Target, [Arrival(Local), Arrival(prompt)]);
+        center.SetOptions(NotificationOptions.Default with { NeedsInput = new(true, NotificationSound.Mail) });
+        center.SetOptions(NotificationOptions.Default with { Done = new(false, NotificationSound.Default) });
+        foreach (var channel in new Channel[] { card, system })
+        {
+            Assert.AreEqual(Local.Target, channel.Withdrawals.Single());
+            Assert.AreEqual(prompt.Target, channel.Visible.Single());
+        }
+        center.SetPresence(false, null);
+        center.SetOptions(NotificationOptions.Default with { Enabled = false });
+        center.SetOptions(NotificationOptions.Default);
+        center.SetPresence(true, null);
+        foreach (var channel in new Channel[] { card, system })
+        {
+            Assert.AreEqual(1, channel.Clears);
+            Assert.IsEmpty(channel.Visible);
+        }
+        Assert.AreEqual((prompt, false), card.Shown.Single());
+        Assert.HasCount(2, system.Shown);
+        Assert.IsEmpty(system.Chimes);
+        center.SetPresence(true, null, [Arrival(Local)]);
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
+    }
+
+    [TestMethod]
+    public void ReentrantTighteningSeesTheWholeBatchAndOneFailedWithdrawalDoesNotSkipTheOthers()
+    {
+        card.OnShow = _ => center.SetOptions(NotificationOptions.Default with { Done = new(false, NotificationSound.Default) });
+        system.OnWithdraw = () => { system.OnWithdraw = null; throw new InvalidOperationException("busy"); };
+        Assert.ThrowsExactly<InvalidOperationException>(() => center.SetPresence(false, null, [Arrival(Local), Arrival(Remote)]));
+        Assert.IsEmpty(card.Visible);
+        Assert.HasCount(2, card.Withdrawals);
+        Assert.HasCount(1, system.Withdrawals);
+        Assert.HasCount(1, system.Visible);
+        center.SetPresence(true, null);
+        Assert.IsEmpty(system.Visible);
+    }
+
+    [TestMethod]
+    public async Task PreviewFollowsQueuedChimesButIgnoresPresenceAndRulesUntilDisposal()
+    {
+        card.OnShow = _ => center.PreviewSound(NotificationSound.IM);
+        center.SetPresence(true, null, [Arrival(Local)]);
+        center.SetPresence(false, null);
+        center.SetOptions(new(false, new(false, NotificationSound.None), new(false, NotificationSound.None)));
+        center.PreviewSound(NotificationSound.None);
+        center.PreviewSound(NotificationSound.SMS);
+        await center.DisposeAsync();
+        center.PreviewSound(NotificationSound.Mail);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => center.PreviewSound((NotificationSound)99));
+        CollectionAssert.AreEqual(new[] { NotificationSound.Default, NotificationSound.IM, NotificationSound.SMS }, system.Chimes);
+        Assert.IsEmpty(system.Shown);
     }
 
     abstract class Channel
@@ -441,9 +557,10 @@ public class NotificationCenterTests
     sealed class SystemChannel : Channel, ISystemNotificationChannel
     {
         public List<AgentNotification> Shown { get; } = [];
-        public List<NotificationKind> Chimes { get; } = [];
-        public Action<NotificationKind>? OnChime { get; set; }
-        public void Chime(NotificationKind kind) { Chimes.Add(kind); OnChime?.Invoke(kind); }
-        public void Show(AgentNotification n) { Shown.Add(n); Visible.Add(n.Target); OnShow?.Invoke(n); }
+        public List<NotificationSound> Chimes { get; } = [];
+        public Action<NotificationSound>? OnChime { get; set; }
+        public void Chime(NotificationSound sound) { Chimes.Add(sound); OnChime?.Invoke(sound); }
+        public List<NotificationSound> Sounds { get; } = [];
+        public void Show(AgentNotification n, NotificationSound sound) { Sounds.Add(sound); Shown.Add(n); Visible.Add(n.Target); OnShow?.Invoke(n); }
     }
 }

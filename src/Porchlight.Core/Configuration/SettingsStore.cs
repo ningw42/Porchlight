@@ -19,7 +19,7 @@ public sealed class SettingsStore
         public bool DirtyWhileBlocked;
     }
 
-    readonly record struct LoadResult(DocumentSyntax Syntax, TomlTable Model, string? BlockReason, string? Warning)
+    readonly record struct LoadResult(DocumentSyntax Syntax, TomlTable Model, string? BlockReason, string? Warning, string? BlockedSection = null)
     {
         public static LoadResult Blocked(StorageRoot root, string action, string reason) =>
             new(new DocumentSyntax(), new TomlTable(), reason,
@@ -32,7 +32,7 @@ public sealed class SettingsStore
     readonly TomlTable initialModel;
     readonly IProgress<string>? warnings;
     readonly Dictionary<string, SectionState> sections = new(StringComparer.Ordinal);
-    readonly string? fileBlockReason;
+    readonly string? fileBlockReason, blockedSection;
 
     long revision;
     long persistedRevision;
@@ -47,6 +47,7 @@ public sealed class SettingsStore
         syntax = loaded.Syntax;
         initialModel = loaded.Model;
         fileBlockReason = loaded.BlockReason;
+        blockedSection = loaded.BlockedSection;
         this.warnings = warnings;
     }
 
@@ -199,7 +200,11 @@ public sealed class SettingsStore
         }
 
         SectionState state;
-        if (fileBlockReason != null || !initialModel.TryGetValue(section.Name, out var rawEntry))
+        if (section.Name == blockedSection)
+        {
+            state = new SectionState(section.Defaults, blocked: true);
+        }
+        else if (fileBlockReason != null || !initialModel.TryGetValue(section.Name, out var rawEntry))
         {
             state = new SectionState(section.Defaults, blocked: false);
         }
@@ -362,7 +367,7 @@ public sealed class SettingsStore
             if (parsed.HasErrors)
             {
                 var detail = parsed.Diagnostics.FirstOrDefault()?.ToString() ?? "Invalid TOML syntax.";
-                return LoadResult.Blocked(root, "parse", detail);
+                return IsolateNotificationErrors(root, text, parsed, detail) ?? LoadResult.Blocked(root, "parse", detail);
             }
             return new LoadResult(parsed, TomlSerializer.Deserialize<TomlTable>(text)!, null, null);
         }
@@ -370,6 +375,35 @@ public sealed class SettingsStore
         {
             return LoadResult.Blocked(root, "parse", ex.Message);
         }
+    }
+
+    // Tomlyn may omit bad tokens from its recovery tree. Only isolate errors inside recognized
+    // notification tables when the other sections parse and we can reproduce the exact input.
+    static LoadResult? IsolateNotificationErrors(StorageRoot root, string text, DocumentSyntax parsed, string detail)
+    {
+        string section = NotificationSettings.Section.Name;
+        var tables = parsed.Tables.ToArray();
+        var clean = new StringBuilder(text);
+        var bodies = new Dictionary<int, string>();
+        for (int i = tables.Length - 1; i >= 0; i--)
+        {
+            var table = tables[i];
+            if (table.Name?.Key?.ToString() != section || table.EndOfLineToken == null) continue;
+            int start = table.EndOfLineToken.Span.End.Offset + 1;
+            int end = i + 1 == tables.Length ? text.Length : tables[i + 1].Span.Start.Offset;
+            if (start < 0 || end < start || end > text.Length) return null;
+            bodies[i] = text[start..end];
+            clean.Remove(start, end - start);
+        }
+        if (bodies.Count == 0) return null;
+        string remaining = clean.ToString();
+        var syntax = SyntaxParser.Parse(remaining, root.SettingsPath);
+        if (syntax.HasErrors || syntax.Tables.ChildrenCount != tables.Length) return null;
+        foreach (var (index, raw) in bodies)
+            syntax.Tables.GetChild(index)!.TrailingTrivia = [new SyntaxTrivia(TokenKind.Comment, raw)];
+        if (syntax.ToString() != text) return null;
+        return new(syntax, TomlSerializer.Deserialize<TomlTable>(remaining)!, null,
+            $"Invalid syntax in [{section}] in '{root.SettingsPath}': {detail} Using defaults for [{section}].", section);
     }
 
     static void WriteFileAtomically(StorageRoot root, string content)

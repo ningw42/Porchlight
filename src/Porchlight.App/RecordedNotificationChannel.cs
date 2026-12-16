@@ -21,13 +21,16 @@ internal sealed class RecordedNotificationChannel : ISystemNotificationChannel
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { System.Diagnostics.Debug.WriteLine(ex); }
     }
 
-    public void Show(AgentNotification notice) => Append(JsonSerializer.Serialize(new {
+    public void Show(AgentNotification notice, NotificationSound sound) => Append(JsonSerializer.Serialize(new {
         action = "show", machineId = notice.Target.MachineId, address = notice.Target.Address,
-        kind = notice.Kind.ToString(), requestedInput = notice.RequestedInput?.ToString(),
+        kind = notice.Kind.ToString(), sound = sound.ToString(), requestedInput = notice.RequestedInput?.ToString(),
         app = notice.App, machineName = notice.MachineName, spaceName = notice.SpaceName
     }));
 
-    public void Chime(NotificationKind kind) => Append(JsonSerializer.Serialize(new { action = "chime", kind = kind.ToString() }));
+    public void Chime(NotificationSound sound)
+    {
+        if (sound != NotificationSound.None) Append(JsonSerializer.Serialize(new { action = "chime", sound = sound.ToString() }));
+    }
 
     public void Withdraw(TerminalRef target) => Append(JsonSerializer.Serialize(new {
         action = "withdraw", machineId = target.MachineId, address = target.Address

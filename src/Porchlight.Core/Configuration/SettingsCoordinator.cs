@@ -39,7 +39,7 @@ public sealed record LaunchAppearanceOverrides
     }
 }
 
-/// Resolves effective appearance and terminal settings in strict per-field precedence:
+/// Resolves effective settings in strict per-field precedence:
 /// built-in defaults -> persisted SettingsStore -> explicit CLI launch overrides -> deliberate in-window edits.
 public sealed class SettingsCoordinator
 {
@@ -64,9 +64,10 @@ public sealed class SettingsCoordinator
         this.store = store ?? throw new ArgumentNullException(nameof(store));
         this.launch = launch ?? throw new ArgumentNullException(nameof(launch));
 
-        // Eagerly touch both known sections so startup validation warnings surface immediately.
+        // Eagerly touch all known sections so startup validation warnings surface immediately.
         _ = store.Read(AppearanceSettings.Section);
         var initialTerminal = store.Read(TerminalSettings.Section);
+        _ = store.Read(NotificationSettings.Section);
 
         baseFont = launch.ImportedFont ?? DefaultFont;
         var launchFeatures = new Dictionary<string, uint>(baseFont.Features, StringComparer.Ordinal);
@@ -89,6 +90,32 @@ public sealed class SettingsCoordinator
 
     public string[] LightSchemeNames { get; }
     public string[] DarkSchemeNames { get; }
+
+    public NotificationOptions NotificationOptions => store.Read(NotificationSettings.Section).Options;
+
+    public bool SetNotificationsEnabled(bool enabled) => SetNotifications(NotificationOptions with { Enabled = enabled });
+
+    public bool SetNotificationKindEnabled(NotificationKind kind, bool enabled) =>
+        SetRule(kind, NotificationOptions.For(kind) with { Enabled = enabled });
+
+    public bool SetNotificationKindSound(NotificationKind kind, NotificationSound sound)
+    {
+        if (!Enum.IsDefined(sound)) throw new ArgumentOutOfRangeException(nameof(sound));
+        return SetRule(kind, NotificationOptions.For(kind) with { Sound = sound });
+    }
+
+    bool SetRule(NotificationKind kind, NotificationKindRule rule) => SetNotifications(kind switch {
+        NotificationKind.NeedsInput => NotificationOptions with { NeedsInput = rule },
+        NotificationKind.Done => NotificationOptions with { Done = rule },
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    });
+
+    bool SetNotifications(NotificationOptions next)
+    {
+        if (next == NotificationOptions) return false;
+        store.Edit(NotificationSettings.Section, _ => new(next));
+        return true;
+    }
 
     public ColorMode Mode => store.Read(AppearanceSettings.Section).Mode;
     public WindowBackdrop Backdrop => store.Read(AppearanceSettings.Section).Backdrop;

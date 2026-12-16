@@ -44,28 +44,33 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     static string Tag(TerminalRef target) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes($"{target.MachineId.Length}:{target.MachineId}{target.Address}")));
 
-    static (string Alias, AppNotificationSoundEvent Event) Sound(NotificationKind kind) => kind switch
+    static (string Alias, AppNotificationSoundEvent Event) Sound(NotificationSound sound) => sound switch
     {
-        NotificationKind.NeedsInput => ("Notification.Reminder", AppNotificationSoundEvent.Reminder),
-        NotificationKind.Done => ("Notification.Default", AppNotificationSoundEvent.Default),
-        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        NotificationSound.Default => ("Notification.Default", AppNotificationSoundEvent.Default),
+        NotificationSound.IM => ("Notification.IM", AppNotificationSoundEvent.IM),
+        NotificationSound.Mail => ("Notification.Mail", AppNotificationSoundEvent.Mail),
+        NotificationSound.Reminder => ("Notification.Reminder", AppNotificationSoundEvent.Reminder),
+        NotificationSound.SMS => ("Notification.SMS", AppNotificationSoundEvent.SMS),
+        _ => throw new ArgumentOutOfRangeException(nameof(sound))
     };
 
-    public void Chime(NotificationKind kind)
+    public void Chime(NotificationSound sound)
     {
+        if (sound == NotificationSound.None) return;
+        var alias = Sound(sound).Alias;
         if (closing) return;
         // Play asynchronously without waiting for toast removals or registering for activation.
-        PInvoke.PlaySound(Sound(kind).Alias, default, SND_FLAGS.SND_ALIAS | SND_FLAGS.SND_ASYNC |
+        PInvoke.PlaySound(alias, default, SND_FLAGS.SND_ALIAS | SND_FLAGS.SND_ASYNC |
             SND_FLAGS.SND_NODEFAULT | SND_FLAGS.SND_SYSTEM | SND_FLAGS.SND_SENTRY);
     }
 
-    public void Show(AgentNotification notice) => Queue(() =>
+    public void Show(AgentNotification notice, NotificationSound sound) => Queue(() =>
     {
         if (closing) return Task.CompletedTask;
         EnsureRegistered();
         if (manager == null) return Task.CompletedTask;
-        var toast = new AppNotificationBuilder().SetScenario(AppNotificationScenario.Default)
-            .SetAudioEvent(Sound(notice.Kind).Event)
+        var builder = new AppNotificationBuilder().SetScenario(AppNotificationScenario.Default);
+        var toast = (sound == NotificationSound.None ? builder.MuteAudio() : builder.SetAudioEvent(Sound(sound).Event))
             .AddArgument("instance", instance).AddArgument("machineId", notice.Target.MachineId).AddArgument("address", notice.Target.Address)
             .AddText(notice.Heading()).AddText(notice.Context()).BuildNotification();
         toast.Group = instance;
