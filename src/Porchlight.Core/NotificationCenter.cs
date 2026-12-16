@@ -73,7 +73,8 @@ public sealed class NotificationCenter : IAsyncDisposable
 
     bool Allowed(NotificationKind kind) => options.Enabled && options.For(kind).Enabled;
 
-    public void SetPresence(bool appForeground, TerminalRef? viewed, IReadOnlyList<NotificationChange>? batch = null)
+    public void SetPresence(bool appForeground, TerminalRef? viewed, IReadOnlyList<NotificationChange>? batch = null,
+        IReadOnlySet<(TerminalRef Target, NotificationKind Kind)>? backlog = null)
     {
         if (disposal != null) return;
         // If activation overtook a queued catalog refresh, update the card silently. A subsequent
@@ -104,7 +105,7 @@ public sealed class NotificationCenter : IAsyncDisposable
             {
                 if (change.Notification is not { } notice || !Allowed(notice.Kind)) continue;
                 var sound = options.For(notice.Kind).Sound;
-                bool announceArrival = announce && notice.Target != viewed;
+                bool announceArrival = announce && notice.Target != viewed && backlog?.Contains((notice.Target, notice.Kind)) != true;
                 deliveries.Enqueue(() => cards.Show(notice, () => inApp.Show(notice, announceArrival)));
                 if (announceArrival && sound != NotificationSound.None &&
                     (chime == NotificationSound.None || notice.Kind == NotificationKind.NeedsInput))

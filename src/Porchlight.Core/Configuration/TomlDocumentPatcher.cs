@@ -45,20 +45,7 @@ internal static class TomlDocumentPatcher
             int start = table.Span.Start.Offset;
             int end = i + 1 == tables.Length ? text.Length : tables[i + 1].Span.Start.Offset;
             if (start < 0 || end <= start || end > text.Length) return null;
-            // An unfinished value can swallow later headers in the recovery tree. Leave the
-            // next potential table to the strict parse rather than absorbing it into this one.
-            int line = start;
-            while (line < end)
-            {
-                int newline = text.IndexOf('\n', line, end - line);
-                if (newline < 0) break;
-                line = newline + 1;
-                if (text.AsSpan(line, end - line).TrimStart(" \t").StartsWith("["))
-                {
-                    end = line;
-                    break;
-                }
-            }
+            end = FindSectionBoundary(text, parsed, table, end, section);
             blocks.Push(text[start..end]);
             // Array headers reserve independent table slots even for duplicate declarations.
             clean.Remove(start, end - start).Insert(start, $"[[{section}]]\n");
@@ -79,6 +66,26 @@ internal static class TomlDocumentPatcher
         }
         if (syntax.ToString() != text) return null;
         return (syntax, TomlSerializer.Deserialize<TomlTable>(remaining)!);
+    }
+
+    // An unfinished value can swallow later headers. Keep swallowed siblings in this
+    // opaque block, but return other sections to the strict parse. A line inside a
+    // well-formed multiline value isn't a header, even if it looks like [terminal].
+    static int FindSectionBoundary(string text, DocumentSyntax parsed, TableSyntaxBase table, int end, string section)
+    {
+        int start = table.Span.Start.Offset;
+        var source = text.AsSpan(start, end - start);
+        foreach (var range in source.Split('\n'))
+        {
+            if (range.Start.Value == 0 || !source[range].TrimStart(" \t").StartsWith("[")) continue;
+            int line = start + range.Start.Value;
+            var item = table.Items.FirstOrDefault(kv => kv.Span.Start.Offset < line && kv.Span.End.Offset >= line);
+            if (item != null && !parsed.Diagnostics.Any(d => d.Span.Start.Offset >= item.Span.Start.Offset &&
+                d.Span.Start.Offset <= item.Span.End.Offset)) continue;
+            var header = SyntaxParser.Parse(source[range].ToString()).Tables.FirstOrDefault();
+            if (ExtractKeySegment(header?.Name?.Key) != section) return line;
+        }
+        return end;
     }
 
     public static PreparedPatch PrepareSection(string sectionName, TomlTable beforeEncoded, TomlTable afterEncoded)

@@ -143,7 +143,6 @@ public sealed partial class MainWindow : Window
         // Leave early edges in the ledger until the first drain can apply the saved rules.
         notifications = new(inApp, system, coordinator.NotificationOptions);
         notifications.Activated += ActivateNotification;
-        if (backgroundWhileLoading) notifications.SetPresence(false, null);
         NotificationPreferences = new(coordinator, notifications);
         AppearancePreferences = new(coordinator, SyncTerminalOptions);
         SyncNotifications();

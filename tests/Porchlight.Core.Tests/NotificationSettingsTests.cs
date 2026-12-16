@@ -32,6 +32,16 @@ public class NotificationSettingsTests
     }
 
     [TestMethod]
+    public async Task MasterOnlySettingsKeepBothDefaultRules()
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, "[notifications]\nenabled = false\n");
+        var settings = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+        Assert.AreEqual(NotificationOptions.Default with { Enabled = false }, settings.NotificationOptions);
+    }
+
+    [TestMethod]
     public async Task PartialRulesRoundTripAllSoundsWithoutChangingUnknownKeysOrOtherSections()
     {
         using var temp = new TempSettingsDirectory();
@@ -54,7 +64,7 @@ public class NotificationSettingsTests
             StringAssert.Contains(text, $"\"{sound}\"");
             var reopened = await SettingsStore.OpenAsync(temp.Root);
             Assert.AreEqual(new NotificationOptions(false, new(false, NotificationSound.Reminder), new(false, sound)),
-                reopened.Read(NotificationSettings.Section).Options);
+                reopened.Read(NotificationSettings.Section));
         }
     }
 
@@ -84,13 +94,25 @@ public class NotificationSettingsTests
     [DataRow("sound = ")]
     [DataRow("sound = \"SMS")]
     [DataRow("sound = [")]
-    public async Task StartupWarningIsolatesBrokenNotificationsAndPreservesTheirBytes(string bad)
+    [DataRow("sound = {")]
+    [DataRow("sound = \"\"\"")]
+    [DataRow("sound = '''")]
+    [DataRow("extra = [\n  [\"x\"]\n]\nsound = Reminder")]
+    [DataRow("extra = '''\n[not a header]\n'''\nsound = Reminder")]
+    [DataRow("extra = \"\"\"\n[terminal]\nfont_size=48\n\"\"\"\nsound = Reminder")]
+    [DataRow("enabled = [", true)]
+    [DataRow("enabled = {", true)]
+    [DataRow("enabled = \"\"\"", true)]
+    [DataRow("enabled = '''", true)]
+    public async Task StartupWarningIsolatesBrokenNotificationsAndPreservesTheirBytes(string bad, bool inMaster = false)
     {
         using var temp = new TempSettingsDirectory();
         Directory.CreateDirectory(temp.Path);
-        string section = $"[notifications]\r\nenabled=false\r\n[notifications.done]\r\n{bad}\r\n";
-        string original = $"[appearance]\r\nmode='Light'\r\n{section}[terminal]\r\nfont_size=18\r\n";
-        await File.WriteAllTextAsync(temp.Root.SettingsPath, original);
+        string master = inMaster ? bad : "enabled=false";
+        string prompt = inMaster ? "sound='Mail'" : bad;
+        string section = $"[notifications]\n{master}\n[notifications.needs_input]\n{prompt}\n[notifications.done]\nsound='IM'\n".ReplaceLineEndings("\r\n");
+        byte[] original = System.Text.Encoding.UTF8.GetBytes($"[appearance]\r\nmode='Light'\r\n{section}[terminal]\r\nfont_size=18\r\n");
+        await File.WriteAllBytesAsync(temp.Root.SettingsPath, original);
         var warnings = new WarningCollector();
         var store = await SettingsStore.OpenAsync(temp.Root, warnings);
         var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
@@ -100,7 +122,7 @@ public class NotificationSettingsTests
         Assert.AreEqual(18m, settings.FontSize);
         settings.SetNotificationsEnabled(false);
         await Assert.ThrowsExactlyAsync<IOException>(store.FlushAsync);
-        Assert.AreEqual(original, await File.ReadAllTextAsync(temp.Root.SettingsPath));
+        CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(temp.Root.SettingsPath));
         settings.SetColorMode(ColorMode.Dark);
         settings.SetFontSize(16);
         await Assert.ThrowsExactlyAsync<IOException>(store.FlushAsync);

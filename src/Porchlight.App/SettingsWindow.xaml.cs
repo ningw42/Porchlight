@@ -33,10 +33,10 @@ public sealed partial class SettingsWindow : Window
         // NavigationView wraps Tab to its first item, even when a different page is open.
         CategoryPage.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key == VirtualKey.Tab && ReferenceEquals(Categories.SelectedItem, NotificationsCategory) &&
+            if (e.Key == VirtualKey.Tab && Categories.SelectedItem is Control category &&
                 !InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down) &&
                 ReferenceEquals(e.OriginalSource, FocusManager.FindLastFocusableElement(CategoryPage)))
-                e.Handled = NotificationsCategory.Focus(FocusState.Keyboard);
+                e.Handled = category.Focus(FocusState.Keyboard);
         };
         // Stop the renderer while the Settings HWND and its XAML island are still valid.
         Closed += (_, _) => (CategoryPage.Content as TerminalSettingsPage)?.ClosePreview();

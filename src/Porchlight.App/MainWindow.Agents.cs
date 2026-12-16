@@ -14,7 +14,8 @@ public sealed partial class MainWindow
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalRef? viewed, shownViewed;
     TerminalRef? ReadyPane => card == null && viewerHost?.Mounted?.Retiring == false ? viewed : null;
-    bool mainActive, settingsActive, settlingActivation, backgroundWhileLoading;
+    bool mainActive, settingsActive, settlingActivation;
+    HashSet<(TerminalRef Target, NotificationKind Kind)>? startupBacklog;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
 
@@ -82,11 +83,18 @@ public sealed partial class MainWindow
         if (settlingActivation && !appForeground) return;
         if (notifications == null)
         {
-            // An activation can overtake gateway edges held for the first settings read.
-            if (session != null && !appForeground) backgroundWhileLoading = true;
+            // The ledger owns all pending edges. Only silence attention observed while away
+            // that has remained uninterrupted since returning to the foreground.
+            if (session == null || (appForeground && startupBacklog == null)) return;
+            var attention = session.Agents.Where(a => a.NeedsAttention)
+                .Select(a => (a.Target, a.Status == AgentStatus.NeedsInput ? NotificationKind.NeedsInput : NotificationKind.Done));
+            if (appForeground) startupBacklog!.IntersectWith(attention);
+            else startupBacklog = attention.ToHashSet();
             return;
         }
-        notifications.SetPresence(appForeground, ReadyPane, session?.DrainNotifications());
+        var backlog = startupBacklog;
+        startupBacklog = null;
+        notifications.SetPresence(appForeground, ReadyPane, session?.DrainNotifications(), backlog);
     }
 
     void SyncWatchAndSidebar(MachineDirectory? directoryToShow = null)

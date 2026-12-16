@@ -222,6 +222,8 @@ public class SettingsStoreTests
     [DataRow("[appearance\nmode = \"Dark\"\n")]
     [DataRow("[appearance]\nmode = 'Dark'\n[plugin]\ncount = 1\ncount = 2\n", DisplayName = "Duplicate TOML keys block writes and preserve the original bytes")]
     [DataRow("[notifications]\nenabled = false\n[terminal]\nfont_size = \n")]
+    [DataRow("notifications.enabled = \n[appearance]\nmode = 'Dark'\n")]
+    [DataRow("notifications = { enabled = }\n[appearance]\nmode = 'Dark'\n")]
     public async Task InvalidTomlBlocksWritesAndPreservesOriginalBytes(string toml)
     {
         using var temp = new TempSettingsDirectory();

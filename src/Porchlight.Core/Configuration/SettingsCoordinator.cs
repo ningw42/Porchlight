@@ -91,7 +91,7 @@ public sealed class SettingsCoordinator
     public string[] LightSchemeNames { get; }
     public string[] DarkSchemeNames { get; }
 
-    public NotificationOptions NotificationOptions => store.Read(NotificationSettings.Section).Options;
+    public NotificationOptions NotificationOptions => store.Read(NotificationSettings.Section);
 
     public bool SetNotificationsEnabled(bool enabled) => SetNotifications(NotificationOptions with { Enabled = enabled });
 
@@ -107,7 +107,7 @@ public sealed class SettingsCoordinator
     bool SetNotifications(NotificationOptions next)
     {
         if (next == NotificationOptions) return false;
-        store.Edit(NotificationSettings.Section, _ => new(next));
+        store.Edit(NotificationSettings.Section, _ => next);
         return true;
     }
 

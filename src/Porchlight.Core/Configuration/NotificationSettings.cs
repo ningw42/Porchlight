@@ -2,17 +2,17 @@ using Tomlyn.Model;
 
 namespace Porchlight.Core.Configuration;
 
-public sealed record NotificationSettings(NotificationOptions Options)
+public static class NotificationSettings
 {
-    public static SettingsSection<NotificationSettings> Section { get; } = new("notifications", Decode, Encode);
+    public static SettingsSection<NotificationOptions> Section { get; } = new("notifications", Decode, Encode);
 
-    static NotificationSettings Decode(TomlTable table)
+    static NotificationOptions Decode(TomlTable table)
     {
         var defaults = NotificationOptions.Default;
-        return new(new NotificationOptions(
+        return new(
             Enabled(table, "notifications", defaults.Enabled),
             Rule("needs_input", defaults.NeedsInput),
-            Rule("done", defaults.Done)));
+            Rule("done", defaults.Done));
 
         NotificationKindRule Rule(string key, NotificationKindRule fallback)
         {
@@ -31,10 +31,10 @@ public sealed record NotificationSettings(NotificationOptions Options)
         !table.TryGetValue("enabled", out var raw) ? fallback :
         raw is bool enabled ? enabled : throw new FormatException($"{path}.enabled must be a boolean.");
 
-    static TomlTable Encode(NotificationSettings settings) => new() {
-        ["enabled"] = settings.Options.Enabled,
-        ["needs_input"] = EncodeRule("needs_input", settings.Options.NeedsInput),
-        ["done"] = EncodeRule("done", settings.Options.Done)
+    static TomlTable Encode(NotificationOptions options) => new() {
+        ["enabled"] = options.Enabled,
+        ["needs_input"] = EncodeRule("needs_input", options.NeedsInput),
+        ["done"] = EncodeRule("done", options.Done)
     };
 
     static TomlTable EncodeRule(string key, NotificationKindRule rule)

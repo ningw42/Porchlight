@@ -521,6 +521,19 @@ public class NotificationCenterTests
         Assert.IsEmpty(system.Visible);
     }
 
+    [TestMethod]
+    public void FirstDrainAnnouncesOnlyArrivalsNotAlreadyWaitingInTheBackground()
+    {
+        var waiting = Local with { Kind = NotificationKind.NeedsInput };
+        var backlog = new HashSet<(TerminalRef, NotificationKind)> {
+            (Local.Target, NotificationKind.NeedsInput), (Remote.Target, NotificationKind.NeedsInput)
+        };
+        center.SetPresence(true, null, [Arrival(waiting), Arrival(Remote)], backlog);
+        CollectionAssert.AreEqual(new[] { (waiting, false), (Remote, true) }, card.Shown);
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
+        Assert.IsEmpty(system.Shown);
+    }
+
     abstract class Channel
     {
         public event Action<TerminalRef>? Activated;

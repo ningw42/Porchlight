@@ -21,6 +21,13 @@ function CheckCategoryFocus($settings, $categoryId) {
         (FindId $categoryId $settings).Current.HasKeyboardFocus -and !(VisibleSuggestions $settings)
     })
 }
+function CheckTabWrap($settings, $lastId, $categoryId) {
+    $last = FindId $lastId $settings
+    $last.SetFocus()
+    [void](WaitFor "$lastId focused" { $last.Current.HasKeyboardFocus })
+    SendFixtureKey $settings Tab
+    CheckCategoryFocus $settings $categoryId
+}
 function CheckNoGatewayControls($within) {
     foreach ($id in 'CoreLabel','RefreshMachinesButton','PipePath') {
         if (FindId $id $within) { throw "Obsolete gateway control: $id" }
@@ -328,6 +335,7 @@ function CheckSettingsLayout($settings) {
         $title.Right -gt $control.Left -or $title.Top -ge $control.Bottom -or $title.Bottom -le $control.Top) {
         throw 'Expected the clipboard card label and switch side by side below the heading'
     }
+    if ($CheckFocus) { CheckTabWrap $settings AllowOsc52ClipboardWriteSwitch TerminalCategory }
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, 0) }
 }
 
@@ -472,17 +480,10 @@ function CheckNotificationsLayout($settings) {
     }
     [void](SetRestoredWindowBounds $handle $original.Window)
     if ($CheckFocus) {
-        foreach ($id in 'DoneSwitch','AgentNotificationsSwitch') {
-            $last = FindId $id $settings
-            if ($id -eq 'AgentNotificationsSwitch') {
-                (SettingsToggle $settings $id).Toggle()
-                [void](WaitFor 'master disables both rows' { !(FindId DoneSwitch $settings).Current.IsEnabled })
-            }
-            $last.SetFocus()
-            [void](WaitFor "$id focused" { $last.Current.HasKeyboardFocus })
-            SendFixtureKey $settings Tab
-            CheckCategoryFocus $settings NotificationsCategory
-        }
+        CheckTabWrap $settings DoneSwitch NotificationsCategory
+        (SettingsToggle $settings AgentNotificationsSwitch).Toggle()
+        [void](WaitFor 'master disables both rows' { !(FindId DoneSwitch $settings).Current.IsEnabled })
+        CheckTabWrap $settings AgentNotificationsSwitch NotificationsCategory
     }
 }
 
@@ -523,12 +524,7 @@ Invoke-SmokeFixture -BeforeConnect {
     if ($titleBar.Current.IsKeyboardFocusable) { throw 'The Settings title bar is keyboard-focusable' }
     if ($CheckFocus) {
         CheckCategoryFocus $settings AppearanceCategory
-        # Tab from the last Appearance editor must wrap to navigation, skipping the title bar.
-        $lastEditor = FindId TintAppSwitch $settings
-        $lastEditor.SetFocus()
-        [void](WaitFor 'tint switch focused' { $lastEditor.Current.HasKeyboardFocus })
-        SendFixtureKey $settings Tab
-        CheckCategoryFocus $settings AppearanceCategory
+        CheckTabWrap $settings TintAppSwitch AppearanceCategory
     }
     $middle = (FindId TerminalCategory $settings).Current.BoundingRectangle.Top
     if ((FindId AppearanceCategory $settings).Current.BoundingRectangle.Top -ge $middle -or

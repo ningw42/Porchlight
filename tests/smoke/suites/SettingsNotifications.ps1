@@ -30,28 +30,49 @@ function CheckNotificationRow($settings, $kind, [bool]$master, [bool]$enabled, $
 
 # Hold EOF on a private settings stream until an actual gateway edge has updated the roster.
 # Browse has no pane to mount, so the fixture can reach this point before Settings is ready.
-function CheckPendingSettings([bool]$enabled) {
+function CheckPendingSettings([bool]$enabled, [switch]$arriveAfterReturn, [switch]$blockedBaseline) {
     $Startup = 'Browse'
     $name = 'porchlight-settings-' + [guid]::NewGuid().ToString('N')
+    $log = Join-Path $scratch "$name.jsonl"
     $stream = [IO.Pipes.NamedPipeServerStream]::new($name, 'Out', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
     $connected = $stream.WaitForConnectionAsync()
     try {
-        Invoke-SmokeFixture -Instant -SettingsPath "\\.\pipe\$name" -NotificationLog $log -BeforeConnect { ActivateFixtureWindow } -Test {
+        Invoke-SmokeFixture -Instant -SettingsPath "\\.\pipe\$name" -NotificationLog $log -BeforeConnect {
+            ActivateFixtureWindow
+            if ($blockedBaseline) {
+                $state.extraTargets = @{t77=@{address='t77'; name='build logs'; state='live'; status=@{app='codex'; state='blocked'}}}
+            }
+        } -Test {
             if (!$connected.Wait(3000)) { throw 'Viewer did not open the settings stream' }
             $data = [Text.Encoding]::UTF8.GetBytes("[notifications]`nenabled = $($enabled.ToString().ToLowerInvariant())`n")
             $stream.Write($data, 0, $data.Length)
+            if ($blockedBaseline) {
+                [void](WaitFor 'prompt from the silent baseline' { (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' })
+            }
             $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
             $window.SetWindowVisualState('Minimized')
             [void](WaitFor 'minimized before startup arrival' { $window.Current.WindowVisualState -eq 'Minimized' })
+            if ($arriveAfterReturn) {
+                $window.SetWindowVisualState('Normal')
+                ActivateFixtureWindow
+                if ($blockedBaseline) {
+                    SendCatalogEdit agent-resumed
+                    [void](WaitFor 'baseline prompt is resolved in the foreground' { (FindId AgentsMode).Current.Name -ceq 'Agents' })
+                }
+            }
             SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
             [void](WaitFor 'roster before settings finish loading' { (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' })
             if ((SettingsButton) -or (FindId ActivateNotice) -or (RecordedActions)) { throw 'Delivered before loading settings' }
-            $window.SetWindowVisualState('Normal')
-            ActivateFixtureWindow
+            if (!$arriveAfterReturn) {
+                $window.SetWindowVisualState('Normal')
+                ActivateFixtureWindow
+            }
             $stream.Dispose()
             [void](WaitFor 'settings loaded' { SettingsButton })
             if ($enabled) { [void](WaitFor 'backlogged card' { (FindId NoticeTitle).Current.Name -ceq 'build logs' }) }
-            if ((!$enabled -and (FindId ActivateNotice)) -or (RecordedActions)) { throw 'Announced or replayed a suppressed startup arrival' }
+            if ($arriveAfterReturn) {
+                if (((RecordedActions) -join ',') -cne 'chime:Reminder') { throw 'Suppressed a foreground startup arrival after an empty background interval' }
+            } elseif ((!$enabled -and (FindId ActivateNotice)) -or (RecordedActions)) { throw 'Announced or replayed a suppressed startup arrival' }
         }
     } finally { $stream.Dispose() }
 }
@@ -64,6 +85,8 @@ try {
     [void][IO.Directory]::CreateDirectory($scratch)
     CheckPendingSettings $false
     CheckPendingSettings $true
+    CheckPendingSettings $true -arriveAfterReturn
+    CheckPendingSettings $true -arriveAfterReturn -blockedBaseline
     $prefix = "[appearance]`nmode='Light' # keep`n[notifications]`nenabled = false # focus`n[notifications.future]`nextra=1`n"
     [IO.File]::WriteAllText($file, $prefix)
     Invoke-SmokeFixture -Instant -SettingsPath $file -NotificationLog $log -BeforeConnect {
