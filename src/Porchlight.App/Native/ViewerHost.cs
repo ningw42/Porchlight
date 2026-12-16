@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Terminal.Control;
 using Microsoft.Terminal.TerminalConnection;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Porchlight.Core.Configuration;
 using Windows.Foundation;
@@ -9,7 +10,7 @@ using WinRT;
 namespace Porchlight.App;
 
 // Use the border as the owner. None of these operations creates a managed TermControl wrapper.
-internal sealed class ViewerHost(Border host)
+internal sealed class ViewerHost(Border host, double widthShare = 1)
 {
     const string Library = TerminalHost.Library;
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -18,6 +19,8 @@ internal sealed class ViewerHost(Border host)
     static extern int ApplyViewerSettings(nint host, nint settings);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int FocusViewer(nint host);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
+    static extern int SetViewerEnabled(nint host, int enabled);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int GetViewerSurface(nint host, out nint surface);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -31,20 +34,64 @@ internal sealed class ViewerHost(Border host)
         public void SetCursorBlink(bool enabled) => connection.SetCursorBlink(enabled);
     }
 
-    internal TerminalOptionsSession Mount(ulong hwnd, TerminalOptions initial, PaneConnection connection,
+    PaneConnection? connection;
+    TerminalOptionsSession? settings;
+    bool interactive = true, active, inside;
+    internal PaneConnection? Mounted => settings != null ? connection : null;
+    internal bool Focused => interactive && active && inside;
+    internal bool AcceptsGestures(PaneConnection source) => interactive && Mounted == source && !source.Completion.IsCompleted;
+    internal bool ApplyOptions(TerminalOptions next) => settings?.Apply(next) == true;
+
+    internal void Activate(bool value) { active = value; Mounted?.Focus(Focused); }
+    void GotFocus(object sender, RoutedEventArgs args) { inside = true; Mounted?.Focus(Focused); }
+    void LostFocus(object sender, RoutedEventArgs args) { inside = false; Mounted?.Focus(false); }
+
+    internal void SetInteractive(bool value)
+    {
+        interactive = host.IsHitTestVisible = value;
+        if (Mounted is not { } bridge) return;
+        bridge.SetCovered(!value);
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        Marshal.ThrowExceptionForHR(SetViewerEnabled(parent.ThisPtr, value ? 1 : 0));
+    }
+
+    internal Task Retire()
+    {
+        settings = null;
+        return connection?.CloseAsync() ?? Task.CompletedTask;
+    }
+
+    // The control stays parented until the last output callback returns.
+    internal async Task DismissAsync()
+    {
+        var stopping = Retire();
+        host.Visibility = Visibility.Collapsed;
+        await stopping;
+        // CloseViewer can report a failure even after releasing the control. Do not
+        // fault the task the next mount and window shutdown both need to join.
+        try { TryClose(out _); }
+        catch (Exception cleanup) { System.Diagnostics.Debug.WriteLine(cleanup); }
+    }
+
+    internal void Mount(ulong hwnd, TerminalOptions initial, PaneConnection bridge,
         TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste,
         TypedEventHandler<object, string> open)
     {
-        var settings = new ControlSettings(initial);
+        host.Visibility = Visibility.Visible;
+        var controlSettings = new ControlSettings(initial);
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
-        using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
+        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(controlSettings);
+        using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(bridge);
         using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(copy);
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
         using var onOpen = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(open);
         Marshal.ThrowExceptionForHR(MountViewer(
             parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr, onOpen.ThisPtr));
-        return new TerminalOptionsSession(new LiveTarget(this, connection), initial);
+        connection = bridge;
+        settings = new(new LiveTarget(this, bridge), initial);
+        host.GotFocus += GotFocus;
+        host.LostFocus += LostFocus;
+        if (!interactive) SetInteractive(false);
     }
 
     void ApplySettings(IControlSettings settings)
@@ -56,6 +103,7 @@ internal sealed class ViewerHost(Border host)
 
     internal void Focus()
     {
+        if (!interactive || Mounted == null) return;
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(FocusViewer(parent.ThisPtr));
     }
@@ -66,7 +114,44 @@ internal sealed class ViewerHost(Border host)
         finally { MarshalInspectable<object>.DisposeAbi(value); }
     }
 
-    internal SwapChainPanel? Surface()
+    // A swap chain has no resize/present fence. Keep its wide buffer until the
+    // animated origin settles, or submit the wider size before an instant reveal.
+    SwapChainPanel? heldSurface;
+
+    internal void EndSidebarTransition()
+    {
+        heldSurface?.ClearValue(FrameworkElement.MinWidthProperty);
+        heldSurface = null;
+        host.Width = double.NaN;
+        host.HorizontalAlignment = HorizontalAlignment.Stretch;
+    }
+
+    bool HoldDrawingSurface(double extraWidth)
+    {
+        if (Mounted == null || Surface() is not { ActualWidth: > 0 } surface ||
+            surface.ReadLocalValue(FrameworkElement.MinWidthProperty) != DependencyProperty.UnsetValue) return false;
+        heldSurface = surface;
+        surface.MinWidth = surface.ActualWidth + extraWidth * widthShare;
+        return true;
+    }
+
+    internal bool StageCollapse(double extraWidth)
+    {
+        if (!HoldDrawingSurface(extraWidth)) return false;
+        host.Width = host.ActualWidth;
+        return true;
+    }
+
+    internal void Slide(bool open, double fullWidth)
+    {
+        // On expansion hold just the surface so the scrollbar still fits. On
+        // collapse reveal the final-width grid from the left, clipping at the right.
+        if (open && HoldDrawingSurface(0)) return;
+        host.Width = fullWidth * widthShare;
+        host.HorizontalAlignment = open ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+    }
+
+    SwapChainPanel? Surface()
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(GetViewerSurface(parent.ThisPtr, out var value));
@@ -93,11 +178,19 @@ internal sealed class ViewerHost(Border host)
 
     // Only the focused outgoing pane can pass XAML's automatic focus fallback to its successor.
     // Focus inspection is best-effort; it must never prevent native teardown.
-    internal object? CloseAndCaptureFocus()
+    internal bool TryClose(out object? releasedFocus)
     {
+        releasedFocus = null;
+        if (connection == null) return false;
+        EndSidebarTransition();
+        host.GotFocus -= GotFocus;
+        host.LostFocus -= LostFocus;
+        connection = null;
+        inside = false;
         bool hadFocus = HasKeyboardFocus();
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr));
-        return hadFocus ? SafeFocusMarker() : new object();
+        releasedFocus = hadFocus ? SafeFocusMarker() : new object();
+        return true;
     }
 }

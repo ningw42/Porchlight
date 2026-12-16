@@ -12,19 +12,20 @@ internal sealed partial class PaneConnection : ITerminalConnection
 {
     [ThreadStatic] static PaneConnection? dispatching;
     readonly CoreSession session;
-    readonly string machineId, address;
+    readonly TerminalRef target;
+    readonly AttachmentRole role;
     readonly CursorBlinkStream output;
 
     readonly object gate = new();
     readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     TerminalAttachment? attachment;
-    bool releasing;
+    bool releasing, covered;
     int rows = 30, cols = 80;
 
-    internal PaneConnection(CoreSession session, string machineId, string address, TerminalOptions initial)
+    internal PaneConnection(CoreSession session, TerminalRef target, AttachmentRole role, TerminalOptions initial)
     {
-        this.session = session; this.machineId = machineId; this.address = address;
+        this.session = session; this.target = target; this.role = role;
         output = new(Render, initial.Blink);
     }
 
@@ -48,7 +49,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
                 // TermControl has installed its output handler and initialized the renderer.
                 // No native work runs inline here, nor can the first DATA beat the initial mode.
                 _ = ObserveLocal(output.StartAsync());
-                attachment = stream = session.Attach(address, rows, cols, output.Render, machineId);
+                attachment = stream = session.Attach(target.Address, rows, cols, output.Render, target.MachineId, role);
             }
             bool ok = await stream.Accepted;
             lock (gate)
@@ -86,14 +87,24 @@ internal sealed partial class PaneConnection : ITerminalConnection
     }
     public void WriteInput(char[] data)
     {
-        lock (gate) if (!releasing) attachment?.Input(Encoding.UTF8.GetBytes(data), ReferenceEquals(dispatching, this));
+        // Covered controls still owe their programs synchronous VT replies, never keystrokes.
+        bool reply = ReferenceEquals(dispatching, this);
+        lock (gate) if (!releasing && (!covered || reply)) attachment?.Input(Encoding.UTF8.GetBytes(data), reply);
     }
     public void Resize(uint r, uint c)
     {
         if (r is 0 or > ushort.MaxValue || c is 0 or > ushort.MaxValue) return;
         lock (gate) { rows = (int)r; cols = (int)c; if (!releasing) attachment?.Resize(rows, cols); }
     }
-    internal void Focus(bool focused) { lock (gate) if (!releasing) attachment?.Focus(focused); }
+    internal void SetCovered(bool value)
+    {
+        lock (gate)
+        {
+            covered = value;
+            if (covered && !releasing) attachment?.Focus(false);
+        }
+    }
+    internal void Focus(bool focused) { lock (gate) if (!releasing && !covered) attachment?.Focus(focused); }
 
     internal Task CloseAsync()
     {

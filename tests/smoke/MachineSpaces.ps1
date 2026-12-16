@@ -9,7 +9,7 @@ param(
     [switch]$CheckFocus,
     [switch]$CheckSidebarPixels,
     [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsFocus','SettingsPlacement','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence','SettingsSelection',
-        'Sidebar','SpaceRows','Spaces','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','Hyperlinks','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
+        'Sidebar','SpaceRows','Spaces','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','Hyperlinks','MultiView','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
     [string[]]$Suite = @('Settings','Sidebar','SpaceRows','Spaces','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize')
 )
 $ErrorActionPreference = 'Stop'

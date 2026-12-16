@@ -125,6 +125,32 @@ public class AgentSessionTests
         await peer.Detach(pane, 4);
     }
 
+    [TestMethod]
+    public async Task AuxiliaryLoadingAndGrantPreventEitherPaneFromWatchingUntilUncovered()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")], actions: true);
+        var workspace = await p.Attach(s, _ => { }, "t1");
+        var target = new TerminalRef("peer", "t1");
+        s.Watch(target); await p.Reply(await Label(p, "t1", "0"), new { });
+        var auxiliary = s.Attach("t2", 24, 80, _ => { }, "peer", AttachmentRole.Auxiliary);
+        int id = (await p.Request("terminal.attach")).Id;
+        s.Watch(target); // stale activation during loading
+        await Send(p, Status(1, "done"), Turn(2, 1, "done"));
+        Assert.AreEqual(target, s.DrainNotifications().Single().Notification!.Target);
+        await p.Attached(id, 7, "t2"); Assert.IsTrue(await auxiliary.Accepted);
+        s.Watch(new("peer", "t2")); s.Watch(target);
+        await Send(p, Status(3, "blocked", terminal: "t2"));
+        Assert.AreEqual("t2", s.DrainNotifications().Single().Notification!.Target.Address);
+        Assert.AreEqual(AgentStatus.Done, s.Agents.Single(a => a.Target == target).Status);
+        var closing = auxiliary.DisposeAsync(); Assert.IsEmpty(await p.Expect(7, 2));
+        s.Watch(target); // Dismissal uncovers the workspace before the peer acknowledges CLOSE.
+        await p.Reply(await Label(p, "t1", "1"), new { });
+        await p.Write(7, 2, []); await closing;
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target == target).Status);
+        await p.Detach(workspace, 4);
+    }
+
     static async Task<int> Label(Peer p, string route, string turn)
     {
         var (id, args) = await p.Request("terminal.label");
@@ -299,10 +325,12 @@ public class AgentSessionTests
         s.Watch(new("stable", address)); int id = await Label(p, "stable/t1", "8");
         await p.Reply(id, new { }); await Send(p, Event(1, "labels", new { labels = Seen("8") }, address));
         s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("unreachable") } });
+        Assert.IsEmpty(await p.Expect(4, 2)); // Keep CLOSE outstanding through reconnection.
         await Send(p, Event(2, "labels", new { labels = Seen("7") }, address));
         s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("connected") } });
+        s.Watch(new("stable", address)); // A stale activation cannot re-watch the retired route.
         await p.Fence(); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
-        await p.Detach(pane, 4);
+        await p.Write(4, 2, []); Assert.IsTrue((await pane.Completion).IsLocalDetach);
     }
 
     [TestMethod]

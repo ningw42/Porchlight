@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace Porchlight.Core;
 
+public enum AttachmentRole { Workspace, Auxiliary }
+
 /// One viewer lease. Keeping an old lease (for example, in a late UI callback) never
 /// grants access to the session's next terminal, even if the core reuses a channel.
 public sealed class TerminalAttachment : IAsyncDisposable
@@ -14,13 +16,16 @@ public sealed class TerminalAttachment : IAsyncDisposable
     readonly Decoder decoder = Encoding.UTF8.GetDecoder();
     Action<char[]>? consume;
 
-    internal TerminalAttachment(CoreSession session, int requestId, TerminalRef target, Action<char[]> consume)
+    internal TerminalAttachment(CoreSession session, int requestId, TerminalRef target, Action<char[]> consume, AttachmentRole role)
     {
-        this.session = session; RequestId = requestId; Target = target; this.consume = consume;
+        this.session = session; RequestId = requestId; Target = target; this.consume = consume; Role = role;
     }
 
-    // Mutated under the session gate. Only the pipe reader calls Decode; Finish runs
-    // on that reader, or after it has been joined on connection loss.
+    // Mutated under the session gate. A timeout can retire the renderer, but its
+    // request/channel stays reserved until the reader sees refusal or CLOSE.
+    internal AttachmentRole Role { get; }
+    internal ITimer? Deadline { get; set; }
+    internal SessionEnd? EarlyEnd { get; set; }
     internal int RequestId { get; }
     internal TerminalRef Target { get; }
     internal uint Channel { get; private set; }
@@ -56,10 +61,10 @@ public sealed class TerminalAttachment : IAsyncDisposable
     public void Focus(bool focused) => session.Send(this, Kind.Focus, [focused ? (byte)1 : (byte)0]);
     public ValueTask DisposeAsync() => session.Detach(this);
 
-    internal void Accept(uint channel, bool automaticInput)
+    internal void Grant(uint channel, bool available, bool automaticInput)
     {
         Channel = channel; this.automaticInput = automaticInput;
-        accepted.SetResult(true);
+        accepted.TrySetResult(available); // A retired grant is only for CLOSE.
     }
 
     internal Frame TakeWrite()
@@ -97,8 +102,8 @@ public sealed class TerminalAttachment : IAsyncDisposable
 
     internal void Finish(SessionEnd end)
     {
-        Writes.Clear(); consume = null;
+        consume = null;
         accepted.TrySetResult(false);
-        ended.SetResult(end);
+        ended.TrySetResult(end);
     }
 }

@@ -29,15 +29,18 @@ Run `-Suite SpaceRows` to check that adding, pruning, or renaming a space preser
 
 Add `-CheckFocus` to verify terminal focus and typing. Actual sound playback, Windows toast clicks, and screen-reader announcements are [manual checks](#manual-windows-notification-activation).
 
-### Live hyperlink activation
+### Live hyperlink activation and multiple terminal views
 
-Build the dedicated `HyperlinkFixture` configuration. It replaces the Windows shell launcher at compile time; it cannot start a browser or file handler. The `Hyperlinks` suite drives the mounted control’s Mark-mode activation at a rendered link on both `t74` twins. It checks the real event and shell-boundary digests, not physical mouse routing; no desktop click or installed WSL distro is needed.
+Build the dedicated `HyperlinkFixture` configuration for these opt-in suites. It replaces shell launches with digests and clipboard writes (including OSC 52) with a counter at compile time. Its private driver can mount a second native view and simulate a close error after releasing its renderer. Neither suite opens a browser or file handler or changes the system clipboard.
+
+- `-Suite Hyperlinks` drives Mark-mode activation on both `t74` twins. It checks real control events and shell-boundary digests, not physical mouse routing; no desktop click or installed WSL distro is needed.
+- `-Suite MultiView` needs the fixture in the foreground. It checks the remote view over a live local workspace, focus, clipboard and hyperlink isolation, live settings, animated and instant sidebar resizing, and recovery after refusal or delayed teardown. Expect two rendering threads while mounted and one after dismissal.
 
 ```powershell
 $project = './src/Porchlight.App/Porchlight.App.csproj'
 dotnet build $project -c HyperlinkFixture
 $out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getProperty:TargetDir
-.\tests\smoke\MachineSpaces.ps1 -Exe (Join-Path $out 'Porchlight.exe') -Suite Hyperlinks
+.\tests\smoke\MachineSpaces.ps1 -Exe (Join-Path $out 'Porchlight.exe') -Suite Hyperlinks,MultiView
 ```
 
 ### Live selection, copy/paste, and OSC 52 writes

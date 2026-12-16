@@ -31,7 +31,7 @@
     <PackageReference Include="Microsoft.Windows.CsWin32" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
   </ItemGroup>
-  <!-- Private smoke configuration: substitute the final shell boundary, never the control event. -->
+  <!-- Private Hyperlinks/MultiView driver: real controls, shell digests and a clipboard-write counter. -->
   <PropertyGroup Condition="'$(Configuration)' == 'HyperlinkFixture'">
     <DefineConstants>$(DefineConstants);HYPERLINK_FIXTURE</DefineConstants>
   </PropertyGroup>
