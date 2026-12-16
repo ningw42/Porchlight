@@ -25,7 +25,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     // request/channel stays reserved until the reader sees refusal or CLOSE.
     internal AttachmentRole Role { get; }
     internal ITimer? Deadline { get; set; }
-    internal SessionEnd? TimeoutEnd { get; set; }
+    internal SessionEnd? EarlyEnd { get; set; }
     internal int RequestId { get; }
     internal TerminalRef Target { get; }
     internal uint Channel { get; private set; }
@@ -61,10 +61,10 @@ public sealed class TerminalAttachment : IAsyncDisposable
     public void Focus(bool focused) => session.Send(this, Kind.Focus, [focused ? (byte)1 : (byte)0]);
     public ValueTask DisposeAsync() => session.Detach(this);
 
-    internal void Accept(uint channel, bool automaticInput)
+    internal void Grant(uint channel, bool available, bool automaticInput)
     {
         Channel = channel; this.automaticInput = automaticInput;
-        accepted.TrySetResult(true); // A late grant after timeout is for CLOSE only.
+        accepted.TrySetResult(available); // A retired grant is only for CLOSE.
     }
 
     internal Frame TakeWrite()

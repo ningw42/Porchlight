@@ -253,7 +253,7 @@ public sealed partial class CoreSession
     bool Disowned(TerminalRef target)
     {
         var machine = machines.FirstOrDefault(m => m.Id == target.MachineId && m.RouteAlias == LiveTerminal.AliasOf(target.Address));
-        return machine == null || machine.Available && catalog.IsLive(target.Address) &&
+        return machine is not { Available: true } || catalog.IsLive(target.Address) &&
             !directory.Terminals.Any(t => t.Address == target.Address);
     }
 }

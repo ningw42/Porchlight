@@ -103,7 +103,9 @@ public class AttachmentTests
         if (offline)
         {
             s.RefreshMachines();
-            await p.Reply((await p.Request("machine.list")).Id, new { machines = Array.Empty<object>() });
+            await p.Reply((await p.Request("machine.list")).Id, new {
+                machines = new[] { new { id = Peer.Studio, name = "studio", state = "unreachable" } }
+            });
             await p.Write(4, 0, "live"u8.ToArray());
             Assert.IsEmpty(await p.Expect(7, 2)); await p.Credit(4, 4);
         }
@@ -114,6 +116,60 @@ public class AttachmentTests
         }
         await p.Write(7, 2, []); Assert.IsTrue((await auxiliary.Completion.WaitAsync(Limit)).IsLocalDetach);
         workspace.Input("live"u8); CollectionAssert.AreEqual("live"u8.ToArray(), await p.Expect(4, 0));
+        await p.Detach(workspace, 4);
+    }
+
+    [TestMethod]
+    public async Task SessionShutdownEndsAtTheLastGrantedDeadlineEvenWithAPendingRequest()
+    {
+        var clock = new FakeTimeProvider();
+        using var p = new Peer();
+        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        var workspace = await p.Attach(s, _ => { });
+        var pending = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id, AttachmentRole.Auxiliary);
+        await p.Request("terminal.attach");
+        _ = workspace.DisposeAsync(); Assert.IsEmpty(await p.Expect(4, 2));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var shutdown = s.DisposeAsync();
+        clock.Advance(TimeSpan.FromSeconds(1)); // The pending RPC must not prolong shutdown.
+        await shutdown.AsTask().WaitAsync(Limit);
+        Assert.IsFalse(await pending.Accepted);
+        Assert.AreEqual(EndKind.Detached, (await workspace.Completion).Kind);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task LateGrantAfterRouteLossIsClosedWithoutDisturbingWorkspace(bool timeout)
+    {
+        var clock = new FakeTimeProvider();
+        using var p = new Peer();
+        const string remote = "studio/t74";
+        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned(remote)], docs: false, remote: true, time: clock);
+        var workspace = await p.Attach(s, _ => { });
+        var auxiliary = s.Attach(remote, 24, 80, _ => { }, Peer.Studio, AttachmentRole.Auxiliary);
+        int id = (await p.Request("terminal.attach")).Id;
+        auxiliary.Input("discard"u8);
+        if (timeout) clock.Advance(TimeSpan.FromSeconds(10));
+        s.RefreshMachines();
+        await p.Reply((await p.Request("machine.list")).Id, new { machines = Array.Empty<object>() });
+        await p.Attached(id, 7, remote);
+        Assert.IsEmpty(await p.Expect(7, 2)); await p.Write(7, 2, []);
+        Assert.IsFalse(await auxiliary.Accepted.WaitAsync(Limit));
+        await p.Write(4, 0, "live"u8.ToArray()); await p.Credit(4, 4);
+        await p.Detach(workspace, 4); await s.DisposeAsync();
+    }
+
+    [TestMethod]
+    public async Task FullPreGrantQueueRetiresOnlyTheBackedUpViewer()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
+        var workspace = await p.Attach(s, _ => { });
+        var auxiliary = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id, AttachmentRole.Auxiliary);
+        int id = (await p.Request("terminal.attach")).Id;
+        for (int i = 0; i < 1025; i++) auxiliary.Input("x"u8);
+        Assert.AreEqual(EndKind.Disconnected, (await auxiliary.Completion.WaitAsync(Limit)).Kind);
+        workspace.Input("live"u8); CollectionAssert.AreEqual("live"u8.ToArray(), await p.Expect(4, 0));
+        await p.Attached(id, 7, "t8"); Assert.IsEmpty(await p.Expect(7, 2)); await p.Write(7, 2, []);
         await p.Detach(workspace, 4);
     }
 

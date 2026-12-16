@@ -143,8 +143,10 @@ public class AgentSessionTests
         await Send(p, Status(3, "blocked", terminal: "t2"));
         Assert.AreEqual("t2", s.DrainNotifications().Single().Notification!.Target.Address);
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single(a => a.Target == target).Status);
-        await p.Detach(auxiliary, 7);
-        s.Watch(target); await p.Reply(await Label(p, "t1", "1"), new { });
+        var closing = auxiliary.DisposeAsync(); Assert.IsEmpty(await p.Expect(7, 2));
+        s.Watch(target); // Dismissal uncovers the workspace before the peer acknowledges CLOSE.
+        await p.Reply(await Label(p, "t1", "1"), new { });
+        await p.Write(7, 2, []); await closing;
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target == target).Status);
         await p.Detach(workspace, 4);
     }
@@ -323,10 +325,12 @@ public class AgentSessionTests
         s.Watch(new("stable", address)); int id = await Label(p, "stable/t1", "8");
         await p.Reply(id, new { }); await Send(p, Event(1, "labels", new { labels = Seen("8") }, address));
         s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("unreachable") } });
+        Assert.IsEmpty(await p.Expect(4, 2)); // Keep CLOSE outstanding through reconnection.
         await Send(p, Event(2, "labels", new { labels = Seen("7") }, address));
         s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("connected") } });
+        s.Watch(new("stable", address)); // A stale activation cannot re-watch the retired route.
         await p.Fence(); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
-        await p.Detach(pane, 4);
+        await p.Write(4, 2, []); Assert.IsTrue((await pane.Completion).IsLocalDetach);
     }
 
     [TestMethod]
