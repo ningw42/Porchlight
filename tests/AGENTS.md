@@ -1,10 +1,11 @@
 # Test isolation
 
-- Transport tests and ordinary GUI smoke suites use private fake gateways. They must work without a running HerdR core.
-- Use `--no-notifications` or `--notification-log` with a fixture-owned JSONL file in every desktop launcher. Tests must never play live chimes, post Windows toasts, or write notification COM registration.
-- Real-core coverage is opt-in. Read terminal contents or send input only to the fixture the test created.
-- Verify fixture identity on the original pipe before selection and cleanup; an address alone is not proof of ownership.
+- Default unit, transport, and desktop smoke suites run against private fake gateways and must pass without a running HerdR core.
+- Isolate fake-gateway desktop launchers (and `RealColdStart.ps1`) from live settings with `--no-settings` or a fixture-owned `--settings=<path>`, pass `--no-notifications` or `--notification-log=<path>` in every automated launcher, and wrap `MachineSpaces.ps1` runs in the `HKCU` notification-registration check.
+- Never inject global desktop input, mutate live Windows settings, or save screenshots to disk.
+- Verify fixture `HWND` pixel ownership before and after `CopyFromScreen` (except `Test-SidebarPixels.ps1`’s bounded topmost A/B sampler), and keep shell-open and clipboard-write paths behind `-c HyperlinkFixture` (except the attended opt-in `SettingsSelection` suite).
+- Real-core scripts (`RealAttach.ps1`, `RealColdStart.ps1`) are opt-in: require a disposable core with no unrelated live Porchlight tabs for `RealAttach.ps1`, interact only with fixtures created by the run, and verify terminal or scratch-daemon identity on the original pipe before selection, input, or any destructive cleanup.
 
-# Running tests
+# Guides
 
-- For unit tests, desktop suite selection, or the real-core attach check, use the [test guide](TESTING.md).
+- For running unit tests, selecting desktop smoke suites, OS gates, manual checks, or real-core scripts, see [Testing Porchlight](TESTING.md).

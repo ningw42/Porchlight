@@ -17,7 +17,7 @@ A viewer’s temporary byte-stream connection to a terminal session. An attachme
 _Avoid_: Session
 
 **Terminal surface**:
-A UI-framework-independent interactive terminal instance with its own local screen, viewport, and selection. It operates on a byte stream from an attachment, a local shell, or sample data.
+A UI-framework-independent terminal instance with its own local screen, viewport, and selection. It operates on a byte stream from an attachment, a local shell, or read-only sample data.
 _Avoid_: Session, terminal control, view
 
 **Terminal view**:
@@ -25,5 +25,5 @@ The UI-framework control that hosts a terminal surface inside a window or pane.
 _Avoid_: Surface, session
 
 **Backstage**:
-The unsupervised pickers and overlay card for live descendant terminal sessions spawned from Porchlight’s root workspace terminals, outside the tab strip and agent roster.
+The unsupervised pickers for live descendant terminal sessions—and the overlay card that views them (retaining final output on exit)—spawned from Porchlight’s Root workspace terminals, outside the tab strip and agent roster.
 _Avoid_: Unassigned, temporary tabs, sub-agent rows

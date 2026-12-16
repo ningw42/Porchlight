@@ -31,7 +31,7 @@ flowchart TD
 - **Keep policy in the host:** The surface raises requests (clipboard writes, link opens, title changes, bells) rather than executing OS actions directly. Disposing a view detaches or retires its surface without ending a persistent session.
 - **Account for dual VT state under HerdR:** HerdR Core maintains the session’s persistent Ghostty screen and sends an initial VT repaint followed by live bytes on each [attachment](../../GLOSSARY.md#language). Each attached surface still keeps its own local `libghostty-vt` state for live updates, viewport scrolling, selection, and mode-aware input.
 
-The trade-off is owning Windows rendering and interaction instead of relying on a prebuilt control. Concrete project layouts, APIs, and graphics primitives belong to milestone specs rather than this ADR.
+The trade-off is owning Windows rendering and interaction instead of relying on a prebuilt control. Concrete project layouts, APIs, and graphics primitives belong to per-milestone specs (see the [migration roadmap](../roadmaps/terminal-surface.md)) rather than this ADR.
 
 ## Appendix: Precedent and Feasibility
 

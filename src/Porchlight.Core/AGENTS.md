@@ -1,78 +1,52 @@
-# Gateway and routing
+# Layer boundary and safety
 
-- Split local gateway acquisition (`CoreConnector` over the internal `LaunchIo` port and `TimeProvider`) from connected wire-session ownership (`CoreSession.FromConnectedPipeAsync`). Once a pipe connects, handshake failures, protocol mismatches, and later disconnects never fall back to process startup.
-- Keep `CoreConnector` stateless across calls and `CoreEndpoint` internal with structural explicit-vs-discovered provenance. Only confirmed absence of a discovered pipe authorizes cold start; explicit `--pipe` overrides, busy pipes, permission denials, and configuration errors fail closed without spawning a helper.
-- Locate `herdr-core.exe` then `hc.exe` across normalized absolute `PATH` entries followed by `%LOCALAPPDATA%\Programs\herdr-core` and `%USERPROFILE%\.cargo\bin`, verifying `--version` (`hc ` prefix) before invoking unmodified-environment `connect` with immediate stdin EOF (never injecting a synthetic `HC_SOCKET`).
-- Terminate a still-live probe process tree on cancelled or timed-out `--version` probes and abort redirected stdio without awaiting EOF so even an exited wrapper's descendants holding handles never stall teardown. On cancelled or timed-out `connect` starts, terminate only the direct starter child and abort redirected stdio without awaiting EOF so detached `herdr-core` daemons survive and inherited handles never stall teardown. Caller cancellation always overrides phase timeouts and propagates as `OperationCanceledException`.
-- Keep `CoreException` strictly client-authored: never leak raw stderr, RPC errors, OS messages, version output, or terminal bytes.
-- Open only the selected, same-user local pipe. Route remote aliases through that gateway.
-- Make Local usable without waiting for remote routes. While any route is `connecting`, refresh `machine.list` one request at a time; stop when all routes settle or the session closes. Retain layouts and checkout names for unchanged available routes.
-- On alias reassignment, discard records confirmed under the old binding. Preserve newer full records: `created`, `restarted` and `missed` can precede a `machine.list` reply. A poll confirms only records published before its request.
-- Pin `terminal.run`, `terminal.attach`, `terminal.kill`, and `terminal.get` requests to the owning machine’s stable ID. Require the full terminal address to match on attach; never substitute another target.
+- Keep `Porchlight.Core` on plain `net10.0` without WinRT, WinUI, or `SynchronizationContext`; Core callbacks and events (`onStarting`, `CatalogChanged`, attachment output) fire off the UI thread.
+- Keep `CoreException` and disconnect diagnostics strictly client-authored—never surface raw stderr, RPC errors, OS messages, or terminal bytes.
+- Retain only structured agent status fields in the catalog; drop command lines (`argv`) and free-form report messages or titles at ingestion.
 
-# Attachment lifetime and I/O
+# Gateway startup and routing
 
-- The gateway multiplexes one `Workspace` attachment per visited Root `TerminalRef` plus at most one `Auxiliary` Backstage attachment. Pin each to its execution machine ID. Match grants by request ID and streams by unique channel; keep deadlines, decoding and ordered writes per attachment.
-- Send CLOSE on every granted channel before waiting on shutdown. While another viewer needs the pipe, retire a timed-out renderer but reserve its slot until refusal or CLOSE; discard late data and close late grants without replaying input.
-- Drain each attachment’s output in order off the pipe reader, bounded by its credit window. Credit original bytes only after decoding and rendering, including for hidden Roots. Join in-flight callbacks before completing an attachment.
-- Coalesce pending program clipboard writes per pane. Drop unfocused program writes at receipt and check authorization again at UI delivery; an explicit user copy supersedes earlier queued text.
-- `CursorBlinkStream` forwards each decoded chunk synchronously. Only renderer-local cursor blink edits wait for a safe VT boundary, including across chunk boundaries; explicit program cursor choices take precedence.
-- Distinguish detach, transport loss, and confirmed program exit.
-- The control cannot identify input origin. Only writes nested in the same attachment’s synchronous output callback qualify as automatic input, and only if both the handshake and attach reply advertise support. Send all other writes as ordinary input.
+- Cold-start `herdr-core` only when a discovered same-user local pipe (`\\.\pipe\`, `CurrentUserOnly`) is confirmed absent. Explicit pipes, busy pipes (after a short retry), invalid `HC_SESSION` or consulted `config.toml` files (including duplicate keys), and any failure after connecting fail closed.
+- Probe only fully-qualified candidates (`--version` before unmodified-environment `connect` with immediate stdin EOF). On timeout or caller cancellation (which always surfaces as `OperationCanceledException`), kill the `--version` process tree but only the direct `connect` starter child so detached daemons survive, aborting redirected stdio without awaiting inherited handles.
+- Pin outbound `terminal.*`, `machine.exec`, and `doc.*` requests to stable machine IDs on remotes and omit `on` on Local (inbound `doc` events identify remotes by alias). Require `terminal.attach` replies to match the requested address.
+- Retain layouts and checkout names for unchanged routes while polling `connecting` routes. On alias reassignment, retire only records confirmed under the previous binding and break its cross-machine parent links; each `machine.list` reply confirms only records published before its request.
 
-# Terminal hyperlinks
+# Attachments, streams, and hyperlinks
 
-- `TerminalHyperlink.Resolve` uses the owning pane’s `IsLocal`, without I/O: explicit HTTP(S) links work on either machine; `file://` links work only on Local, for Windows drives or named `wsl.localhost` / `wsl$` distro shares.
-- Percent-decode file segments as strict UTF-8. Normalize dot segments lexically within the original drive or distro root; reject DOS device names on drives.
-- `Open` checks file or directory existence only for accepted file targets. A missing path or failed shell launch is silent.
+- Multiplex one `Workspace` attachment per visited Root plus at most one `Auxiliary` Backstage attachment, each pinned to its execution machine ID; preserve per-attachment write order and merge granted channels without blocking on pending grants.
+- Drain each attachment on its own credit-bounded worker off `ReadLoop`, credit original UTF-8 wire bytes after rendering (including hidden Roots), and join render callbacks before completing the attachment.
+- Send `CLOSE` across granted channels on shutdown; while another viewer needs the pipe, retire a timed-out renderer but keep its channel slot reserved until refusal or `CLOSE` so late frames or grants cannot crash `ReadLoop` or replay input.
+- Reserve `EndKind.Exited` for confirmed `"exited"` or `"killed"` and require both `hello` and `terminal.attach` before sending `automatic_input`.
+- Keep cursor blink renderer-local at safe VT boundaries inside a single synchronous output buffer, with newer program cursor choices taking precedence.
+- Coalesce program clipboard writes per pane and let an explicit user copy supersede queued text.
+- Resolve hyperlinks without filesystem I/O: validate `http(s)://` with `Uri` on any machine, lexically normalize strict-UTF-8 `file://` paths within the original Local Windows drive (rejecting DOS devices) or named `wsl.localhost` / `wsl$` share root, and ignore missing paths or `Win32Exception` shell-launch failures.
 
-# Spaces and tabs
+# Catalog, layouts, and handoff
 
-- Under the session gate, `CoreSession.TrackSelection` installs or clears the window’s `SelectedTabExit`. Each catalog revision publishes the last live placement and the last directory containing its space before repaint; only these volatile references cross threads. All handoff decisions belong to the window thread.
-- For a confirmed exit, prefer the tab at the vacated slot, then the last tab. Only if the space disappears, search surviving IDs below it then above it in the outgoing sidebar order. Skip empty spaces and never cross machines.
-- Distinguish an empty space awaiting dead-tab checks from a retained one. Settling with a retained or live tab cancels a space handoff even when another catalog revision overtakes the repaint.
-- Project the catalog without attaching. Each machine owns a `porchlight` document. Route document requests by stable machine ID for remotes and omit `on` for Local.
-- Keep the wire schema in `LayoutDocument`. In schema 1, array order determines sidebar and tab order. Require unique machine-local space IDs and bare local addresses in `terminals[]`. First saved placement wins over duplicates and labels. Preserve unknown properties in place.
-- Treat only `version: 0, value: null` as unwritten. Wait for a space before saving. Block writes after invalid or refused reads and non-conflict write failures until a valid read. Never project an unsupported schema; distinguish its update warning from a save failure.
-- Keep one document request in flight per machine. On conflict, reapply live appends and confirmed removals to the winning layout. Close without starting reconciliation or waiting for replies.
-- With a writable layout and `terminal.get`, check missing saved IDs once per machine and ID until that route changes. Protect pending launches. Only `exited`, `killed` and `not_found` authorize removal. Drop empty spaces after appending live tabs.
-- Launch with `no_parent: true` and `porchlight.space`; adopt only parentless (`parent == null`) labelled roots after saved tabs. Never replay a launch to save its position.
-- Walk every terminal’s `parent` chain cycle-safely across `live`, `finished`, and session-seen records (including cross-machine `parent` links) to its `parent == null` origin. Ignore cyclic, missing, offline-origin, or unplaced-origin trees.
-- Partition owned live terminals on available machines strictly by `parent`: `parent == null` is a root tab in its explicit space; `parent != null` is always Backstage, even if it carries `porchlight.space` or a stale saved ID. Never persist Backstage terminals or count them toward space naming, dead-tab pruning, or space handoff.
-- Attribute each live Backstage terminal once to its origin root’s finest surviving container on the origin’s machine: under the live root tab in its space, else under `Closed Terminals` in that space while it remains in `SpacesFor`, else in the origin machine’s Machine Backstage. Collapse `finished` intermediate hops in published paths while routing each terminal’s attachment and locality by its own execution machine.
-- If a still-live terminal loses ownership, detach its viewer and revoke its placement. Even an accepted kill cannot turn ownership loss into an exit handoff.
-- Name a space from the first live root tab in strip order: checkout, then cwd, then the saved `folder`, then `~`. Save the initial live folder or, on Local, the user’s home if unknown.
-- Show one tab per live root terminal. Format every terminal title from the terminal name, embedded program table and live agent title. Never read another client’s documents, labels or program overrides.
-- For checkout names, run only the fixed Git lookup on the terminal’s machine. Pass the working directory as an argument without a shell; use the reported folder if lookup is unavailable.
+- Partition owned live terminals strictly by `parent`: `parent == null` placed or `porchlight.space`-labelled terminals are Root tabs; `parent != null` is always Backstage and never persisted or supervised.
+- Launch new shells with `no_parent: true` and `porchlight.space`, confirm both reply and placement within 30s, and retry only a confirmed spawn failure.
+- Project live Backstage descendants outward from placed Root origins across session-seen `lineage` (mapping malformed non-string `parent` JSON to `""`, never `null`), collapsing non-live and unavailable-machine hops into the origin’s finest surviving container (`Root -> Space -> Origin`) while routing attachments by execution machine.
+- Keep one `porchlight` document request in flight per machine without blocking close: store bare local `tN` IDs, let first saved placement win, preserve unknown JSON fields, and reject duplicate keys.
+- Treat only `version: 0, value: null` as unwritten, block writes after invalid/refused/unsupported-schema reads or non-conflict write failures until a valid read, and rebase live appends and confirmed removals on `conflict`.
+- Append live Roots before pruning confirmed dead IDs (`exited`, `killed`, `not_found` via `terminal.get`), keep `holder_lost` and offline tabs retained until cleared by `doc.get`, `Resync`, or machine catalog activity, and protect pending launches.
+- Reject UNC folders, save `""` (never local `%USERPROFILE%`) when a remote space’s initial folder is unknown, and run `git -C` via `machine.exec` as an `argv` vector without a shell or target `cwd` (skipping Local `home`).
+- Use OSC terminal titles only for active agents whose tab is unnamed or named after their program.
+- Publish placements from the reader under `CoreSession.gate` via volatile references and decide handoffs on the window thread: follow only after catalog removal **and** a confirmed exit or accepted `terminal.kill`, preferring the vacated slot, last tab, then surviving spaces below/above on the same machine.
+- Revoke pending handoffs on navigation, gateway loss, pending creation, space move, live disownment (even after an accepted kill), or unaccepted stream loss, and cancel space handoff if a pending-prune space settles before repaint.
 
-# Reporting agents
+# Agents and notifications
 
-- Publish the agent roster against the same directory as the space tree. Only structured OSC status fields belong in the catalog; report messages and report titles never enter session state.
-- Publish only root (`parent == null`) reporting terminals as flat `Agents` rows, attention counts, notifications, and `porchlight.seen` targets. Expose each root agent’s live Backstage descendants as a shortcut slice without supervising them.
-- Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
-- Drain coalesced notices oldest first by their latest notification edge, so a burst between UI updates preserves display priority.
-- Watch only the displayed, granted workspace attachment while active and uncovered. Clear the watch on an ineligible target, Backstage card open or retirement of that exact attachment. Ending a hidden attachment leaves the displayed one watched. Uncovering alone never sets a watch.
-- Watching is local and synchronous. Pin `porchlight.seen` writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
+- Supervise only placed Root (`parent == null`) reporting terminals for `Agents`, attention, notifications, and coalesced per-terminal `porchlight.seen` writes (respecting lower shared watermarks as unread and falling back to local read history when absent).
+- Treat snapshots, resyncs, replacements, and newly connected routes as silent baselines, hold `working -> idle` briefly for the matching `turn` event, and re-validate `Watch` under `gate` against an uncovered, live `Workspace` lease.
+- `NotificationCenter` drains deliveries FIFO on the owner thread across re-entrant callbacks and failures, never writes `porchlight.seen`, chimes once per foreground arrival batch (`NeedsInput` over `Done`, silent on activation backlogs and tab switches), mirrors background arrivals as toasts including the ready pane, and withdraws only tracked active toasts.
 
-# Notification routing
+# Settings
 
-- Route on the window’s owner thread. Channels marshal user actions back to that thread; programmatic withdrawal is not a dismissal. Only activation requests navigation, and the center never writes seen labels.
-- Finish the current delivery before applying nested callbacks in arrival order. A failed delivery must not strand later callbacks or shutdown.
-- Once shutdown is requested, discard pending routing changes and ignore new ones. All disposal callers share one completion for channel cleanup.
-- Show other terminals in-app immediately. Becoming ready withdraws an existing notice; later unread arrivals for that pane remain hidden while it is viewed. Use the same eligibility for announcements and chimes: only fresh arrivals for unviewed terminals while already foreground.
-- Queue one chime after all cards in an eligible batch, preferring `NeedsInput` over `Done`. Activation backlogs and revealed cards stay silent.
-- Mirror background arrivals as toasts even for the ready pane, never as chimes. Track and withdraw only active toasts; returning clears them without touching the cards.
+- Fail closed on invalid storage paths or unexpected zero-buffer `GetCurrentPackageFullName` results; create directories lazily on write, replace files atomically while preserving TOML formatting and comments, block all writes on unreadable or syntax-invalid files, and isolate per-section decode failures.
+- Resolve fields in order—defaults -> `SettingsStore` -> CLI overrides -> in-window edits—keeping persisted scheme names ASCII-stable, keeping imported `--wt-scheme` colors distinct even when names match built-ins, and never reconstructing persisted state from resolved options.
+- Reapply an explicit cursor-blink preference on scheme change while leaving program-controlled blink untouched, and compare only rendered values in `RendersSamePreviewAs`.
 
-# Settings persistence
+# Guides
 
-- `StorageRoot` holds normalized absolute paths without doing I/O; `null` explicitly means memory-only mode. For `GetCurrentPackageFullName`, use packaged `LocalState` on `ERROR_INSUFFICIENT_BUFFER` and unpackaged `%LOCALAPPDATA%\Porchlight` on `APPMODEL_ERROR_NO_PACKAGE`. Fail closed on any other result.
-- `SettingsStore` owns TOML fidelity, debounced atomic replacement, and lazy directory creation. Each domain owns a `SettingsSection<T>` adapter (`Name`, `Decode`, `Encode`, `Defaults`); `SettingsStore` stays section-agnostic.
-- Unreadable, invalid-UTF-8, or syntactically invalid files latch writes blocked for the run and never overwrite disk bytes. Per-section decode failures isolate only that section and preserve its raw TOML on disk.
-- `SettingsCoordinator` resolves each field in strict order: built-in defaults → persisted `SettingsStore` → explicit CLI launch overrides → deliberate in-window edits. Never reconstruct persisted intent from resolved renderer state.
-- Use the official Catppuccin Palette ANSI slots for built-in schemes. Keep their persisted ASCII names stable and use imported Windows Terminal colors verbatim, even when a scheme name matches a built-in.
-- Keep WinRT renderer types out of `Porchlight.Core`: use `decimal` for font sizes, `uint` in `0..65535` for OpenType features, ordered string arrays for font families, `CursorShape` for cursors, `ScrollbarVisibility` for scrollbar visibility, `IntenseTextStyle` for SGR 1 intense text rendering, and `WindowBackdrop` for window backdrops.
-
-# Terminal options
-
-- `TerminalOptionsSession` starts with a live pane’s mounted snapshot. Call `ReloadSettings` for control-setting edits; call `SetCursorBlink` only for an explicit blink change or to restore an explicit preference after a scheme change. Retries skip successful calls.
-- `TerminalOptions.RendersSamePreviewAs` compares rendered values, including effective blink and palette colors, not behavioral options. Classify each new option in the preview comparison tests.
+- For unit tests and real-core scripts, see [Testing Porchlight](../../tests/TESTING.md).
+- For build prerequisites and launch flags, see [Build and launch](../../build-and-run.md).

@@ -31,7 +31,7 @@ dotnet build Porchlight.slnx -c Debug -p:Platform=ARM64
 dotnet build Porchlight.slnx -c Debug -p:Platform=x64
 ```
 
-The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26100.0\win-arm64\` and `src\Porchlight.App\bin\x64\Debug\net10.0-windows10.0.26100.0\win-x64\`. Use the same platform in the `TargetDir` query to locate a cross-compiled EXE. The build compiles the native helper for that target. Run the unpackaged EXE in its output directory with its DLLs, manifest, and resources beside it. Debug and the installed copy share settings by default; use `& $app --browse --no-settings` to test without attaching to your active terminal or changing your preferences.
+The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26100.0\win-arm64\` and `src\Porchlight.App\bin\x64\Debug\net10.0-windows10.0.26100.0\win-x64\`. Use the same platform in the `TargetDir` query to locate a cross-compiled EXE. The build compiles the native helper for that target. Run the unpackaged EXE in its output directory with its DLLs, manifest, and resources beside it. Debug and the installed copy share settings by default; use `& $app --browse --no-settings` to test without attaching to your active terminal or changing your preferences. See [Testing Porchlight](tests/TESTING.md) to run the unit and desktop smoke suites.
 
 ## Choose a gateway and terminal
 
@@ -40,10 +40,10 @@ By default Porchlight opens the first live tab in the first space with live term
 ```powershell
 & $app --browse          # Show the catalog without attaching
 & $app --machine=yuki    # Start on a configured HerdR machine
-& $app --select=yuki/t6  # Open exactly this terminal (use t6 for a local one)
+& $app --select=yuki/t6  # Open this exact tab or Backstage card (use t6 locally)
 ```
 
-A missing exact target leaves the pane empty. The gateway is chosen once at launch: explicit `--pipe`, then `HC_SOCKET`, then the top-level `socket` in `herdr-core/config.toml` (under `XDG_CONFIG_HOME` or, by default, `%APPDATA%`), then the default pipe for your Windows user and `HC_SESSION`. When no core is listening on a discovered gateway, Porchlight automatically locates `herdr-core` (`herdr-core.exe` or `hc.exe`) and starts the local daemon in a clean Windows user environment; an explicit `--pipe` never auto-starts a core. An invalid endpoint or unreadable configuration is an error, not a reason to try another core.
+A missing exact target leaves the pane empty (for a Backstage target, `--select` enters its origin space or machine underneath unless `--browse` is set). The gateway must be owned by your Windows user and is chosen once at launch: explicit `--pipe`, then `HC_SOCKET`, then the top-level `socket` in `herdr-core/config.toml` (under `XDG_CONFIG_HOME` or, by default, `%APPDATA%`), then the default pipe for your Windows user and `HC_SESSION`. When no core is listening on a discovered gateway, Porchlight automatically locates `herdr-core` (`herdr-core.exe` or `hc.exe`) and starts the local daemon using Porchlight’s environment; an explicit `--pipe` never auto-starts a core. An invalid endpoint or unreadable configuration is an error, not a reason to try another core. To add a standalone tab from the command line, run `hc run --no-parent --label porchlight.space=<id>` (without `--no-parent`, a child stays in Backstage).
 
 From inside a HerdR terminal, you can explicitly browse **its hosting core**, which may differ from your configured gateway:
 
@@ -54,22 +54,26 @@ if (!$env:HC_TERMINAL_SOCKET) { throw 'Supply the exact local core pipe instead.
 
 Switching tabs reuses a live workspace view; it does not reconnect. If a remote route drops, keystrokes may be lost. Check the route in HerdR and select the terminal again once it’s available. If the gateway disconnected, reopen Porchlight. Prefer one interactive viewer per terminal: another viewer can change the program’s grid size.
 
-Reattaching shows the program’s current screen, not a transcript. Ctrl+C copies selected text; with no selection it goes to the program. To copy plain text as soon as you release a mouse selection, turn on **Settings → Terminal → Copy on selection**. The text stays selected, and right-click pastes. With the switch off (the default), right-click copies an active selection instead.
+Cold-attaching requests the program’s current screen and up to 2,000 history lines rather than a full transcript; warm tab switches keep the local viewport intact.
 
-Ctrl+click a web link in a local or remote pane to open it in your default browser. In a local pane, Ctrl+click can also open an existing file or folder from an explicit `file://` link on a Windows drive or a local WSL share. Remote file links are ignored.
+## Clipboard and hyperlinks
+
+`Ctrl+C` copies selected text and clears the selection (or sends `Ctrl+C` to the program with no selection); `Ctrl+Shift+C` copies selected text without clearing the selection, and `Ctrl+V` / `Ctrl+Shift+V` paste. To copy plain text as soon as you release a mouse selection, turn on **Settings → Terminal → Copy on selection**. The text stays selected, and right-click pastes. With the switch off (the default), right-click copies an active selection instead.
+
+`Ctrl+click` a web link in a local or remote pane to open it in your default browser. In a local pane, `Ctrl+click` can also open an existing file or folder from an explicit `file://` link on a Windows drive or a local WSL share. Remote file links are ignored.
 
 To let an editor copy without a selection, enable **Settings → Terminal → Clipboard → Allow terminal programs to write to the clipboard**. This is off by default: when enabled, any program in the focused pane, including a remote program, can replace your Windows clipboard via OSC 52. It cannot read the clipboard this way.
 
 ## Agent notifications
 
-Choose at most one switch per launch. Both keep workspace cards and their screen-reader announcements. Neither registers for Windows notification activation.
+Input prompts use the Windows **Calendar Reminder** sound event and completed turns use **Notification** (configurable in `mmsys.cpl` → **Sounds**). Choose at most one diagnostic switch per launch; both keep workspace cards and screen-reader announcements without registering for Windows notification activation:
 
 - `--no-notifications` disables foreground chimes and background Windows notifications.
 - `--notification-log=<path>` records chimes and toasts instead of playing or posting them. It appends JSON lines for foreground `chime` events (action and kind only) and background `show`, `withdraw`, and `withdraw_all` actions. The log omits terminal titles and agent messages. Relative paths start in the launch directory.
 
 ## Terminal appearance and settings
 
-Use **Settings → Appearance** for colors and **Settings → Terminal** for fonts and cursor. Edits apply to the live pane without clearing it and are saved automatically to `settings.toml` (`%LOCALAPPDATA%\Porchlight\settings.toml` for unpackaged builds, or `LocalState\settings.toml` for packaged MSIX builds). Use `--settings=<path>` for an alternate or portable file, or `--no-settings` for a clean memory-only run.
+Use **Settings → Appearance** for color mode, window backdrop, and schemes, and **Settings → Terminal** for fonts, cursor, scrollbar, and clipboard behavior. Edits update mounted terminal views in place without clearing them (and redraw the read-only Settings preview on visual changes) and are saved automatically to `settings.toml` (`%LOCALAPPDATA%\Porchlight\settings.toml` for unpackaged builds, or `LocalState\settings.toml` for packaged MSIX builds). Use `--settings=<path>` for an alternate or portable file, or `--no-settings` for a clean memory-only run.
 
 To start with Windows Terminal’s shared font defaults and a named color scheme for this run only (without modifying `settings.toml`):
 
@@ -78,4 +82,4 @@ $wt = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8b
 & $app "--wt-font=$wt" '--wt-scheme=Catppuccin Mocha'
 ```
 
-Either option works alone. `--wt-font` reads `profiles.defaults.font`, not per-profile overrides; fonts must be installed locally. `--wt-scheme` looks in the same file (Windows Terminal stable by default); the named scheme must supply all 20 colors as `#RRGGBB`. Neither option modifies Windows Terminal. To override just the family list or font features, use launch switches such as `'--face=Cascadia Code, Segoe UI Emoji'`, `--ss01=1`, or `--calt=0`.
+Either option works alone. `--wt-font` reads `profiles.defaults.font`, not per-profile overrides; fonts must be installed locally. `--wt-scheme` looks in the same file (Windows Terminal stable by default); the named scheme must supply all 20 colors as `#RRGGBB`. Neither option modifies Windows Terminal. To override the family list, coding font features, or sidebar animation for this run, use `'--face=Cascadia Code, Segoe UI Emoji'`, `--ss01=0|1`, `--calt=0|1`, or `--no-sidebar-animation`.
