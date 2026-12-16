@@ -109,6 +109,12 @@ extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host) noexc
     catch (...) { return winrt::to_hresult(); }
 }
 
+extern "C" __declspec(dllexport) HRESULT __stdcall SetViewerEnabled(void* host, int enabled) noexcept
+{
+    try { hostBorder(host).Child().as<term::TermControl>().IsEnabled(enabled != 0); return S_OK; }
+    catch (...) { return winrt::to_hresult(); }
+}
+
 extern "C" __declspec(dllexport) HRESULT __stdcall FocusViewer(void* host) noexcept
 {
     try { hostBorder(host).Child().as<term::TermControl>().Focus(xaml::FocusState::Programmatic); return S_OK; }

@@ -11,29 +11,28 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     readonly TerminalOptionsState terminalOptions = new();
-    TerminalOptionsSession? mountedViewer;
+    ViewerHost? auxiliary;
     TerminalRef? requested;
-    PaneConnection? connection;
     readonly ViewerHost viewerHost;
-    bool insidePane;
     object? releasedPaneFocus; // Where XAML put focus when it removed the focused terminal.
     long revision;
     Task changingViewer = Task.CompletedTask;
 
     void ApplyLiveTerminalOptions(TerminalOptions next)
     {
-        if (closing || mountedViewer is not { } viewer) return;
+        if (closing) return;
         const string failure = "Could not apply the appearance to this terminal.";
-        try
+        bool failed = false, changed = false;
+        void Apply(ViewerHost? host)
         {
-            if (!viewer.Apply(next)) return;
-            if (Status.Text == failure) ShowStatus();
+            if (host?.Settings is not { } settings) return;
+            try { changed |= settings.Apply(next); }
+            catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { failed = true; }
         }
-        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
-        {
-            // Leave the attachment alive. The next edit retries from the last successful state.
-            ShowStatus(failure);
-        }
+        Apply(viewerHost);
+        Apply(auxiliary);
+        if (failed) ShowStatus(failure);
+        else if (changed && Status.Text == failure) ShowStatus();
     }
 
     // Keep the outgoing renderer alive until its stream finishes. Only the latest choice may open a pane.
@@ -43,9 +42,8 @@ public sealed partial class MainWindow
         requested = target;
         viewed = null;
         SyncWatchAndSidebar();
-        mountedViewer = null; // Stop applying edits to the outgoing control immediately.
         long version = ++revision;
-        if (connection != null) _ = connection.CloseAsync();
+        _ = viewerHost.Retire();
         AutomationProperties.SetName(PaneHost, "");
         if (target != null) ShowStatus();
         changingViewer = ChangeViewer(changingViewer, version, session, target, focus);
@@ -86,19 +84,19 @@ public sealed partial class MainWindow
         }
     }
 
-    void MountPane(CoreSession gateway, TerminalRef target, bool isLocal, string label, long version, HandoffFocus focus, object? expectedFocus)
+    PaneConnection MountViewer(ViewerHost host, CoreSession gateway, TerminalRef target, bool isLocal, AttachmentRole role)
     {
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
         var initial = terminalOptions.Current;
-        var bridge = connection = new PaneConnection(gateway, target.MachineId, target.Address, initial);
-        bool Current() => version == revision && connection == bridge && !closing;
+        var bridge = new PaneConnection(gateway, target, role, initial);
+        bool Current() => !closing && host.Interactive && host.Connection == bridge && host.Settings != null && !bridge.Completion.IsCompleted;
         var dispatcher = DispatcherQueue;
         var copies = new PaneClipboardWrites(drain => dispatcher.TryEnqueue(drain.Invoke),
-            () => IsPaneFocused && terminalOptions.Current.AllowOsc52ClipboardWrite, WriteClipboardIfCurrent);
+            () => host.Focused && terminalOptions.Current.AllowOsc52ClipboardWrite, WriteClipboardIfCurrent);
         void WriteClipboardIfCurrent(string text) {
             if (!Current()) return;
-            try { var data = new DataPackage(); data.SetText(text); Clipboard.SetContent(data); }
+            try { SetClipboardText(text); }
             catch { if (Current()) ShowStatus("Clipboard unavailable."); }
         }
         void Copy(object _, string text) {
@@ -122,7 +120,14 @@ public sealed partial class MainWindow
                 ? Task.Run(() => link.Open(OpenWithShell)) : Task.CompletedTask;
             ObserveFixtureDelivery(text, delivery);
         });
-        mountedViewer = viewerHost.Mount((ulong)WinRT.Interop.WindowNative.GetWindowHandle(this), initial, bridge, Copy, Paste, Open);
+        host.Mount((ulong)WinRT.Interop.WindowNative.GetWindowHandle(this), initial, bridge, Copy, Paste, Open);
+        return bridge;
+    }
+
+    void MountPane(CoreSession gateway, TerminalRef target, bool isLocal, string label, long version, HandoffFocus focus, object? expectedFocus)
+    {
+        var bridge = MountViewer(viewerHost, gateway, target, isLocal, AttachmentRole.Workspace);
+        bool Current() => version == revision && viewerHost.Connection == bridge && !closing;
         _ = WatchPane();
 
         async Task WatchPane()
@@ -137,7 +142,7 @@ public sealed partial class MainWindow
                 try
                 {
                     var focused = viewerHost.FocusMarker();
-                    if (mainActive && (focus switch {
+                    if (mainActive && auxiliary == null && (focus switch {
                         HandoffFocus.FromPane => focused == expectedFocus,
                         HandoffFocus.FromSelection => focused == expectedFocus || focused is null || focused == TerminalTabs.SelectedItem ||
                             focused is AgentRow row && row.Target == target,
@@ -149,7 +154,7 @@ public sealed partial class MainWindow
             }
             var end = await bridge.Completion;
             if (!Current()) return;
-            selectedExit?.StreamEnded(end.Kind, mainActive && FocusedPaneRevision() == version);
+            selectedExit?.StreamEnded(end.Kind, mainActive && FocusedViewer() == bridge);
             RequestViewer(null);
             ClearTerminalSelection(end.Message);
             RefreshList(gateway);
@@ -173,6 +178,11 @@ public sealed partial class MainWindow
     partial void ObserveFixtureDelivery(string text, Task delivery);
 
 #if !HYPERLINK_FIXTURE
+    static void SetClipboardText(string text)
+    {
+        var data = new DataPackage(); data.SetText(text); Clipboard.SetContent(data);
+    }
+
     static void OpenWithShell(string destination) =>
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(destination) { UseShellExecute = true, ErrorDialog = false })?.Dispose();
 #endif
@@ -188,25 +198,73 @@ public sealed partial class MainWindow
 
     async Task RemovePane()
     {
-        var bridge = connection;
-        mountedViewer = null; connection = null; insidePane = false;
-        if (bridge != null) await bridge.CloseAsync();
-        // Release any size held on the outgoing surface; mount the next viewer at its settled grid.
-        if (sidebarAnimation != null || heldSurface != null) UpdateSidebar();
-        if (bridge != null) releasedPaneFocus = viewerHost.CloseAndCaptureFocus();
+        await viewerHost.Retire();
+        if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
+        if (viewerHost.Connection != null) releasedPaneFocus = viewerHost.CloseAndCaptureFocus();
     }
 
-    long? FocusedPaneRevision() => !closing && mountedViewer != null && viewerHost.HasKeyboardFocus() ? revision : null;
-
-    void RestorePaneFocus(long? capturedRevision)
+    // The caller owns layout and chrome. Cover before native Start, not after the grant.
+    async Task OpenAuxiliaryAsync(Border host, TerminalRef target, double widthShare)
     {
-        if (closing || mountedViewer == null || revision != capturedRevision) return;
-        try { viewerHost.Focus(); }
+        if (closing || auxiliary != null || session is not { } gateway) throw new InvalidOperationException();
+        var directory = gateway.Directory;
+        var machine = directory.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
+        if (machine == null || directory.StartupSpace(machine, target.Address) == null)
+            throw new CoreException("That terminal or machine is no longer available.");
+        if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
+        var view = auxiliary = new ViewerHost(host, widthShare);
+        try
+        {
+            SyncWatchAndSidebar();
+            viewerHost.SetInteractive(false);
+            view.Activate(mainActive);
+            var bridge = MountViewer(view, gateway, target, machine.IsLocal, AttachmentRole.Auxiliary);
+            if (await bridge.Ready && !bridge.Completion.IsCompleted && view == auxiliary && mainActive && !closing)
+                view.Focus();
+            _ = ObserveEnd();
+
+            async Task ObserveEnd()
+            {
+                await bridge.Completion;
+                if (view == auxiliary) await CloseAuxiliaryAsync();
+            }
+        }
+        catch
+        {
+            if (view == auxiliary) await CloseAuxiliaryAsync();
+            throw;
+        }
+    }
+
+    async Task CloseAuxiliaryAsync()
+    {
+        if (auxiliary is not { } view) return;
+        await view.Retire();
+        if (view != auxiliary) return;
+        try { if (view.Connection != null) view.CloseAndCaptureFocus(); }
+        finally
+        {
+            auxiliary = null;
+            if (!closing)
+            {
+                viewerHost.SetInteractive(true);
+                SyncWatchAndSidebar();
+                if (mainActive && ReadyPane != null) RestorePaneFocus(viewerHost.Connection);
+            }
+        }
+    }
+
+    PaneConnection? FocusedViewer()
+    {
+        var view = auxiliary ?? viewerHost;
+        return !closing && view.Settings != null && view.HasKeyboardFocus() ? view.Connection : null;
+    }
+
+    void RestorePaneFocus(PaneConnection? captured)
+    {
+        var view = auxiliary ?? viewerHost;
+        if (closing || captured == null || captured != view.Connection) return;
+        try { view.Focus(); }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); }
     }
-
-    void PaneGotFocus(object sender, RoutedEventArgs args) { insidePane = true; SendFocus(); }
-    void PaneLostFocus(object sender, RoutedEventArgs args) { insidePane = false; SendFocus(); }
-    bool IsPaneFocused => !closing && mainActive && insidePane;
-    void SendFocus() => connection?.Focus(IsPaneFocused);
 }

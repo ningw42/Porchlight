@@ -23,7 +23,7 @@ public sealed partial class MainWindow : Window
     CoreSession? session;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
-    long? paneRevisionBeforeSettingsFocus;
+    PaneConnection? paneBeforeSettingsFocus;
     Machine? selectedMachine;
     TerminalSpace? selectedSpace;
     MachineDirectory stripDirectory = new([], []);
@@ -48,19 +48,21 @@ public sealed partial class MainWindow : Window
         WorkspaceFrame.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
         // UI Automation can focus a segment before selecting it even with pointer focus disabled.
-        long? typingRevision = null;
-        SidebarMode.GettingFocus += (_, e) => typingRevision = e.FocusState == FocusState.Keyboard ? null : FocusedPaneRevision();
+        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = auxiliary != null && e.FocusState != FocusState.Keyboard ? FocusedViewer() : null;
+        SidebarToggle.LostFocus += (_, _) => typingBeforeToggle = null;
+        PaneConnection? typingPane = null;
+        SidebarMode.GettingFocus += (_, e) => typingPane = e.FocusState == FocusState.Keyboard ? null : FocusedViewer();
         SidebarMode.SelectionChanged += (_, e) =>
         {
             // Single-selection ListView permits Ctrl-click to deselect. A mode is always required.
             if (SidebarMode.SelectedItem == null && e.RemovedItems.Count != 0) SidebarMode.SelectedItem = e.RemovedItems[0];
-            RestorePaneFocus(typingRevision);
+            RestorePaneFocus(typingPane);
         };
-        SidebarMode.LostFocus += (_, _) => typingRevision = null;
-        SettingsButton.AutomationFocusRequested += () => paneRevisionBeforeSettingsFocus = FocusedPaneRevision();
-        SettingsButton.LosingFocus += (_, _) => paneRevisionBeforeSettingsFocus = null;
+        SidebarMode.LostFocus += (_, _) => typingPane = null;
+        SettingsButton.AutomationFocusRequested += () => paneBeforeSettingsFocus = FocusedViewer();
+        SettingsButton.LosingFocus += (_, _) => paneBeforeSettingsFocus = null;
         // A physical press on the already-focused button is a new interaction, not that Invoke.
-        SettingsButton.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) => paneRevisionBeforeSettingsFocus = null);
+        SettingsButton.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) => paneBeforeSettingsFocus = null);
         terminalOptions.Changed += ApplyLiveTerminalOptions;
         ConfigureTitleBar();
         appTheme.Attach(this, SyncTerminalOptions);
@@ -68,7 +70,8 @@ public sealed partial class MainWindow : Window
         {
             if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveActivationClick();
             mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
-            SendFocus();
+            viewerHost.Activate(mainActive);
+            auxiliary?.Activate(mainActive);
             ActivationChanged(mainActive);
         };
         AppWindow.Changed += (_, _) => { if (settingsActive) SyncNotifications(); };
@@ -80,12 +83,13 @@ public sealed partial class MainWindow : Window
             closing = true;
             var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
+            var stopAuxiliary = CloseAuxiliaryAsync();
             RequestViewer(null);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var stop = session?.DisposeAsync().AsTask();
             var flush = FlushSettingsOnCloseAsync();
             if (connecting != null) await connecting;
-            await changingViewer;
+            await Task.WhenAll(changingViewer, stopAuxiliary);
             if (stop != null) await stop;
             await stopNotifications;
             var flushError = await flush;
@@ -228,19 +232,10 @@ public sealed partial class MainWindow : Window
     }
 
     readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
+    PaneConnection? typingBeforeToggle;
     Storyboard? sidebarAnimation;
-    SwapChainPanel? heldSurface;
     enum InstantCollapse { None, SubmitResize, Reveal }
     InstantCollapse instantCollapse;
-
-    bool HoldDrawingSurface(double extraWidth)
-    {
-        if (mountedViewer == null || viewerHost.Surface() is not SwapChainPanel { ActualWidth: > 0 } surface ||
-            surface.ReadLocalValue(FrameworkElement.MinWidthProperty) != DependencyProperty.UnsetValue) return false;
-        heldSurface = surface;
-        surface.MinWidth = surface.ActualWidth + extraWidth;
-        return true;
-    }
 
     void LayoutSizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -255,6 +250,7 @@ public sealed partial class MainWindow : Window
         if (SidebarSlot?.IsLoaded != true) return;
         if (SidebarToggle.IsChecked == true) WorkspaceStatusHost.Visibility = Visibility.Collapsed;
         UpdateSidebar(toggled: true);
+        RestorePaneFocus(typingBeforeToggle);
     }
 
     void UpdateSidebar(bool toggled = false)
@@ -272,46 +268,31 @@ public sealed partial class MainWindow : Window
             previous.Stop();
             sidebarAnimation = null;
         }
-        if (heldSurface is { } held)
-        {
-            held.ClearValue(FrameworkElement.MinWidthProperty);
-            heldSurface = null;
-        }
+        viewerHost.EndSidebarTransition();
+        auxiliary?.EndSidebarTransition();
         bool slideEnabled = toggled && !options.NoSidebarAnimation && uiSettings.AnimationsEnabled;
-        if (toggled && !open && from > 0 && !slideEnabled && HoldDrawingSurface(from))
+        if (toggled && !open && from > 0 && !slideEnabled)
         {
-            // Resize at the old origin before revealing the new one. Moving them together can
-            // present the old, narrow swap chain at the left edge, exposing the window backdrop.
-            PaneHost.Width = PaneHost.ActualWidth;
-            instantCollapse = InstantCollapse.SubmitResize;
-            CompositionTarget.Rendering += FinishInstantCollapse;
-            return;
+            bool staged = viewerHost.StageCollapse(from);
+            if (auxiliary != null) staged |= auxiliary.StageCollapse(from);
+            if (staged)
+            {
+                instantCollapse = InstantCollapse.SubmitResize;
+                CompositionTarget.Rendering += FinishInstantCollapse;
+                return;
+            }
         }
         SidebarSlot.Width = to;
         if (!slideEnabled || from == to)
         {
             Sidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-            PaneHost.Width = double.NaN;
-            PaneHost.HorizontalAlignment = HorizontalAlignment.Stretch;
             return;
         }
 
         Sidebar.Visibility = Visibility.Visible;
-        // On expansion move column one with the divider, but don't shrink the swap chain until
-        // its origin has arrived. Otherwise DWM can show the narrow buffer at the old origin.
-        // Hold only the drawing surface so the scrollbar still fits.
-        if (open && HoldDrawingSurface(0))
-        {
-            PaneHost.Width = double.NaN;
-            PaneHost.HorizontalAlignment = HorizontalAlignment.Stretch;
-        }
-        else
-        {
-            // Collapse reveals the wide grid from the left. If there is no known drawing
-            // surface to hold on expansion, clip the whole host from the right instead.
-            PaneHost.Width = Math.Max(0, Workspace.ActualWidth - WorkspaceFrame.Padding.Left - WorkspaceFrame.Padding.Right);
-            PaneHost.HorizontalAlignment = open ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        }
+        double fullWidth = Math.Max(0, Workspace.ActualWidth - WorkspaceFrame.Padding.Left - WorkspaceFrame.Padding.Right);
+        viewerHost.Slide(open, fullWidth);
+        auxiliary?.Slide(open, fullWidth);
         var slide = new DoubleAnimation { From = from, To = to, Duration = TimeSpan.FromMilliseconds(open ? 220 : 140),
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }, EnableDependentAnimation = true };
         Storyboard.SetTarget(slide, SidebarSlot);
@@ -470,8 +451,8 @@ public sealed partial class MainWindow : Window
         if (closing || settingsCoordinator == null) return;
         // Leave focus in the current pane before switching windows. Windows can then restore
         // it on normal activation, even if another application is in front when Settings closes.
-        RestorePaneFocus(paneRevisionBeforeSettingsFocus);
-        paneRevisionBeforeSettingsFocus = null;
+        RestorePaneFocus(paneBeforeSettingsFocus);
+        paneBeforeSettingsFocus = null;
         if (settingsWindow == null)
         {
             settingsWindow = new SettingsWindow(this, appTheme);

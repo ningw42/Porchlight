@@ -10,7 +10,8 @@
 
 # Selection and lifetime
 
-- Agent jumps validate the exact machine ID and address before changing selection. Watch only a ready pane in the active main window; neither Settings activation nor keyboard focus within the main window determines seen state.
+- Agent jumps validate the exact machine ID and address before changing selection. Only a ready, uncovered workspace in the active main window can be watched. Covering clears the watch and notice suppression before auxiliary mount; neither Settings activation nor keyboard focus determines seen state.
+- Keep the covered workspace mounted, attached and resizing. Disable hit testing, keyboard input and focus, not output or synchronous VT replies. Restore the same view on dismissal. Retire both connections before releasing their respective controls on shutdown.
 - Remember the selected tab per machine and space for this window only. Enter a neighboring space through the same tab memory as sidebar selection, without expanding a group or changing sidebar mode.
 - Release the viewer and clear the strip and add button as soon as the selected space is pruned. Keep the pending exit through our own detach acknowledgment; a real stream end still belongs to that selection until navigation supersedes it.
 - A create click selects only the shell confirmed by both the launch reply and its catalog placement. An unanswered launch stays pending. After acknowledgment, wait up to 30 seconds for a live placement, then release the controls without retrying or selecting a late tab. Later navigation or disconnect revokes the selection intent.
@@ -28,14 +29,14 @@
 - An active main window is foreground. Active Settings also counts as foreground unless the main window is minimized. Let activation handoffs settle before routing background arrivals; pane focus and clipboard authorization follow main-window activation only.
 - In-app notices stay live over the workspace independently of pane layout and keyboard focus. Bind clicks to the displayed notice’s terminal; a queued click must not navigate to its replacement.
 - The live terminal fills the workspace frame. In both the live pane and Settings preview, the first visible cell starts at the terminal control’s top-left edge.
-- `TermControl`’s `SwapChainPanel` (`DXGI_SCALING_NONE`) resizes asynchronously without a present-complete fence, so moving its origin and resizing it in one XAML commit can flash the window backdrop for a frame. `MainWindow.UpdateSidebar` works around this in one place (holding `SwapChainPanel.MinWidth` on animated expand, right-clipping `PaneHost` on animated collapse, and staging non-animated collapse by one `CompositionTarget.Rendering` frame — a timing workaround, not a true sync barrier). Keep it confined to `UpdateSidebar` unless another layout container moves and resizes a live `TermControl`, in which case extract it to `ViewerHost` (or remove it if upstream adds a resize-present fence).
-- `TerminalOptionsState` publishes one UI-thread snapshot to the live pane’s `TerminalOptionsSession` and to `TerminalAppearancePreview`. The preview mounts on first apply and uses `RendersSamePreviewAs` against its last successful render.
+- `TermControl` resizes its `SwapChainPanel` asynchronously without a present fence. Each `ViewerHost` owns its width hold on animated expand, right-aligned clip on collapse and staged buffer for instant collapse. `MainWindow.UpdateSidebar` coordinates both views on one animation or rendering tick; the tick is not a synchronization barrier.
+- `TerminalOptionsState` publishes one UI-thread snapshot to each mounted viewer’s `TerminalOptionsSession` and to `TerminalAppearancePreview`. The preview mounts on first apply and uses `RendersSamePreviewAs` against its last successful render.
 - The preview owns its native control and sample connection, shares the live scrollbar policy, and stays read-only, non-tab-stop, and hit-test-transparent.
 - Give the mounted `TermControl` a fresh, getter-only `ControlSettings` via `UpdateControlSettings` for every control-settings edit. The control owns font, scrollbar, cursor shape, and palette update semantics; keep its connection attached.
 - Cursor blink is renderer-local: deliver live changes at a safe VT boundary, never to the program. The preview paints the effective blink mode as part of its specimen reload.
 - Keep window sizing under user control: program resize requests leave the window and terminal grid unchanged. User-driven pane resizes update the attached terminal, and size queries report the actual grid.
-- At UI delivery, discard hyperlink activations from retired panes before scheduling a shell open. Use the owning machine’s locality and keep raw targets out of logs, status messages, and notifications on both success and failure.
-- Clipboard reads require a user paste. Only an explicit, default-off opt-in lets programs in the focused pane write plain text via OSC 52. Keep terminal input, output, and clipboard contents out of logs.
+- At UI delivery, discard hyperlink activations from covered or retired panes before scheduling a shell open. Use the terminal’s execution machine’s locality and keep raw targets out of logs, status messages, and notifications on both success and failure.
+- Clipboard reads require a user paste. Only an explicit, default-off opt-in lets programs in the focused, interactive view write plain text via OSC 52. Keep terminal input, output, and clipboard contents out of logs.
 - Confine WinRT control types and renderer properties (`CursorStyle`, `ScrollbarState`, `IntenseIsBold`/`IntenseIsBright`, `float` font size, comma-formatted `FontFace`, widened `NativeFeatures`) to `ControlSettings` and the native adapter boundary.
 
 # Settings and gateway lifecycle
