@@ -12,7 +12,7 @@ public sealed partial class MainWindow
 {
     readonly TerminalOptionsState terminalOptions = new();
     ViewerHost? auxiliary;
-    object? focusAfterCover;
+    object? focusAfterCover = new object();
     Task releasingAuxiliary = Task.CompletedTask;
     TerminalRef? requested;
     readonly ViewerHost viewerHost;
@@ -27,8 +27,7 @@ public sealed partial class MainWindow
         bool failed = false, changed = false;
         void Apply(ViewerHost? host)
         {
-            if (host?.Settings is not { } settings) return;
-            try { changed |= settings.Apply(next); }
+            try { changed |= host?.ApplyOptions(next) == true; }
             catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { failed = true; }
         }
         Apply(viewerHost);
@@ -88,6 +87,8 @@ public sealed partial class MainWindow
 
     PaneConnection MountViewer(ViewerHost host, CoreSession gateway, TerminalRef target, bool isLocal, AttachmentRole role)
     {
+        // Settle any transition started while waiting for settings or the outgoing renderer.
+        if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
         var initial = terminalOptions.Current;
@@ -129,7 +130,7 @@ public sealed partial class MainWindow
     void MountPane(CoreSession gateway, TerminalRef target, bool isLocal, string label, long version, HandoffFocus focus, object? expectedFocus)
     {
         var bridge = MountViewer(viewerHost, gateway, target, isLocal, AttachmentRole.Workspace);
-        bool Current() => version == revision && viewerHost.Connection == bridge && !closing;
+        bool Current() => version == revision && viewerHost.Mounted == bridge && !closing;
         _ = WatchPane();
 
         async Task WatchPane()
@@ -201,21 +202,21 @@ public sealed partial class MainWindow
     async Task RemovePane()
     {
         await viewerHost.Retire();
-        if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
-        if (viewerHost.Connection != null) releasedPaneFocus = viewerHost.CloseAndCaptureFocus();
+        if (viewerHost.TryClose(out var focus)) releasedPaneFocus = focus;
     }
 
     // The caller owns layout and chrome. Cover before native Start, not after the grant.
     async Task<bool> OpenAuxiliaryAsync(Border host, TerminalRef target, double widthShare)
     {
         if (closing || auxiliary != null || session is not { } gateway) throw new InvalidOperationException();
-        if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
         var view = auxiliary = new ViewerHost(host, widthShare);
+        bool opened = false;
         try
         {
             SyncWatchAndSidebar();
+            bool hadFocus = viewerHost.HasKeyboardFocus();
             viewerHost.SetInteractive(false);
-            focusAfterCover = viewerHost.SafeFocusMarker();
+            focusAfterCover = hadFocus ? viewerHost.SafeFocusMarker() : new object();
             await releasingAuxiliary;
             if (loadingSettings != null) await loadingSettings;
             if (view != auxiliary || closing) return false;
@@ -225,13 +226,10 @@ public sealed partial class MainWindow
                 throw new CoreException("That terminal or machine is no longer available.");
             view.Activate(mainActive);
             var bridge = MountViewer(view, gateway, target, machine.IsLocal, AttachmentRole.Auxiliary);
-            if (!await bridge.Ready || bridge.Completion.IsCompleted || view != auxiliary || closing)
-            {
-                if (view == auxiliary) await CloseAuxiliaryAsync();
-                return false;
-            }
+            if (!await bridge.Ready || bridge.Completion.IsCompleted || view != auxiliary || closing) return false;
             if (mainActive && viewerHost.SafeFocusMarker() == focusAfterCover) view.Focus();
-            focusAfterCover = null;
+            focusAfterCover = new object();
+            opened = true;
             _ = ObserveEnd();
             return true;
 
@@ -241,10 +239,9 @@ public sealed partial class MainWindow
                 if (view == auxiliary) await CloseAuxiliaryAsync();
             }
         }
-        catch
+        finally
         {
-            if (view == auxiliary) await CloseAuxiliaryAsync();
-            throw;
+            if (!opened && view == auxiliary) await CloseAuxiliaryAsync();
         }
     }
 
@@ -252,14 +249,14 @@ public sealed partial class MainWindow
     {
         if (auxiliary is not { } view) return releasingAuxiliary;
         bool restore = !closing && mainActive && (view.HasKeyboardFocus() || viewerHost.SafeFocusMarker() == focusAfterCover);
-        focusAfterCover = null;
+        focusAfterCover = new object();
         auxiliary = null;
-        if (view.Connection != null) releasingAuxiliary = view.DismissAsync();
+        if (view.Mounted != null) releasingAuxiliary = view.DismissAsync();
         if (!closing)
         {
             viewerHost.SetInteractive(true);
             SyncWatchAndSidebar();
-            if (restore && ReadyPane != null) RestorePaneFocus(viewerHost.Connection);
+            if (restore && ReadyPane != null) RestorePaneFocus(viewerHost.Mounted);
         }
         return releasingAuxiliary;
     }
@@ -273,7 +270,7 @@ public sealed partial class MainWindow
     void RestorePaneFocus(PaneConnection? captured)
     {
         var view = auxiliary ?? viewerHost;
-        if (closing || captured == null || captured != view.Connection) return;
+        if (closing || captured == null || captured != view.Mounted) return;
         try { view.Focus(); }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); }
     }

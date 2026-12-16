@@ -250,10 +250,6 @@ public sealed partial class CoreSession
     }
 
     // Reader under gate. A still-live tab losing ownership isn't an exit, even after an accepted kill.
-    bool Disowned(TerminalRef target)
-    {
-        var machine = machines.FirstOrDefault(m => m.Id == target.MachineId && m.RouteAlias == LiveTerminal.AliasOf(target.Address));
-        return machine is not { Available: true } || catalog.IsLive(target.Address) &&
-            !directory.Terminals.Any(t => t.Address == target.Address);
-    }
+    bool Disowned(TerminalRef target) => AvailableMachine(target.MachineId, target.Address) == null ||
+        catalog.IsLive(target.Address) && !directory.Terminals.Any(t => t.Address == target.Address);
 }

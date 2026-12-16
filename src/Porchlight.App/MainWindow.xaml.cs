@@ -47,9 +47,10 @@ public sealed partial class MainWindow : Window
         inApp = new(NoticeHost, PaneHost);
         WorkspaceFrame.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
-        // UI Automation can focus a segment before selecting it even with pointer focus disabled.
         SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = auxiliary != null && e.FocusState != FocusState.Keyboard ? FocusedViewer() : null;
         SidebarToggle.LostFocus += (_, _) => typingBeforeToggle = null;
+        SidebarToggle.PreviewKeyDown += (_, _) => typingBeforeToggle = null;
+        // UI Automation can focus a segment before selecting it even with pointer focus disabled.
         PaneConnection? typingPane = null;
         SidebarMode.GettingFocus += (_, e) => typingPane = e.FocusState == FocusState.Keyboard ? null : FocusedViewer();
         SidebarMode.SelectionChanged += (_, e) =>
@@ -251,6 +252,7 @@ public sealed partial class MainWindow : Window
         if (SidebarToggle.IsChecked == true) WorkspaceStatusHost.Visibility = Visibility.Collapsed;
         UpdateSidebar(toggled: true);
         RestorePaneFocus(typingBeforeToggle);
+        typingBeforeToggle = null;
     }
 
     void UpdateSidebar(bool toggled = false)

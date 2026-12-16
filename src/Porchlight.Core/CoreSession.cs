@@ -220,15 +220,18 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (Stopping) throw new CoreException("Connection closed. Reconnect and select again.");
     }
 
+    Machine? AvailableMachine(string machineId, string address)
+    {
+        var alias = LiveTerminal.AliasOf(address);
+        return machines.FirstOrDefault(m => m.Available && m.Id == machineId && m.RouteAlias == alias);
+    }
+
     // Called under gate. A refreshed machine list may already have retired a still-visible alias.
     string? TerminalRoute(string address, string expectedMachineId)
     {
         if (!directory.Terminals.Any(t => t.Address == address)) return null;
-        var alias = LiveTerminal.AliasOf(address);
-        var machine = machines.SingleOrDefault(m => m.Available && m.RouteAlias == alias);
-        if (machine == null || machine.Id != expectedMachineId) return null;
         // Pin the outbound route even if a later refresh reassigns this alias.
-        return machine.RouteOf(LiveTerminal.LocalIdOf(address));
+        return AvailableMachine(expectedMachineId, address)?.RouteOf(LiveTerminal.LocalIdOf(address));
     }
 
     string RequireTerminalRoute(string address, string expectedMachineId) => TerminalRoute(address, expectedMachineId) ??
@@ -315,12 +318,12 @@ public sealed partial class CoreSession : IAsyncDisposable
         lock (gate)
         {
             if (!attachments.Contains(lease) || lease.Detaching || Stopping) return;
-            if (!HasCapacity(lease, bytes.Length)) return;
+            if (!FitsOrRetire(lease, bytes.Length)) return;
             Queue(lease.Writes, new(0, kind, bytes.ToArray()));
         }
     }
 
-    bool HasCapacity(TerminalAttachment lease, int size)
+    bool FitsOrRetire(TerminalAttachment lease, int size)
     {
         if (lease.Writes.Fits(size)) return true;
         lease.Writes.Clear();
@@ -463,7 +466,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                     // before any pane-completion callback can reveal the outgoing terminal's card.
                     if (end.Kind == EndKind.Exited) ledger.PaneExited(lease.Target);
                     FinishAttachment(lease, end);
-                    if (closing && !HasOpenChannel) return new(EndKind.Detached, "Detached.");
+                    if (closing && !PipeNeeded()) return new(EndKind.Detached, "Detached.");
                 }
                 if (end.Kind == EndKind.Exited) CatalogChanged?.Invoke();
                 continue;
@@ -475,7 +478,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             {
                 rendering = null;
                 if (lease.EarlyEnd is { } early) lease.Finish(early);
-                else if (!lease.Detaching && !finished && f.Bytes.Length != 0 && HasCapacity(lease, sizeof(uint)))
+                else if (!lease.Detaching && !finished && f.Bytes.Length != 0 && FitsOrRetire(lease, sizeof(uint)))
                     Queue(lease.Writes, Wire.Credit(f));
             }
         }
@@ -567,15 +570,19 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             var ch = Wire.Channel(result);
             string address = lease.Target.Address;
-            var alias = LiveTerminal.AliasOf(address);
-            bool available = machines.Any(m => m.Id == lease.Target.MachineId && m.Available && m.RouteAlias == alias);
+            bool available = AvailableMachine(lease.Target.MachineId, address) != null;
             // A retired route can still answer its pinned request. Only use that grant
             // to CLOSE, and only keep this pipe if another viewer needs it.
             if (ch == events || OnChannel(ch) != null || result.GetProperty("terminal").GetProperty("address").GetString() != address ||
-                !available && (!lease.Detaching || attachments.Count == 1))
+                !available && (!lease.Detaching || !PipeNeeded(lease)))
                 throw new CoreException("Unexpected attach channel or terminal identity. Reconnect and reselect.");
             lease.Grant(ch, available, helloAuto && Wire.Flag(result, "automatic_input"));
-            if (lease.Detaching) Queue(lease.Writes, new(ch, Kind.Close, [])); // still on its original detach deadline
+            if (lease.Detaching)
+            {
+                // Preserve an in-flight detach deadline. A grant after timeout has none.
+                if (lease.Deadline == null) ArmDeadline(lease, detach: true);
+                Queue(lease.Writes, new(ch, Kind.Close, []));
+            }
             else { ClearDeadline(lease); writable.Writer.TryWrite(true); }
             return false;
         }
@@ -586,6 +593,12 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         if (lease.Role == AttachmentRole.Workspace) ledger.Watch(null);
         ClearDeadline(lease); attachments.Remove(lease); lease.Writes.Clear(); lease.Finish(end);
+        // A timed-out slot was reserved only to protect a surviving viewer.
+        if (!Stopping && !PipeNeeded() && attachments.Find(a => a.Deadline == null)?.EarlyEnd is { } stranded)
+        {
+            fault ??= stranded.Message;
+            stop.Cancel();
+        }
     }
 
     void RetireRenderer(TerminalAttachment lease, SessionEnd end)
@@ -606,7 +619,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 if (lease.Deadline != timer || finished || stop.IsCancellationRequested) return;
                 ClearDeadline(lease);
                 string message = detach ? "Detach was not confirmed. Reconnect; no program exit confirmed." : "Core did not answer terminal.attach. Reconnect and reselect.";
-                if (!attachments.Exists(a => a != lease && a.EarlyEnd == null && (!closing || a.Channel != 0)))
+                if (!PipeNeeded(lease))
                 {
                     if (!closing) fault = message;
                     stop.Cancel(); // No other viewer needs this uncertain pipe.
@@ -637,7 +650,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         return new(lease.Completion);
     }
 
-    bool HasOpenChannel => attachments.Exists(a => a.Channel != 0 && a.EarlyEnd == null);
+    // Pending grants need the pipe during normal operation, but never delay shutdown.
+    bool PipeNeeded(TerminalAttachment? except = null) =>
+        attachments.Exists(a => a != except && a.EarlyEnd == null && (!closing || a.Channel != 0));
 
     public ValueTask DisposeAsync()
     {
@@ -648,7 +663,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 closing = true;
                 CancelMachinePoll();
                 foreach (var lease in attachments) BeginDetach(lease);
-                if (!HasOpenChannel) stop.Cancel(); // window shutdown need not wait for an outstanding attach RPC
+                if (!PipeNeeded()) stop.Cancel();
             }
         }
         return new(Completion);

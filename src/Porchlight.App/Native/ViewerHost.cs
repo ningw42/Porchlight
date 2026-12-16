@@ -34,31 +34,31 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         public void SetCursorBlink(bool enabled) => connection.SetCursorBlink(enabled);
     }
 
-    internal PaneConnection? Connection { get; private set; }
-    internal TerminalOptionsSession? Settings { get; private set; }
-    internal PaneConnection? Mounted => Settings != null ? Connection : null;
-    internal bool AcceptsGestures(PaneConnection source) => Interactive && Mounted == source && !source.Completion.IsCompleted;
-    internal bool Interactive { get; private set; } = true;
-    bool active, inside;
-    internal bool Focused => Interactive && active && inside;
+    PaneConnection? connection;
+    TerminalOptionsSession? settings;
+    bool interactive = true, active, inside;
+    internal PaneConnection? Mounted => settings != null ? connection : null;
+    internal bool Focused => interactive && active && inside;
+    internal bool AcceptsGestures(PaneConnection source) => interactive && Mounted == source && !source.Completion.IsCompleted;
+    internal bool ApplyOptions(TerminalOptions next) => settings?.Apply(next) == true;
 
-    internal void Activate(bool value) { active = value; Connection?.Focus(Focused); }
-    void GotFocus(object sender, RoutedEventArgs args) { inside = true; Connection?.Focus(Focused); }
-    void LostFocus(object sender, RoutedEventArgs args) { inside = false; Connection?.Focus(false); }
+    internal void Activate(bool value) { active = value; Mounted?.Focus(Focused); }
+    void GotFocus(object sender, RoutedEventArgs args) { inside = true; Mounted?.Focus(Focused); }
+    void LostFocus(object sender, RoutedEventArgs args) { inside = false; Mounted?.Focus(false); }
 
     internal void SetInteractive(bool value)
     {
-        Interactive = host.IsHitTestVisible = value;
-        Connection?.SetCovered(!value);
-        if (Settings == null) return;
+        interactive = host.IsHitTestVisible = value;
+        if (Mounted is not { } bridge) return;
+        bridge.SetCovered(!value);
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(SetViewerEnabled(parent.ThisPtr, value ? 1 : 0));
     }
 
     internal Task Retire()
     {
-        Settings = null;
-        return Connection?.CloseAsync() ?? Task.CompletedTask;
+        settings = null;
+        return connection?.CloseAsync() ?? Task.CompletedTask;
     }
 
     // The control stays parented until the last output callback returns.
@@ -67,28 +67,31 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         var stopping = Retire();
         host.Visibility = Visibility.Collapsed;
         await stopping;
-        if (Connection != null) CloseAndCaptureFocus();
+        // CloseViewer can report a failure even after releasing the control. Do not
+        // fault the task the next mount and window shutdown both need to join.
+        try { TryClose(out _); }
+        catch (Exception cleanup) { System.Diagnostics.Debug.WriteLine(cleanup); }
     }
 
-    internal void Mount(ulong hwnd, TerminalOptions initial, PaneConnection connection,
+    internal void Mount(ulong hwnd, TerminalOptions initial, PaneConnection bridge,
         TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste,
         TypedEventHandler<object, string> open)
     {
-        Connection = connection;
         host.Visibility = Visibility.Visible;
-        host.GotFocus += GotFocus;
-        host.LostFocus += LostFocus;
-        var settings = new ControlSettings(initial);
+        var controlSettings = new ControlSettings(initial);
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
-        using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(connection);
+        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(controlSettings);
+        using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(bridge);
         using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(copy);
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
         using var onOpen = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(open);
         Marshal.ThrowExceptionForHR(MountViewer(
             parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr, onOpen.ThisPtr));
-        Settings = new(new LiveTarget(this, connection), initial);
-        if (!Interactive) SetInteractive(false);
+        connection = bridge;
+        settings = new(new LiveTarget(this, bridge), initial);
+        host.GotFocus += GotFocus;
+        host.LostFocus += LostFocus;
+        if (!interactive) SetInteractive(false);
     }
 
     void ApplySettings(IControlSettings settings)
@@ -100,7 +103,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
 
     internal void Focus()
     {
-        if (!Interactive || Settings == null) return;
+        if (!interactive || Mounted == null) return;
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(FocusViewer(parent.ThisPtr));
     }
@@ -125,7 +128,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
 
     bool HoldDrawingSurface(double extraWidth)
     {
-        if (Settings == null || Surface() is not { ActualWidth: > 0 } surface ||
+        if (Mounted == null || Surface() is not { ActualWidth: > 0 } surface ||
             surface.ReadLocalValue(FrameworkElement.MinWidthProperty) != DependencyProperty.UnsetValue) return false;
         heldSurface = surface;
         surface.MinWidth = surface.ActualWidth + extraWidth * widthShare;
@@ -175,16 +178,19 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
 
     // Only the focused outgoing pane can pass XAML's automatic focus fallback to its successor.
     // Focus inspection is best-effort; it must never prevent native teardown.
-    internal object? CloseAndCaptureFocus()
+    internal bool TryClose(out object? releasedFocus)
     {
+        releasedFocus = null;
+        if (connection == null) return false;
         EndSidebarTransition();
         host.GotFocus -= GotFocus;
         host.LostFocus -= LostFocus;
-        Connection = null;
+        connection = null;
         inside = false;
         bool hadFocus = HasKeyboardFocus();
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr));
-        return hadFocus ? SafeFocusMarker() : new object();
+        releasedFocus = hadFocus ? SafeFocusMarker() : new object();
+        return true;
     }
 }

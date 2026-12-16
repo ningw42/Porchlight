@@ -104,6 +104,10 @@ extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host) noexc
     try
     {
         closeHostedTerminal(host, AfterUnparent::DetachRenderer);
+#ifdef HYPERLINK_FIXTURE
+        // Exercise a native cleanup error after releasing the real renderer.
+        if (hostBorder(host).Tag()) return E_FAIL;
+#endif
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }

@@ -173,6 +173,46 @@ public class AttachmentTests
         await p.Detach(workspace, 4);
     }
 
+    [TestMethod]
+    public async Task LastHealthyDetachRetiresPipeWithAnUnansweredTimedOutRequest()
+    {
+        var clock = new FakeTimeProvider();
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        var workspace = await p.Attach(s, _ => { });
+        var auxiliary = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id, AttachmentRole.Auxiliary);
+        await p.Request("terminal.attach");
+        clock.Advance(TimeSpan.FromSeconds(10));
+        var timeout = await auxiliary.Completion.WaitAsync(Limit);
+        Assert.AreEqual(EndKind.Disconnected, timeout.Kind);
+        await p.Fence(); // The healthy workspace still needs the pipe.
+        await p.Detach(workspace, 4);
+        Assert.AreEqual(timeout, await s.Completion.WaitAsync(Limit));
+        await p.ExpectEnd();
+    }
+
+    [TestMethod]
+    public async Task LateGrantAfterAttachTimeoutGetsItsOwnCloseDeadline()
+    {
+        var clock = new FakeTimeProvider();
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        var workspace = await p.Attach(s, _ => { });
+        var auxiliary = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id, AttachmentRole.Auxiliary);
+        int id = (await p.Request("terminal.attach")).Id;
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.IsFalse(await auxiliary.Accepted.WaitAsync(Limit));
+        await p.Attached(id, 7, "t8"); Assert.IsEmpty(await p.Expect(7, 2));
+        await p.Detach(workspace, 4);
+        clock.Advance(TimeSpan.FromMilliseconds(1999));
+        await p.Fence(); // A late acknowledgment could still free the auxiliary slot.
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        var end = await s.Completion.WaitAsync(Limit);
+        Assert.AreEqual(EndKind.Disconnected, end.Kind);
+        StringAssert.Contains(end.Message, "Detach was not confirmed");
+        await p.ExpectEnd();
+    }
+
     static void LateCallbacks(TerminalAttachment old)
     {
         old.Input("old key"u8); old.Input("old reply"u8, synchronousReply: true);

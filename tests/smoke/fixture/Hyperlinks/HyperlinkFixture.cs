@@ -74,6 +74,12 @@ public sealed partial class MainWindow
                     await writer.WriteLineAsync("dismissed");
                     continue;
                 }
+                if (command == "fail-close")
+                {
+                    second.Tag = "fail-close";
+                    await writer.WriteLineAsync("armed");
+                    continue;
+                }
                 if (command == "copies")
                 {
                     await writer.WriteLineAsync(clipboardWrites.ToString());
