@@ -43,6 +43,38 @@ public static bool VerifyRectAllPixelsOwned(IntPtr ownerHwnd, int x, int y, int 
     return true;
 }
 
+[DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+[DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+[DllImport("gdi32.dll")] static extern int GetPixel(IntPtr dc, int x, int y);
+
+// Sample through UIA's blocking Select call, not just after it returns. Never store a screen image.
+public static System.Threading.Tasks.Task<int> WatchSwitch(IntPtr owner, int x, int y, int from, int to) {
+    var started = new System.Threading.Tasks.TaskCompletionSource<bool>();
+    var watch = System.Threading.Tasks.Task.Run(() => {
+        var dpi = SetThreadDpiAwarenessContext((IntPtr)(-4));
+        var dc = GetDC(IntPtr.Zero);
+        try {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            int samples = 0, settled = 0;
+            while (clock.ElapsedMilliseconds < 3000) {
+                if (!CheckPointOwned(owner, x, y, out _, out _, out _)) throw new InvalidOperationException("Pane occluded");
+                int bgr = GetPixel(dc, x, y);
+                if (!CheckPointOwned(owner, x, y, out _, out _, out _)) throw new InvalidOperationException("Pane occluded");
+                int rgb = (bgr & 255) << 16 | (bgr & 0xff00) | (bgr >> 16 & 255);
+                if (samples == 0 && rgb != from) continue; // Let the cold paint settle before selecting.
+                if (rgb == to) ++settled;
+                else if (rgb != from || settled > 0) throw new InvalidOperationException($"Unexpected frame #{rgb:X6} switching #{from:X6} to #{to:X6}");
+                ++samples;
+                started.TrySetResult(true);
+                if (settled >= 5) return samples;
+            }
+            throw new TimeoutException($"Missing switch #{from:X6} to #{to:X6} ({samples} samples)");
+        } finally { started.TrySetResult(false); ReleaseDC(IntPtr.Zero, dc); SetThreadDpiAwarenessContext(dpi); }
+    });
+    if (!started.Task.Result) watch.GetAwaiter().GetResult();
+    return watch;
+}
+
 public static void SummarizeLuma(int[] pixels, out double median, out double min, out double max) {
     var luma = new double[pixels.Length];
     for (int i = 0; i < pixels.Length; i++) {

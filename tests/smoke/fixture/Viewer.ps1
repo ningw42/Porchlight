@@ -162,19 +162,22 @@ function TabsMatch([string[]]$expected, [string]$selected) {
     return $true
 }
 function AuthorizeAttach($address) {
-    if (!$address -or $state.nextTerminal -or $state.expectDetach -or $state.activeAddress -ceq $address) {
+    if (!$address -or $state.nextTerminal) {
         throw "Cannot authorize $address (pending: '$($state.nextTerminal)', active: '$($state.activeAddress)')"
     }
+    if ($state.roots.ContainsKey($address)) { return } # A warm selection must reuse the original channel.
     $state.nextTerminal = $address # Consumed exactly once by the peer, never inferred from a client request.
 }
 function PaneMatches($address, $label) {
-    !$state.nextTerminal -and !$state.expectDetach -and [string]$state.activeAddress -ceq [string]$address -and
-        [string](FindId PaneHost).Current.Name -ceq [string]$label
+    if ($state.nextTerminal -or ($address -and !$state.roots.ContainsKey($address)) -or
+        [string](FindId PaneHost).Current.Name -cne [string]$label) { return $false }
+    $state.activeAddress = $address # The displayed Root comes from UIA, not the last grant or keyboard focus.
+    return $true
 }
 function CheckTerminalFocus($address) {
     [void](WaitFor "keyboard focus in the native pane for $address" {
         $hostPane = FindId PaneHost
-        if ($hostPane -and $state.activeAddress -ceq $address) {
+        if ($hostPane -and $state.focusedAddress -ceq $address) {
             $pane = $hostPane.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
             $pane -and $pane.Current.HasKeyboardFocus
         }
@@ -211,10 +214,9 @@ function CheckScope($machine, $space, $terminals, $address) {
 function SelectSpace($machine, $space, $terminals, $address, [switch]$focusSettings) {
     $selection = SpacePattern $machine $space
     if ($terminals.Count) { AuthorizeAttach $address }
-    else { $state.expectDetach = [bool]$state.activeAddress } # Empty destination: CLOSE only if leaving a viewer.
     if ($CheckFocus) { (SpaceItem $machine $space).SetFocus() } # Start from the same focus owner as a sidebar click.
     $selection.Select()
-    if ($focusSettings) { (FindId SettingsButton).SetFocus() } # The peer is still holding the old channel's CLOSE.
+    if ($focusSettings) { (FindId SettingsButton).SetFocus() }
     CheckScope $machine $space $terminals $address
     if ($focusSettings) {
         if (!(FindId SettingsButton).Current.HasKeyboardFocus) { throw 'The new terminal took focus back from Settings.' }
@@ -335,8 +337,8 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
     # Bind before starting the viewer. One hello and one subscription on this pipe; no real core or program.
     $name = 'porchlight-smoke-' + [guid]::NewGuid().ToString('N')
     $pipe = [NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
-    $state = [hashtable]::Synchronized(@{ catalogEdit=[Threading.Tasks.TaskCompletionSource[string]]::new(); closing=$false; expectDetach=$false
-        nextTerminal=$null; activeAddress=$null; resizeCount=0; columns=0; paintCells=$PaintCells.IsPresent; measureTabs=$MeasureSwitchTabs; deferLocalLayout=($Startup -eq 'Select') })
+    $state = [hashtable]::Synchronized(@{ catalogEdit=[Threading.Tasks.TaskCompletionSource[string]]::new(); closing=$false; roots=[hashtable]::Synchronized(@{})
+        nextTerminal=$null; activeAddress=$null; paintCells=$PaintCells.IsPresent; measureTabs=$MeasureSwitchTabs; deferLocalLayout=($Startup -eq 'Select') })
     $viewer = $peer = $root = $null
     try {
         $start = New-FixtureStartInfo $name $SettingsPath $NotificationLog $ChildEnvironment

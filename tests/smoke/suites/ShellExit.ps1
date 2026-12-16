@@ -9,9 +9,10 @@ function StreamFirst($tabs, $route, $code) {
     })
 }
 function CatalogFirst($tabs, $route) {
-    $label = $tabs[$route]; $tabs.Remove($route)
+    $view = $state.roots[$route]; $view.holdClose = $true
+    $tabs.Remove($route)
     SendCatalogEdit finish-terminal $route
-    [void](WaitFor "catalog removal without detaching $route" { (TabsMatch $tabs.Values '') -and (PaneMatches $route $label) })
+    [void](WaitFor "catalog removal retires $route before stream result" { $view.closing -and (TabsMatch $tabs.Values '') -and (PaneMatches $null '') })
 }
 
 Invoke-SmokeFixture -BeforeConnect {
@@ -82,7 +83,7 @@ Invoke-SmokeFixture -BeforeConnect {
         !(FindId AppearanceCategory $settings).Current.HasKeyboardFocus) { throw 'Exit moved focus out of Settings' }
     CloseSettings $settings
 
-    # No attach or detach authorized for a background exit. Hold the last tab’s death check.
+    # Only t77 may retire on its background exit. Hold the last tab’s death check.
     $tools.Remove('t77'); SendCatalogEdit finish-terminal t77
     CheckScope core-local Tools $tools t79
     if ($CheckFocus) { FocusFixturePane t79 }
@@ -101,11 +102,13 @@ Invoke-SmokeFixture -BeforeConnect {
     # Pruning overtakes the stream CLOSE. The gateway reports the real exit as the viewer detaches.
     $route = $startupTerminal ?? 't74'
     $state.endOnDetach = @{route='t75'; end=@{reason='exited'; exit_code=4}}
-    $state.holdAttach = $true; AuthorizeAttach $route
-    SendCatalogEdit finish-terminal t75
-    [void](WaitFor 'held attachment after the retired viewer confirmed exit' { !$state.holdAttach })
+    $state.holdAttach = !$startupTerminal; AuthorizeAttach $route
     if ($CheckFocus) { $sidebar.SetFocus() }
-    SendCatalogEdit grant-attach
+    SendCatalogEdit finish-terminal t75
+    if (!$startupTerminal) {
+        [void](WaitFor 'held attachment after the retired viewer confirmed exit' { !$state.holdAttach })
+        SendCatalogEdit grant-attach
+    }
     CheckScope core-local Work $localWork $route
     if ($CheckFocus -and !$sidebar.Current.HasKeyboardFocus) { throw 'Space handoff stole focus from the sidebar' }
     CatalogFirst $localWork $route

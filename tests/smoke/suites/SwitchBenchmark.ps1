@@ -2,7 +2,7 @@ using namespace System.Windows.Automation
 
 Invoke-SmokeFixture -Test {
     # Time selection to the first laid-out destination header, including UI Automation overhead.
-    # Allow one viewer per selection. Settle it outside the sample; the first pair warms both spaces.
+    # Only the first pair may attach. Settle the viewer outside each sample.
     $spaces = @(SpacePattern core-local bench-1; SpacePattern core-local bench-2)
     $strip = FindId TerminalTabs
     $state.switchesOnly = $true

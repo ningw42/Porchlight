@@ -38,25 +38,53 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     TerminalOptionsSession? settings;
     bool interactive = true, active, inside;
     internal PaneConnection? Mounted => settings != null ? connection : null;
-    internal bool Focused => interactive && active && inside;
+    volatile bool focused; // Program clipboard writes originate on the output thread.
+    internal bool Focused => focused;
+    internal Border Host => host;
     internal bool AcceptsGestures(PaneConnection source) => interactive && Mounted == source && !source.Completion.IsCompleted;
     internal bool ApplyOptions(TerminalOptions next) => settings?.Apply(next) == true;
 
-    internal void Activate(bool value) { active = value; Mounted?.Focus(Focused); }
-    void GotFocus(object sender, RoutedEventArgs args) { inside = true; Mounted?.Focus(Focused); }
-    void LostFocus(object sender, RoutedEventArgs args) { inside = false; Mounted?.Focus(false); }
+    void UpdateFocus()
+    {
+        focused = interactive && active && inside;
+        Mounted?.Focus(focused);
+    }
+    internal void Activate(bool value) { active = value; UpdateFocus(); }
+    void GotFocus(object sender, RoutedEventArgs args) { inside = true; UpdateFocus(); }
+    void LostFocus(object sender, RoutedEventArgs args) { inside = false; UpdateFocus(); }
+
+    internal object? Hide()
+    {
+        bool hadFocus = HasKeyboardFocus();
+        Mounted?.SetHidden(true);
+        SetInteractive(false);
+        host.Visibility = Visibility.Collapsed;
+        EndSidebarTransition();
+        return hadFocus ? SafeFocusMarker() : new object();
+    }
+
+    internal void Reveal(bool windowActive, bool uncovered)
+    {
+        active = windowActive;
+        host.Visibility = Visibility.Visible;
+        SetInteractive(uncovered);
+        host.UpdateLayout();
+        Mounted?.SetHidden(false);
+    }
 
     internal void SetInteractive(bool value)
     {
         interactive = host.IsHitTestVisible = value;
+        focused = interactive && active && inside;
         if (Mounted is not { } bridge) return;
         bridge.SetCovered(!value);
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(SetViewerEnabled(parent.ThisPtr, value ? 1 : 0));
     }
 
-    internal Task Retire()
+    Task Retire()
     {
+        focused = false;
         settings = null;
         return connection?.CloseAsync() ?? Task.CompletedTask;
     }
@@ -69,7 +97,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         await stopping;
         // CloseViewer can report a failure even after releasing the control. Do not
         // fault the task the next mount and window shutdown both need to join.
-        try { TryClose(out _); }
+        try { Close(); }
         catch (Exception cleanup) { System.Diagnostics.Debug.WriteLine(cleanup); }
     }
 
@@ -163,36 +191,32 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     // The native marker uses the host in place of its focused TermControl.
     internal bool HasKeyboardFocus() => ReferenceEquals(SafeFocusMarker(), host);
 
-    internal object? SafeFocusMarker()
+    internal object? SafeFocusMarker() => SafeFocusMarker(host);
+
+    internal static object? SafeFocusMarker(Border border)
     {
-        try { return FocusMarker(); }
+        try { return FocusMarker(border); }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); return new object(); }
     }
 
-    internal object? FocusMarker()
+    static object? FocusMarker(Border border)
     {
-        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+        using var parent = MarshalInspectable<Border>.CreateMarshaler(border);
         int hr = GetViewerFocusMarker(parent.ThisPtr, out var value);
         Marshal.ThrowExceptionForHR(hr);
         // S_FALSE: another terminal has focus. It must match neither null nor any previous snapshot.
         return hr == 1 ? new object() : TakeObject(value);
     }
 
-    // Only the focused outgoing pane can pass XAML's automatic focus fallback to its successor.
-    // Focus inspection is best-effort; it must never prevent native teardown.
-    internal bool TryClose(out object? releasedFocus)
+    void Close()
     {
-        releasedFocus = null;
-        if (connection == null) return false;
+        if (connection == null) return;
         EndSidebarTransition();
         host.GotFocus -= GotFocus;
         host.LostFocus -= LostFocus;
         connection = null;
         inside = false;
-        bool hadFocus = HasKeyboardFocus();
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr));
-        releasedFocus = hadFocus ? SafeFocusMarker() : new object();
-        return true;
     }
 }

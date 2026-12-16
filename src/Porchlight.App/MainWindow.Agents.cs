@@ -13,7 +13,7 @@ public sealed partial class MainWindow
     const string StaleAgentNotice = "That terminal is no longer available.";
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalRef? viewed, shownViewed;
-    TerminalRef? ReadyPane => card == null && viewerHost.Mounted?.Completion.IsCompleted == false ? viewed : null;
+    TerminalRef? ReadyPane => card == null && viewerHost?.Mounted?.Completion.IsCompleted == false ? viewed : null;
     bool mainActive, settingsActive, settlingActivation;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
@@ -41,7 +41,7 @@ public sealed partial class MainWindow
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();
         PInvoke.SetForegroundWindow((HWND)WinRT.Interop.WindowNative.GetWindowHandle(this));
-        if (viewed == target) RestorePaneFocus(viewerHost.Mounted);
+        if (viewed == target) RestorePaneFocus(viewerHost?.Mounted);
     }
 
     void JumpTo(TerminalRef target)
@@ -60,7 +60,7 @@ public sealed partial class MainWindow
         ChooseTab(machine, space, target);
         ExpandMachine(machine);
         ShowScope(catalog, machine, space);
-        if (viewed == target) RestorePaneFocus(viewerHost.Mounted);
+        if (viewed == target && mainActive) RestorePaneFocus(viewerHost?.Mounted);
     }
 
     void ActivationChanged(bool activated)

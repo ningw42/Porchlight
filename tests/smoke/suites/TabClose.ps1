@@ -38,12 +38,12 @@ Invoke-SmokeFixture -BeforeConnect {
             (PaneMatches core-studio/t74 $remoteWork['core-studio/t74']) -and (TabsMatch $remoteWork.Values $remoteWork['core-studio/t74'])
     })
 
-    # Removal alone does not release the viewer. Acceptance hands it to the tab now in its slot.
+    # Removal retires the viewer. Only acceptance can hand off to the tab now in its slot.
     CommitTerminal $remoteWork core-studio/t75
     CloseTab $remoteWork core-studio/t75 -Now finished
-    $label = $remoteWork['core-studio/t75']; $remoteWork.Remove('core-studio/t75')
-    [void](WaitFor 'removal alone keeps the viewer without selecting a neighbor' {
-        (PaneMatches core-studio/t75 $label) -and (TabsMatch $remoteWork.Values '')
+    $remoteWork.Remove('core-studio/t75')
+    [void](WaitFor 'removal alone retires the viewer without selecting a neighbor' {
+        !$state.roots['core-studio/t75'] -and (PaneMatches $null '') -and (TabsMatch $remoteWork.Values '')
     })
     if ($CheckFocus) {
         $button = FindId SettingsButton
@@ -62,7 +62,6 @@ Invoke-SmokeFixture -BeforeConnect {
     (WaitFor 'tab strip AddButton' { FindId AddButton (FindId TerminalTabs) }).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'terminal.run for studio/t80' { $state.runSpace })
     $remoteWork['core-studio/t80'] = 'studio/t80 · fixture shell'; $remoteWork.Remove('core-studio/t76')
-    $state.expectDetach = $true
     SendCatalogEdit close-finished,close-accept
     [void](WaitFor 'confirmed close before the launch commits only releases its viewer' {
         (PaneMatches $null '') -and (TabsMatch $remoteWork.Values '')
@@ -109,8 +108,9 @@ Invoke-SmokeFixture -BeforeConnect {
     SendCatalogEdit close-finished
     CheckScope core-studio Work $remoteWork core-studio/t78 # [t74 t78]
 
-    # Closing a background tab leaves the selected viewer attached (no CLOSE or attach is authorized).
+    # Only the closed background tab may detach.
     CloseTab $remoteWork core-studio/t74 -Now finished,accept
+    [void](WaitFor 'background close retires only its own channel' { !$state.roots['core-studio/t74'] -and $state.roots['core-studio/t78'] })
     $remoteWork.Remove('core-studio/t74')
     CheckScope core-studio Work $remoteWork core-studio/t78 # [t78]
 
@@ -129,7 +129,6 @@ Invoke-SmokeFixture -BeforeConnect {
     })
 
     # terminal.get confirms the last tab is gone while both the kill reply and stream CLOSE are held.
-    $state.expectDetach = $true
     CloseTab $remoteWork core-studio/t78 -Now finished
     CheckRemovedSpace core-studio Work sp1
     [void](WaitFor 'empty studio stays expanded with only its header' {
@@ -142,9 +141,10 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Removal, then refusal: the close never completed, so the remaining tab doesn't take over.
     SelectSpace core-local Tools $tools t77 # [t77 t78]
+    $state.roots.t77.holdClose = $true
     CloseTab $tools t77 -Now finished
-    $label = $tools.t77; $tools.Remove('t77')
-    [void](WaitFor 'removed tab keeps its viewer until the core answers' { (TabsMatch $tools.Values '') -and (PaneMatches t77 $label) })
+    $tools.Remove('t77')
+    [void](WaitFor 'removed tab awaits a stream result' { (TabsMatch $tools.Values '') -and (PaneMatches $null '') })
     SendCatalogEdit close-refuse
     SendCatalogEdit stream-end t77 @{reason='holder_lost'}
     [void](WaitFor 'refused close followed by stream loss leaves an empty pane' {
@@ -174,7 +174,6 @@ Invoke-SmokeFixture -BeforeConnect {
     SendCatalogEdit move-t76
     $tools.t76 = $localWork.t76; $localWork.Remove('t76')
     CheckScope core-local Tools $tools t76 # [t78 t76]
-    $state.expectDetach = $true
     SendCatalogEdit close-finished,close-accept
     $tools.Remove('t76')
     CheckScope core-local Tools $tools $null
@@ -194,7 +193,6 @@ Invoke-SmokeFixture -BeforeConnect {
     # Prune before the kill reply, including the client's empty CLOSE acknowledgment. Only the
     # late acceptance can select Tools below Last; the intervening saved Personal is recovering.
     SelectSpace core-local Last $localWork t79
-    $state.expectDetach = $true
     CloseTab $localWork t79 -Now finished
     CheckRemovedSpace core-local Last sp1
     AuthorizeAttach t78
@@ -225,7 +223,6 @@ if ($CheckFocus) {
                 $departing.SetFocus()
                 [void](WaitFor 'departing tab has keyboard focus' { $departing.Current.HasKeyboardFocus })
             }
-            $state.expectDetach = $true
             CloseTab $personal t75 -Now finished
             CheckRemovedSpace core-local Personal sp2
             if ($moveFocus) {

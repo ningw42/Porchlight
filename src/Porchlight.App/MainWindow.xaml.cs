@@ -43,7 +43,6 @@ public sealed partial class MainWindow : Window
             area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
 
         InitializeComponent();
-        viewerHost = new(PaneHost);
         inApp = new(NoticeHost, PaneHost);
         WorkspaceFrame.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
@@ -71,7 +70,7 @@ public sealed partial class MainWindow : Window
         {
             if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveActivationClick();
             mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
-            viewerHost.Activate(mainActive);
+            viewerHost?.Activate(mainActive);
             cardView?.Activate(mainActive);
             ActivationChanged(mainActive);
         };
@@ -86,11 +85,12 @@ public sealed partial class MainWindow : Window
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             var stopCard = RetireCardView();
             RequestViewer(null);
+            EvictRoots(new([], []));
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var stop = session?.DisposeAsync().AsTask();
             var flush = FlushSettingsOnCloseAsync();
             if (connecting != null) await connecting;
-            await Task.WhenAll(changingViewer, stopCard);
+            await Task.WhenAll(retiringViews.Append(stopCard));
             if (stop != null) await stop;
             await stopNotifications;
             var flushError = await flush;
@@ -270,12 +270,12 @@ public sealed partial class MainWindow : Window
             previous.Stop();
             sidebarAnimation = null;
         }
-        viewerHost.EndSidebarTransition();
+        viewerHost?.EndSidebarTransition();
         cardView?.EndSidebarTransition();
         bool slideEnabled = toggled && !options.NoSidebarAnimation && uiSettings.AnimationsEnabled;
         if (toggled && !open && from > 0 && !slideEnabled)
         {
-            bool staged = viewerHost.StageCollapse(from);
+            bool staged = viewerHost?.StageCollapse(from) == true;
             if (cardView != null) staged |= cardView.StageCollapse(from);
             if (staged)
             {
@@ -293,7 +293,7 @@ public sealed partial class MainWindow : Window
 
         Sidebar.Visibility = Visibility.Visible;
         double fullWidth = Math.Max(0, Workspace.ActualWidth - WorkspaceFrame.Padding.Left - WorkspaceFrame.Padding.Right);
-        viewerHost.Slide(open, fullWidth);
+        viewerHost?.Slide(open, fullWidth);
         cardView?.Slide(open, fullWidth, BackstageCard.BorderThickness);
         var slide = new DoubleAnimation { From = from, To = to, Duration = TimeSpan.FromMilliseconds(open ? 220 : 140),
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }, EnableDependentAnimation = true };
@@ -396,6 +396,7 @@ public sealed partial class MainWindow : Window
                 else ClearSelection();
             }
             else if (handoff != null) FollowExitedTab(handoff);
+            EvictRoots(catalog);
             ShowTerminalTabs(machine, items);
             stripDirectory = catalog;
             SpaceBackstage.Display("Space", machine == null || space == null ? 0 :
@@ -405,7 +406,7 @@ public sealed partial class MainWindow : Window
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
-        if (preserveCloseFocus && closeFocus != null) closeFocus = viewerHost.SafeFocusMarker();
+        if (preserveCloseFocus && closeFocus != null) closeFocus = WorkspaceFocus();
     }
 
     void ShowMachineGroups(MachineDirectory catalog)
@@ -505,7 +506,7 @@ public sealed partial class MainWindow : Window
             viewerNotice = null;
             SelectTerminal(target, space.Id);
         }
-        // Retire an outgoing selection before uncovering so navigation can't
+        // Hide the outgoing selection before uncovering so navigation can't
         // acknowledge a covered turn on the tab we're leaving.
         DismissCard();
     }

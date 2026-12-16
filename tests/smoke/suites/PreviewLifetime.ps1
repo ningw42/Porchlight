@@ -16,7 +16,11 @@ try {
     Invoke-SmokeFixture -ChildEnvironment @{ DOTNET_STARTUP_HOOKS=(Resolve-Path $hook).Path; PORCHLIGHT_TEST_GC_EVENT=$name } -Test {
         foreach ($cycle in 1..16) {
             # First isolate the preview; then sweep while a live pane and one retired pane exist.
-            if ($cycle -eq 9) { CommitTerminal $localWork t74; CommitTerminal $localWork t76 }
+            if ($cycle -eq 9) {
+                CommitTerminal $localWork t74; CommitTerminal $localWork t76
+                SendCatalogEdit stream-end t74 @{reason='holder_lost'}
+                CheckScope core-local Work $localWork t76
+            }
             $settings = OpenSettings
             # Exercise live AppTheme color mode and backdrop switching across open/close/GC cycles.
             SelectColorMode $settings $cycleModes[$cycle % 3]

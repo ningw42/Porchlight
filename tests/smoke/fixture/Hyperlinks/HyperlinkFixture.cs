@@ -64,7 +64,7 @@ public sealed partial class MainWindow
                 shellDigest = null;
                 failLaunch = command == "fail";
                 processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                using (var host = MarshalInspectable<Border>.CreateMarshaler(command == "card-link" ? BackstageHost : PaneHost))
+                using (var host = MarshalInspectable<Border>.CreateMarshaler(command == "card-link" ? BackstageHost : viewerHost!.Host))
                 {
                     int hr;
                     while ((hr = ActivateFixtureLink(host.ThisPtr)) == 1) await Task.Delay(50, stop);

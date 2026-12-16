@@ -35,12 +35,18 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.supportsLabel = $true # No seen write is authorized for an arrival or a dismissal.
     $state.extraTargets = @{ t78 = @{ address='t78'; state='live'; title='private@example.com' } }
 } -Test {
+    SelectSpace core-studio Work $remoteWork core-studio/t74
+    CommitTerminal $remoteWork core-studio/t76
+    # Losing a hidden stream leaves its tab available for a later cold retry.
+    SendCatalogEdit stream-end core-studio/t74 @{reason='holder_lost'}
+    CheckScope core-studio Work $remoteWork core-studio/t76
+    SelectSpace core-local Work $localWork t74
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
     ResizeAcrossSidebarThreshold 700 540
-    [void](WaitFor 'hidden agent roster and resized terminal' { !(FindId AgentRoster) -and $state.resizeCount -gt 0 })
+    [void](WaitFor 'hidden agent roster and resized terminal' { !(FindId AgentRoster) -and $state.roots.t74.resizeCount -gt 0 })
     if ($CheckFocus) { CheckTerminalFocus t74 }
     $term = (FindId PaneHost).FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
-    $bounds = $term.Current.BoundingRectangle; $resizes = $state.resizeCount
+    $bounds = $term.Current.BoundingRectangle; $resizes = $state.roots.t74.resizeCount
 
     SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'; kind='permission'}}
     WaitNotice 'Codex · Needs input: Permission' 'build logs' 'Local · Tools'
@@ -56,15 +62,15 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     if ($CheckFocus) { CheckTerminalFocus t74 }
     $state.catalogEdit.SetResult('agent-resumed')
     WaitNotice 'Pi · Done' 'remote sibling' 'studio · Work'
-    if (!$bounds.Equals($term.Current.BoundingRectangle) -or $state.resizeCount -ne $resizes) { throw 'A notice moved or resized the terminal' }
+    if (!$bounds.Equals($term.Current.BoundingRectangle) -or $state.roots.t74.resizeCount -ne $resizes) { throw 'A notice moved or resized the terminal' }
     if ($CheckFocus) {
-        $state.expectInputByte = 13
+        $state.roots.t74.expectInputByte = 13
         SendFixtureKey $root Enter
-        [void](WaitFor 'uninterrupted keyboard input on the original channel' { $null -eq $state.expectInputByte })
+        [void](WaitFor 'uninterrupted keyboard input on the original channel' { $null -eq $state.roots.t74.expectInputByte })
     }
 
     $state.expectSeen = @{ route='core-studio/t76'; turn='8' }
-    AuthorizeAttach core-studio/t76
+    # The remote Root is still attached. This jump must mark it seen without another grant.
     (Pattern ActivateNotice ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'exact remote jump and seen write' { !$state.expectSeen -and !(FindId ActivateNotice) -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) })
     if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }

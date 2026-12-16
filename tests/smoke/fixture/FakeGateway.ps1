@@ -7,13 +7,13 @@ function Reply($id, $result) {
 function WriteFrame([uint32]$channel, [byte]$kind, [byte[]]$bytes) {
     $writer.Write($channel); $writer.Write($kind); $writer.Write($bytes.Length); $writer.Write($bytes)
 }
-function PaintCells($rows, [bool]$wide = $false) {
+function PaintCells($view, [bool]$wide = $false) {
     # Keep row one for the banner. Cyan marks the leading cells, magenta the body. Only a
     # fresh wide repaint can put yellow at the trailing marker; a narrow repaint uses green.
     $ink = if ($wide) { "255;255;0" } else { "0;255;0" }
-    $row = "`e[48;2;0;255;255m  `e[48;2;255;0;255m`e[K`e[$($state.columns-2)G`e[48;2;${ink}m  "
-    $fill = (2..$rows | ForEach-Object { "`e[$($_);1H$row" }) -join ''
-    WriteFrame $active 0 ($utf8.GetBytes("$fill`e[0m`e[H"))
+    $row = "`e[48;2;0;255;255m  `e[48;2;255;0;255m`e[K`e[$($view.columns-2)G`e[48;2;${ink}m  "
+    $fill = (2..$view.rows | ForEach-Object { "`e[$($_);1H$row" }) -join ''
+    WriteFrame $view.channel 0 ($utf8.GetBytes("$fill`e[0m`e[H"))
 }
 function WriteEvent($e) {
     $script:eventSeq++
@@ -21,15 +21,23 @@ function WriteEvent($e) {
     $event = @{ method='event'; params=$e } | ConvertTo-Json -Depth 8 -Compress
     WriteFrame $eventChannel 0 ($utf8.GetBytes("$event`n"))
 }
+function ReleaseRoot($view) {
+    $channels.Remove($view.channel)
+    $state.roots.Remove($view.activeAddress)
+    if ($state.activeAddress -ceq $view.activeAddress) { $state.activeAddress = $null }
+    if ($state.focusedAddress -ceq $view.activeAddress) { $state.focusedAddress = $null }
+}
 function EndStream($route, $end) {
+    $body = $utf8.GetBytes(($end | ConvertTo-Json -Compress))
     if ($auxiliary -and $state.auxiliary.activeAddress -ceq $route) {
-        WriteFrame $auxiliary 2 ($utf8.GetBytes(($end | ConvertTo-Json -Compress)))
+        WriteFrame $auxiliary 2 $body
         $script:auxiliary = 0; $state.auxiliary.activeAddress = $null
         return
     }
-    if (!$active -or $state.activeAddress -cne $route -or $holdingClose) { throw "No attached stream for $route" }
-    WriteFrame $active 2 ($utf8.GetBytes(($end | ConvertTo-Json -Compress)))
-    $script:active = 0; $state.activeAddress = $null
+    $rootView = $state.roots[$route]
+    if (!$rootView) { throw "No attached stream for $route" }
+    WriteFrame $rootView.channel 2 $body
+    ReleaseRoot $rootView
 }
 # One signal for the authorized terminal.kill; the suite chooses their order.
 function SendClose($step) {
@@ -38,7 +46,7 @@ function SendClose($step) {
         'finished' { $targets.Remove($kill.route); WriteEvent @{ type='finished'; terminal=$kill.address; data=@{reason='killed'} } }
         'stream' {
             # Only if the viewer still holds the killed program's stream.
-            if ($kill.channel -and $kill.channel -eq $active -and !$holdingClose) {
+            if ($kill.channel -and $kill.channel -eq $state.roots[$kill.route].channel) {
                 EndStream $kill.route @{reason='killed'}
             }
         }
@@ -96,17 +104,11 @@ if ($state.supportsRun) { $methods += 'terminal.run' }
 if ($state.layouts) { $methods += 'doc.set','terminal.get' }
 if ($state.supportsLabel) { $methods += 'terminal.label' }
 $writer.Write([byte[]](Reply $hello.id @{ core=@{ id='core-local'; name='fixture-hostname' }; version='smoke'; generation=1
-    framed=$true; methods=$methods; features=@() }))
+    framed=$true; methods=$methods; features=@(if ($state.automaticInput) { 'automatic_input' }) }))
 $writer.Write([byte]10)
-$header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $false
+$header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
 :messages while ($true) {
-    # Keep reading while withholding the old channel's empty CLOSE. Sleeping in the peer
-    # and blindly echoing CLOSE would let a pipelined attach sit unread and pass the test.
     $read = $pipe.ReadAsync($header, 0, $header.Length)
-    if ($holdingClose -and !$read.Wait([Math]::Max(0, 500 - [int]$holdingClose.ElapsedMilliseconds))) {
-        WriteFrame $active 2 ([byte[]]@())
-        $active = 0; $state.activeAddress = $null; $holdingClose = $null
-    }
     # A test command can arrive on an idle pipe. Keep the same outstanding read and a single writer.
     while ([Threading.Tasks.Task]::WhenAny($state.catalogEdit.Task, $read).GetAwaiter().GetResult() -ne $read) {
         $edit = $state.catalogEdit.Task.Result
@@ -116,7 +118,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         $state.catalogEdit = [Threading.Tasks.TaskCompletionSource[string]]::new()
         switch ($edit) {
             { $_ -in 'confirm-create','confirm-after-navigation' } {
-                if (!$run -or $state.nextTerminal -or $state.expectDetach) { throw 'No isolated create to confirm' }
+                if (!$run -or $state.nextTerminal) { throw 'No isolated create to confirm' }
                 # No CLOSE or attach is authorized by a late confirmation after navigation.
                 if ($edit -eq 'confirm-create') { $state.nextTerminal = $run.route }
                 if ($run.ackFirst) { PublishCreated $run.route $createdTerminal }
@@ -132,7 +134,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 if (!$heldAttachReply) { throw 'No held attachment to refuse' }
                 $refusal = @{ jsonrpc='2.0'; id=$heldAttachId; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
                 WriteFrame 0 0 ($utf8.GetBytes($refusal))
-                if ($heldChannel -eq $active) { $active = 0 } else { $auxiliary = 0 }
+                if ($heldChannel -eq $auxiliary) { $auxiliary = 0 } else { ReleaseRoot $heldView }
                 $heldView.activeAddress = $null; $heldAttachReply = $null
             }
             'grant-attach' {
@@ -184,8 +186,8 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 WriteEvent @{ type='doc'; data=@{name='porchlight'} }
             }
             'cursor-probe' {
-                $probeChannel = if ($state.cursorProbe.address -ceq $state.activeAddress) { $active }
-                    elseif ($state.cursorProbe.address -ceq $state.auxiliary.activeAddress) { $auxiliary }
+                $probeChannel = if ($state.cursorProbe.address -ceq $state.auxiliary.activeAddress) { $auxiliary }
+                    else { $state.roots[$state.cursorProbe.address].channel }
                 if (!$probeChannel -or $probe) { throw 'No matching attachment for cursor probe' }
                 $probe = $state.cursorProbe; $remainingReply = $probe.expected
                 $bytes = $utf8.GetBytes($probe.query); $probeCredit = $bytes.Length
@@ -232,7 +234,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         }
     }
     $got = $read.GetAwaiter().GetResult()
-    if (!$got) { if ($state.closing -and !$active -and !$auxiliary) { return }; throw "Unexpected disconnect (active channel: $active)" }
+    if (!$got) { if ($state.closing -and !$channels.Count -and !$auxiliary) { return }; throw "Unexpected disconnect ($($channels.Count) Roots)" }
     $pipe.ReadExactly($header, $got, $header.Length - $got)
     $channel = [BitConverter]::ToUInt32($header, 0); $kind = $header[4]; $n = [BitConverter]::ToUInt32($header, 5)
     if ($n -gt 4096) { throw "Oversized fixture frame ($n bytes)" }
@@ -240,11 +242,14 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
 
     if ($channel -ne 0) {
         if ($channel -eq $eventChannel -and $subscribed -and $kind -eq 1 -and $n -eq 4) { continue } # event credit
-        $view = if ($channel -eq $active) { $state } elseif ($channel -eq $auxiliary) { $state.auxiliary }
-            else { throw "Unexpected stream channel $channel (active: $active, kind: $kind)" }
+        $view = if ($channel -eq $auxiliary) { $state.auxiliary } else { $channels[[int]$channel] }
+        if (!$view) { throw "Unexpected stream channel $channel (kind: $kind)" }
         switch ($kind) {
-            0 {
-                # No automatic-input capability advertised. Only an expected probe reply or one-shot exact byte input is legal DATA.
+            { $_ -in 0,6 } {
+                # With automatic replies negotiated, ordinary DATA must be a human keystroke.
+                if (($kind -eq 6) -ne ($state.automaticInput -and $remainingReply -and $channel -eq $probeChannel)) {
+                    throw "Wrong input classification on channel $channel"
+                }
                 if ($n -and $remainingReply -and $channel -eq $probeChannel) {
                     $part = $utf8.GetString($body)
                     if ($remainingReply.StartsWith($part, [StringComparison]::Ordinal)) {
@@ -271,15 +276,15 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                     $auxiliary = 0; $view.activeAddress = $null
                     break
                 }
-                if ($n -or $holdingClose) { throw "Expected one empty CLOSE on channel $active" }
-                if ($state.endOnDetach) {
-                    $signal = $state.endOnDetach; $state.endOnDetach = $null
-                    EndStream $signal.route $signal.end
-                } elseif ($state.closing -or $state.expectDetach) {
-                    WriteFrame $active 2 ([byte[]]@())
-                    $active = 0; $state.activeAddress = $null; $state.expectDetach = $false
-                } elseif ($state.nextTerminal) { $holdingClose = [Diagnostics.Stopwatch]::StartNew() }
-                else { throw "Unrequested CLOSE on channel $active" }
+                $route = $view.activeAddress
+                if ($n -or $view.closing -or (!$state.closing -and $targets.ContainsKey($route))) { throw "Unexpected CLOSE on $route" }
+                $view.closing = $true
+                if ($state.endOnDetach.route -ceq $route) {
+                    EndStream $route $state.endOnDetach.end; $state.endOnDetach = $null
+                } elseif (!$view.holdClose) {
+                    WriteFrame $channel 2 ([byte[]]@())
+                    ReleaseRoot $view
+                }
             }
             3 {
                 if ($n -ne 4) { throw 'Invalid terminal resize' }
@@ -291,12 +296,15 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 # On shrink, null leaves renderer flashes exposed; zero requests an immediate fixture repaint.
                 if ($view.paintCells -and ($wide -or $null -ne $state.repaintDelayMs)) {
                     if ($wide -and $state.repaintDelayMs) { [Threading.Thread]::Sleep([int]$state.repaintDelayMs) }
-                    PaintCells $state.rows $wide
+                    PaintCells $view $wide
                 }
             }
             4 {
                 if ($n -ne 1 -or $body[0] -gt 1) { throw 'Invalid terminal focus' }
                 $view.focusedAddress = if ($body[0]) { $view.activeAddress }
+                if ($channel -ne $auxiliary -and ($body[0] -or $state.focusedAddress -ceq $view.activeAddress)) {
+                    $state.focusedAddress = $view.focusedAddress
+                }
             }
             default { throw "Unexpected frame kind $kind on channel $channel" }
         }
@@ -325,21 +333,22 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         }
         'terminal.attach' {
             $address = $request.params.terminal
-            $view = if (!$auxiliary -and $state.auxiliary.nextTerminal -ceq $address) { $state.auxiliary }
-                elseif (!$active) { $state }
-                else { throw "Attach to $address before empty CLOSE acknowledgement on channel $active" }
-            if (!$subscribed -or !$view.nextTerminal -or $address -cne $view.nextTerminal -or !$targets.ContainsKey($address)) {
-                throw "Unexpected terminal.attach: $address (authorized selection: '$($view.nextTerminal)')"
+            $slot = if (!$auxiliary -and $state.auxiliary.nextTerminal -ceq $address) { $state.auxiliary } else { $state }
+            if (!$subscribed -or $slot.nextTerminal -cne $address -or !$targets.ContainsKey($address) -or $state.roots.ContainsKey($address)) {
+                throw "Unexpected terminal.attach: $address (authorized selection: '$($slot.nextTerminal)')"
             }
             $granted = $nextChannel++
-            if ($view -eq $state) { $active = $granted } else { $auxiliary = $granted }
-            $view.activeAddress = $address; $view.nextTerminal = $null
+            if ($slot -eq $state) {
+                $view = [hashtable]::Synchronized(@{channel=$granted; activeAddress=$address; resizeCount=0; paintCells=$state.paintCells})
+                $channels[$granted] = $state.roots[$address] = $view
+            } else { $auxiliary = $granted; $view = $slot }
+            $slot.activeAddress = $address; $slot.nextTerminal = $null
             $view.columns = $request.params.cols; $view.rows = $request.params.rows
-            $result = @{ channel=$granted; terminal=$targets[$address] }
-            if ($view.holdAttach) {
+            $result = @{ channel=$granted; terminal=$targets[$address]; automatic_input=[bool]$state.automaticInput }
+            if ($slot.holdAttach) {
                 $heldAttachId = $request.id; $heldChannel = $granted; $heldView = $view
                 $heldAttachReply = Reply $request.id $result
-                $view.holdAttach = $false
+                $slot.holdAttach = $false
                 continue messages
             }
         }
@@ -384,7 +393,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             if (!$expected -or $route -cne $expected.route -or !$targets.ContainsKey($route)) { throw "Unexpected terminal.kill: $route" }
             $state.expectedClose = $null
             $kill = @{ route=$route; address=$targets[$route].address; id=$request.id
-                channel=$(if ($state.activeAddress -ceq $route) { $active } else { 0 }) }
+                channel=$state.roots[$route].channel }
             foreach ($step in $expected.now) { SendClose $step }
             continue messages
         }
@@ -453,7 +462,7 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     WriteFrame 0 0 (Reply $request.id $result)
     if ($request.method -ceq 'terminal.attach') {
         WriteFrame $granted 0 ($utf8.GetBytes("Fixture $address`r`n"))
-        if ($view.paintCells) { PaintCells $request.params.rows }
+        if ($view.paintCells) { PaintCells $view }
         if ($deferredLayout) { WriteFrame 0 0 $deferredLayout; $deferredLayout = $null }
     }
 }

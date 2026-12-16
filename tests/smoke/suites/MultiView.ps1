@@ -45,6 +45,8 @@ foreach ($instant in $false,$true) {
             $state.auxiliary = $aux = [hashtable]::Synchronized(@{ resizeCount=0 })
             (FindId SettingsButton).SetFocus()
             ActivateFixtureWindow
+            CommitTerminal $localWork t76
+            CommitTerminal $localWork t74
             FocusFixturePane t74
             $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
             $button = FindId SettingsButton
@@ -59,7 +61,7 @@ foreach ($instant in $false,$true) {
             [void](WaitFor 'only the auxiliary terminal to accept focus' {
                 !$state.focusedAddress -and !$original.Current.IsEnabled -and $second.Current.HasKeyboardFocus -and $aux.focusedAddress -ceq $remote
             })
-            [void](WaitFor 'two live terminal renderers' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
+            [void](WaitFor 'two cached Roots and one Backstage renderer' { [ViewerRendererThreads]::Count($viewer) -eq 3 })
             $aux.expectInputByte = [byte][char]'v'
             SendFixtureKey $root V
             [void](WaitFor 'keystroke on auxiliary channel' { $null -eq $aux.expectInputByte })
@@ -86,12 +88,14 @@ foreach ($instant in $false,$true) {
             SelectSettingsPage $settings Terminal
             SetSteadyCursor $settings Bar
             (SettingsToggle $settings AllowOsc52ClipboardWriteSwitch).Toggle()
+            CheckLiveCursor t76 Steady Bar # Hidden, but still applying live settings and responding on its own channel.
             CheckLiveCursor t74 Steady Bar
             CheckLiveCursor $remote Steady Bar
             CloseSettings $settings
             $second.SetFocus()
             [void](WaitFor 'focused remote view after Settings' { $aux.focusedAddress -ceq $remote })
             $write = "`e]52;c;YWJj`a`e[5n"
+            CursorProbe t76 $write "`e[0n" 'to reject hidden clipboard write'
             CursorProbe t74 $write "`e[0n" 'to reject covered clipboard write'
             Drive copies 0
             CursorProbe $remote $write "`e[0n" 'to authorize focused clipboard write'
@@ -106,8 +110,13 @@ foreach ($instant in $false,$true) {
             [void](WaitFor 'card CLOSE before the gateway acknowledges it' { $aux.awaitingAck })
             if (!$original.Current.HasKeyboardFocus) { throw 'Workspace waited for the card CLOSE acknowledgement' }
             SendCatalogEdit ack-auxiliary
-            [void](WaitFor 'only the original workspace renderer after dismissal' { [ViewerRendererThreads]::Count($viewer) -eq 1 })
+            [void](WaitFor 'only workspace renderers after dismissal' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
             CheckScope core-local Work $localWork t74
+            CommitTerminal $localWork t76
+            CheckTerminalFocus t76
+            Drive copies 1 # No deferred OSC 52 write on reveal.
+            CommitTerminal $localWork t74
+            CheckTerminalFocus t74
             $after = (WaitForTerminalText PaneHost $root @('Fixture t74','covered output')).DocumentRange.GetEnclosingElement()
             if (!$original.Equals($after) -or !$after.Current.IsEnabled -or $aux.activeAddress) { throw 'Workspace was replaced or not restored' }
             RequestCard -Hold
@@ -130,7 +139,7 @@ foreach ($instant in $false,$true) {
             Drive fail-close armed
             $button.SetFocus()
             DismissCard
-            [void](WaitFor 'original renderer after a close error' { [ViewerRendererThreads]::Count($viewer) -eq 1 })
+            [void](WaitFor 'workspace renderers after a close error' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
 
             RequestCard -Hold
             $button.SetFocus()

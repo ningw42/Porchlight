@@ -23,14 +23,15 @@ function AssertUnchangedGeometry($baseline, $after) {
     CursorProbe $address "`e[18t" "`e[8;$($baseline.rows);$($baseline.columns)t" "to report the original grid after $after"
     $bounds = $root.Current.BoundingRectangle
     if ($bounds -ne $baseline.bounds) { throw "Window bounds changed after ${after}: $($baseline.bounds) -> $bounds" }
-    if ($state.rows -ne $baseline.rows -or $state.columns -ne $baseline.columns -or $state.resizeCount -ne $baseline.resizeCount) {
-        throw "Gateway grid changed after ${after}: $($baseline.columns)x$($baseline.rows) (resizes=$($baseline.resizeCount)) -> $($state.columns)x$($state.rows) (resizes=$($state.resizeCount))"
+    if ($grid.rows -ne $baseline.rows -or $grid.columns -ne $baseline.columns -or $grid.resizeCount -ne $baseline.resizeCount) {
+        throw "Gateway grid changed after ${after}: $($baseline.columns)x$($baseline.rows) (resizes=$($baseline.resizeCount)) -> $($grid.columns)x$($grid.rows) (resizes=$($grid.resizeCount))"
     }
 }
 
 Invoke-SmokeFixture -Test {
     if (!$state.activeAddress) { CommitTerminal $localWork t74 }
     $address = $state.activeAddress
+    $grid = $state.roots[$address]
 
     # The fixture banner starts in row 1, column 1. Check the rendered cell and the
     # control bounds separately so either terminal padding or an outer inset is caught.
@@ -45,12 +46,12 @@ Invoke-SmokeFixture -Test {
 
     # Capture immutable baseline once the initial layout settles. FakeGateway strictly rejects
     # any unrequested CLOSE, unauthorized reattach, or other-channel DATA for the rest of the run.
-    [void](WaitFor 'initial pane dimensions' { $state.rows -gt 0 -and $state.columns -gt 0 })
+    [void](WaitFor 'initial pane dimensions' { $grid.rows -gt 0 -and $grid.columns -gt 0 })
     $baseline = @{
         bounds = $root.Current.BoundingRectangle
-        rows = $state.rows
-        columns = $state.columns
-        resizeCount = $state.resizeCount
+        rows = $grid.rows
+        columns = $grid.columns
+        resizeCount = $grid.resizeCount
     }
     CursorProbe $address "`e[18t" "`e[8;$($baseline.rows);$($baseline.columns)t" 'to answer baseline size query'
 
@@ -76,9 +77,9 @@ Invoke-SmokeFixture -Test {
     CursorProbe $address "`e[8;1H`e[6n" "`e[8;1R" 'to execute unrelated CSI starting with 8'
 
     # Keystrokes still reach the same attached terminal without reconnecting.
-    $state.expectInputByte = [byte][char]'k'
+    $grid.expectInputByte = [byte][char]'k'
     SendKeyToViewer 75 # VK_K -> 'k'
-    [void](WaitFor 'keystroke on the same channel after resize requests' { $null -eq $state.expectInputByte })
+    [void](WaitFor 'keystroke on the same channel after resize requests' { $null -eq $grid.expectInputByte })
 
     # Resizing the Porchlight window still updates the remote terminal's dimensions and CSI 18t reports them.
     # Grow into the remaining work area without crossing the sidebar collapse threshold on a shrink.
@@ -86,7 +87,7 @@ Invoke-SmokeFixture -Test {
     $larger = [Drawing.Rectangle]::FromLTRB($geo.Window.Left, $geo.Window.Top, $geo.WorkArea.Right, $geo.WorkArea.Bottom)
     [void](SetRestoredWindowBounds $hwnd $larger)
     [void](WaitFor 'window resize to update remote terminal dimensions' {
-        $state.resizeCount -gt $baseline.resizeCount -and ($state.columns -ne $baseline.columns -or $state.rows -ne $baseline.rows)
+        $grid.resizeCount -gt $baseline.resizeCount -and ($grid.columns -ne $baseline.columns -or $grid.rows -ne $baseline.rows)
     })
-    CursorProbe $address "`e[18t" "`e[8;$($state.rows);$($state.columns)t" 'to report updated pane dimensions after window resize'
+    CursorProbe $address "`e[18t" "`e[8;$($grid.rows);$($grid.columns)t" 'to report updated pane dimensions after window resize'
 }

@@ -35,7 +35,7 @@ public sealed partial class MainWindow
             picker = null;
             if (closing) return;
             if (target != null) OpenCard(target, scope);
-            else RestorePaneFocus((cardView ?? viewerHost).Mounted);
+            else RestorePaneFocus((cardView ?? viewerHost)?.Mounted);
         });
         picker.Update(directory, requested);
         picker.Show(anchor, placement);
@@ -70,7 +70,7 @@ public sealed partial class MainWindow
         {
             CardLoading.IsActive = true;
             SyncWatchAndSidebar();
-            viewerHost.SetInteractive(false);
+            viewerHost?.SetInteractive(false);
             if (mainActive) DismissBackstage.Focus(FocusState.Programmatic);
             var loadingFocus = view.SafeFocusMarker();
             await previous;
@@ -193,11 +193,11 @@ public sealed partial class MainWindow
         BackstageLayer.Visibility = Visibility.Collapsed;
         CardLoading.IsActive = false;
         _ = RetireCardView();
-        viewerHost.SetInteractive(true);
+        viewerHost?.SetInteractive(true);
         SyncWatchAndSidebar();
         SelectionStatus();
         if (!restore) return;
-        if (ReadyPane != null) RestorePaneFocus(viewerHost.Mounted);
-        else if (requested != null) focusOnUncover = (revision, viewerHost.SafeFocusMarker());
+        if (ReadyPane != null) RestorePaneFocus(viewerHost?.Mounted);
+        else if (requested != null) focusOnUncover = (revision, WorkspaceFocus());
     }
 }

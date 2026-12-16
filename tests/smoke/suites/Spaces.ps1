@@ -208,7 +208,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CommitTerminal $tools t78
     SelectSpace core-local Work $localWork t74 -focusSettings:$CheckFocus
     SelectSpace core-local Tools $tools t78
-    SelectSpace core-local Archive @{} # The active viewer must detach, without attaching a neighbor.
+    SelectSpace core-local Archive @{} # Hide the viewer without detaching or attaching a neighbor.
     SelectSpace core-studio Work $remoteWork core-studio/t76
     SelectSpace core-local Work $localWork t74
     CommitTerminal $localWork t76
@@ -216,6 +216,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     $state.catalogEdit.SetResult('finish-hidden')
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76 # Same viewer through the sidebar rename.
+    [void](WaitFor 'retirement of the hidden local twin' { !$state.roots.t76 -and $state.roots['core-studio/t76'] })
     # Drop finished t76 and use the first saved tab, t74 (not the label-only t73).
     $localWork.Remove('t76'); $localWork.t74 = 't74 · pwsh'
     SelectSpace core-local Work $localWork t74

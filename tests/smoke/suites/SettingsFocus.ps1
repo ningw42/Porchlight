@@ -5,10 +5,10 @@ using namespace System.Windows.Automation
 
 function CheckFirstKeystroke($address) {
     [void](WaitFor 'MainWindow to regain foreground' { [PorchlightChrome]::GetForegroundWindow() -eq $hwnd })
-    $state.expectInputByte = [byte][char]'k'
+    $state.roots[$state.activeAddress].expectInputByte = [byte][char]'k'
     SendFixtureKey $root K
     [void](WaitFor "first keystroke and focus-in on $address" {
-        $null -eq $state.expectInputByte -and $state.activeAddress -ceq $address -and $state.focusedAddress -ceq $address
+        $null -eq $state.roots[$state.activeAddress].expectInputByte -and $state.activeAddress -ceq $address -and $state.focusedAddress -ceq $address
     })
 }
 function OpenFromPane($address) {
@@ -107,7 +107,7 @@ Invoke-SmokeFixture -Test {
     CloseSettings $settings
     [void](WaitFor 'explicit sidebar focus preserved on modeless close' { $sidebar.Current.HasKeyboardFocus })
 
-    # Detach while Settings remains open. Closing it must not try to focus the old control.
+    # Hide the workspace while Settings remains open. Closing it must not try to focus the old control.
     $settings = OpenFromPane t75
     ReturnToMain
     SelectSpace core-local Archive @{}
