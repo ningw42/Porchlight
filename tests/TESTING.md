@@ -21,6 +21,11 @@ Run the standard set for changes to startup or the shared fixture. Run `-Suite S
 
 Run `-Suite SpaceRows` to check that adding, pruning, or renaming a space preserves the other rows and the active viewer. Keep the sidebar visible for transient label pixel checks. These run only with Windows animations enabled and High Contrast off; row identity, selection, and viewer checks always run. Add `-CheckFocus` to check keyboard focus on the selected row.
 
+### Retained workspace terminals
+
+- `WarmSwitch` (standard) needs the fixture visible. It samples owned pane pixels through tab and machine changes after 2,000 history lines, checks primary and alternate screens, selection, viewport position, focus and VT replies, and verifies hidden grids only catch up on reveal.
+- `ViewerLifetime` checks zero renderers while browsing, one at default startup, two across 62 switches, and one after either a background or foreground exit. It reports private working set and dedicated GPU memory when available. `Backstage` checks that switching among descendants adds only one renderer over two visited Roots.
+
 ### Agents and notifications
 
 - `Agents` checks switcher alignment, the attention badge, the root-only roster, exact jumps, and shared seen labels. A completion behind Settings must stay unread until the main window regains focus.
@@ -35,7 +40,7 @@ Add `-CheckFocus` to verify terminal focus and typing. Actual sound playback, Wi
 Build the dedicated `HyperlinkFixture` configuration for these opt-in suites. It replaces shell launches with digests and clipboard writes (including OSC 52) with a counter at compile time. Its private driver probes native links and can simulate a close error after releasing the card renderer. Neither suite opens a browser or file handler or changes the system clipboard.
 
 - `-Suite Hyperlinks` drives Mark-mode activation on both `t74` twins. It checks real control events and shell-boundary digests, not physical mouse routing; no desktop click or installed WSL distro is needed.
-- `-Suite MultiView` needs the fixture in the foreground. It opens a remote child from the Space stack over a live local workspace. It checks focus on refusal, disconnect and explicit dismissal, clipboard and hyperlink isolation, live settings, animated and instant sidebar resizing, and recovery after delayed teardown. Expect two rendering threads while mounted and one after dismissal.
+- `-Suite MultiView` needs the fixture in the foreground. It opens a remote child from the Space stack over a live local workspace. It checks focus on refusal, disconnect and explicit dismissal, clipboard and hyperlink isolation, live settings, animated and instant sidebar resizing, and recovery after delayed teardown. It also probes the hidden Root’s cursor mode and clipboard isolation. Expect three renderers with the card open and two after dismissal.
 
 ```powershell
 $project = './src/Porchlight.App/Porchlight.App.csproj'

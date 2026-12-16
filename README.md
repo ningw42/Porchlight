@@ -18,6 +18,8 @@ Both cards and Windows notifications use **Calendar Reminder** for input request
 
 Returning to Porchlight clears its Windows notifications without replaying sounds and leaves the cards in place. Settings counts as part of Porchlight unless the main window is minimized. A turn that finishes behind Settings stays unread until you return to its pane in the main window.
 
+Porchlight attaches to each workspace tab the first time you visit it. Switching back restores the same scroll position, selection, and rendered images without replaying history. Each visited tab uses graphics memory until its terminal or connection ends or you close the window. Backstage keeps only the current card’s terminal view.
+
 Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. Losing the connection or a background tab ending won’t switch you to another terminal.
 
 When the selected space disappears because all its tabs have ended, Porchlight opens the nearest space with live terminals **below it on the same machine**, then looks above if needed. It opens the tab you last used there in this window, or the first live tab. If no space on that machine has live terminals, or a recovering terminal keeps the current space open, the pane stays empty and shows the exit reason when available.
@@ -30,7 +32,7 @@ You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core
 
 - [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. The workspace stays attached and resizes behind the Backstage card, but only the front terminal takes input. Closing doesn’t wait for a layout save.
 - Porchlight currently uses Windows Terminal’s `TermControl` (via `XamlToolkit.WinUI.Terminal`) for terminal emulation and rendering in both terminal views and the Settings preview.
-- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and shares one gateway connection between the catalog, workspace attachment, and Backstage attachment. It saves tab order and agent read status separately on each core.
+- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and shares one gateway connection between the catalog, visited workspace tabs, and Backstage card. It saves tab order and agent read status separately on each core.
 - HerdR owns the background daemon and shells and relays connections to its configured remote machines. Porchlight doesn’t open SSH sessions, and explicit `--pipe` targets never auto-start a core.
 
 ## Credits

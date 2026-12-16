@@ -9,7 +9,7 @@ A running program and its persistent terminal state on the owning machine. It ex
 _Avoid_: Tab, pane, surface
 
 **Attachment**:
-A viewer’s temporary byte-stream connection to a terminal session. Closing or switching panes ends the attachment without ending the session.
+A viewer’s temporary byte-stream connection to a terminal session. An attachment can stay open while its terminal view is hidden. Ending it does not end the session.
 _Avoid_: Session
 
 **Terminal surface**:
