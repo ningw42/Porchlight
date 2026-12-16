@@ -21,7 +21,6 @@ internal sealed partial class PaneConnection : ITerminalConnection
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     TerminalAttachment? attachment;
     bool releasing, covered, hidden;
-    volatile bool awaitingExit;
     (int Rows, int Cols) sent;
     int rows = 30, cols = 80;
 
@@ -108,7 +107,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
         lock (gate) { hidden = value; SendSize(); }
     }
     // Settings and DPI can change the native grid even outside layout. Publish
-    // only the settled size on reveal, never claim a hidden session's grid.
+    // only the settled size on reveal; never let a hidden view claim the session’s grid.
     void SendSize()
     {
         if (hidden || releasing || attachment == null || sent == (rows, cols)) return;
@@ -137,17 +136,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
         else _ = stream.DisposeAsync(); // Render already rejects new paints; Finish joins the one in flight.
         return ended.Task;
     }
-    // A catalog removal alone cannot confirm a spontaneous exit. Stop native
-    // delivery now but let the selected stream report its authoritative CLOSE.
-    internal Task RetireForExitAsync()
-    {
-        awaitingExit = true;
-        return output.CloseAsync();
-    }
-    public void Close()
-    {
-        if (!awaitingExit) _ = CloseAsync();
-    }
+    public void Close() => _ = CloseAsync();
     async Task Finish(SessionEnd result)
     {
         lock (gate) releasing = true;

@@ -277,8 +277,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                     break
                 }
                 $route = $view.activeAddress
-                if ($n -or $view.closing -or (!$state.closing -and $targets.ContainsKey($route))) { throw "Unexpected CLOSE on $route" }
-                $view.closing = $true
+                if ($n -or (!$state.closing -and $targets.ContainsKey($route))) { throw "Unexpected CLOSE on $route" }
                 if ($state.endOnDetach.route -ceq $route) {
                     EndStream $route $state.endOnDetach.end; $state.endOnDetach = $null
                 } else {

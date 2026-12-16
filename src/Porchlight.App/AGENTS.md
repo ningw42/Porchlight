@@ -13,7 +13,8 @@
 - Route every navigation to the exact terminal: root terminals open their space tab (dismissing Backstage) after validating machine ID and address, while Backstage terminals open in the Backstage card without switching spaces (`--select` enters the origin’s space or machine underneath first). Watch only a ready, uncovered workspace pane in the active main window; opening a picker keeps the watch, while opening the Backstage card clears it immediately.
 - Mount one workspace view per Root `TerminalRef` on first selection, including startup selection. Browsing and unvisited tabs allocate none. Switch cached views in one XAML turn; hide rather than evict when the new scope is empty.
 - Keep hidden Roots attached, streaming, and updated with live options. Send focus-out and exclude them from input, tab order, hit testing, watch, layout and sidebar staging. Publish their settled grid on reveal.
-- Evict on stream end, lost Root placement, unavailable or reassigned execution route, gateway loss or window close. Hidden eviction leaves selection, focus and status alone. Only the displayed Root may hand off.
+- Evict on stream end, lost workspace ownership, unavailable or reassigned execution route, gateway loss or window close. Evict unplaced hidden Roots immediately without changing selection, focus or status.
+- If catalog removal precedes the displayed Root’s stream end, keep its view mounted for trailing output until CLOSE, kill handoff, space pruning or navigation. Only the displayed Root may hand off.
 - Keep the covered workspace pane mounted, attached, unfocused, and hit-test-disabled behind the dim veil while the Backstage card is open so dismissal restores focus without reattaching. Reconcile spontaneous covered-tab exits and space handoffs silently behind the veil (`HandoffFocus.None`), and step the card’s active scope down (`Agent → Space → Machine`) in place if its root agent stops reporting, exits, or its space closes.
 - Stacks and the card switcher always open the Backstage picker first, even for a single item. Exact breadcrumb and `--select` targets open directly. Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the card’s terminal when the picker is closed. On `EndKind.Exited` inside the card, retain final rendered output with an exit banner and never redirect input to the covered pane.
 - Backstage shares one `Auxiliary` slot across descendants. Uncover immediately on dismissal; finish retiring the old view before mounting another. Hidden and covered views still answer synchronous VT queries on their own channels.
@@ -25,7 +26,7 @@
 - Navigation and gateway loss cancel a pending handoff. A pending creation, a move to another space, or loss of ownership while still live permits only revocation, even after an accepted kill. Otherwise, detach or stream loss cancels follow unless a kill was already accepted; refusing a retry does not undo acceptance.
 - A spontaneous exit transfers keyboard focus only from a focused pane in the active main window. A tab-strip close uses selection focus. Respect focus moved elsewhere while waiting for a close, prune or attachment.
 - The 10-second close deadline is for feedback only. An unanswered kill keeps its single slot, and a late acceptance still completes the close.
-- Retire all connections in parallel on shutdown. Release each native control on the UI thread after its own output callbacks finish. When catalog removal precedes the selected stream’s exit, retire the view immediately but preserve the stream result until handoff, pruning or navigation.
+- Retire all connections in parallel on shutdown. Release each native control on the UI thread after its attachment and output callbacks finish.
 
 # Rendering and privacy
 

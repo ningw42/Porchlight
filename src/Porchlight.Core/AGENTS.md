@@ -12,9 +12,9 @@
 
 # Attachment lifetime and I/O
 
-- The gateway multiplexes one `Workspace` lease per visited Root `TerminalRef` plus at most one `Auxiliary` Backstage lease. Pin each to its execution machine ID. Match grants by request ID and streams by unique channel; keep deadlines, decoding and ordered writes per lease.
+- The gateway multiplexes one `Workspace` attachment per visited Root `TerminalRef` plus at most one `Auxiliary` Backstage attachment. Pin each to its execution machine ID. Match grants by request ID and streams by unique channel; keep deadlines, decoding and ordered writes per attachment.
 - Send CLOSE on every granted channel before waiting on shutdown. While another viewer needs the pipe, retire a timed-out renderer but reserve its slot until refusal or CLOSE; discard late data and close late grants without replaying input.
-- Drain each lease’s output in order off the pipe reader, bounded by its credit window. Credit original bytes only after decoding and rendering, including for hidden Roots. Join in-flight callbacks before completing a lease.
+- Drain each attachment’s output in order off the pipe reader, bounded by its credit window. Credit original bytes only after decoding and rendering, including for hidden Roots. Join in-flight callbacks before completing an attachment.
 - Coalesce pending program clipboard writes per pane. Drop unfocused program writes at receipt and check authorization again at UI delivery; an explicit user copy supersedes earlier queued text.
 - `CursorBlinkStream` forwards each decoded chunk synchronously. Only renderer-local cursor blink edits wait for a safe VT boundary, including across chunk boundaries; explicit program cursor choices take precedence.
 - Distinguish detach, transport loss, and confirmed program exit.
@@ -51,7 +51,7 @@
 - Publish only root (`parent == null`) reporting terminals as flat `Agents` rows, attention counts, notifications, and `porchlight.seen` targets. Expose each root agent’s live Backstage descendants as a shortcut slice without supervising them.
 - Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
 - Drain coalesced notices oldest first by their latest notification edge, so a burst between UI updates preserves display priority.
-- Watch only the displayed, granted workspace attachment while active and uncovered. Clear the watch on Backstage card open or retirement of that exact lease. A hidden lease ending must leave its sibling’s watch intact. Uncovering alone never sets a watch.
+- Watch only the displayed, granted workspace attachment while active and uncovered. Clear the watch on an ineligible target, Backstage card open or retirement of that exact attachment. Ending a hidden attachment leaves the displayed one watched. Uncovering alone never sets a watch.
 - Watching is local and synchronous. Pin `porchlight.seen` writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
 
 # Notification routing

@@ -83,12 +83,11 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     }
 
     // The control stays parented until the last output callback returns.
-    internal async Task DismissAsync(bool awaitExit = false)
+    internal async Task DismissAsync()
     {
         focused = false;
         settings = null;
-        var stopping = connection == null ? Task.CompletedTask :
-            awaitExit ? connection.RetireForExitAsync() : connection.CloseAsync();
+        var stopping = connection?.CloseAsync() ?? Task.CompletedTask;
         host.Visibility = Visibility.Collapsed;
         await stopping;
         // CloseViewer can report a failure even after releasing the control. Do not

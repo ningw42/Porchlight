@@ -24,13 +24,13 @@ Run `-Suite SpaceRows` to check that adding, pruning, or renaming a space preser
 ### Retained workspace terminals
 
 - `WarmSwitch` (standard) needs the fixture visible. It samples owned pane pixels through tab and machine changes after 2,000 history lines, checks primary and alternate screens, selection, viewport position, focus and VT replies, and verifies hidden grids only catch up on reveal.
-- `ViewerLifetime` checks zero renderers while browsing, one at default startup, two across 62 switches, and one after either a background or foreground exit. It reports private working set and checks dedicated GPU release when the adapter reports a measurable increase for the second renderer. `Backstage` checks that switching among descendants adds only one renderer over two visited Roots.
+- `ViewerLifetime` checks zero renderers while browsing, one at default startup, two across 62 switches, and one after a background exit, foreground exit or space prune. It reports private working set and checks dedicated GPU release when the adapter reports a measurable increase for the second renderer. `Backstage` checks that switching among descendants adds only one renderer over two visited Roots.
 
 ### Agents and notifications
 
 - `Agents` checks switcher alignment, the attention badge, the root-only roster, exact jumps, and shared seen labels. A completion behind Settings must stay unread until the main window regains focus.
 - `Backstage` uses the foreground fixture window to exercise all three stacks, ancestor search, keyboard selection, cross-space and cross-machine visits, and `--select`. It checks non-selectable group headers, delayed and unanswered layout reads, sidebar resizing, covered completion and handoff, scope changes, final output, and dismissal without reattaching. For a manual keyboard check, use a shell with word movement and verify that Alt+Left moves in the card rather than navigating.
-- `AgentNotices` checks card priority, collapsed-sidebar visibility, dismissal, exact and stale jumps, and withdrawal when a slow attachment becomes ready behind Settings.
+- `AgentNotices` checks card priority, collapsed-sidebar visibility, dismissal, exact and stale jumps, and withdrawal when a slow attachment becomes ready behind Settings. With `-CheckFocus`, it also checks cold jumps from a focused tab header to another space.
 - `BackgroundNotifications` checks silence for the viewed terminal, one `NeedsInput` chime for another terminal while Settings is active, and only toasts while minimized. Restoring behind Settings clears toasts, a delayed tab creation reveals the previous pane’s unread alert, and the original prompt card still opens its terminal—all without another chime.
 
 Add `-CheckFocus` to verify terminal focus and typing. Actual sound playback, Windows toast clicks, and screen-reader announcements are [manual checks](#manual-windows-notification-activation).

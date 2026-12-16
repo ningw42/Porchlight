@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
 function StreamFirst($tabs, $route, $code) {
     SendCatalogEdit stream-end $route @{reason='exited'; exit_code=$code}
@@ -9,10 +10,10 @@ function StreamFirst($tabs, $route, $code) {
     })
 }
 function CatalogFirst($tabs, $route) {
-    $view = $state.roots[$route]
+    $label = $tabs[$route]
     $tabs.Remove($route)
     SendCatalogEdit finish-terminal $route
-    [void](WaitFor "catalog removal retires $route before stream result" { !$view.closing -and (TabsMatch $tabs.Values '') -and (PaneMatches $null '') })
+    [void](WaitFor "catalog removal keeps $route until the stream result" { (TabsMatch $tabs.Values '') -and (PaneMatches $route $label) })
 }
 
 Invoke-SmokeFixture -BeforeConnect {
@@ -116,6 +117,18 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'stream loss never follows the surviving tab' {
         (TabsMatch $localWork.Values '') -and (PaneMatches $null '') -and (FindId Status).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
     })
+}
+
+# A missing displayed tab can still receive final output. Navigating away without
+# waiting for CLOSE must retire that attachment, even within the same strip.
+Invoke-SmokeFixture -Test {
+    if (!$startupTerminal) { CommitTerminal $localWork t74 }
+    $route = $state.activeAddress
+    CatalogFirst $localWork $route
+    CursorProbe $route "Final output`e[5n" "`e[0n" 'to accept trailing DATA after catalog removal'
+    [void](WaitForTerminalText PaneHost $root 'Final output')
+    CommitTerminal $localWork @($localWork.Keys)[0]
+    [void](WaitFor 'retirement of the unplaced outgoing tab' { !$state.roots[$route] })
 }
 
 # A spontaneous exit in the middle of the sidebar prefers Tools below over Work above.

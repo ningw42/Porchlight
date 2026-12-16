@@ -69,9 +69,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             if (Stopping) return;
             // A queued activation can outlive both CLOSE and the lease it was watching.
-            if (watched == null || !attachments.Exists(a => a.Role == AttachmentRole.Auxiliary && !a.Detaching) &&
-                attachments.Exists(a => a.Role == AttachmentRole.Workspace && a.Channel != 0 && !a.Detaching && a.Target == watched))
-                ledger.Watch(watched);
+            bool eligible = watched != null && !attachments.Exists(a => a.Role == AttachmentRole.Auxiliary && !a.Detaching) &&
+                attachments.Exists(a => a.Role == AttachmentRole.Workspace && a.Channel != 0 && !a.Detaching && a.Target == watched);
+            ledger.Watch(eligible ? watched : null);
         }
     }
     public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
@@ -471,9 +471,9 @@ public sealed partial class CoreSession : IAsyncDisposable
                     ledger.PaneExited(lease.Target);
                     if (!lease.Detaching) QueueRender(lease, new(f.Channel, Kind.Close, []));
                 }
+                if (!lease.Detaching) ledger.Unwatch(lease.Target);
                 lease.Detaching = true;
                 lease.Writes.Clear();
-                if (lease.Role == AttachmentRole.Workspace) ledger.Unwatch(lease.Target);
                 if (lease.Renderer == null) FinishAttachment(lease, end);
                 if (closing && !PipeNeeded()) return new(EndKind.Detached, "Detached.");
             }
@@ -634,7 +634,6 @@ public sealed partial class CoreSession : IAsyncDisposable
     // Release only after both the wire and the last renderer callback are done.
     void FinishAttachment(TerminalAttachment lease, SessionEnd end)
     {
-        if (lease.Role == AttachmentRole.Workspace) ledger.Unwatch(lease.Target);
         ClearDeadline(lease); attachments.Remove(lease); lease.Writes.Clear(); lease.Finish(end);
         // A timed-out slot was reserved only to protect a surviving viewer.
         if (!Stopping && !PipeNeeded() && attachments.Find(a => a.Deadline == null && a.WireEnd == null && a.EarlyEnd != null)?.EarlyEnd is { } stranded)
@@ -682,7 +681,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (lease.Detaching) return;
         lease.Detaching = true;
         lease.Output.Clear();
-        if (lease.Role == AttachmentRole.Workspace) ledger.Unwatch(lease.Target);
+        ledger.Unwatch(lease.Target);
         ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));

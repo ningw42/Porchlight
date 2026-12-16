@@ -95,3 +95,17 @@ Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
     CheckTerminalFocus t74
     CheckRendererReleased $single $pair
 }
+
+$Startup = 'Default'
+Invoke-SmokeFixture -BeforeConnect {
+    $state.layouts = [hashtable]::Synchronized(@{})
+} -Test {
+    $single = CheckViewerResources 0 1
+    SelectSpace core-local Personal $personal t75
+    $pair = CheckViewerResources 1 2
+    # No stream CLOSE or kill confirmation. Pruning Personal must retire its view.
+    SendCatalogEdit finish-terminal t75
+    CheckRemovedSpace core-local Personal sp2
+    CheckRendererReleased $single $pair
+    if (!$state.roots.t74) { throw 'Pruning Personal evicted the retained Work terminal' }
+}

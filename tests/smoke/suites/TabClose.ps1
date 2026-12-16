@@ -38,12 +38,12 @@ Invoke-SmokeFixture -BeforeConnect {
             (PaneMatches core-studio/t74 $remoteWork['core-studio/t74']) -and (TabsMatch $remoteWork.Values $remoteWork['core-studio/t74'])
     })
 
-    # Removal retires the viewer. Only acceptance can hand off to the tab now in its slot.
+    # Removal alone keeps the displayed view. Only acceptance can hand off to the tab now in its slot.
     CommitTerminal $remoteWork core-studio/t75
     CloseTab $remoteWork core-studio/t75 -Now finished
-    $remoteWork.Remove('core-studio/t75')
-    [void](WaitFor 'removal alone retires the viewer without selecting a neighbor' {
-        (PaneMatches $null '') -and (TabsMatch $remoteWork.Values '')
+    $label = $remoteWork['core-studio/t75']; $remoteWork.Remove('core-studio/t75')
+    [void](WaitFor 'removal alone keeps the viewer without selecting a neighbor' {
+        (PaneMatches core-studio/t75 $label) -and (TabsMatch $remoteWork.Values '')
     })
     if ($CheckFocus) {
         $button = FindId SettingsButton
@@ -142,8 +142,8 @@ Invoke-SmokeFixture -BeforeConnect {
     # Removal, then refusal: the close never completed, so the remaining tab doesn't take over.
     SelectSpace core-local Tools $tools t77 # [t77 t78]
     CloseTab $tools t77 -Now finished
-    $tools.Remove('t77')
-    [void](WaitFor 'removed tab awaits a stream result' { (TabsMatch $tools.Values '') -and (PaneMatches $null '') })
+    $label = $tools.t77; $tools.Remove('t77')
+    [void](WaitFor 'removed tab keeps its viewer until the core answers' { (TabsMatch $tools.Values '') -and (PaneMatches t77 $label) })
     SendCatalogEdit close-refuse
     SendCatalogEdit stream-end t77 @{reason='holder_lost'}
     [void](WaitFor 'refused close followed by stream loss leaves an empty pane' {

@@ -15,7 +15,6 @@ public sealed partial class MainWindow
     TerminalRef? requested;
     readonly Dictionary<TerminalRef, ViewerHost> roots = [];
     readonly Dictionary<TerminalRef, Task> retiringViews = [];
-    PaneConnection? awaitingExit;
     ViewerHost? viewerHost;
     object? releasedPaneFocus; // Where XAML put focus when it hid the focused terminal.
     long revision;
@@ -41,12 +40,15 @@ public sealed partial class MainWindow
     void RequestViewer(TerminalRef? target, HandoffFocus focus = HandoffFocus.None)
     {
         if (requested == target) return;
+        var outgoing = requested;
         requested = target;
         long version = ++revision;
         session?.Watch(null); // Stop attributing turns to the outgoing Root before XAML moves focus or lays out its successor.
         if (viewerHost != null) releasedPaneFocus = viewerHost.Hide();
         viewerHost = null;
         viewed = null;
+        // A removed tab may stay on screen pending its stream result, but never in the hidden cache.
+        if (outgoing != null && session?.Directory.LocateRoot(outgoing).Space == null) EvictRoot(outgoing);
         AutomationProperties.SetName(PaneHost, "");
         if (target == null || session == null) { SyncWatchAndSidebar(); return; }
         ShowStatus();
@@ -60,16 +62,20 @@ public sealed partial class MainWindow
         bool Current() => !closing && session == gateway && revision == version;
         try
         {
-            var expectedFocus = focus == HandoffFocus.FromPane ? releasedPaneFocus : WorkspaceFocus();
+            var expectedFocus = releasedPaneFocus;
             releasedPaneFocus = null;
             if (roots.TryGetValue(target, out var host) && host.Mounted?.Retiring != false)
             {
                 EvictRoot(target);
                 host = null;
             }
+            // Cold cross-space jumps can remove the focused tab during ShowScope.
+            // Capture its replacement before waiting for settings or the grant.
+            if (host == null) await Task.Yield();
+            if (!Current()) return;
+            if (focus == HandoffFocus.FromSelection) expectedFocus = WorkspaceFocus();
             if (host == null)
             {
-                await Task.Yield(); // Let selection settle before allocating a new native control.
                 if (loadingSettings != null) await loadingSettings;
                 if (retiringViews.TryGetValue(target, out var closingView)) await closingView;
                 if (!Current()) return;
@@ -113,8 +119,7 @@ public sealed partial class MainWindow
         {
             if (!Current()) return;
             if (viewed == target) { ShowStatus("Could not focus the terminal."); return; }
-            TrackSelection(null);
-            RequestViewer(null);
+            ClearSelection();
             EvictRoot(target);
             ClearTerminalSelection(ex is CoreException ? ex.Message : "Could not host the terminal. Check the native helper and Windows App Runtime, then select a terminal again.");
         }
@@ -175,15 +180,8 @@ public sealed partial class MainWindow
         RefreshList(gateway);
     }
 
-    void StopWaitingForExit()
-    {
-        _ = awaitingExit?.CloseAsync();
-        awaitingExit = null;
-    }
-
     void ReleaseSelection()
     {
-        StopWaitingForExit();
         var retiring = viewerHost?.Mounted;
         bool focused = mainActive && retiring != null && FocusedViewer() == retiring;
         RequestViewer(null);
@@ -195,15 +193,12 @@ public sealed partial class MainWindow
         foreach (var (target, host) in roots.ToArray())
         {
             var (owner, space) = directory.LocateRoot(target);
-            var bridge = host.Mounted;
-            if (space != null && bridge?.Retiring == false) continue;
+            if (space != null) continue; // ObserveRoot owns stream completion for placed terminals.
             if (requested == target)
             {
+                // Catalog removal can precede the last DATA and the authoritative CLOSE.
+                if (owner != null && selectedExit != null && host.Mounted?.Retiring == false) continue;
                 ReleaseSelection();
-                // A terminal may leave the strip just before its exit frame. Evict its
-                // native view immediately without racing that frame with a local detach.
-                if (owner != null && space == null && selectedExit != null && bridge?.Retiring == false && bridge.Ready.IsCompletedSuccessfully)
-                    awaitingExit = bridge;
             }
             EvictRoot(target);
         }
@@ -212,7 +207,7 @@ public sealed partial class MainWindow
     async void EvictRoot(TerminalRef target)
     {
         if (!roots.Remove(target, out var host)) return;
-        var stopping = host.DismissAsync(awaitingExit != null && awaitingExit == host.Mounted);
+        var stopping = host.DismissAsync();
         retiringViews.Add(target, stopping);
         await stopping;
         retiringViews.Remove(target);
@@ -225,7 +220,6 @@ public sealed partial class MainWindow
     {
         await Task.Yield(); // Finish publishing the empty strip even if CLOSE already arrived.
         var end = await retiring.Completion;
-        if (awaitingExit == retiring) awaitingExit = null;
         if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
         if (end.IsLocalDetach) return;
         viewerNotice = end.Message;

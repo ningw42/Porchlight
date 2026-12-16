@@ -82,7 +82,6 @@ public sealed partial class MainWindow
 
     void TrackSelection(SelectedTabExit? next)
     {
-        StopWaitingForExit();
         closeFocus = null;
         selectedExit = next;
         session?.TrackSelection(next);

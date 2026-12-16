@@ -126,6 +126,36 @@ public class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task WatchingAnUnavailableRootClearsThePreviouslyWatchedRoot()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")]);
+        var first = await p.Attach(s, _ => { }, "t1");
+        var previous = new TerminalRef("peer", "t1");
+        var next = new TerminalRef("peer", "t2");
+        int seq = 0;
+        async Task CheckUnwatched()
+        {
+            s.Watch(previous);
+            s.Watch(next);
+            await Send(p, Status(++seq, "blocked"));
+            Assert.AreEqual(previous, s.DrainNotifications().Single().Notification!.Target);
+            await Send(p, Status(++seq, "working"));
+            Assert.IsNull(s.DrainNotifications().Single().Notification);
+        }
+
+        var second = s.Attach("t2", 24, 80, _ => { }, "peer");
+        int id = (await p.Request("terminal.attach")).Id;
+        await CheckUnwatched(); // No grant yet.
+        await p.Attached(id, 5, "t2"); Assert.IsTrue(await second.Accepted);
+        var closing = second.DisposeAsync(); Assert.IsEmpty(await p.Expect(5, 2));
+        await CheckUnwatched(); // CLOSE is in flight.
+        await p.Write(5, 2, []); await closing;
+        await CheckUnwatched(); // No attachment.
+        await p.Detach(first, 4);
+    }
+
+    [TestMethod]
     public async Task WarmWatchSurvivesOtherRootsClosingAndStopsUnderBackstage()
     {
         using var p = new Peer();

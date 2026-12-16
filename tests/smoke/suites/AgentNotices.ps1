@@ -29,6 +29,20 @@ function CheckCardPlacement {
 }
 
 $Startup = 'Default'
+if ($CheckFocus) {
+    Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
+        SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'}}
+        WaitNotice 'Pi · Needs input' 'π - ScopeJobs' 'Local · Personal'
+        $header = FindId TerminalTab-t74
+        $header.SetFocus()
+        [void](WaitFor 'outgoing tab header has focus' { $header.Current.HasKeyboardFocus })
+        AuthorizeAttach t75
+        (Pattern ActivateNotice ([InvokePattern]::Pattern)).Invoke()
+        CheckScope core-local Personal $personal t75
+        CheckTerminalFocus t75
+    }
+}
+
 Invoke-SmokeFixture -Instant -BeforeConnect {
     ActivateFixtureWindow
     ResizeFixtureInDips 920 640
