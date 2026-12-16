@@ -12,7 +12,7 @@ public sealed record SessionEnd(EndKind Kind, string Message)
     public bool IsLocalDetach { get; private init; }
 }
 
-/// One existing pipe and catalog, with one workspace and one auxiliary viewer lease.
+/// One existing pipe and catalog, with one lease per visited workspace terminal and one auxiliary slot.
 /// Connection loss, unlike the end of a terminal stream, requires a new session.
 public sealed partial class CoreSession : IAsyncDisposable
 {
@@ -26,7 +26,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     readonly Outbox control = new();
     long writeOrder;
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    readonly List<TerminalAttachment> attachments = new(2);
+    readonly List<TerminalAttachment> attachments = [];
     TerminalAttachment? rendering;
     uint events;
     string? fault;
@@ -289,10 +289,12 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             CheckConnected();
             if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role));
-            if (attachments.Exists(a => a.Role == role)) throw new CoreException("Detach the current viewer before replacing it.");
+            var target = new TerminalRef(expectedMachineId, address);
+            if (attachments.Exists(a => a.Role == role && (role == AttachmentRole.Auxiliary || a.Target == target)))
+                throw new CoreException("Detach the current viewer before replacing it.");
             string route = RequireTerminalRoute(address, expectedMachineId, role);
             int id = NextActionId();
-            var lease = new TerminalAttachment(this, id, new(expectedMachineId, address), consume, role);
+            var lease = new TerminalAttachment(this, id, target, consume, role);
             attachments.Add(lease);
             if (role == AttachmentRole.Auxiliary) ledger.Watch(null);
             ArmDeadline(lease, detach: false);
@@ -592,7 +594,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     // Only the reader (or Run after joining it) can release the wire slot.
     void FinishAttachment(TerminalAttachment lease, SessionEnd end)
     {
-        if (lease.Role == AttachmentRole.Workspace) ledger.Watch(null);
+        if (lease.Role == AttachmentRole.Workspace) ledger.Unwatch(lease.Target);
         ClearDeadline(lease); attachments.Remove(lease); lease.Writes.Clear(); lease.Finish(end);
         // A timed-out slot was reserved only to protect a surviving viewer.
         if (!Stopping && !PipeNeeded() && attachments.Find(a => a.Deadline == null)?.EarlyEnd is { } stranded)
@@ -639,7 +641,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     {
         if (lease.Detaching) return;
         lease.Detaching = true;
-        if (lease.Role == AttachmentRole.Workspace) ledger.Watch(null);
+        if (lease.Role == AttachmentRole.Workspace) ledger.Unwatch(lease.Target);
         ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));

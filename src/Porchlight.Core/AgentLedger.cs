@@ -40,6 +40,11 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
     readonly HashSet<TerminalRef> delivered = [];
     TerminalRef? watched;
 
+    public void Unwatch(TerminalRef target)
+    {
+        if (watched == target) Watch(null);
+    }
+
     public void Watch(TerminalRef? target)
     {
         if (watched != target) projected = null;

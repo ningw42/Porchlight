@@ -126,6 +126,36 @@ public class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task WarmWatchSurvivesOtherRootsClosingAndStopsUnderBackstage()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working"),
+            Terminal("t3", "working"), Terminal("t4", "working", parent: "t1")], actions: true);
+        var first = await p.Attach(s, _ => { }, "t1");
+        var second = s.Attach("t2", 24, 80, _ => { }, "peer");
+        await p.Attached((await p.Request("terminal.attach")).Id, 5, "t2");
+        var third = s.Attach("t3", 24, 80, _ => { }, "peer");
+        await p.Attached((await p.Request("terminal.attach")).Id, 6, "t3");
+        Assert.IsTrue(await second.Accepted && await third.Accepted);
+        s.Watch(new("peer", "t1")); await p.Reply(await Label(p, "t1", "0"), new { });
+        await p.Write(5, 0, [65]); await p.Credit(5, 1);
+        await Send(p, Status(1, "blocked", terminal: "t2"), Status(2, "blocked", terminal: "t3"));
+        CollectionAssert.AreEqual(new[] { "t2", "t3" }, s.DrainNotifications().Select(c => c.Target.Address).ToArray());
+        s.Watch(new("peer", "t2")); await p.Reply(await Label(p, "t2", "0"), new { });
+        Assert.AreEqual(new NotificationChange(new("peer", "t2"), null), s.DrainNotifications().Single());
+        await p.Detach(third, 6);
+        await Send(p, Status(3, "working", terminal: "t2"), Status(4, "blocked", terminal: "t2"));
+        Assert.IsEmpty(s.DrainNotifications());
+
+        var card = s.Attach("t4", 24, 80, _ => { }, "peer", AttachmentRole.Auxiliary);
+        await p.Attached((await p.Request("terminal.attach")).Id, 7, "t4"); Assert.IsTrue(await card.Accepted);
+        s.Watch(new("peer", "t1"));
+        await Send(p, Status(5, "blocked"), Status(6, "working", terminal: "t2"), Status(7, "blocked", terminal: "t2"));
+        CollectionAssert.AreEqual(new[] { "t1", "t2" }, s.DrainNotifications().Select(c => c.Target.Address).ToArray());
+        await p.Detach(card, 7); await p.Detach(first, 4); await p.Detach(second, 5);
+    }
+
+    [TestMethod]
     public async Task AuxiliaryLoadingAndGrantPreventEitherPaneFromWatchingUntilUncovered()
     {
         using var p = new Peer();

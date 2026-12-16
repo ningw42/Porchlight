@@ -239,7 +239,7 @@ public sealed partial class CoreSession
         {
             directory = next;
             publishedSeq = catalog.Sequence;
-            // The selection can differ from either lease during a viewer handoff.
+            // Track the displayed selection independently of the cached leases.
             if (selectedExit != null)
             {
                 if (Disowned(selectedExit.Target)) selectedExit.RevokePlacement();
