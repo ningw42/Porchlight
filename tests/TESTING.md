@@ -60,7 +60,7 @@ To check the sounds, enable notification audio and turn off Do Not Disturb for t
 
 1. In `mmsys.cpl` → **Sounds**, note the original assignments for **Calendar Reminder** (`Notification.Reminder`) and **Notification** (`Notification.Default`). Choose distinct sounds if necessary and apply.
 2. While viewing a different terminal in Porchlight, have the agent request input, then complete a turn in a separate update. Listen for Calendar Reminder, then Notification. Check that the chimes follow **System Sounds** in Volume Mixer and trigger a visual alert if Sound Sentry is enabled.
-3. Repeat with Porchlight minimized. Each Windows toast should use the same sound as its card, with no extra chime on return.
+3. Repeat with Porchlight minimized. Only Windows toasts should play sounds, matching the foreground chimes in step 2: **Calendar Reminder** for input requests and **Notification** for completed turns. Returning to Porchlight should be silent.
 4. Set one event to **(None)** and apply. Repeat both checks: that event should be silent on both routes, with no fallback beep, and the other should still play. Restore the original Windows settings.
 
 ### Manual sidebar scrollbar check

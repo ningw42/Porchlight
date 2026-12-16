@@ -28,9 +28,8 @@ try {
         $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
         SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
         [void](WaitFor 'other terminal card while Settings is active' { (FindId NoticeTitle).Current.Name -ceq 'build logs' })
-        $alerts = @(WaitFor 'flushed Settings notification' { Read-NotificationLog })
-        if ($alerts.Count -ne 1 -or $alerts[0].action -cne 'chime' -or $alerts[0].kind -cne 'NeedsInput' -or
-            $alerts[0].PSObject.Properties.Name.Count -ne 2) {
+        $alerts = @(WaitFor 'flushed Settings notification' { Get-Content -LiteralPath $log })
+        if ($alerts.Count -ne 1 -or $alerts[0] -cne '{"action":"chime","kind":"NeedsInput"}') {
             throw 'Expected only a NeedsInput chime while Settings was active'
         }
 
