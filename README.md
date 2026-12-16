@@ -2,11 +2,13 @@
 
 Porchlight is a Windows desktop client for HerdR terminals. Pick a machine and space in the sidebar, then a terminal tab to see its screen and type into it. Hover over a machine header and click **+** to create a space with its first shell, or click **+** after the last tab to open another shell in the selected space.
 
-Porchlight shows only terminals in its own spaces. It saves spaces and tab order separately on each machine and doesn’t import layouts or share agent read status with HerdR’s desktop app. To add an external terminal to a space, pass `--label porchlight.space=<id>` to `hc run`.
+Porchlight saves spaces and tab order separately on each machine. The first live tab’s Git checkout or working folder names the space. To add a standalone tab from the command line, use `hc run --no-parent --label porchlight.space=<id>`. The `--no-parent` flag matters inside another HerdR terminal: without it, the new terminal belongs to that terminal’s tree, even with a space label. Porchlight ignores trees rooted outside its spaces.
 
-Sub-agents launched from a Porchlight terminal on the same machine appear as temporary tabs at the end of its space. They disappear when their live link to that space ends. Only regular tabs are saved, and the first live regular tab’s Git checkout or working folder names the space.
+**Backstage** keeps child shells, commands, and sub-agents out of the tab strip. Open the stack beside the tabs to search the space’s children by title, address, program, folder, or ancestor. Select one to type into it over your current workspace. For a child running on another machine, the card shows where your input goes. Click **×** or the dimmed area to return without stopping the child. With the picker closed, **Escape** and **Alt+Left** go to the terminal.
 
-Choose **Agents** in the sidebar to see reporting agents across machines, with those waiting for input or review first. Switching sidebar views leaves your terminal and typing alone. Select an agent or a nested sub-agent to open its terminal; viewing a completed turn in the active main window marks it seen.
+Children that outlive their tab appear under **Closed Terminals**. If the space closes, hover over or focus its machine header to find the stack there. Launching with `--select=<address>` opens the exact tab or Backstage card.
+
+Choose **Agents** to see reporting tabs across machines, with those waiting for input or review first. Select a row to visit its tab, or hover over or focus the row and open its stack to inspect children without switching spaces. Only tabs receive notifications and track read status. Opening a picker keeps the current tab in view; a turn that finishes behind a Backstage card stays unread until you return. Porchlight doesn’t import layouts or share read status with HerdR’s desktop app.
 
 When an agent in another terminal needs input or finishes, a card appears over the workspace, even when the sidebar is hidden or you’re using another app. Click the card to open that terminal, or dismiss it with **×** to keep the turn unread. While you’re using Porchlight, new cards chime once per update, with input requests taking priority. The terminal you’re viewing stays quiet.
 
@@ -18,7 +20,7 @@ Returning to Porchlight clears its Windows notifications without replaying sound
 
 Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. Losing the connection or a background tab ending won’t switch you to another terminal.
 
-When the selected space disappears because all its regular tabs have ended, Porchlight opens the nearest space with live terminals **below it on the same machine**, then looks above if needed. It opens the tab you last used there in this window, or the first live tab. If no space on that machine has live terminals, or a recovering terminal keeps the current space open, the pane stays empty and shows the exit reason when available.
+When the selected space disappears because all its tabs have ended, Porchlight opens the nearest space with live terminals **below it on the same machine**, then looks above if needed. It opens the tab you last used there in this window, or the first live tab. If no space on that machine has live terminals, or a recovering terminal keeps the current space open, the pane stays empty and shows the exit reason when available.
 
 ## Getting started
 
@@ -26,9 +28,9 @@ You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core
 
 ## Architecture
 
-- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. Only the selected tab has an interactive pane. Closing doesn’t wait for a layout save.
-- Porchlight currently uses Windows Terminal’s `TermControl` (via `XamlToolkit.WinUI.Terminal`) for terminal emulation and rendering in both the live pane and the Settings preview.
-- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and keeps one connection to read the machine and terminal catalog and switch the pane’s attachment without reconnecting. It saves tab order and agent read status separately on each core and appends newly labelled terminals before temporary tabs.
+- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. The workspace stays attached and resizes behind the Backstage card, but only the front terminal takes input. Closing doesn’t wait for a layout save.
+- Porchlight currently uses Windows Terminal’s `TermControl` (via `XamlToolkit.WinUI.Terminal`) for terminal emulation and rendering in both terminal views and the Settings preview.
+- [Porchlight.Core](src/Porchlight.Core) resolves the local HerdR gateway, automatically starts a local `herdr-core` daemon when none is listening on the discovered pipe, and shares one gateway connection between the catalog, workspace attachment, and Backstage attachment. It saves tab order and agent read status separately on each core.
 - HerdR owns the background daemon and shells and relays connections to its configured remote machines. Porchlight doesn’t open SSH sessions, and explicit `--pipe` targets never auto-start a core.
 
 ## Credits

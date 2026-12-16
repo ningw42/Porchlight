@@ -181,7 +181,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         if (!sameTurn) { entry.LocalSeen = true; entry.UnnumberedEnd = false; }
         if (report.State == null) entry.QueuedSeen = null;
         // A resync never creates an edge. Keep an existing alert only if it still describes this agent.
-        bool keep = previous != null && report.Parent == null && entry.Alert switch {
+        bool keep = previous != null && entry.Alert switch {
             NotificationKind.NeedsInput => report.State == AgentStatus.NeedsInput && !NewSharedRead(entry, previous),
             NotificationKind.Done => sameTurn && report.State == AgentStatus.Idle && entry.Unread,
             _ => false
@@ -236,7 +236,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
 
     void Notify(Entry entry, NotificationKind kind)
     {
-        if (entry.Report.Parent != null || entry.Target == watched) return;
+        if (entry.Target == watched) return;
         entry.Alert = kind;
         var t = entry.Terminal;
         // The channel receives a batch oldest first. A replacement belongs at its latest edge, not its first.
@@ -258,42 +258,15 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
     public IReadOnlyList<Agent> Agents(MachineDirectory directory)
     {
         if (directory == projected) return agents;
+        var backstage = directory.Backstage.ToLookup(t => t.Root?.Address);
         var rows = from m in directory.Machines from t in directory.On(m)
                    where t.Report.State.HasValue
                    let target = new TerminalRef(m.Id, t.Address)
                    select new Agent(target, m, t, t.Program, entries[target].Status(target == watched),
-                       t.Report.Kind, t.Report.StatusMs, []);
-        var all = rows.ToArray();
-        var children = all.ToDictionary(a => a.Target, _ => new List<Agent>());
-        var parents = all.ToDictionary(a => a.Target, ParentOf);
-        // Break cycles at a direct terminal so inherited children keep their parent edges.
-        var checkedPaths = new HashSet<TerminalRef>();
-        foreach (var row in all)
-        {
-            var path = new HashSet<TerminalRef>();
-            for (var node = row.Target; !checkedPaths.Contains(node) && parents.GetValueOrDefault(node) is { } parent; node = parent)
-            {
-                path.Add(node);
-                if (!path.Contains(parent)) continue;
-                // Every published ephemeral chain reaches a direct tab within 32 hops.
-                while (entries[node].Terminal.IsEphemeral) node = parents[node]!;
-                parents[node] = null;
-                break;
-            }
-            checkedPaths.UnionWith(path);
-        }
-        var roots = new List<Agent>();
-        foreach (var row in all.OrderBy(a => a.Status)
-            .ThenBy(a => a.Status <= AgentStatus.Done && !a.StatusMs.HasValue)
-            .ThenBy(a => a.Status <= AgentStatus.Done ? a.StatusMs : null))
-        {
-            var siblings = parents[row.Target] is { } parent && children.TryGetValue(parent, out var list) ? list : roots;
-            siblings.Add(row with { SubAgents = children[row.Target].AsReadOnly() });
-        }
+                       t.Report.Kind, t.Report.StatusMs, backstage[t.Address].ToArray());
         projected = directory;
-        return agents = roots.AsReadOnly();
+        return agents = rows.OrderBy(a => a.Status)
+            .ThenBy(a => a.Status <= AgentStatus.Done && !a.StatusMs.HasValue)
+            .ThenBy(a => a.Status <= AgentStatus.Done ? a.StatusMs : null).ToArray();
     }
-
-    static TerminalRef? ParentOf(Agent row) => row.Machine.ParentAddress(row.Terminal.Report.Parent) is { } address
-        ? new(row.Target.MachineId, address) : null;
 }

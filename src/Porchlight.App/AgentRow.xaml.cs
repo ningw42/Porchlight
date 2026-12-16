@@ -13,12 +13,28 @@ public sealed partial class AgentRow : Button
     {
         InitializeComponent();
         Target = target;
+        AutomationProperties.SetAutomationId(StackButton, $"AgentBackstage-{target.MachineId}-{target.Address}");
+        RegisterPropertyChangedCallback(IsPointerOverProperty, (_, _) => RevealStack());
+        GotFocus += (_, _) => RevealStack();
+        LostFocus += (_, _) => RevealStack();
         AutomationProperties.SetAutomationId(this, $"AgentRow-{target.MachineId}-{target.Address}");
     }
 
-    internal void Display(Agent agent, int depth, bool current)
+    internal BackstageStack Stack => StackButton;
+
+    void RevealStack()
     {
-        Margin = new(depth * 12, 0, 0, 0);
+        bool reveal = StackButton.Visibility == Visibility.Visible && (IsPointerOver ||
+            FocusState != FocusState.Unfocused || StackButton.FocusState != FocusState.Unfocused);
+        StackButton.IsHitTestVisible = reveal;
+        StackButton.Opacity = reveal ? 1 : 0;
+        AppText.Visibility = reveal ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal void Display(Agent agent, bool current)
+    {
+        StackButton.Display("Agent", agent.Backstage.Count);
+        RevealStack();
         var title = agent.Terminal.Title;
         var status = agent.Status == AgentStatus.NeedsInput
             ? AgentNoticeCopy.NeedsInput(agent.RequestedInput)

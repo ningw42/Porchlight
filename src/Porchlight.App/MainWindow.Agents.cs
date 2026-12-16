@@ -1,6 +1,7 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Porchlight.Core;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -12,7 +13,7 @@ public sealed partial class MainWindow
     const string StaleAgentNotice = "That terminal is no longer available.";
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalRef? viewed, shownViewed;
-    TerminalRef? ReadyPane => auxiliary == null && viewerHost.Mounted?.Completion.IsCompleted == false ? viewed : null;
+    TerminalRef? ReadyPane => card == null && viewerHost.Mounted?.Completion.IsCompleted == false ? viewed : null;
     bool mainActive, settingsActive, settlingActivation;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
@@ -113,19 +114,15 @@ public sealed partial class MainWindow
         var rows = AgentRows.Children;
         var existing = rows.Cast<AgentRow>().ToDictionary(row => row.Target);
         int index = 0;
-        var pending = new Stack<(Agent Agent, int Depth)>();
-        void Push(IReadOnlyList<Agent> siblings, int depth)
+        foreach (var agent in agents)
         {
-            for (int i = siblings.Count - 1; i >= 0; --i) pending.Push((siblings[i], depth));
-        }
-        Push(agents, 0);
-        while (pending.TryPop(out var next))
-        {
-            var target = next.Agent.Target;
+            var target = agent.Target;
             if (!existing.TryGetValue(target, out var row))
             {
                 row = new AgentRow(target);
                 row.Click += (_, _) => JumpTo(target);
+                row.Stack.Click += (_, _) => ShowPicker(row.Stack, new(target.MachineId, AgentAddress: target.Address),
+                    FlyoutPlacementMode.RightEdgeAlignedTop);
                 rows.Insert(index, row);
             }
             else if (rows[index] != row)
@@ -133,9 +130,8 @@ public sealed partial class MainWindow
                 rows.Remove(row);
                 rows.Insert(index, row);
             }
-            row.Display(next.Agent, next.Depth, target == viewed);
+            row.Display(agent, target == viewed);
             index++;
-            Push(next.Agent.SubAgents, next.Depth + 1);
         }
         while (rows.Count > index) rows.RemoveAt(rows.Count - 1);
     }

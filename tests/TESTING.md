@@ -23,7 +23,8 @@ Run `-Suite SpaceRows` to check that adding, pruning, or renaming a space preser
 
 ### Agents and notifications
 
-- `Agents` checks switcher alignment, the attention badge, the roster, exact jumps, and shared seen labels. Selecting an unlabelled child must open its temporary tab in the parent’s space and mark it seen without saving the tab. Losing the parent must detach that child. A completion behind Settings must stay unread until the main window regains focus.
+- `Agents` checks switcher alignment, the attention badge, the root-only roster, exact jumps, and shared seen labels. A completion behind Settings must stay unread until the main window regains focus.
+- `Backstage` uses the foreground fixture window to exercise all three stacks, ancestor search, keyboard selection, cross-space and cross-machine visits, and `--select`. It checks non-selectable group headers, delayed and unanswered layout reads, sidebar resizing, covered completion and handoff, scope changes, final output, and dismissal without reattaching. For a manual keyboard check, use a shell with word movement and verify that Alt+Left moves in the card rather than navigating.
 - `AgentNotices` checks card priority, collapsed-sidebar visibility, dismissal, exact and stale jumps, and withdrawal when a slow attachment becomes ready behind Settings.
 - `BackgroundNotifications` checks silence for the viewed terminal, one `NeedsInput` chime for another terminal while Settings is active, and only toasts while minimized. Restoring behind Settings clears toasts, a delayed tab creation reveals the previous pane’s unread alert, and the original prompt card still opens its terminal—all without another chime.
 
@@ -31,10 +32,10 @@ Add `-CheckFocus` to verify terminal focus and typing. Actual sound playback, Wi
 
 ### Live hyperlink activation and multiple terminal views
 
-Build the dedicated `HyperlinkFixture` configuration for these opt-in suites. It replaces shell launches with digests and clipboard writes (including OSC 52) with a counter at compile time. Its private driver can mount a second native view and simulate a close error after releasing its renderer. Neither suite opens a browser or file handler or changes the system clipboard.
+Build the dedicated `HyperlinkFixture` configuration for these opt-in suites. It replaces shell launches with digests and clipboard writes (including OSC 52) with a counter at compile time. Its private driver probes native links and can simulate a close error after releasing the card renderer. Neither suite opens a browser or file handler or changes the system clipboard.
 
 - `-Suite Hyperlinks` drives Mark-mode activation on both `t74` twins. It checks real control events and shell-boundary digests, not physical mouse routing; no desktop click or installed WSL distro is needed.
-- `-Suite MultiView` needs the fixture in the foreground. It checks the remote view over a live local workspace, focus, clipboard and hyperlink isolation, live settings, animated and instant sidebar resizing, and recovery after refusal or delayed teardown. Expect two rendering threads while mounted and one after dismissal.
+- `-Suite MultiView` needs the fixture in the foreground. It opens a remote child from the Space stack over a live local workspace. It checks focus on refusal, disconnect and explicit dismissal, clipboard and hyperlink isolation, live settings, animated and instant sidebar resizing, and recovery after delayed teardown. Expect two rendering threads while mounted and one after dismissal.
 
 ```powershell
 $project = './src/Porchlight.App/Porchlight.App.csproj'

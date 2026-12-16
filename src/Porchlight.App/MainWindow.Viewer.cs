@@ -11,9 +11,7 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     readonly TerminalOptionsState terminalOptions = new();
-    ViewerHost? auxiliary;
-    object? focusAfterCover = new object();
-    Task releasingAuxiliary = Task.CompletedTask;
+    (long Revision, object? Marker)? focusOnUncover;
     TerminalRef? requested;
     readonly ViewerHost viewerHost;
     object? releasedPaneFocus; // Where XAML put focus when it removed the focused terminal.
@@ -31,7 +29,7 @@ public sealed partial class MainWindow
             catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { failed = true; }
         }
         Apply(viewerHost);
-        Apply(auxiliary);
+        Apply(cardView);
         if (failed) ShowStatus(failure);
         else if (changed && Status.Text == failure) ShowStatus();
     }
@@ -145,7 +143,9 @@ public sealed partial class MainWindow
                 try
                 {
                     var focused = viewerHost.FocusMarker();
-                    if (mainActive && auxiliary == null && (focus switch {
+                    bool uncovered = focusOnUncover is { } pending && pending.Revision == version && pending.Marker == focused;
+                    focusOnUncover = null;
+                    if (mainActive && card == null && (uncovered || focus switch {
                         HandoffFocus.FromPane => focused == expectedFocus,
                         HandoffFocus.FromSelection => focused == expectedFocus || focused is null || focused == TerminalTabs.SelectedItem ||
                             focused is AgentRow row && row.Target == target,
@@ -172,7 +172,8 @@ public sealed partial class MainWindow
         var end = await retiring.Completion;
         if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
         if (end.IsLocalDetach) return;
-        ShowStatus(viewerNotice = end.Message);
+        viewerNotice = end.Message;
+        if (card == null) ShowStatus(viewerNotice);
         if (selectedExit == null) return;
         selectedExit.StreamEnded(end.Kind, focused);
         RefreshList(session);
@@ -205,71 +206,15 @@ public sealed partial class MainWindow
         if (viewerHost.TryClose(out var focus)) releasedPaneFocus = focus;
     }
 
-    // The caller owns layout and chrome. Cover before native Start, not after the grant.
-    async Task<bool> OpenAuxiliaryAsync(Border host, TerminalRef target, double widthShare)
-    {
-        if (closing || auxiliary != null || session is not { } gateway) throw new InvalidOperationException();
-        var view = auxiliary = new ViewerHost(host, widthShare);
-        bool opened = false;
-        try
-        {
-            SyncWatchAndSidebar();
-            bool hadFocus = viewerHost.HasKeyboardFocus();
-            viewerHost.SetInteractive(false);
-            focusAfterCover = hadFocus ? viewerHost.SafeFocusMarker() : new object();
-            await releasingAuxiliary;
-            if (loadingSettings != null) await loadingSettings;
-            if (view != auxiliary || closing) return false;
-            var directory = gateway.Directory;
-            var machine = directory.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
-            if (session != gateway || machine == null || directory.StartupSpace(machine, target.Address) == null)
-                throw new CoreException("That terminal or machine is no longer available.");
-            view.Activate(mainActive);
-            var bridge = MountViewer(view, gateway, target, machine.IsLocal, AttachmentRole.Auxiliary);
-            if (!await bridge.Ready || bridge.Completion.IsCompleted || view != auxiliary || closing) return false;
-            if (mainActive && viewerHost.SafeFocusMarker() == focusAfterCover) view.Focus();
-            focusAfterCover = new object();
-            opened = true;
-            _ = ObserveEnd();
-            return true;
-
-            async Task ObserveEnd()
-            {
-                await bridge.Completion;
-                if (view == auxiliary) await CloseAuxiliaryAsync();
-            }
-        }
-        finally
-        {
-            if (!opened && view == auxiliary) await CloseAuxiliaryAsync();
-        }
-    }
-
-    Task CloseAuxiliaryAsync()
-    {
-        if (auxiliary is not { } view) return releasingAuxiliary;
-        bool restore = !closing && mainActive && (view.HasKeyboardFocus() || viewerHost.SafeFocusMarker() == focusAfterCover);
-        focusAfterCover = new object();
-        auxiliary = null;
-        if (view.Mounted != null) releasingAuxiliary = view.DismissAsync();
-        if (!closing)
-        {
-            viewerHost.SetInteractive(true);
-            SyncWatchAndSidebar();
-            if (restore && ReadyPane != null) RestorePaneFocus(viewerHost.Mounted);
-        }
-        return releasingAuxiliary;
-    }
-
     PaneConnection? FocusedViewer()
     {
-        var view = auxiliary ?? viewerHost;
+        var view = cardView ?? viewerHost;
         return !closing && view.Mounted != null && view.HasKeyboardFocus() ? view.Mounted : null;
     }
 
     void RestorePaneFocus(PaneConnection? captured)
     {
-        var view = auxiliary ?? viewerHost;
+        var view = cardView ?? viewerHost;
         if (closing || captured == null || captured != view.Mounted) return;
         try { view.Focus(); }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); }

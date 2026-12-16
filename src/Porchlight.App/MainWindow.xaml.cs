@@ -47,7 +47,7 @@ public sealed partial class MainWindow : Window
         inApp = new(NoticeHost, PaneHost);
         WorkspaceFrame.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
-        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = auxiliary != null && e.FocusState != FocusState.Keyboard ? FocusedViewer() : null;
+        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = cardView != null && e.FocusState != FocusState.Keyboard ? FocusedViewer() : null;
         SidebarToggle.LostFocus += (_, _) => typingBeforeToggle = null;
         SidebarToggle.PreviewKeyDown += (_, _) => typingBeforeToggle = null;
         // UI Automation can focus a segment before selecting it even with pointer focus disabled.
@@ -72,7 +72,7 @@ public sealed partial class MainWindow : Window
             if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveActivationClick();
             mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
             viewerHost.Activate(mainActive);
-            auxiliary?.Activate(mainActive);
+            cardView?.Activate(mainActive);
             ActivationChanged(mainActive);
         };
         AppWindow.Changed += (_, _) => { if (settingsActive) SyncNotifications(); };
@@ -84,13 +84,13 @@ public sealed partial class MainWindow : Window
             closing = true;
             var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
-            var stopAuxiliary = CloseAuxiliaryAsync();
+            var stopCard = RetireCardView();
             RequestViewer(null);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var stop = session?.DisposeAsync().AsTask();
             var flush = FlushSettingsOnCloseAsync();
             if (connecting != null) await connecting;
-            await Task.WhenAll(changingViewer, stopAuxiliary);
+            await Task.WhenAll(changingViewer, stopCard);
             if (stop != null) await stop;
             await stopNotifications;
             var flushError = await flush;
@@ -271,12 +271,12 @@ public sealed partial class MainWindow : Window
             sidebarAnimation = null;
         }
         viewerHost.EndSidebarTransition();
-        auxiliary?.EndSidebarTransition();
+        cardView?.EndSidebarTransition();
         bool slideEnabled = toggled && !options.NoSidebarAnimation && uiSettings.AnimationsEnabled;
         if (toggled && !open && from > 0 && !slideEnabled)
         {
             bool staged = viewerHost.StageCollapse(from);
-            if (auxiliary != null) staged |= auxiliary.StageCollapse(from);
+            if (cardView != null) staged |= cardView.StageCollapse(from);
             if (staged)
             {
                 instantCollapse = InstantCollapse.SubmitResize;
@@ -294,7 +294,7 @@ public sealed partial class MainWindow : Window
         Sidebar.Visibility = Visibility.Visible;
         double fullWidth = Math.Max(0, Workspace.ActualWidth - WorkspaceFrame.Padding.Left - WorkspaceFrame.Padding.Right);
         viewerHost.Slide(open, fullWidth);
-        auxiliary?.Slide(open, fullWidth);
+        cardView?.Slide(open, fullWidth, BackstageCard.BorderThickness);
         var slide = new DoubleAnimation { From = from, To = to, Duration = TimeSpan.FromMilliseconds(open ? 220 : 140),
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }, EnableDependentAnimation = true };
         Storyboard.SetTarget(slide, SidebarSlot);
@@ -330,15 +330,20 @@ public sealed partial class MainWindow : Window
         }
         if (startupPending)
         {
-            // Space order and membership can change with the first layout reply. Wait only for
-            // this machine, not for checkout names or other machines, before committing a viewer.
-            if (machine != null && catalog.AwaitingLayout(machine) && !useAvailableLayout)
+            if (!useAvailableLayout && machine != null && catalog.AwaitingLayout(machine, options.Select))
             {
                 if (initial) _ = FinishStartupIfLayoutIsLate(s);
                 ShowScope(catalog, machine, null);
                 return;
             }
             startupPending = false;
+            if (catalog.Backstage.FirstOrDefault(t => t.Address == options.Select && t.Machine == machine) is { } child)
+            {
+                viewerNotice = null;
+                ShowScope(catalog, child.Origin, child.Space, enterSpace: !options.Browse);
+                if (!options.Browse) OpenCard(child.Target, new(child.Origin.Id, child.Space?.Id));
+                return;
+            }
             var start = machine == null ? null : catalog.StartupSpace(machine, options.Select);
             viewerNotice = machine == null ? "The requested machine is not available." :
                 machine.Available && options.Select != null && start == null ? "The requested terminal is not live on this machine." : null;
@@ -361,7 +366,7 @@ public sealed partial class MainWindow : Window
     async Task FinishStartupIfLayoutIsLate(CoreSession s)
     {
         // doc.get is optional. An unresponsive peer must not hide a live tab indefinitely.
-        try { await Task.Delay(TimeSpan.FromSeconds(3), lifetime.Token); }
+        try { await Task.Delay(TimeSpan.FromSeconds(options.Select == null ? 3 : 5), lifetime.Token); }
         catch (OperationCanceledException) { return; }
         if (session == s && startupPending) RefreshList(s, useAvailableLayout: true);
     }
@@ -393,7 +398,10 @@ public sealed partial class MainWindow : Window
             else if (handoff != null) FollowExitedTab(handoff);
             ShowTerminalTabs(machine, items);
             stripDirectory = catalog;
+            SpaceBackstage.Display("Space", machine == null || space == null ? 0 :
+                catalog.Backstage.Count(new BackstageScope(machine.Id, space.Id).Contains));
             SyncWatchAndSidebar(catalog);
+            RefreshBackstage(catalog);
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
@@ -413,6 +421,8 @@ public sealed partial class MainWindow : Window
             {
                 group = new MachineSpaceGroup();
                 group.SpaceChanged += SpaceChanged;
+                group.SpaceInvoked += () => DismissCard();
+                group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
                 rows.Insert(i, group);
             }
@@ -421,6 +431,7 @@ public sealed partial class MainWindow : Window
                 rows.Remove(group);
                 rows.Insert(i, group);
             }
+            group.Stack.Display("Machine", catalog.Backstage.Count(new BackstageScope(m.Id).Contains));
             group.Display(m, catalog.SpacesFor(m), m.Id == selectedMachine?.Id ? selectedSpace : null);
         }
         while (rows.Count > machines.Count) rows.RemoveAt(rows.Count - 1);
@@ -437,6 +448,7 @@ public sealed partial class MainWindow : Window
         var space = machine != null && group.SelectedSpaceId is { } id ? catalog.SpacesFor(machine).FirstOrDefault(s => s.Id == id) : null;
         ++selectionIntent; startupPending = false; viewerNotice = null;
         ShowScope(catalog, machine, space, enterSpace: true);
+        DismissCard();
     }
 
     void SyncTerminalOptions()
@@ -487,15 +499,20 @@ public sealed partial class MainWindow : Window
         if (requested == target)
         {
             if (selectedExit != null) selectedExit.CreatingShell = false;
-            return;
         }
-        viewerNotice = null;
-        SelectTerminal(target, space.Id);
+        else
+        {
+            viewerNotice = null;
+            SelectTerminal(target, space.Id);
+        }
+        // Retire an outgoing selection before uncovering so navigation can't
+        // acknowledge a covered turn on the tab we're leaving.
+        DismissCard();
     }
 
     void SelectionStatus()
     {
-        if (requested != null || session == null || closing) return;
+        if (requested != null || card != null || session == null || closing) return;
         ShowStatus(startupPending ? "" : viewerNotice ?? (selectedMachine is { Available: false } m
             ? $"{m.DisplayName}: {m.State.Replace('_', ' ')}. Check the connection in HerdR, then reopen Porchlight." : ""));
     }

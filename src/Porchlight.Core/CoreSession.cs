@@ -227,14 +227,15 @@ public sealed partial class CoreSession : IAsyncDisposable
     }
 
     // Called under gate. A refreshed machine list may already have retired a still-visible alias.
-    string? TerminalRoute(string address, string expectedMachineId)
+    string? TerminalRoute(string address, string expectedMachineId, AttachmentRole role = AttachmentRole.Workspace)
     {
-        if (!directory.Terminals.Any(t => t.Address == address)) return null;
+        if (!directory.Contains(address, role)) return null;
         // Pin the outbound route even if a later refresh reassigns this alias.
         return AvailableMachine(expectedMachineId, address)?.RouteOf(LiveTerminal.LocalIdOf(address));
     }
 
-    string RequireTerminalRoute(string address, string expectedMachineId) => TerminalRoute(address, expectedMachineId) ??
+    string RequireTerminalRoute(string address, string expectedMachineId, AttachmentRole role = AttachmentRole.Workspace) =>
+        TerminalRoute(address, expectedMachineId, role) ??
         throw new CoreException("That program or machine is no longer available. Select a live terminal on the intended machine.");
 
     int? SendSeen(TerminalRef target, ulong turn)
@@ -289,7 +290,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             CheckConnected();
             if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role));
             if (attachments.Exists(a => a.Role == role)) throw new CoreException("Detach the current viewer before replacing it.");
-            string route = RequireTerminalRoute(address, expectedMachineId);
+            string route = RequireTerminalRoute(address, expectedMachineId, role);
             int id = NextActionId();
             var lease = new TerminalAttachment(this, id, new(expectedMachineId, address), consume, role);
             attachments.Add(lease);
@@ -508,7 +509,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             // Retire the prior binding, not full records buffered since the last confirmed listing.
             foreach (var old in previous)
-                if (!old.IsLocal && !machines.Any(m => m.Name == old.Name && m.Id == old.Id)) catalog.RetireRoute(old.Name, machinesConfirmedThrough);
+                if (!old.IsLocal && !machines.Any(m => m.Name == old.Name && m.Id == old.Id)) catalog.RetireRoute(old, machinesConfirmedThrough);
             if (supportsDocuments)
             {
                 foreach (var old in previous.Except(machines).Where(m => m.Available)) RetireLayout(old);

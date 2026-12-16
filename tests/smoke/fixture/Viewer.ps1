@@ -82,9 +82,11 @@ function SendCatalogEdit([string[]]$edits, [string]$route, [hashtable]$end) {
 }
 function SendAgentEvent($type, $address, $data) {
     $state.agentEvent = @{ type=$type; terminal=$address; data=$data }
-    $state.catalogEdit.SetResult('agent-event')
+    SendCatalogEdit agent-event
 }
 function ActivateFixtureWindow {
+    # Give UIA a focusable target in this fixture before the first connection.
+    if (!$peer -and [PorchlightChrome]::GetForegroundWindow() -ne $hwnd) { (FindId SidebarToggle).SetFocus() }
     [void](WaitFor 'foreground fixture window' {
         [PorchlightChrome]::GetForegroundWindow() -eq $hwnd -or [PorchlightChrome]::SetForegroundWindow($hwnd)
     })
@@ -324,7 +326,7 @@ function InitializeFixtureWindow {
 
 # Each invocation owns its viewer, pipe, peer and mutable expectations. Suite scriptblocks
 # run in this scope chain so UI helpers always address this viewer and its authorized channel.
-function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptblock]$BeforeConnect, [switch]$Instant, [switch]$PaintCells, [string[]]$FontArguments = @(), [hashtable]$ChildEnvironment = @{}, [string]$SettingsPath, $NotificationLog = $null) {
+function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptblock]$BeforeConnect, [string]$SelectAddress, [switch]$ExpectUnavailable, [switch]$Instant, [switch]$PaintCells, [string[]]$FontArguments = @(), [hashtable]$ChildEnvironment = @{}, [string]$SettingsPath, $NotificationLog = $null) {
     # Expected wire routes and their UI labels are deliberately distinct on the relayed core.
     $localWork = @{ t74='t74 · pwsh'; t76='t76 · work sibling' }
     $remoteWork = @{ 'core-studio/t74'='studio/t74 · remote twin'; 'core-studio/t76'='studio/t76 · remote sibling' }
@@ -340,10 +342,11 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
         $start = New-FixtureStartInfo $name $SettingsPath $NotificationLog $ChildEnvironment
         foreach ($arg in $FontArguments) { $start.ArgumentList.Add($arg) }
         if ($Instant) { $start.ArgumentList.Add('--no-sidebar-animation') }
-        if ($Startup -ne 'Default') { $start.ArgumentList.Add('--select=t76') }
+        if ($SelectAddress) { $start.ArgumentList.Add("--select=$SelectAddress") }
+        elseif ($Startup -ne 'Default') { $start.ArgumentList.Add('--select=t76') }
         if ($Startup -eq 'Browse') { $start.ArgumentList.Add('--browse') }
         $startupTerminal = switch ($Startup) { 'Default' { 't74' } 'Select' { 't76' } 'Browse' { $null } }
-        if ($startupTerminal) { AuthorizeAttach $startupTerminal }
+        if ($startupTerminal -and !$ExpectUnavailable) { AuthorizeAttach $startupTerminal }
         $viewer = [Diagnostics.Process]::Start($start)
         . InitializeFixtureWindow
         if ($BeforeConnect) { & $BeforeConnect }
@@ -352,8 +355,14 @@ function Invoke-SmokeFixture([Parameter(Mandatory)][scriptblock]$Test, [scriptbl
             ActivateFixtureWindow
         }
         $peer = Start-ThreadJob -FilePath "$PSScriptRoot/FakeGateway.ps1" -ArgumentList $pipe,$state
-        if ($CheckFocus -and $startupTerminal) { CheckTerminalFocus $startupTerminal } # No click or tab switch at launch.
-        CheckScope core-local Work $localWork $startupTerminal # No manual tab selection at launch.
+        if ($ExpectUnavailable) {
+            [void](WaitFor "unavailable exact selection: $SelectAddress" {
+                (FindId Status).Current.Name -ceq 'The requested terminal is not live on this machine.'
+            })
+        } else {
+            if ($CheckFocus -and $startupTerminal -and !$SelectAddress) { CheckTerminalFocus $startupTerminal }
+            CheckScope core-local Work $localWork $startupTerminal # No manual tab selection at launch.
+        }
         & $Test
 
         $state.closing = $true

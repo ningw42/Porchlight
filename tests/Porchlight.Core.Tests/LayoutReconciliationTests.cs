@@ -73,6 +73,27 @@ public class LayoutReconciliationTests
     }
 
     [TestMethod]
+    public async Task SavedChildrenCannotKeepASpaceOrOverrideTheirExitedOriginsLastSavedPlacement()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([
+            new { address = "t1", state = "finished", labels = Peer.Labels },
+            new { address = "t2", state = "live", labels = Peer.Labels, parent = "t1" },
+            Peer.Target("t3"), new { address = "t4", state = "live", parent = "t9", labels = Peer.Labels }
+        ], docs: true, save: true);
+        var saved = Peer.Space("saved", "/Saved", "t1", "t3");
+        await p.ReplyLayout(saved, Peer.Space("work", "/Stale", "t2", "t4"));
+        await p.Reply(await Save(p, 1, [saved]), new { version = 2 });
+        await p.Fence();
+        Assert.AreEqual("saved", s.Directory.SpacesFor(s.Directory.Machines.Single()).Single().Id);
+        Assert.IsNull(s.Directory.Backstage.Single().Root);
+        Assert.AreEqual("saved", s.Directory.Backstage.Single().Space?.Id);
+        await p.Reply(await p.ChangedDocument(81), Peer.Layout(Peer.Space("saved", "/Saved", "t3")));
+        await p.Fence();
+        Assert.AreEqual("saved", s.Directory.Backstage.Single().Space?.Id);
+    }
+
+    [TestMethod]
     public async Task OnlyDirectTabsAreSavedAndTheirLastExitPrunesEvenWithLiveDescendants()
     {
         using var p = new Peer();
@@ -87,8 +108,9 @@ public class LayoutReconciliationTests
         var local = s.Directory.Machines.Single();
         var space = s.Directory.SpacesFor(local).Single();
         Assert.AreEqual("Project", space.DisplayName);
-        CollectionAssert.AreEqual(new[] { "t8", "t9", "t2", "t1" }, s.Directory.TerminalsIn(local, space).Select(t => t.Address).ToArray());
+        CollectionAssert.AreEqual(new[] { "t8", "t9" }, s.Directory.TerminalsIn(local, space).Select(t => t.Address).ToArray());
 
+        CollectionAssert.AreEqual(new[] { "t2", "t1" }, s.Directory.Backstage.Select(t => t.Address).ToArray());
         int seq = 81, version = 2;
         async Task End(string address, params object[] remaining)
         {
@@ -101,6 +123,7 @@ public class LayoutReconciliationTests
         }
         await End("t9", Peer.Space("work", "/Project", "t8"));
         await End("t8");
+        Assert.IsTrue(s.Directory.Backstage.Count == 2 && s.Directory.Backstage.All(t => t.Root == null && t.Space == null));
         Assert.IsEmpty(s.Directory.SpacesFor(local));
         Assert.IsEmpty(s.Terminals);
     }
