@@ -29,7 +29,7 @@ public sealed partial class MainWindow : Window
     TerminalSpace? selectedSpace;
     MachineDirectory stripDirectory = new([], []);
     Task<SettingsStore>? loadingSettings;
-    Task? connecting;
+    Task? connecting, retiringSession;
     bool closing, mayClose, updatingSelection, startupPending;
     long selectionIntent;
     long? createIntent;
@@ -88,7 +88,7 @@ public sealed partial class MainWindow : Window
             ClearSelection();
             EvictRoots(new([], []));
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
-            var stop = session?.DisposeAsync().AsTask();
+            var stop = session?.DisposeAsync().AsTask() ?? retiringSession;
             var flush = FlushSettingsOnCloseAsync();
             if (connecting != null) await connecting;
             await Task.WhenAll(retiringViews.Values.Append(stopCard));
@@ -196,9 +196,9 @@ public sealed partial class MainWindow : Window
         SettingsStatus.Text = string.Join(Environment.NewLine, settingsWarnings);
         SettingsStatus.Visibility = Visibility.Visible;
     }
-    void ShowStatus(string message = "")
+    void ShowStatus(string message = "", bool showWhenCollapsed = false)
     {
-        WorkspaceStatusHost.Visibility = Visibility.Collapsed;
+        WorkspaceStatusHost.Visibility = showWhenCollapsed && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -540,12 +540,14 @@ public sealed partial class MainWindow : Window
 
     async Task WatchGateway(CoreSession s)
     {
-        var end = await s.Completion;
+        var end = await s.GatewayEnded;
         if (session != s || closing) return;
+        // Clear the UI now, but keep the full teardown barrier for AppWindow.Closing.
+        retiringSession = s.DisposeAsync().AsTask();
         ClearSelection();
         session = null; startupPending = false;
         notifications?.Clear();
-        ShowScope(new([], []), null, null);
-        ShowStatus(end.Message);
+        ShowScope(s.Directory, null, null);
+        ShowStatus(end.Message, showWhenCollapsed: true);
     }
 }

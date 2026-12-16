@@ -214,6 +214,23 @@ Invoke-SmokeFixture -BeforeConnect {
     InvokeButton DismissBackstage
     CheckTerminalFocus t74
     [void](WaitFor 'only the two retained Roots after dismissal' { !$state.auxiliary.activeAddress -and [ViewerRendererThreads]::Count($viewer) -eq 2 })
+
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'picker before gateway loss' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('child 81')
+    [void](WaitFor 'one child before gateway loss' { @(Results).Count -eq 1 })
+    $state.auxiliary.nextTerminal = 't81'
+    SendFixtureKey $root Enter
+    CheckCard t81
+    $toggle.Toggle()
+    [void](WaitFor 'sidebar hidden before gateway loss' { !(FindId MachineBrowser) })
+    $state.catalogEdit.SetResult('disconnect')
+    [void](WaitFor 'gateway loss clears Backstage and the workspace and shows the disconnect' {
+        $status = FindId WorkspaceStatus
+        $status -and !$status.Current.IsOffscreen -and $status.Current.Name -like 'Connection lost*' -and
+            !(FindId BackstageCard) -and !(FindId TerminalTabs).Current.IsEnabled -and (PaneMatches $null '')
+    })
+    [void](WaitFor 'all three renderers retire after gateway loss' { [ViewerRendererThreads]::Count($viewer) -eq 0 })
 }
 
 # Only the live target's origin can supply a missing placement. Neither an
