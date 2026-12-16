@@ -212,6 +212,28 @@ Invoke-SmokeFixture -BeforeConnect {
 # A deliberate change during that same wait should keep focus on the chosen control.
 if ($CheckFocus) {
     foreach ($moveFocus in $false, $true) {
+        # Acceptance first: the warmed neighbor is revealed in the same turn that removes the focused header.
+        Invoke-SmokeFixture -BeforeConnect { $state.supportsRun = $true } -Test {
+            SelectSpace core-local Tools $tools t77
+            CommitTerminal $tools t78
+            CheckTerminalFocus t78
+            $departing = Find-TerminalItem (FindId TerminalTabs) $viewer.Id $tools.t78
+            $departing.SetFocus()
+            [void](WaitFor 'departing header focused before accepted close' { $departing.Current.HasKeyboardFocus })
+            CloseTab $tools t78 -Now accept
+            if ($moveFocus) {
+                $button = FindId SettingsButton
+                $button.SetFocus()
+                [void](WaitFor 'Settings button focused before removal' { $button.Current.HasKeyboardFocus })
+            }
+            SendCatalogEdit close-finished
+            $tools.Remove('t78')
+            CheckScope core-local Tools $tools t77
+            if (!$moveFocus) { CheckTerminalFocus t77 }
+            elseif (!$button.Current.HasKeyboardFocus) { throw 'Warm handoff stole focus from Settings' }
+        }
+
+        # Removal first: pruning can relocate focus before the cold neighbor is known.
         Invoke-SmokeFixture -BeforeConnect {
             $state.supportsRun = $true
             $state.layouts = [hashtable]::Synchronized(@{})

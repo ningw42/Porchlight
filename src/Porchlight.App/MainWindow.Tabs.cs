@@ -61,8 +61,14 @@ public sealed partial class MainWindow
         }
         // Only reflect the requested viewer. A refresh (including the selected terminal's exit) never picks one here.
         TerminalTabs.SelectedItem = selected;
-        if (selected != null && !string.IsNullOrEmpty(AutomationProperties.GetName(PaneHost)))
-            AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(selected));
+        UpdatePaneName();
+    }
+
+    // A warm view can be ready before the new strip; a cold grant arrives after it.
+    void UpdatePaneName()
+    {
+        if (TerminalTabs.SelectedItem is TabViewItem { Tag: TerminalRef target } tab && target == viewed)
+            AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 
     void FollowExitedTab(TabHandoff handoff)

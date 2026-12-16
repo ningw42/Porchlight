@@ -100,10 +100,9 @@ public sealed partial class MainWindow
             if (!await bridge.Ready || !Current() || bridge.Retiring) return;
             viewed = target;
             SyncWatchAndSidebar();
-            // The strip can still be showing the previous space during a synchronous reveal.
-            await Task.Yield();
-            if (!Current() || bridge.Retiring) return;
-            if (TerminalTabs.SelectedItem is TabViewItem tab) AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
+            UpdatePaneName();
+            // Give a ready neighbor focus before ShowTerminalTabs removes the focused
+            // header. A later dispatcher turn can't distinguish XAML fallback from a user click.
             var focused = WorkspaceFocus();
             bool uncovered = focusOnUncover is { } pending && pending.Revision == version && pending.Marker == focused;
             focusOnUncover = null;
