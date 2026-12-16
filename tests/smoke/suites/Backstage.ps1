@@ -199,15 +199,18 @@ Invoke-SmokeFixture -BeforeConnect {
     CommitTerminal $localWork t76
     CommitTerminal $localWork t74
     $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
-    foreach ($n in 81..88) {
-        if ($n -eq 81) { InvokeButton SpaceBackstage }
-        else { $state.auxiliary.expectDetach = $true; InvokeButton CardSwitcher }
+    function SelectChild($n) {
         [void](WaitFor 'switcher open' { (FindId BackstageSearch).Current.HasKeyboardFocus })
         (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue("child $n")
         [void](WaitFor 'one matching child' { @(Results).Count -eq 1 })
         $state.auxiliary.nextTerminal = "t$n"
         SendFixtureKey $root Enter
         CheckCard "t$n"
+    }
+    foreach ($n in 81..88) {
+        if ($n -eq 81) { InvokeButton SpaceBackstage }
+        else { $state.auxiliary.expectDetach = $true; InvokeButton CardSwitcher }
+        SelectChild $n
         if ([ViewerRendererThreads]::Count($viewer) -ne 3) { throw 'Expected two retained Roots and one Backstage renderer' }
     }
     $state.auxiliary.expectDetach = $true
@@ -216,12 +219,7 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'only the two retained Roots after dismissal' { !$state.auxiliary.activeAddress -and [ViewerRendererThreads]::Count($viewer) -eq 2 })
 
     InvokeButton SpaceBackstage
-    [void](WaitFor 'picker before gateway loss' { (FindId BackstageSearch).Current.HasKeyboardFocus })
-    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('child 81')
-    [void](WaitFor 'one child before gateway loss' { @(Results).Count -eq 1 })
-    $state.auxiliary.nextTerminal = 't81'
-    SendFixtureKey $root Enter
-    CheckCard t81
+    SelectChild 81
     $toggle.Toggle()
     [void](WaitFor 'sidebar hidden before gateway loss' { !(FindId MachineBrowser) })
     $state.catalogEdit.SetResult('disconnect')
@@ -231,6 +229,10 @@ Invoke-SmokeFixture -BeforeConnect {
             !(FindId BackstageCard) -and !(FindId TerminalTabs).Current.IsEnabled -and (PaneMatches $null '')
     })
     [void](WaitFor 'all three renderers retire after gateway loss' { [ViewerRendererThreads]::Count($viewer) -eq 0 })
+    $toggle.Toggle()
+    [void](WaitFor 'disconnect moves to the sidebar' { (FindId Status).Current.Name -like 'Connection lost*' -and !(FindId WorkspaceStatus) })
+    $toggle.Toggle()
+    [void](WaitFor 'disconnect remains visible after collapsing the sidebar' { (FindId WorkspaceStatus).Current.Name -like 'Connection lost*' })
 }
 
 # Only the live target's origin can supply a missing placement. Neither an

@@ -196,12 +196,18 @@ public sealed partial class MainWindow : Window
         SettingsStatus.Text = string.Join(Environment.NewLine, settingsWarnings);
         SettingsStatus.Visibility = Visibility.Visible;
     }
+
+    bool showStatusWhenCollapsed;
     void ShowStatus(string message = "", bool showWhenCollapsed = false)
     {
-        WorkspaceStatusHost.Visibility = showWhenCollapsed && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        showStatusWhenCollapsed = showWhenCollapsed;
+        UpdateWorkspaceStatus();
     }
+
+    void UpdateWorkspaceStatus() => WorkspaceStatusHost.Visibility =
+        showStatusWhenCollapsed && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
 
     void ShowLayoutWarning(string? warning)
     {
@@ -257,7 +263,7 @@ public sealed partial class MainWindow : Window
     void SidebarToggled(object sender, RoutedEventArgs e)
     {
         if (SidebarSlot?.IsLoaded != true) return;
-        if (SidebarToggle.IsChecked == true) WorkspaceStatusHost.Visibility = Visibility.Collapsed;
+        UpdateWorkspaceStatus();
         UpdateSidebar(toggled: true);
         RestorePaneFocus(typingBeforeToggle);
         typingBeforeToggle = null;

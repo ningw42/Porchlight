@@ -339,16 +339,10 @@ public class AgentSessionTests
     {
         var limit = TimeSpan.FromSeconds(4);
         using var p = new Peer();
-        using var release = new ManualResetEventSlim();
+        using var renderer = new BlockedRenderer();
         var clock = new FakeTimeProvider();
         await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")], clock);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var output = new List<string>();
-        var busy = await p.Attach(s, chars => {
-            entered.TrySetResult();
-            release.Wait();
-            output.Add(new string(chars));
-        }, "t1");
+        var busy = await p.Attach(s, renderer.Render, "t1");
         var idle = s.Attach("t2", 24, 80, _ => { }, s.Identity.Id, role);
         await p.Attached((await p.Request("terminal.attach")).Id, 5, "t2");
         Assert.IsTrue(await idle.Accepted.WaitAsync(limit));
@@ -357,7 +351,7 @@ public class AgentSessionTests
         try
         {
             await p.Write(4, 0, "first"u8.ToArray());
-            await entered.Task.WaitAsync(limit);
+            await renderer.Entered.WaitAsync(limit);
             await p.Write(4, 0, "queued"u8.ToArray());
             await p.Write(5, 0, [65]); await p.Credit(5, 1);
             await Send(p, Status(1, "blocked"), Status(2, "done", terminal: "t2"));
@@ -368,7 +362,8 @@ public class AgentSessionTests
             p.Dispose();
             end = await s.GatewayEnded.WaitAsync(limit);
             Assert.AreEqual(EndKind.Disconnected, end.Kind);
-            Assert.AreEqual(end, await idle.Completion.WaitAsync(limit));
+            Assert.IsTrue(idle.Completion.IsCompleted);
+            Assert.AreEqual(end, await idle.Completion);
             await cleared.Task.WaitAsync(limit);
             clock.Advance(TimeSpan.FromSeconds(1));
             Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.Terminals);
@@ -378,9 +373,9 @@ public class AgentSessionTests
             Assert.IsFalse(s.Completion.IsCompleted);
             Assert.IsFalse(shutdown.IsCompleted);
         }
-        finally { release.Set(); }
+        finally { renderer.Release(); }
         Assert.AreEqual(end, await busy.Completion.WaitAsync(limit));
-        CollectionAssert.AreEqual(new[] { "first" }, output);
+        Assert.AreEqual("first", renderer.Text);
         Assert.AreEqual(end, await s.Completion.WaitAsync(limit));
         await shutdown.WaitAsync(limit);
     }

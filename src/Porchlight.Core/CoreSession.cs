@@ -415,9 +415,11 @@ public sealed partial class CoreSession : IAsyncDisposable
                 if (lease.Renderer is not { } renderer) FinishAttachment(lease, end);
                 else
                 {
-                    // The worker finishes its own lease after the last callback, just as for CLOSE.
+                    // A scheduled or decoding worker still needs joining, but only an admitted
+                    // callback can keep the lease alive once output has been discarded.
                     lease.WireEnd ??= end;
                     lease.Writes.Clear();
+                    if (end.Kind == EndKind.Disconnected && !lease.InCallback) lease.Finish(lease.WireEnd);
                     renderers.Add(renderer);
                 }
             }
@@ -528,7 +530,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                     return;
                 }
             }
-            try { lease.Decode(frame.Bytes, flush: frame.Kind == Kind.Close); }
+            try { lease.Render(frame.Bytes, frame.Kind == Kind.Close, gate); }
             catch (Exception)
             {
                 lock (gate)

@@ -14,7 +14,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     readonly TaskCompletionSource<bool> accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly Decoder decoder = Encoding.UTF8.GetDecoder();
-    volatile Action<char[]>? consume;
+    Action<char[]>? consume;
 
     internal TerminalAttachment(CoreSession session, int requestId, TerminalRef target, Action<char[]> consume, AttachmentRole role)
     {
@@ -34,6 +34,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     internal Queue<Frame> Output { get; } = new();
     internal int PendingBytes { get; set; }
     internal Task? Renderer { get; set; }
+    internal bool InCallback { get; private set; }
     internal SessionEnd? WireEnd { get; set; }
     bool closeIssued;
     internal CoreSession.Outbox Writes { get; } = new();
@@ -79,17 +80,26 @@ public sealed class TerminalAttachment : IAsyncDisposable
         return new(Channel, f.Kind == Kind.AutomaticInput && !automaticInput ? Kind.Data : f.Kind, f.Bytes);
     }
 
-    internal void Decode(byte[] bytes, bool flush)
+    internal void Render(byte[] bytes, bool flush, object gate)
     {
         var chars = new char[decoder.GetCharCount(bytes, flush)];
         decoder.GetChars(bytes, chars, flush);
-        if (chars.Length != 0) consume?.Invoke(chars);
+        if (chars.Length == 0) return;
+
+        // Only callback admission races disconnect. Neither decoding nor native output holds the gate.
+        Action<char[]> callback;
+        lock (gate)
+        {
+            if (consume == null) return;
+            callback = consume;
+            InCallback = true;
+        }
+        try { callback(chars); }
+        finally { lock (gate) InCallback = false; }
     }
 
     internal void DiscardOutput()
     {
-        // A worker may be decoding outside the session gate. Revoke delivery too;
-        // a callback that already acquired the delegate still owns the lease until it returns.
         consume = null;
         Output.Clear();
     }

@@ -62,19 +62,14 @@ public class AttachmentTests
     public async Task BlockedBackgroundRendererDoesNotDelayGrantsSiblingCreditOrCatalogEvents(string reason)
     {
         using var p = new Peer();
+        using var renderer = new BlockedRenderer();
         await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var release = new ManualResetEventSlim();
-        var output = new StringBuilder();
-        var hidden = await p.Attach(s, chars => {
-            entered.TrySetResult();
-            if (!release.Wait(Limit)) throw new TimeoutException();
-            output.Append(chars);
-        });
-        await p.Write(4, 0, "first"u8.ToArray()); await entered.Task.WaitAsync(Limit);
-        var sibling = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id);
+        var hidden = await p.Attach(s, renderer.Render);
+        TerminalAttachment sibling;
         try
         {
+            await p.Write(4, 0, "first"u8.ToArray()); await renderer.Entered.WaitAsync(Limit);
+            sibling = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id);
             await p.Write(4, 0, [.. "second"u8, 0xe2]); // An incomplete scalar must flush after the trailing DATA.
             await p.Attached((await p.Request("terminal.attach")).Id, 5, "t8");
             Assert.IsTrue(await sibling.Accepted.WaitAsync(TimeSpan.FromSeconds(2)));
@@ -85,9 +80,9 @@ public class AttachmentTests
             await p.Fence();
             Assert.IsFalse(hidden.Completion.IsCompleted);
         }
-        finally { release.Set(); }
+        finally { renderer.Release(); }
         Assert.AreEqual(EndKind.Exited, (await hidden.Completion.WaitAsync(Limit)).Kind);
-        Assert.AreEqual("firstsecond\uFFFD", output.ToString());
+        Assert.AreEqual("firstsecond\uFFFD", renderer.Text);
         await p.Detach(sibling, 5);
     }
 

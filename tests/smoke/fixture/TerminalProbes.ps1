@@ -1,9 +1,13 @@
 # Send VT from the fake gateway and wait for render credit and the exact terminal reply.
-function CursorProbe($address, $query, $expected, $description) {
+function StartCursorProbe($address, $query, $expected) {
     $done = [Threading.Tasks.TaskCompletionSource[bool]]::new()
     $state.cursorProbe = @{ address=$address; query=$query; expected=$expected; done=$done }
     $state.catalogEdit.SetResult('cursor-probe')
-    [void](WaitFor "$address $description" { $done.Task.IsCompletedSuccessfully })
+    return $done.Task
+}
+function CursorProbe($address, $query, $expected, $description) {
+    $done = StartCursorProbe $address $query $expected
+    [void](WaitFor "$address $description" { $done.IsCompletedSuccessfully })
 }
 function CheckLiveCursor($address, [ValidateSet('Blinking','Steady')]$blink, [ValidateSet('Bar','Underscore')]$shape, [switch]$programBlinks) {
     $mode = if ($blink -eq 'Blinking') { 1 } else { 2 }
