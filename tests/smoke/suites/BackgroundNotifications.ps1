@@ -33,7 +33,7 @@ try {
         SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
         [void](WaitFor 'other terminal card while Settings is active' { (FindId NoticeTitle).Current.Name -ceq 'build logs' })
         $alerts = @(WaitFor 'flushed Settings notification' { Get-Content -LiteralPath $log })
-        if ($alerts.Count -ne 1 -or $alerts[0] -cne '{"action":"chime","kind":"NeedsInput"}') {
+        if ($alerts.Count -ne 1 -or $alerts[0] -cne '{"action":"chime","sound":"Reminder"}') {
             throw 'Expected only a NeedsInput chime while Settings was active'
         }
 
@@ -42,17 +42,17 @@ try {
         [void](WaitFor 'main window minimized with Settings still active' { $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
         SendAgentEvent status t74 @{status=@{app='codex'; state='idle'}}
         $rendered = WaitFor 'toast for the rendered terminal' { Read-RecordedToast t74 }
-        if ($rendered.kind -cne 'Done') { throw 'Expected a completion for the rendered terminal' }
+        if ($rendered.kind -cne 'Done' -or $rendered.sound -cne 'Default') { throw 'Expected a completion for the rendered terminal' }
         if ((FindId NoticeTitle).Current.Name -cne 'build logs' -or (FindId NoticeOverflow)) { throw 'Rendered terminal appeared in the card stack' }
         SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}}
         $entry = WaitFor 'flushed background prompt' { Read-RecordedToast t75 }
-        if ($entry.machineId -cne 'core-local' -or $entry.kind -cne 'NeedsInput' -or
+        if ($entry.machineId -cne 'core-local' -or $entry.kind -cne 'NeedsInput' -or $entry.sound -cne 'Reminder' -or
             $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {
             throw 'Wrong background notification for the local prompt'
         }
         $state.catalogEdit.SetResult('background-turn')
         $done = WaitFor 'flushed remote completion' { Read-RecordedToast 'studio/t76' }
-        if ($done.machineId -cne 'core-studio' -or $done.kind -cne 'Done' -or
+        if ($done.machineId -cne 'core-studio' -or $done.kind -cne 'Done' -or $done.sound -cne 'Default' -or
             $null -ne $done.requestedInput -or $done.app -cne 'Pi' -or $done.machineName -cne 'studio' -or $done.spaceName -cne 'Work') {
             throw 'Wrong background notification for the remote completion'
         }

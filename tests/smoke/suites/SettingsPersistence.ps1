@@ -63,6 +63,9 @@ try {
         [void](WaitForTerminalText TerminalPreviewSample $settings $previewLines)
         SelectIntenseTextStyle $settings Bright
         SelectScrollbarVisibility $settings Visible
+        SelectSettingsPage $settings Notifications
+        ChooseSound $settings NeedsInput Reminder Reminder
+        ChooseSound $settings Done Default Default
         CloseSettings $settings
         $gatewayStatus = WaitFor 'visible gateway Status for absent explicit --pipe' {
             $status = FindId Status
@@ -568,6 +571,24 @@ try {
     $afterBadBackdropBytes = [IO.File]::ReadAllBytes($badBackdropFile)
     if ($afterBadBackdropBytes.Length -ne $badBackdropBytes.Length -or [Linq.Enumerable]::SequenceEqual($badBackdropBytes, $afterBadBackdropBytes) -ne $true) {
         throw 'settings.toml with invalid appearance.backdrop was altered on close'
+    }
+
+    $badNotifications = Join-Path $scratch 'bad-notifications.toml'
+    $original = [Text.Encoding]::UTF8.GetBytes("[notifications]`nenabled = false`n[notifications.done]`nsound = 'Sms' # keep`n[appearance]`nbackdrop = 'None'`n")
+    [IO.File]::WriteAllBytes($badNotifications, $original)
+    Invoke-OfflineFixture -SettingsPath $badNotifications -TestAndClose {
+        [void](WaitFor 'startup warning names notifications.done.sound' {
+            (FindId SettingsStatus).Current.Name -clike '*notifications.done.sound*'
+        })
+        $settings = OpenSettings
+        [void](WaitFor 'valid appearance still applied' { (SelectedBackdrop $settings) -ceq 'None' })
+        SelectSettingsPage $settings Notifications
+        if ((SettingsToggle $settings AgentNotificationsSwitch).Current.ToggleState -ne 'On') { throw 'Expected default notifications' }
+        ChooseSound $settings Done Default Default
+        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
+    }
+    if (![Linq.Enumerable]::SequenceEqual($original, [IO.File]::ReadAllBytes($badNotifications))) {
+        throw 'Invalid notification settings changed on close'
     }
 
     # 4. Malformed settings.toml surfaces a dedicated warning and preserves exact file bytes on close.

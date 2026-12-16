@@ -19,7 +19,7 @@ public sealed class SettingsStore
         public bool DirtyWhileBlocked;
     }
 
-    readonly record struct LoadResult(DocumentSyntax Syntax, TomlTable Model, string? BlockReason, string? Warning)
+    readonly record struct LoadResult(DocumentSyntax Syntax, TomlTable Model, string? BlockReason, string? Warning, string? BlockedSection = null)
     {
         public static LoadResult Blocked(StorageRoot root, string action, string reason) =>
             new(new DocumentSyntax(), new TomlTable(), reason,
@@ -32,7 +32,7 @@ public sealed class SettingsStore
     readonly TomlTable initialModel;
     readonly IProgress<string>? warnings;
     readonly Dictionary<string, SectionState> sections = new(StringComparer.Ordinal);
-    readonly string? fileBlockReason;
+    readonly string? fileBlockReason, blockedSection;
 
     long revision;
     long persistedRevision;
@@ -47,6 +47,7 @@ public sealed class SettingsStore
         syntax = loaded.Syntax;
         initialModel = loaded.Model;
         fileBlockReason = loaded.BlockReason;
+        blockedSection = loaded.BlockedSection;
         this.warnings = warnings;
     }
 
@@ -199,7 +200,11 @@ public sealed class SettingsStore
         }
 
         SectionState state;
-        if (fileBlockReason != null || !initialModel.TryGetValue(section.Name, out var rawEntry))
+        if (section.Name == blockedSection)
+        {
+            state = new SectionState(section.Defaults, blocked: true);
+        }
+        else if (fileBlockReason != null || !initialModel.TryGetValue(section.Name, out var rawEntry))
         {
             state = new SectionState(section.Defaults, blocked: false);
         }
@@ -362,6 +367,10 @@ public sealed class SettingsStore
             if (parsed.HasErrors)
             {
                 var detail = parsed.Diagnostics.FirstOrDefault()?.ToString() ?? "Invalid TOML syntax.";
+                string section = NotificationSettings.Section.Name;
+                if (TomlDocumentPatcher.IsolateSection(text, parsed, section) is { } isolated)
+                    return new(isolated.Syntax, isolated.Model, null,
+                        $"Invalid syntax in [{section}] in '{root.SettingsPath}': {detail} Using defaults for [{section}].", section);
                 return LoadResult.Blocked(root, "parse", detail);
             }
             return new LoadResult(parsed, TomlSerializer.Deserialize<TomlTable>(text)!, null, null);

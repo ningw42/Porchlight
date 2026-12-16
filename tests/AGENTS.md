@@ -2,6 +2,7 @@
 
 - Default unit, transport, and desktop smoke suites run against private fake gateways and must pass without a running HerdR core.
 - Isolate fake-gateway desktop launchers (and `RealColdStart.ps1`) from live settings with `--no-settings` or a fixture-owned `--settings=<path>`, pass `--no-notifications` or `--notification-log=<path>` in every automated launcher, and wrap `MachineSpaces.ps1` runs in the `HKCU` notification-registration check.
+- Exercise notification settings (including sound previews) through UI Automation with the silent diagnostic channels; reserve real audio and toast activation for manual checks.
 - Never inject global desktop input, mutate live Windows settings, or save screenshots to disk.
 - Verify fixture `HWND` pixel ownership before and after `CopyFromScreen` (except `Test-SidebarPixels.ps1`’s bounded topmost A/B sampler), and keep shell-open and clipboard-write paths behind `-c HyperlinkFixture` (except the attended opt-in `SettingsSelection` suite).
 - Real-core scripts (`RealAttach.ps1`, `RealColdStart.ps1`) are opt-in: require a disposable core with no unrelated live Porchlight tabs for `RealAttach.ps1`, interact only with fixtures created by the run, and verify terminal or scratch-daemon identity on the original pipe before selection, input, or any destructive cleanup.

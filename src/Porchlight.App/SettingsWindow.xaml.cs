@@ -1,8 +1,12 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Porchlight.Core.Configuration;
 using Windows.Graphics;
+using Windows.System;
+using Windows.UI.Core;
 
 namespace Porchlight.App;
 
@@ -26,6 +30,14 @@ public sealed partial class SettingsWindow : Window
         // Give the window a focus target before the page chooses its first editor.
         CategoryPage.Loaded += (_, _) => AppearanceCategory.Focus(FocusState.Programmatic);
         Categories.SelectedItem = AppearanceCategory;
+        // NavigationView wraps Tab to its first item, even when a different page is open.
+        CategoryPage.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Tab && Categories.SelectedItem is Control category &&
+                !InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down) &&
+                ReferenceEquals(e.OriginalSource, FocusManager.FindLastFocusableElement(CategoryPage)))
+                e.Handled = category.Focus(FocusState.Keyboard);
+        };
         // Stop the renderer while the Settings HWND and its XAML island are still valid.
         Closed += (_, _) => (CategoryPage.Content as TerminalSettingsPage)?.ClosePreview();
 
@@ -49,6 +61,8 @@ public sealed partial class SettingsWindow : Window
     {
         if (args.SelectedItemContainer == AppearanceCategory)
             CategoryPage.Navigate(typeof(AppearanceSettingsPage), owner.AppearancePreferences);
+        else if (args.SelectedItemContainer == NotificationsCategory)
+            CategoryPage.Navigate(typeof(NotificationsSettingsPage), owner.NotificationPreferences);
         else if (args.SelectedItemContainer == TerminalCategory)
         {
             var hwnd = (ulong)WinRT.Interop.WindowNative.GetWindowHandle(this);

@@ -102,25 +102,37 @@ function SetSteadyCursor($settings, $shape) {
 
 $darkSchemes = 'Catppuccin Frappe','Catppuccin Macchiato','Catppuccin Mocha'
 function ChooseScheme($settings, $mode, [string[]]$expected, $current, $next) {
-    $combo = WaitFor "enabled $mode color scheme picker" {
-        $c = FindId "${mode}SchemePicker" $settings
+    ChooseSettingsItem $settings "${mode}SchemePicker" $expected $current $next
+    [void](WaitFor 'Appearance page accessible after closing the popup' {
+        $picker = FindId ColorModePicker $settings
+        $picker -and @(SegmentedItems $picker).Count -eq 3
+    })
+}
+
+function ChooseSound($settings, $kind, $current, $next) {
+    ChooseSettingsItem $settings "${kind}Sound" 'Default','Reminder','Mail','IM','SMS','None' $current $next
+}
+
+function ChooseSettingsItem($settings, $id, [string[]]$expected, $current, $next) {
+    $combo = WaitFor "enabled $id" {
+        $c = FindId $id $settings
         if ($c.Current.IsEnabled -and $c.Current.ControlType -eq [ControlType]::ComboBox) { $c }
     }
     $dropdown = $combo.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
     $dropdown.Expand()
-    $items = WaitFor "$mode color scheme items" {
+    $items = WaitFor "$id items" {
         $found = @(SegmentedItems $combo)
         if ($found.Count -ge $expected.Count) { $found }
     }
     $selected = $combo.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
     if (($items.Current.Name -join ',') -cne ($expected -join ',') -or $selected.Count -lt 1 -or $selected[0].Current.Name -cne $current) {
-        throw "Unexpected $mode schemes: [$($items.Current.Name -join ', ')] selected '$($selected[0].Current.Name)'"
+        throw "Unexpected $id choices: [$($items.Current.Name -join ', ')] selected '$($selected[0].Current.Name)'"
     }
     ($items | Where-Object { $_.Current.Name -ceq $next }).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     if ($dropdown.Current.ExpandCollapseState -ne 'Collapsed') { $dropdown.Collapse() }
-    [void](WaitFor 'Appearance page accessible after closing the popup' {
-        $picker = FindId ColorModePicker $settings
-        $picker -and @(SegmentedItems $picker).Count -eq 3
+    [void](WaitFor "$id selection committed" {
+        $restored = FindId $id $settings
+        $restored -and $restored.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()[0].Current.Name -ceq $next
     })
 }
 

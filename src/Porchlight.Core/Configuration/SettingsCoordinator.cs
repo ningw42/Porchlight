@@ -39,7 +39,7 @@ public sealed record LaunchAppearanceOverrides
     }
 }
 
-/// Resolves effective appearance and terminal settings in strict per-field precedence:
+/// Resolves effective settings in strict per-field precedence:
 /// built-in defaults -> persisted SettingsStore -> explicit CLI launch overrides -> deliberate in-window edits.
 public sealed class SettingsCoordinator
 {
@@ -64,9 +64,10 @@ public sealed class SettingsCoordinator
         this.store = store ?? throw new ArgumentNullException(nameof(store));
         this.launch = launch ?? throw new ArgumentNullException(nameof(launch));
 
-        // Eagerly touch both known sections so startup validation warnings surface immediately.
+        // Eagerly touch all known sections so startup validation warnings surface immediately.
         _ = store.Read(AppearanceSettings.Section);
         var initialTerminal = store.Read(TerminalSettings.Section);
+        _ = store.Read(NotificationSettings.Section);
 
         baseFont = launch.ImportedFont ?? DefaultFont;
         var launchFeatures = new Dictionary<string, uint>(baseFont.Features, StringComparer.Ordinal);
@@ -89,6 +90,26 @@ public sealed class SettingsCoordinator
 
     public string[] LightSchemeNames { get; }
     public string[] DarkSchemeNames { get; }
+
+    public NotificationOptions NotificationOptions => store.Read(NotificationSettings.Section);
+
+    public bool SetNotificationsEnabled(bool enabled) => SetNotifications(NotificationOptions with { Enabled = enabled });
+
+    public bool SetNotificationKindEnabled(NotificationKind kind, bool enabled) =>
+        SetNotifications(NotificationOptions.WithRule(kind, rule => rule with { Enabled = enabled }));
+
+    public bool SetNotificationKindSound(NotificationKind kind, NotificationSound sound)
+    {
+        if (!Enum.IsDefined(sound)) throw new ArgumentOutOfRangeException(nameof(sound));
+        return SetNotifications(NotificationOptions.WithRule(kind, rule => rule with { Sound = sound }));
+    }
+
+    bool SetNotifications(NotificationOptions next)
+    {
+        if (next == NotificationOptions) return false;
+        store.Edit(NotificationSettings.Section, _ => next);
+        return true;
+    }
 
     public ColorMode Mode => store.Read(AppearanceSettings.Section).Mode;
     public WindowBackdrop Backdrop => store.Read(AppearanceSettings.Section).Backdrop;

@@ -41,6 +41,7 @@ Invoke-SmokeFixture -Test {
     if (!$startupTerminal) { CommitTerminal $localWork t74 }
     $first = $state.activeAddress
     $settings = OpenFromPane $first
+    SelectSettingsPage $settings Notifications
     CloseSettings $settings
     CheckFirstKeystroke $first
 

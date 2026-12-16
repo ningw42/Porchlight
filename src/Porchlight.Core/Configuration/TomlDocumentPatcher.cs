@@ -1,3 +1,4 @@
+using System.Text;
 using Tomlyn;
 using Tomlyn.Model;
 using Tomlyn.Parsing;
@@ -29,6 +30,63 @@ internal static class TomlDocumentPatcher
 
     readonly record struct KeyValueLocation(SyntaxList<KeyValueSyntax> OwnerList, int Index, KeyValueSyntax KeyValue, TableSyntaxBase? OwnerTable);
     sealed record InlineLocation(InlineTableSyntax OwnerInline, int Index, InlineTableItemSyntax Item, InlineLocation? ParentInline, KeyValueLocation RootKeyValue);
+
+    // Tomlyn may omit bad tokens from its recovery tree. Only isolate errors inside recognized
+    // section tables when the other sections parse and we can reproduce the exact input.
+    public static (DocumentSyntax Syntax, TomlTable Model)? IsolateSection(string text, DocumentSyntax parsed, string section)
+    {
+        var tables = parsed.Tables.ToArray();
+        var clean = new StringBuilder(text);
+        var blocks = new Stack<string>();
+        for (int i = tables.Length - 1; i >= 0; i--)
+        {
+            var table = tables[i];
+            if (ExtractKeySegment(table.Name?.Key) != section) continue;
+            int start = table.Span.Start.Offset;
+            int end = i + 1 == tables.Length ? text.Length : tables[i + 1].Span.Start.Offset;
+            if (start < 0 || end <= start || end > text.Length) return null;
+            end = FindSectionBoundary(text, parsed, table, end, section);
+            blocks.Push(text[start..end]);
+            // Array headers reserve independent table slots even for duplicate declarations.
+            clean.Remove(start, end - start).Insert(start, $"[[{section}]]\n");
+        }
+        if (blocks.Count == 0) return null;
+        string remaining = clean.ToString();
+        var syntax = SyntaxParser.Parse(remaining);
+        if (syntax.HasErrors) return null;
+        foreach (var table in syntax.Tables)
+        {
+            if (ExtractKeySegment(table.Name?.Key) != section) continue;
+            if (!blocks.TryPop(out string? raw)) return null;
+            // Use a real token, not trailing trivia: appending a new section must see whether
+            // this block ends with a newline. The blocked section is never patched.
+            table.OpenBracket = table.CloseBracket = null;
+            table.Name = null;
+            table.EndOfLineToken = new SyntaxToken(TokenKind.Eof, raw);
+        }
+        if (syntax.ToString() != text) return null;
+        return (syntax, TomlSerializer.Deserialize<TomlTable>(remaining)!);
+    }
+
+    // An unfinished value can swallow later headers. Keep swallowed siblings in this
+    // opaque block, but return other sections to the strict parse. A line inside a
+    // well-formed multiline value isn't a header, even if it looks like [terminal].
+    static int FindSectionBoundary(string text, DocumentSyntax parsed, TableSyntaxBase table, int end, string section)
+    {
+        int start = table.Span.Start.Offset;
+        var source = text.AsSpan(start, end - start);
+        foreach (var range in source.Split('\n'))
+        {
+            if (range.Start.Value == 0 || !source[range].TrimStart(" \t").StartsWith("[")) continue;
+            int line = start + range.Start.Value;
+            var item = table.Items.FirstOrDefault(kv => kv.Span.Start.Offset < line && kv.Span.End.Offset >= line);
+            if (item != null && !parsed.Diagnostics.Any(d => d.Span.Start.Offset >= item.Span.Start.Offset &&
+                d.Span.Start.Offset <= item.Span.End.Offset)) continue;
+            var header = SyntaxParser.Parse(source[range].ToString()).Tables.FirstOrDefault();
+            if (ExtractKeySegment(header?.Name?.Key) != section) return line;
+        }
+        return end;
+    }
 
     public static PreparedPatch PrepareSection(string sectionName, TomlTable beforeEncoded, TomlTable afterEncoded)
     {

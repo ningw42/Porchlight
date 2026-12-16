@@ -66,10 +66,29 @@ To let an editor copy without a selection, enable **Settings → Terminal → Cl
 
 ## Agent notifications
 
-Input prompts use the Windows **Calendar Reminder** sound event and completed turns use **Notification** (configurable in `mmsys.cpl` → **Sounds**). Choose at most one diagnostic switch per launch; both keep workspace cards and screen-reader announcements without registering for Windows notification activation:
+In **Settings → Notifications**, turn off **Agent notifications** to pause all alerts, or turn off just **Needs input** or **Completed turns**. This immediately removes the corresponding workspace cards and Windows notifications. Turning alerts back on keeps your choices and applies only to new activity. The **Agents** list, attention count and read status work the same either way.
 
-- `--no-notifications` disables foreground chimes and background Windows notifications.
-- `--notification-log=<path>` records chimes and toasts instead of playing or posting them. It appends JSON lines for foreground `chime` events (action and kind only) and background `show`, `withdraw`, and `withdraw_all` actions. The log omits terminal titles and agent messages. Relative paths start in the launch directory.
+Select **Default**, **Reminder**, **Mail**, **IM** or **SMS** to hear the Windows sound, or press ▶ to preview it again. **None** keeps cards, screen-reader announcements and Windows notifications without playing a sound. A batch of foreground alerts plays at most one sound, preferring audible input requests. Windows handles background audio and Do Not Disturb. These choices don't change terminal bells or other apps’ sounds.
+
+Porchlight saves edits in `settings.toml` and loads them before delivering any alerts. Omitted values use these defaults:
+
+```toml
+[notifications]
+enabled = true
+
+[notifications.needs_input]
+enabled = true
+sound = "Reminder"
+
+[notifications.done]
+enabled = true
+sound = "Default"
+```
+
+Choose at most one diagnostic switch per launch. Both keep enabled workspace cards and announcements without playing sounds or registering for Windows notification activation:
+
+- `--no-notifications` suppresses chimes, previews and Windows notifications. The settings controls remain usable.
+- `--notification-log=<path>` appends JSON lines instead of playing or posting alerts. Each `chime` (including a preview) records only `action` and `sound`. Background `show` entries include `kind` and `sound` (including `None`); `withdraw` and `withdraw_all` record removals. The log omits terminal titles and agent messages. Relative paths start in the launch directory.
 
 ## Terminal appearance and settings
 

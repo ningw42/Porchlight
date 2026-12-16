@@ -21,6 +21,7 @@ public sealed partial class MainWindow : Window
     LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
     CoreSession? session;
+    internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     PaneConnection? paneBeforeSettingsFocus;
@@ -104,15 +105,13 @@ public sealed partial class MainWindow : Window
     internal void Initialize(IEnumerable<string> args)
     {
         StorageRoot? storageRoot;
+        ISystemNotificationChannel? system;
         try
         {
             options = LaunchOptions.Parse(args);
             storageRoot = SettingsHost.Resolve(options);
-            ISystemNotificationChannel? system = options.NoNotifications ? null : options.NotificationLog is { } path
+            system = options.NoNotifications ? null : options.NotificationLog is { } path
                 ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
-            notifications = new(inApp, system);
-            notifications.Activated += ActivateNotification;
-            SyncNotifications();
         }
         catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -123,21 +122,30 @@ public sealed partial class MainWindow : Window
         if (options.Appearance.ImportedScheme == null && options.Appearance.ImportedFont != null)
             Title = "Porchlight · Windows Terminal font";
 
-        loadingSettings = LoadSettingsAsync(storageRoot);
+        loadingSettings = LoadSettingsAsync(storageRoot, system);
         connecting = ConnectAsync(options.Pipe);
         StartHyperlinkFixture();
     }
 
     partial void StartHyperlinkFixture();
 
-    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
+    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot, ISystemNotificationChannel? system)
     {
         var warnings = new Progress<string>(AddSettingsWarning);
         var store = await SettingsStore.OpenAsync(storageRoot, warnings);
-        if (closing) return store;
+        if (closing)
+        {
+            if (system != null) await system.DisposeAsync();
+            return store;
+        }
         var coordinator = new SettingsCoordinator(store, options.Appearance);
         settingsCoordinator = coordinator;
+        // Leave early edges in the ledger until the first drain can apply the saved rules.
+        notifications = new(inApp, system, coordinator.NotificationOptions);
+        notifications.Activated += ActivateNotification;
+        NotificationPreferences = new(coordinator, notifications);
         AppearancePreferences = new(coordinator, SyncTerminalOptions);
+        SyncNotifications();
         SyncTerminalOptions();
         Controls();
         return store;

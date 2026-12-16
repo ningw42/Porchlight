@@ -15,6 +15,7 @@ public sealed partial class MainWindow
     TerminalRef? viewed, shownViewed;
     TerminalRef? ReadyPane => card == null && viewerHost?.Mounted?.Retiring == false ? viewed : null;
     bool mainActive, settingsActive, settlingActivation;
+    HashSet<(TerminalRef Target, NotificationKind Kind)>? startupBacklog;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
 
@@ -77,10 +78,23 @@ public sealed partial class MainWindow
 
     void SyncNotifications()
     {
-        if (closing || notifications == null) return;
+        if (closing) return;
         bool appForeground = mainActive || (settingsActive && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized });
         if (settlingActivation && !appForeground) return;
-        notifications.SetPresence(appForeground, ReadyPane, session?.DrainNotifications());
+        if (notifications == null)
+        {
+            // The ledger owns all pending edges. Only silence attention observed while away
+            // that has remained uninterrupted since returning to the foreground.
+            if (session == null || (appForeground && startupBacklog == null)) return;
+            var attention = session.Agents.Where(a => a.NeedsAttention)
+                .Select(a => (a.Target, a.Status == AgentStatus.NeedsInput ? NotificationKind.NeedsInput : NotificationKind.Done));
+            if (appForeground) startupBacklog!.IntersectWith(attention);
+            else startupBacklog = attention.ToHashSet();
+            return;
+        }
+        var backlog = startupBacklog;
+        startupBacklog = null;
+        notifications.SetPresence(appForeground, ReadyPane, session?.DrainNotifications(), backlog);
     }
 
     void SyncWatchAndSidebar(MachineDirectory? directoryToShow = null)
