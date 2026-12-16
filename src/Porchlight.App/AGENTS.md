@@ -25,7 +25,7 @@
 - Navigation and gateway loss cancel a pending handoff. A pending creation, a move to another space, or loss of ownership while still live permits only revocation, even after an accepted kill. Otherwise, detach or stream loss cancels follow unless a kill was already accepted; refusing a retry does not undo acceptance.
 - A spontaneous exit transfers keyboard focus only from a focused pane in the active main window. A tab-strip close uses selection focus. Respect focus moved elsewhere while waiting for a close, prune or attachment.
 - The 10-second close deadline is for feedback only. An unanswered kill keeps its single slot, and a late acceptance still completes the close.
-- Retire all connections in parallel on shutdown. Release each native control on the UI thread after its own attachment and render callbacks finish.
+- Retire all connections in parallel on shutdown. Release each native control on the UI thread after its own output callbacks finish. When catalog removal precedes the selected stream’s exit, retire the view immediately but preserve the stream result until handoff, pruning or navigation.
 
 # Rendering and privacy
 

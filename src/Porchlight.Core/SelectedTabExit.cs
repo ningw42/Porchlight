@@ -32,19 +32,13 @@ public sealed class SelectedTabExit
         latest = shown = new(spaceId);
     }
 
-    (Machine? Owner, TerminalSpace? LiveSpace) Locate(MachineDirectory catalog)
-    {
-        var owner = catalog.Machines.FirstOrDefault(m => m.Id == Target.MachineId && m.Available);
-        return (owner, owner == null ? null : catalog.StartupSpace(owner, Target.Address));
-    }
-
     internal void RevokePlacement() => latest = null;
 
     // A move and removal can arrive in one frame. Retain the last live placement through removal;
     // even a move away and back gets a fresh identity.
     internal void ObservePlacement(MachineDirectory directory)
     {
-        var (owner, space) = Locate(directory);
+        var (owner, space) = directory.LocateRoot(Target);
         if (owner == null) RevokePlacement();
         else if (space != null)
         {
@@ -107,7 +101,7 @@ public sealed class SelectedTabExit
     {
         if (done) return null;
         var placement = latest;
-        var (owner, liveSpace) = Locate(catalog);
+        var (owner, liveSpace) = catalog.LocateRoot(Target);
         if (liveSpace != null && outgoingSpaceOrder == null)
         {
             if (Pending && (shown.SpaceId != liveSpace.Id || placement != shown)) follow = false;

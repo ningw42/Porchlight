@@ -43,7 +43,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CloseTab $remoteWork core-studio/t75 -Now finished
     $remoteWork.Remove('core-studio/t75')
     [void](WaitFor 'removal alone retires the viewer without selecting a neighbor' {
-        !$state.roots['core-studio/t75'] -and (PaneMatches $null '') -and (TabsMatch $remoteWork.Values '')
+        (PaneMatches $null '') -and (TabsMatch $remoteWork.Values '')
     })
     if ($CheckFocus) {
         $button = FindId SettingsButton
@@ -141,7 +141,6 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Removal, then refusal: the close never completed, so the remaining tab doesn't take over.
     SelectSpace core-local Tools $tools t77 # [t77 t78]
-    $state.roots.t77.holdClose = $true
     CloseTab $tools t77 -Now finished
     $tools.Remove('t77')
     [void](WaitFor 'removed tab awaits a stream result' { (TabsMatch $tools.Values '') -and (PaneMatches $null '') })

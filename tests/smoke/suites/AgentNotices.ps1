@@ -84,7 +84,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.holdAttach = $true
     AuthorizeAttach core-studio/t74
     (Find-TerminalItem (FindId TerminalTabs) $viewer.Id $remoteWork['core-studio/t74']).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
-    [void](WaitFor 'alerting tab selected but not yet attached' { $state.activeAddress -ceq 'core-studio/t74' })
+    [void](WaitFor 'alerting tab requested but not yet granted' { $state.roots['core-studio/t74'] -and !$state.holdAttach })
     $settings = OpenSettings -WaitForActivation
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
     WaitNotice 'Pi · Needs input' 'remote twin' 'studio · Work'

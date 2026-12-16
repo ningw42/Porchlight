@@ -9,10 +9,10 @@ function StreamFirst($tabs, $route, $code) {
     })
 }
 function CatalogFirst($tabs, $route) {
-    $view = $state.roots[$route]; $view.holdClose = $true
+    $view = $state.roots[$route]
     $tabs.Remove($route)
     SendCatalogEdit finish-terminal $route
-    [void](WaitFor "catalog removal retires $route before stream result" { $view.closing -and (TabsMatch $tabs.Values '') -and (PaneMatches $null '') })
+    [void](WaitFor "catalog removal retires $route before stream result" { !$view.closing -and (TabsMatch $tabs.Values '') -and (PaneMatches $null '') })
 }
 
 Invoke-SmokeFixture -BeforeConnect {

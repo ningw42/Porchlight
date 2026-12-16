@@ -22,12 +22,30 @@ function CheckViewerResources($switches, $expected) {
     return $sample
 }
 
+function CheckRendererReleased($single, $pair) {
+    $after = CheckViewerResources $pair.Switches 1
+    # Integrated adapters can report zero dedicated bytes throughout. On discrete
+    # adapters allow for delayed driver cleanup and caches, but not a retained swap chain.
+    $increment = $pair.DedicatedGpuMiB - $single.DedicatedGpuMiB
+    if ($null -eq $single.DedicatedGpuMiB -or $increment -le 0) {
+        Write-Host 'No measurable dedicated GPU increment; verified renderer and channel release only.'
+        return
+    }
+    $limit = $pair.DedicatedGpuMiB - $increment / 2
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($null -eq $after.DedicatedGpuMiB -or $after.DedicatedGpuMiB -gt $limit) {
+        if ($clock.Elapsed.TotalSeconds -ge 5) { throw "Expected dedicated GPU usage to drop below $limit MiB after eviction" }
+        Start-Sleep -Milliseconds 300
+        $after = CheckViewerResources $pair.Switches 1
+    }
+}
+
 Invoke-SmokeFixture -Test {
     if (!$state.activeAddress) {
         [void](CheckViewerResources 0 0)
         CommitTerminal $localWork t74
     }
-    [void](CheckViewerResources 0 1)
+    $single = CheckViewerResources 0 1
     $samples = @(); $switches = 0
     foreach ($batch in (@(2) + @(30) * $ViewerLifetimeBatches)) { # Warm both tabs, then compare equal batches.
         $repaints = for ($i = 0; $i -lt $batch; $i++) {
@@ -60,19 +78,20 @@ Invoke-SmokeFixture -Test {
     SendCatalogEdit stream-end,finish-terminal $hidden @{reason='exited'; exit_code=0}
     $localWork.Remove($hidden)
     CheckScope core-local Work $localWork $state.activeAddress
-    [void](CheckViewerResources $switches 1)
+    CheckRendererReleased $single $samples[-1]
 }
 
 $Startup = 'Browse'
 Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
     [void](CheckViewerResources 0 0)
     CommitTerminal $localWork t74
+    $single = CheckViewerResources 0 1
     CommitTerminal $localWork t76
     CheckTerminalFocus t76
-    [void](CheckViewerResources 1 2)
+    $pair = CheckViewerResources 1 2
     SendCatalogEdit stream-end,finish-terminal t76 @{reason='exited'; exit_code=0}
     $localWork.Remove('t76')
     CheckScope core-local Work $localWork t74
     CheckTerminalFocus t74
-    [void](CheckViewerResources 1 1)
+    CheckRendererReleased $single $pair
 }

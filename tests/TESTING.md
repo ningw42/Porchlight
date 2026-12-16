@@ -24,7 +24,7 @@ Run `-Suite SpaceRows` to check that adding, pruning, or renaming a space preser
 ### Retained workspace terminals
 
 - `WarmSwitch` (standard) needs the fixture visible. It samples owned pane pixels through tab and machine changes after 2,000 history lines, checks primary and alternate screens, selection, viewport position, focus and VT replies, and verifies hidden grids only catch up on reveal.
-- `ViewerLifetime` checks zero renderers while browsing, one at default startup, two across 62 switches, and one after either a background or foreground exit. It reports private working set and dedicated GPU memory when available. `Backstage` checks that switching among descendants adds only one renderer over two visited Roots.
+- `ViewerLifetime` checks zero renderers while browsing, one at default startup, two across 62 switches, and one after either a background or foreground exit. It reports private working set and checks dedicated GPU release when the adapter reports a measurable increase for the second renderer. `Backstage` checks that switching among descendants adds only one renderer over two visited Roots.
 
 ### Agents and notifications
 

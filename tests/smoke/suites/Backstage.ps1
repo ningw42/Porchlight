@@ -245,7 +245,6 @@ Invoke-SmokeFixture -SelectAddress 'studio/t85' -BeforeConnect {
     $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
     CheckCard core-studio/t85
     AuthorizeAttach t76
-    $state.roots.t74.holdClose = $true
     SendCatalogEdit finish-terminal,stream-end t74 @{reason='exited'; exit_code=0}
     [void](WaitFor 'covered tab handoff' { PaneMatches t76 $localWork.t76 })
     $original = (WaitForTerminalText PaneHost $root 'Fixture t76').DocumentRange.GetEnclosingElement()

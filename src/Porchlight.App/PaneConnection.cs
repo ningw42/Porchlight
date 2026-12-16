@@ -21,6 +21,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     TerminalAttachment? attachment;
     bool releasing, covered, hidden;
+    volatile bool awaitingExit;
     (int Rows, int Cols) sent;
     int rows = 30, cols = 80;
 
@@ -31,6 +32,10 @@ internal sealed partial class PaneConnection : ITerminalConnection
     }
 
     internal Task<bool> Ready => ready.Task;
+    internal bool Retiring
+    {
+        get { lock (gate) return releasing || attachment is { Detaching: true } or { Completion.IsCompleted: true }; }
+    }
     internal Task<SessionEnd> Completion => ended.Task;
     public Guid SessionId { get; } = Guid.NewGuid();
     public ConnectionState State { get; private set; } = ConnectionState.NotConnected;
@@ -73,7 +78,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
     internal void SetCursorBlink(bool enabled) => _ = ObserveLocal(output.SetCursorBlinkAsync(enabled));
 
     // An optional idle paint on a retiring renderer must not end the session (or
-    // throw on the UI thread). Remote render failures still reach the pipe reader.
+    // throw on the UI thread). A remote render failure retires only its lease.
     static async Task ObserveLocal(Task attempt)
     {
         try { await attempt.ConfigureAwait(false); }
@@ -132,7 +137,17 @@ internal sealed partial class PaneConnection : ITerminalConnection
         else _ = stream.DisposeAsync(); // Render already rejects new paints; Finish joins the one in flight.
         return ended.Task;
     }
-    public void Close() => _ = CloseAsync();
+    // A catalog removal alone cannot confirm a spontaneous exit. Stop native
+    // delivery now but let the selected stream report its authoritative CLOSE.
+    internal Task RetireForExitAsync()
+    {
+        awaitingExit = true;
+        return output.CloseAsync();
+    }
+    public void Close()
+    {
+        if (!awaitingExit) _ = CloseAsync();
+    }
     async Task Finish(SessionEnd result)
     {
         lock (gate) releasing = true;

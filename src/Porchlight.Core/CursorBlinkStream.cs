@@ -7,7 +7,7 @@ namespace Porchlight.Core;
 public sealed class CursorBlinkStream(Action<char[]> render, bool? initialCursorBlink)
 {
     readonly Boundary boundary = new();
-    // Only the reader and the idle worker take the writer. A UI/native callback can
+    // Only the lease renderer and the idle worker take the writer. A UI/native callback can
     // request a change or begin close without synchronously waiting on native output.
     readonly SemaphoreSlim writer = new(1, 1);
     readonly object requests = new();
@@ -74,7 +74,7 @@ public sealed class CursorBlinkStream(Action<char[]> render, bool? initialCursor
 
     public void Render(char[] chars)
     {
-        writer.Wait(); // the pipe reader's callback, and its render credit, stay synchronous
+        writer.Wait(); // The attachment credits this chunk only after the callback returns.
         try
         {
             int cut = boundary.Advance(chars);

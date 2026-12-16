@@ -13,7 +13,7 @@ public sealed partial class MainWindow
     const string StaleAgentNotice = "That terminal is no longer available.";
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalRef? viewed, shownViewed;
-    TerminalRef? ReadyPane => card == null && viewerHost?.Mounted?.Completion.IsCompleted == false ? viewed : null;
+    TerminalRef? ReadyPane => card == null && viewerHost?.Mounted?.Retiring == false ? viewed : null;
     bool mainActive, settingsActive, settlingActivation;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
@@ -48,8 +48,7 @@ public sealed partial class MainWindow
     {
         if (closing) return;
         if (session?.Directory is not { } catalog ||
-            catalog.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available) is not { } machine ||
-            catalog.StartupSpace(machine, target.Address) is not { } space)
+            catalog.LocateRoot(target) is not ({ } machine, { } space))
         {
             ShowStatus(viewerNotice = StaleAgentNotice);
             if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;

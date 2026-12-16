@@ -84,13 +84,13 @@ public sealed partial class MainWindow : Window
             var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             var stopCard = RetireCardView();
-            RequestViewer(null);
+            ClearSelection();
             EvictRoots(new([], []));
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var stop = session?.DisposeAsync().AsTask();
             var flush = FlushSettingsOnCloseAsync();
             if (connecting != null) await connecting;
-            await Task.WhenAll(retiringViews.Append(stopCard));
+            await Task.WhenAll(retiringViews.Values.Append(stopCard));
             if (stop != null) await stop;
             await stopNotifications;
             var flushError = await flush;

@@ -281,7 +281,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                 $view.closing = $true
                 if ($state.endOnDetach.route -ceq $route) {
                     EndStream $route $state.endOnDetach.end; $state.endOnDetach = $null
-                } elseif (!$view.holdClose) {
+                } else {
                     WriteFrame $channel 2 ([byte[]]@())
                     ReleaseRoot $view
                 }
@@ -341,8 +341,10 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
             if ($slot -eq $state) {
                 $view = [hashtable]::Synchronized(@{channel=$granted; activeAddress=$address; resizeCount=0; paintCells=$state.paintCells})
                 $channels[$granted] = $state.roots[$address] = $view
-            } else { $auxiliary = $granted; $view = $slot }
-            $slot.activeAddress = $address; $slot.nextTerminal = $null
+            } else {
+                $auxiliary = $granted; $view = $slot; $view.activeAddress = $address
+            }
+            $slot.nextTerminal = $null
             $view.columns = $request.params.cols; $view.rows = $request.params.rows
             $result = @{ channel=$granted; terminal=$targets[$address]; automatic_input=[bool]$state.automaticInput }
             if ($slot.holdAttach) {

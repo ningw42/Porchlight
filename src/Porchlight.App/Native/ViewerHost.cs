@@ -41,7 +41,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     volatile bool focused; // Program clipboard writes originate on the output thread.
     internal bool Focused => focused;
     internal Border Host => host;
-    internal bool AcceptsGestures(PaneConnection source) => interactive && Mounted == source && !source.Completion.IsCompleted;
+    internal bool AcceptsGestures(PaneConnection source) => interactive && Mounted == source && !source.Retiring;
     internal bool ApplyOptions(TerminalOptions next) => settings?.Apply(next) == true;
 
     void UpdateFocus()
@@ -82,17 +82,13 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         Marshal.ThrowExceptionForHR(SetViewerEnabled(parent.ThisPtr, value ? 1 : 0));
     }
 
-    Task Retire()
+    // The control stays parented until the last output callback returns.
+    internal async Task DismissAsync(bool awaitExit = false)
     {
         focused = false;
         settings = null;
-        return connection?.CloseAsync() ?? Task.CompletedTask;
-    }
-
-    // The control stays parented until the last output callback returns.
-    internal async Task DismissAsync()
-    {
-        var stopping = Retire();
+        var stopping = connection == null ? Task.CompletedTask :
+            awaitExit ? connection.RetireForExitAsync() : connection.CloseAsync();
         host.Visibility = Visibility.Collapsed;
         await stopping;
         // CloseViewer can report a failure even after releasing the control. Do not
