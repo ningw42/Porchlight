@@ -219,7 +219,7 @@ public sealed partial class CoreSession
                 if (supportsTerminalGet) ProbeMissing(slot);
                 if (edited) slot.NeedsSave = changed = true;
             }
-            else if (slot.Layout != null) changed |= slot.Layout.Prune(IsChild, pruneEmpty: false);
+            else if (slot.Layout != null) changed |= slot.Layout.Prune(IsChild, pruneAlreadyEmpty: false);
             PumpDocument(slot);
         }
         if (changed) next = Project();

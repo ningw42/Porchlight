@@ -79,7 +79,7 @@ internal sealed class LayoutDocument
     public IEnumerable<string> SavedTabs(string spaceId) => terminalsBySpace[spaceId].Select(id => id!.GetValue<string>());
 
     // Run after appends so a newly adopted tab keeps its space (and any unknown fields) intact.
-    public bool Prune(Func<string, bool> remove, bool pruneEmpty)
+    public bool Prune(Func<string, bool> remove, bool pruneAlreadyEmpty)
     {
         bool changed = false;
         var spaces = Value["spaces"]!.AsArray();
@@ -87,7 +87,7 @@ internal sealed class LayoutDocument
         {
             var spaceId = spaces[i]!["id"]!.GetValue<string>();
             var terminals = terminalsBySpace[spaceId];
-            if (!pruneEmpty && terminals.Count == 0) continue;
+            if (!pruneAlreadyEmpty && terminals.Count == 0) continue;
             for (int j = terminals.Count - 1; j >= 0; j--)
             {
                 var id = terminals[j]!.GetValue<string>();

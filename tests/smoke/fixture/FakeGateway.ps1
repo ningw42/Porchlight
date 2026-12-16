@@ -416,6 +416,11 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             }
             $result = $layouts[$machine]
             if (!$result) { throw 'Unexpected document target' }
+            if ($state.delayLocalLayout -and !$request.params.on) {
+                # The selected descendant has no discoverable origin until this reply.
+                Start-Sleep -Milliseconds 3500
+                $state.delayLocalLayout = $false
+            }
             if ($state.deferLocalLayout -and !$request.params.on) {
                 # The initial snapshot must be usable even when this optional reply is late.
                 $state.deferLocalLayout = $false; $deferredLayout = Reply $request.id $result

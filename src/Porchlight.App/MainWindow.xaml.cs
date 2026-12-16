@@ -337,7 +337,10 @@ public sealed partial class MainWindow : Window
             bool awaiting = child != null ? catalog.AwaitingLayout(child.Origin) :
                 machine != null && (catalog.AwaitingLayout(machine) || options.Select != null && start == null &&
                     catalog.Machines.Any(catalog.AwaitingLayout));
-            if (awaiting && !useAvailableLayout)
+            // The timeout can release a known placement, not give up on an
+            // exact address whose parentless origin is still awaiting a layout.
+            bool unresolved = options.Select != null && start == null && child == null;
+            if (awaiting && (!useAvailableLayout || unresolved))
             {
                 if (initial) _ = FinishStartupIfLayoutIsLate(s);
                 ShowScope(catalog, machine, null);
@@ -404,8 +407,8 @@ public sealed partial class MainWindow : Window
             else if (handoff != null) FollowExitedTab(handoff);
             ShowTerminalTabs(machine, items);
             stripDirectory = catalog;
-            SpaceBackstage.Display("Space", space == null ? 0 : catalog.Backstage.Count(t =>
-                t.Origin.Id == machine?.Id && t.Space?.Id == space.Id));
+            SpaceBackstage.Display("Space", machine == null || space == null ? 0 :
+                catalog.Backstage.Count(new BackstageScope(machine.Id, space.Id).Contains));
             SyncWatchAndSidebar(catalog);
             RefreshBackstage(catalog);
         }
@@ -437,7 +440,7 @@ public sealed partial class MainWindow : Window
                 rows.Remove(group);
                 rows.Insert(i, group);
             }
-            group.Stack.Display("Machine", catalog.Backstage.Count(t => t.Origin.Id == m.Id && t.Space == null));
+            group.Stack.Display("Machine", catalog.Backstage.Count(new BackstageScope(m.Id).Contains));
             group.Display(m, catalog.SpacesFor(m), m.Id == selectedMachine?.Id ? selectedSpace : null);
         }
         while (rows.Count > machines.Count) rows.RemoveAt(rows.Count - 1);
@@ -504,18 +507,21 @@ public sealed partial class MainWindow : Window
         spaceTabs.Remember(machine, space, target.Address);
         if (requested == target)
         {
-            DismissCard();
             if (selectedExit != null) selectedExit.CreatingShell = false;
-            return;
         }
-        viewerNotice = null;
-        SelectTerminal(target, space.Id);
+        else
+        {
+            viewerNotice = null;
+            SelectTerminal(target, space.Id);
+        }
+        // Retire an outgoing selection before uncovering so navigation can't
+        // acknowledge a covered turn on the tab we're leaving.
         DismissCard();
     }
 
     void SelectionStatus()
     {
-        if (requested != null || session == null || closing) return;
+        if (requested != null || card != null || session == null || closing) return;
         ShowStatus(startupPending ? "" : viewerNotice ?? (selectedMachine is { Available: false } m
             ? $"{m.DisplayName}: {m.State.Replace('_', ' ')}. Check the connection in HerdR, then reopen Porchlight." : ""));
     }

@@ -13,6 +13,7 @@ public sealed partial class MainWindow
     readonly TerminalOptionsState terminalOptions = new();
     ViewerHost? auxiliary;
     object? focusAfterCover = new object();
+    (long Revision, object? Marker)? focusOnUncover;
     Task releasingAuxiliary = Task.CompletedTask;
     TerminalRef? requested;
     readonly ViewerHost viewerHost;
@@ -145,7 +146,9 @@ public sealed partial class MainWindow
                 try
                 {
                     var focused = viewerHost.FocusMarker();
-                    if (mainActive && auxiliary == null && (focus switch {
+                    bool uncovered = focusOnUncover is { } pending && pending.Revision == version && pending.Marker == focused;
+                    focusOnUncover = null;
+                    if (mainActive && auxiliary == null && (uncovered || focus switch {
                         HandoffFocus.FromPane => focused == expectedFocus,
                         HandoffFocus.FromSelection => focused == expectedFocus || focused is null || focused == TerminalTabs.SelectedItem ||
                             focused is AgentRow row && row.Target == target,
@@ -159,7 +162,7 @@ public sealed partial class MainWindow
             if (!Current()) return;
             selectedExit?.StreamEnded(end.Kind, mainActive && FocusedViewer() == bridge);
             RequestViewer(null);
-            ClearTerminalSelection(card == null ? end.Message : "");
+            ClearTerminalSelection(end.Message);
             RefreshList(gateway);
         }
     }
@@ -172,7 +175,8 @@ public sealed partial class MainWindow
         var end = await retiring.Completion;
         if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
         if (end.IsLocalDetach) return;
-        if (card == null) ShowStatus(viewerNotice = end.Message);
+        viewerNotice = end.Message;
+        if (card == null) ShowStatus(viewerNotice);
         if (selectedExit == null) return;
         selectedExit.StreamEnded(end.Kind, focused);
         RefreshList(session);
@@ -210,19 +214,22 @@ public sealed partial class MainWindow
     {
         if (closing || auxiliary != null || session is not { } gateway) throw new InvalidOperationException();
         var view = auxiliary = new ViewerHost(host, widthShare);
+        bool backstage = host == BackstageHost;
         bool opened = false;
         try
         {
             SyncWatchAndSidebar();
             bool hadFocus = viewerHost.HasKeyboardFocus();
             viewerHost.SetInteractive(false);
-            focusAfterCover = hadFocus ? viewerHost.SafeFocusMarker() : new object();
+            // Give the loading card a stable focus owner; a delayed grant may
+            // take it back only if the user hasn't moved elsewhere since.
+            if (backstage && mainActive) DismissBackstage.Focus(FocusState.Programmatic);
+            focusAfterCover = hadFocus || backstage ? viewerHost.SafeFocusMarker() : new object();
             await releasingAuxiliary;
             if (loadingSettings != null) await loadingSettings;
             if (view != auxiliary || closing) return false;
             var directory = gateway.Directory;
             var machine = directory.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
-            bool backstage = host == BackstageHost;
             if (session != gateway || machine == null || (backstage
                 ? !directory.Backstage.Any(t => t.Target == target)
                 : directory.StartupSpace(machine, target.Address) == null))
@@ -230,7 +237,7 @@ public sealed partial class MainWindow
             view.Activate(mainActive);
             var bridge = MountViewer(view, gateway, target, machine.IsLocal, AttachmentRole.Auxiliary);
             if (!await bridge.Ready || view != auxiliary || closing) return false;
-            if (mainActive && !bridge.Completion.IsCompleted && (backstage || viewerHost.SafeFocusMarker() == focusAfterCover)) view.Focus();
+            if (mainActive && !bridge.Completion.IsCompleted && viewerHost.SafeFocusMarker() == focusAfterCover) view.Focus();
             focusAfterCover = new object();
             opened = true;
             _ = ObserveEnd();
@@ -248,7 +255,7 @@ public sealed partial class MainWindow
         {
             if (!opened && view == auxiliary)
             {
-                if (host == BackstageHost) DismissCard();
+                if (backstage) DismissCard();
                 else await CloseAuxiliaryAsync();
             }
         }

@@ -88,10 +88,10 @@
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
           <local:BackstageStack x:Name="StackButton" Height="32" Opacity="0" IsHitTestVisible="False" />
           <Button x:Name="CreateSpaceButton" Style="{StaticResource SubtleButtonStyle}"
-                Width="32" Height="32" Padding="0" VerticalAlignment="Center" Visibility="Collapsed" IsEnabled="False"
-                Opacity="0" IsHitTestVisible="False" ToolTipService.ToolTip="Create space"
-                AutomationProperties.Name="Create space" Click="CreateSpaceClicked">
-          <FontIcon Glyph="&#xE710;" FontSize="14" />
+                  Width="32" Height="32" Padding="0" VerticalAlignment="Center" Visibility="Collapsed" IsEnabled="False"
+                  Opacity="0" IsHitTestVisible="False" ToolTipService.ToolTip="Create space"
+                  AutomationProperties.Name="Create space" Click="CreateSpaceClicked">
+            <FontIcon Glyph="&#xE710;" FontSize="14" />
           </Button>
         </StackPanel>
       </Grid>

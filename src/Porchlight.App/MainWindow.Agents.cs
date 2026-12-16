@@ -1,6 +1,7 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Porchlight.Core;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -121,7 +122,7 @@ public sealed partial class MainWindow
                 row = new AgentRow(target);
                 row.Click += (_, _) => JumpTo(target);
                 row.Stack.Click += (_, _) => ShowPicker(row.Stack, new(target.MachineId, AgentAddress: target.Address),
-                    Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.RightEdgeAlignedTop);
+                    FlyoutPlacementMode.RightEdgeAlignedTop);
                 rows.Insert(index, row);
             }
             else if (rows[index] != row)

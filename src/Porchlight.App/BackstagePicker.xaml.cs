@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Porchlight.Core;
 using Windows.System;
@@ -10,11 +11,12 @@ internal sealed record BackstageScope(string MachineId, string? SpaceId = null, 
 {
     public bool Grouped => SpaceId != null && AgentAddress == null;
 
+    public bool Contains(BackstageTerminal item) => item.Origin.Id == MachineId &&
+        (AgentAddress != null ? item.Root?.Address == AgentAddress : item.Space?.Id == SpaceId);
+
     public IEnumerable<BackstageTerminal> Items(MachineDirectory directory, TerminalRef? selected)
     {
-        var items = directory.Backstage.Where(t => t.Origin.Id == MachineId);
-        if (AgentAddress != null) return items.Where(t => t.Root?.Address == AgentAddress);
-        items = items.Where(t => t.Space?.Id == SpaceId);
+        var items = directory.Backstage.Where(Contains);
         if (!Grouped) return items;
         var groups = items.ToLookup(t => t.Root?.Address);
         var tabs = directory.Terminals.Where(t => t.Space.Id == SpaceId && groups.Contains(t.Address))
@@ -50,7 +52,7 @@ public sealed partial class BackstagePicker : Grid
         flyout.Closed += (_, _) => closed(choice);
     }
 
-    internal void Show(FrameworkElement anchor, Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode placement)
+    internal void Show(FrameworkElement anchor, FlyoutPlacementMode placement)
     {
         flyout.Placement = placement;
         flyout.ShowAt(anchor);

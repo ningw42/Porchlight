@@ -26,7 +26,7 @@ public sealed partial class MainWindow
 
     void ShowPicker(FrameworkElement anchor, BackstageScope scope, FlyoutPlacementMode placement = FlyoutPlacementMode.BottomEdgeAlignedLeft)
     {
-        if (closing || picker != null || session?.Directory is not { } directory || !scope.Items(directory, requested).Any()) return;
+        if (closing || picker != null || session?.Directory is not { } directory || !directory.Backstage.Any(scope.Contains)) return;
         picker = new(scope, card?.Target, target =>
         {
             picker = null;
@@ -42,6 +42,8 @@ public sealed partial class MainWindow
     {
         if (closing || session?.Directory is not { } directory ||
             directory.Backstage.FirstOrDefault(t => t.Target == target) is not { } item) return;
+        startupPending = false;
+        if (createIntent == selectionIntent) ++selectionIntent;
         bool same = card?.Target == target && ExitBanner.Visibility != Visibility.Visible;
         card = item;
         cardScope = scope;
@@ -75,26 +77,34 @@ public sealed partial class MainWindow
             DismissCard();
             return;
         }
-        // Catalog removal can precede the final DATA and CLOSE. Keep the renderer
-        // and its last header until the stream tells us how it ended.
-        if (directory.Backstage.FirstOrDefault(t => t.Target == card.Target) is not { } item) return;
+        // Catalog removal can precede final DATA and CLOSE. Retain the last
+        // rendered session, but never preserve a dead link on its exit banner.
+        var live = directory.Backstage.FirstOrDefault(t => t.Target == card.Target);
+        var item = live ?? card;
         card = item;
-        if (cardScope.AgentAddress == null || item.Root?.Address != cardScope.AgentAddress ||
-            session?.Agents.Any(a => a.Target.Address == cardScope.AgentAddress) != true)
-            cardScope = new(item.Origin.Id, item.Space?.Id);
+        var root = live?.Root ?? directory.Terminals.FirstOrDefault(t => t.Address == item.Root?.Address);
+        var space = root?.Space ?? directory.SpacesFor(item.Origin).FirstOrDefault(s => s.Id == item.Space?.Id);
+        if (cardScope.AgentAddress == null || root?.Address != cardScope.AgentAddress ||
+            shownAgents?.Any(a => a.Target.Address == cardScope.AgentAddress) != true)
+            cardScope = new(item.Origin.Id, space?.Id);
+        CardSwitcher.IsEnabled = directory.Backstage.Any(cardScope.Contains);
         CardTitle.Text = item.Title;
         bool remote = item.Machine.Id != item.Origin.Id;
         ExecutionHost.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
         ExecutionHost.Text = item.Machine.DisplayName;
         AutomationProperties.SetName(CardSwitcher, remote ? $"{item.Machine.DisplayName} · {item.Title}" : item.Title);
         Breadcrumbs.Children.Clear();
-        if (item.Space == null || item.Origin.Id != selectedMachine?.Id || item.Space.Id != selectedSpace?.Id)
+        if (space == null || item.Origin.Id != selectedMachine?.Id || space.Id != selectedSpace?.Id)
         {
             Crumb(item.Origin.DisplayName);
-            if (item.Space != null) Crumb(item.Space.DisplayName);
+            if (space != null) Crumb(space.DisplayName);
         }
-        if (item.Root is { } root) Crumb(root.Title, new(item.Origin.Id, root.Address), root: true);
-        foreach (var ancestor in BackstagePicker.Ancestors(item)) Crumb(ancestor.Title, ancestor.Target);
+        if (root != null) Crumb(root.Title, new(item.Origin.Id, root.Address), root: true);
+        foreach (var ancestor in BackstagePicker.Ancestors(item))
+        {
+            var link = live != null ? ancestor : directory.Backstage.FirstOrDefault(t => t.Target == ancestor.Target);
+            if (link != null) Crumb(link.Title, link.Target);
+        }
     }
 
     void Crumb(string label, TerminalRef? target = null, bool root = false)
@@ -104,7 +114,9 @@ public sealed partial class MainWindow
         if (target == null) Breadcrumbs.Children.Add(text);
         else
         {
-            var button = new Button { Content = text, Style = (Style)Application.Current.Resources["SubtleButtonStyle"], Padding = new(2, 4, 2, 4) };
+            var button = new Button {
+                Content = text, Style = (Style)Application.Current.Resources["SubtleButtonStyle"], Padding = new(2, 4, 2, 4)
+            };
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetAutomationId(button, $"Crumb-{target.Address}");
             button.Click += (_, _) =>
@@ -136,6 +148,9 @@ public sealed partial class MainWindow
         BackstageLayer.Visibility = Visibility.Collapsed;
         CardLoading.IsActive = false;
         _ = CloseAuxiliaryAsync();
-        if (mainActive && ReadyPane != null) RestorePaneFocus(viewerHost.Mounted);
+        SelectionStatus();
+        if (!mainActive) return;
+        if (ReadyPane != null) RestorePaneFocus(viewerHost.Mounted);
+        else if (requested != null) focusOnUncover = (revision, viewerHost.SafeFocusMarker());
     }
 }

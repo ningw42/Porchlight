@@ -104,13 +104,26 @@ internal sealed partial class TerminalCatalog
 
     public bool IsLive(string address) => live.ContainsKey(address);
 
-    public void RetireRoute(string alias, ulong confirmedThrough)
+    public void RetireRoute(Machine retired, ulong confirmedThrough)
     {
         // A replacement's full records can beat machine.list, even at the same addresses.
         foreach (var (address, entry) in live)
-            if (entry.RecordSeq <= confirmedThrough && LiveTerminal.AliasOf(address) == alias) live.Remove(address);
+            if (entry.RecordSeq <= confirmedThrough && LiveTerminal.AliasOf(address) == retired.Name) live.Remove(address);
         foreach (var (address, edge) in lineage)
-            if (edge.Sequence <= confirmedThrough && LiveTerminal.AliasOf(address) == alias) lineage.Remove(address);
+        {
+            if (LiveTerminal.AliasOf(address) == retired.Name)
+            {
+                // Even a newer full record may have been projected through the old layout.
+                edge.SavedSpace = null;
+                if (edge.Sequence <= confirmedThrough) lineage.Remove(address);
+            }
+            else if (edge.Sequence <= confirmedThrough && edge.Parent is { } parent &&
+                LiveTerminal.AliasOf(parent) is { } prefix && (prefix == retired.Name || prefix == retired.Id))
+            {
+                // A local descendant must not silently acquire a different machine's parent.
+                lineage[address] = edge with { Parent = "" };
+            }
+        }
     }
 
     public void Snapshot(JsonElement p)

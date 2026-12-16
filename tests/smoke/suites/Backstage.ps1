@@ -3,6 +3,7 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
 
 function CheckCard($route) {
+    [void](WaitFor "card attachment on $route" { $state.auxiliary.activeAddress -ceq $route })
     $control = (WaitForTerminalText BackstageCard $root "Fixture $route").DocumentRange.GetEnclosingElement()
     [void](WaitFor "focused card on $route over a covered workspace" {
         $control.Current.HasKeyboardFocus -and $state.auxiliary.focusedAddress -ceq $route -and !$state.focusedAddress -and !$original.Current.IsEnabled
@@ -38,8 +39,15 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckTerminalFocus t74
     InvokeButton SpaceBackstage
     [void](WaitFor 'search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
-    $state.auxiliary = $aux = [hashtable]::Synchronized(@{ nextTerminal='core-studio/t85'; resizeCount=0 })
+    $state.auxiliary = $aux = [hashtable]::Synchronized(@{ nextTerminal='core-studio/t85'; resizeCount=0; holdAttach=$true })
     SendFixtureKey $root Enter
+    [void](WaitFor 'withheld card grant' { !$aux.holdAttach })
+    $settings = FindId SettingsButton
+    $settings.SetFocus()
+    SendCatalogEdit grant-attach
+    $child = (WaitForTerminalText BackstageCard $root 'Fixture core-studio/t85').DocumentRange.GetEnclosingElement()
+    if (!$settings.Current.HasKeyboardFocus) { throw 'A late card attachment stole focus' }
+    $child.SetFocus()
     CheckCard core-studio/t85
     if ((FindId CardSwitcher).Current.Name -notlike '*studio*') { throw 'Missing remote execution cue' }
     $aux.expectInputByte = 27
@@ -51,6 +59,21 @@ Invoke-SmokeFixture -BeforeConnect {
     InvokeButton DismissBackstage
     CheckTerminalFocus t74
     if (!$original.Current.IsEnabled -or !$original.Current.HasKeyboardFocus) { throw 'Dismissal replaced the covered viewer' }
+
+    # The card can outlive both its own process and its last live ancestor.
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'search while sidebar collapsed' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    $aux.nextTerminal = 'core-studio/t85'
+    SendFixtureKey $root Enter
+    CheckCard core-studio/t85
+    SendCatalogEdit finish-terminal,stream-end core-studio/t85 @{reason='exited'; exit_code=0}
+    [void](WaitFor 'retained final output with a live root' { (FindId DismissExit) -and (FindId Crumb-t74) })
+    AuthorizeAttach t76
+    SendCatalogEdit stream-end,finish-terminal t74 @{reason='exited'; exit_code=0}
+    [void](WaitFor 'no stale root link on the exit banner' { (PaneMatches t76 $localWork.t76) -and !(FindId Crumb-t74) })
+    [void](WaitForTerminalText BackstageCard $root 'Fixture core-studio/t85')
+    InvokeButton DismissExit
+    CheckTerminalFocus t76
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect {
@@ -120,6 +143,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 }
 
 Invoke-SmokeFixture -SelectBackstage 'studio/t85' -BeforeConnect {
+    $state.delayLocalLayout = $true
     $state.layouts = [hashtable]::Synchronized(@{})
     $state.extraTargets = @{
         'core-studio/t85' = @{address='studio/t85'; name='helper'; state='live'; parent='t74'}
@@ -132,6 +156,7 @@ Invoke-SmokeFixture -SelectBackstage 'studio/t85' -BeforeConnect {
     CheckCard core-studio/t85
     AuthorizeAttach t76
     SendCatalogEdit finish-terminal,stream-end t74 @{reason='exited'; exit_code=0}
+    [void](WaitFor 'covered tab handoff' { PaneMatches t76 $localWork.t76 })
     $original = (WaitForTerminalText PaneHost $root 'Fixture t76').DocumentRange.GetEnclosingElement()
     CheckCard core-studio/t85
     if (FindId Crumb-t74) { throw 'Exited root is still in the breadcrumb' }
@@ -141,11 +166,13 @@ Invoke-SmokeFixture -SelectBackstage 'studio/t85' -BeforeConnect {
     })
     SendFixtureKey $root Escape
     CheckCard core-studio/t85
+    $state.holdAttach = $true
     AuthorizeAttach t75
     SendCatalogEdit stream-end,finish-terminal t76 @{reason='exited'; exit_code=0}
-    $original = (WaitForTerminalText PaneHost $root 'Fixture t75').DocumentRange.GetEnclosingElement()
-    CheckCard core-studio/t85
+    [void](WaitFor 'space handoff behind the card' { !$state.holdAttach -and $state.auxiliary.focusedAddress -ceq 'core-studio/t85' })
     $state.auxiliary.expectDetach = $true
     InvokeButton DismissBackstage
+    [void](WaitFor 'card dismissed before the successor is ready' { !$state.auxiliary.activeAddress })
+    SendCatalogEdit grant-attach
     CheckTerminalFocus t75
 }

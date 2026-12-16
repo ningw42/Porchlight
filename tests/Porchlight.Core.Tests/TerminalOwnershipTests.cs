@@ -126,6 +126,23 @@ public class TerminalOwnershipTests
     }
 
     [TestMethod]
+    public async Task AReassignedParentAliasDoesNotAdoptThePreviousMachinesForeignChildren()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Agent("studio/t1"), Agent("t2", "studio/t1", Peer.Labels)],
+            docs: false, remote: true);
+        Assert.IsEmpty(s.Directory.Backstage);
+        s.RefreshMachines();
+        int list = (await p.Request("machine.list")).Id;
+        await p.TerminalEvent(81, "studio/t1", "created", Agent("studio/t1", labels: Peer.Labels));
+        await p.TerminalEvent(82, "t3", "created", Agent("t3", "studio/t1"));
+        await p.Reply(list, new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+        await p.Fence();
+        Assert.AreEqual("t3", s.Directory.Backstage.Single().Address);
+        Assert.AreEqual("studio/t1", s.Terminals.Single().Address);
+    }
+
+    [TestMethod]
     public async Task ReassignedAliasDoesNotInheritThePreviousMachinesLiveTree()
     {
         using var p = new Peer();

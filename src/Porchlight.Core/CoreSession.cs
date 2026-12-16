@@ -509,7 +509,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             // Retire the prior binding, not full records buffered since the last confirmed listing.
             foreach (var old in previous)
-                if (!old.IsLocal && !machines.Any(m => m.Name == old.Name && m.Id == old.Id)) catalog.RetireRoute(old.Name, machinesConfirmedThrough);
+                if (!old.IsLocal && !machines.Any(m => m.Name == old.Name && m.Id == old.Id)) catalog.RetireRoute(old, machinesConfirmedThrough);
             if (supportsDocuments)
             {
                 foreach (var old in previous.Except(machines).Where(m => m.Available)) RetireLayout(old);
