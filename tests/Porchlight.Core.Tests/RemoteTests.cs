@@ -114,7 +114,7 @@ public class RemoteTests
         if (pending) await ExpectMachinePoll(p, clock);
         var close = s.DisposeAsync(); await p.Expect(4, 2);
         if (pending) await Machines(p, Machine(state: "connecting"));
-        clock.Advance(TimeSpan.FromMinutes(1));
+        clock.Advance(TimeSpan.FromSeconds(1)); // Cross the poll tick, not the two-second CLOSE deadline.
         await p.Write(4, 2, []); await close.AsTask().WaitAsync(TimeSpan.FromSeconds(4));
         await p.ExpectEnd(); clock.Advance(TimeSpan.FromMinutes(1));
     }

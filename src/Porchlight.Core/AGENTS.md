@@ -12,7 +12,8 @@
 
 # Attachment lifetime and I/O
 
-- The gateway session owns the catalog. Each attachment owns its decoder and bounded queue of ordered writes.
+- The gateway session owns the catalog and one workspace and one auxiliary attachment. Pin each to its execution machine ID. Match grants by request ID and streams by unique channel; each owns its decoder, ordered write queue, credits and deadlines.
+- Send both CLOSEs before waiting on shutdown. While another viewer needs the pipe, retire a timed-out renderer but reserve its slot until refusal or CLOSE; discard late data and close late grants without replaying input.
 - Credit original bytes only after the decoder and renderer accept them, not on pipe read.
 - Coalesce pending program clipboard writes per pane. Check authorization at UI delivery; an explicit user copy supersedes earlier queued text.
 - `CursorBlinkStream` forwards each decoded chunk synchronously. Only renderer-local cursor blink edits wait for a safe VT boundary, including across chunk boundaries; explicit program cursor choices take precedence.
@@ -48,7 +49,7 @@
 - Break reporting parent cycles at a direct tab so inherited children stay nested under their parents.
 - Treat snapshots, replacement records, and newly available routes as baselines, not notification edges. Settle a working turn's final status against its following turn number before deciding what was seen.
 - Drain coalesced notices oldest first by their latest notification edge, so a burst between UI updates preserves display priority.
-- Watch only the exact granted attachment. Clear the watch on detach or stream end; ignore stale activations through and after CLOSE until a new grant.
+- Watch only the exact granted, uncovered workspace attachment. Clear the watch on auxiliary request, workspace detach or stream end. Ignore stale activations while covered or detaching; uncovering alone never sets a watch.
 - Watching is local and synchronous. Pin `porchlight.seen` writes to the machine ID and coalesce them per terminal, independently of launch and kill requests.
 
 # Notification routing

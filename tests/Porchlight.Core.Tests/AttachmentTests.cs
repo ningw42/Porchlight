@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -8,6 +9,113 @@ namespace Porchlight.Core.Tests;
 public class AttachmentTests
 {
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
+
+    [TestMethod]
+    public async Task TwoViewsOfLocalAndRemoteTwinsKeepIndependentStreamsOnOnePipe()
+    {
+        using var p = new Peer();
+        const string remote = "studio/t74";
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned(remote)], docs: false, remote: true);
+        var localText = new StringBuilder(); var remoteText = new StringBuilder();
+        var workspace = s.Attach(Peer.Address, 24, 80, c => localText.Append(c), s.Identity.Id);
+        var auxiliary = s.Attach(remote, 20, 60, c => remoteText.Append(c), Peer.Studio, AttachmentRole.Auxiliary);
+        var (a, localArgs) = await p.Request("terminal.attach");
+        var (b, remoteArgs) = await p.Request("terminal.attach");
+        Assert.AreEqual(Peer.Address, localArgs.GetProperty("terminal").GetString());
+        Assert.AreEqual(Peer.Studio + "/t74", remoteArgs.GetProperty("terminal").GetString());
+        Assert.ThrowsExactly<CoreException>(() => s.Attach(remote, 10, 20, _ => { }, Peer.Studio, AttachmentRole.Auxiliary));
+        workspace.Input("a"u8, synchronousReply: true);
+        auxiliary.Input("b"u8, synchronousReply: true);
+        await p.Attached(b, 7, remote, auto: false);
+        CollectionAssert.AreEqual("b"u8.ToArray(), await p.Expect(7, 0));
+        await p.Attached(a);
+        CollectionAssert.AreEqual("a"u8.ToArray(), await p.Expect(4, 6));
+        workspace.Resize(20, 90); auxiliary.Focus(true); auxiliary.Resize(30, 100);
+        CollectionAssert.AreEqual(new byte[] { 90, 0, 20, 0 }, await p.Expect(4, 3));
+        CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(7, 4));
+        CollectionAssert.AreEqual(new byte[] { 100, 0, 30, 0 }, await p.Expect(7, 3));
+        await p.Write(4, 0, [0xe2]); await p.Credit(4, 1);
+        await p.Write(7, 0, "remote"u8.ToArray()); await p.Credit(7, 6);
+        await p.Detach(auxiliary, 7); LateCallbacks(auxiliary);
+        await p.Write(4, 0, [0x82, 0xac]); await p.Credit(4, 2);
+        Assert.AreEqual("€", localText.ToString()); Assert.AreEqual("remote", remoteText.ToString());
+        await p.Detach(workspace, 4);
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task ShutdownClosesBothChannelsWithoutWaitingForTheFirstAck(bool granted)
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
+        var workspace = await p.Attach(s, _ => { });
+        var auxiliary = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id, AttachmentRole.Auxiliary);
+        int id = (await p.Request("terminal.attach")).Id;
+        if (granted) { await p.Attached(id, 7, "t8"); Assert.IsTrue(await auxiliary.Accepted); }
+        var shutdown = s.DisposeAsync().AsTask();
+        Assert.IsEmpty(await p.Expect(4, 2));
+        if (!granted) await p.Attached(id, 7, "t8"); // crosses the workspace CLOSE
+        Assert.IsEmpty(await p.Expect(7, 2));
+        await p.Write(7, 2, []);
+        Assert.IsTrue((await auxiliary.Completion.WaitAsync(Limit)).IsLocalDetach);
+        Assert.IsFalse(workspace.Completion.IsCompleted);
+        await p.Write(4, 2, []); await shutdown.WaitAsync(Limit);
+        Assert.IsTrue((await workspace.Completion).IsLocalDetach);
+        await p.ExpectEnd();
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task LateGrantOrAckAfterTimeoutCannotDisturbTheOtherChannel(bool granted)
+    {
+        var clock = new FakeTimeProvider();
+        using var p = new Peer();
+        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        var text = new StringBuilder();
+        var auxiliary = s.Attach("t8", 24, 80, c => text.Append(c), s.Identity.Id, AttachmentRole.Auxiliary);
+        int id = (await p.Request("terminal.attach")).Id;
+        var workspace = await p.Attach(s, _ => { }); // granting this cannot disarm the other timer
+        if (granted)
+        {
+            await p.Attached(id, 7, "t8"); Assert.IsTrue(await auxiliary.Accepted);
+            _ = auxiliary.DisposeAsync(); Assert.IsEmpty(await p.Expect(7, 2));
+        }
+        else auxiliary.Input("discard"u8);
+        clock.Advance(TimeSpan.FromSeconds(granted ? 2 : 10));
+        Assert.AreEqual(EndKind.Disconnected, (await auxiliary.Completion.WaitAsync(Limit)).Kind);
+        Assert.AreEqual(granted, await auxiliary.Accepted);
+        workspace.Input("live"u8); CollectionAssert.AreEqual("live"u8.ToArray(), await p.Expect(4, 0));
+        if (!granted) { await p.Attached(id, 7, "t8"); Assert.IsEmpty(await p.Expect(7, 2)); }
+        await p.Write(7, 0, "late"u8.ToArray()); await p.Write(7, 2, []); await p.Fence();
+        Assert.AreEqual("", text.ToString());
+        var next = s.Attach("t8", 30, 90, _ => { }, s.Identity.Id, AttachmentRole.Auxiliary);
+        await p.Attached((await p.Request("terminal.attach")).Id, 7, "t8"); Assert.IsTrue(await next.Accepted);
+        await p.Detach(next, 7); await p.Detach(workspace, 4); await s.DisposeAsync();
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task LosingOwnershipOrExecutionRouteClosesOnlyTheAffectedLease(bool offline)
+    {
+        using var p = new Peer();
+        const string remote = "studio/t74";
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned(remote)], docs: false, remote: true);
+        var workspace = await p.Attach(s, _ => { });
+        var auxiliary = s.Attach(remote, 24, 80, _ => { }, Peer.Studio, AttachmentRole.Auxiliary);
+        await p.Attached((await p.Request("terminal.attach")).Id, 7, remote); Assert.IsTrue(await auxiliary.Accepted);
+        if (offline)
+        {
+            s.RefreshMachines();
+            await p.Reply((await p.Request("machine.list")).Id, new { machines = Array.Empty<object>() });
+            await p.Write(4, 0, "live"u8.ToArray());
+            Assert.IsEmpty(await p.Expect(7, 2)); await p.Credit(4, 4);
+        }
+        else
+        {
+            int bytes = await p.WriteTerminalEvent(81, remote, "labels", new { labels = new { } });
+            Assert.IsEmpty(await p.Expect(7, 2)); await p.Credit(9, bytes);
+        }
+        await p.Write(7, 2, []); Assert.IsTrue((await auxiliary.Completion.WaitAsync(Limit)).IsLocalDetach);
+        workspace.Input("live"u8); CollectionAssert.AreEqual("live"u8.ToArray(), await p.Expect(4, 0));
+        await p.Detach(workspace, 4);
+    }
 
     static void LateCallbacks(TerminalAttachment old)
     {

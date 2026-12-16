@@ -236,22 +236,24 @@ public sealed partial class CoreSession
         {
             directory = next;
             publishedSeq = catalog.Sequence;
-            // Selection and lease can differ while switching viewers. Only check each target once.
-            if (selectedExit != null) ObserveOwnership(selectedExit.Target);
-            if (active != null && active.Target != selectedExit?.Target) ObserveOwnership(active.Target);
+            // The selection can differ from either lease during a viewer handoff.
+            if (selectedExit != null)
+            {
+                if (Disowned(selectedExit.Target)) selectedExit.RevokePlacement();
+                else selectedExit.ObservePlacement(directory);
+            }
+            foreach (var lease in attachments)
+                if (Disowned(lease.Target)) BeginDetach(lease);
             ledger.Publish(next, change);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
     }
 
     // Reader under gate. A still-live tab losing ownership isn't an exit, even after an accepted kill.
-    void ObserveOwnership(TerminalRef target)
+    bool Disowned(TerminalRef target)
     {
-        bool disowned = catalog.IsLive(target.Address) && !directory.Terminals.Any(t => t.Address == target.Address) &&
-            machines.Any(m => m.Available && m.Id == target.MachineId);
-        if (disowned && active?.Target == target) BeginDetach(active);
-        if (selectedExit?.Target != target) return;
-        if (disowned) selectedExit.RevokePlacement();
-        else selectedExit.ObservePlacement(directory);
+        var machine = machines.FirstOrDefault(m => m.Id == target.MachineId && m.RouteAlias == LiveTerminal.AliasOf(target.Address));
+        return machine == null || machine.Available && catalog.IsLive(target.Address) &&
+            !directory.Terminals.Any(t => t.Address == target.Address);
     }
 }

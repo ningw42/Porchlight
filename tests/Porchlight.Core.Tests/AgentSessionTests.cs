@@ -125,6 +125,30 @@ public class AgentSessionTests
         await peer.Detach(pane, 4);
     }
 
+    [TestMethod]
+    public async Task AuxiliaryLoadingAndGrantPreventEitherPaneFromWatchingUntilUncovered()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")], actions: true);
+        var workspace = await p.Attach(s, _ => { }, "t1");
+        var target = new TerminalRef("peer", "t1");
+        s.Watch(target); await p.Reply(await Label(p, "t1", "0"), new { });
+        var auxiliary = s.Attach("t2", 24, 80, _ => { }, "peer", AttachmentRole.Auxiliary);
+        int id = (await p.Request("terminal.attach")).Id;
+        s.Watch(target); // stale activation during loading
+        await Send(p, Status(1, "done"), Turn(2, 1, "done"));
+        Assert.AreEqual(target, s.DrainNotifications().Single().Notification!.Target);
+        await p.Attached(id, 7, "t2"); Assert.IsTrue(await auxiliary.Accepted);
+        s.Watch(new("peer", "t2")); s.Watch(target);
+        await Send(p, Status(3, "blocked", terminal: "t2"));
+        Assert.AreEqual("t2", s.DrainNotifications().Single().Notification!.Target.Address);
+        Assert.AreEqual(AgentStatus.Done, s.Agents.Single(a => a.Target == target).Status);
+        await p.Detach(auxiliary, 7);
+        s.Watch(target); await p.Reply(await Label(p, "t1", "1"), new { });
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target == target).Status);
+        await p.Detach(workspace, 4);
+    }
+
     static async Task<int> Label(Peer p, string route, string turn)
     {
         var (id, args) = await p.Request("terminal.label");
