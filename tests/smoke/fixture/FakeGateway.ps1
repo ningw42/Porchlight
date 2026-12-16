@@ -416,6 +416,10 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             }
             $result = $layouts[$machine]
             if (!$result) { throw 'Unexpected document target' }
+            if ($state.withholdLayout -ceq $machine) {
+                $state.layoutWithheld = $true
+                continue messages
+            }
             if ($state.delayLocalLayout -and !$request.params.on) {
                 # The selected descendant has no discoverable origin until this reply.
                 Start-Sleep -Milliseconds 3500

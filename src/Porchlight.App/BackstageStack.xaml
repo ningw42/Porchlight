@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Style="{StaticResource SubtleButtonStyle}" Visibility="Collapsed" Padding="6,0" ToolTipService.ToolTip="Backstage">
   <StackPanel Orientation="Horizontal" Spacing="5">
-    <PathIcon Width="14" Height="14" Data="M 0,4 8,0 16,4 8,8 Z M 0,7 1.5,6.25 8,9.5 14.5,6.25 16,7 8,11 Z M 0,10 1.5,9.25 8,12.5 14.5,9.25 16,10 8,14 Z" />
+    <PathIcon Width="16" Height="14" Data="M 0,4 8,0 16,4 8,8 Z M 0,7 1.5,6.25 8,9.5 14.5,6.25 16,7 8,11 Z M 0,10 1.5,9.25 8,12.5 14.5,9.25 16,10 8,14 Z" />
     <TextBlock x:Name="CountText" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" />
   </StackPanel>
 </Button>

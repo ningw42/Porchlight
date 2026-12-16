@@ -45,6 +45,36 @@ public class TerminalOwnershipTests
     }
 
     [TestMethod]
+    public async Task ExactStartupWaitsOnlyForTheLiveTargetsAvailableOriginLayout()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([
+            Agent("t1"), new { address = "t2", state = "finished", parent = "t1" },
+            Agent("studio/t3", "t2"), Agent("studio/t4", "t8"), Agent("studio/t5", "studio/t5"),
+            Agent("studio/t6"), Agent("t7", "offline/t1"), Agent("t9", "core-studio/t6")
+        ], docs: true, remote: true);
+        var local = s.Directory.Machines.Single(m => m.IsLocal);
+        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
+        Assert.IsTrue(s.Directory.AwaitingLayout(local, "t1"));
+        Assert.IsTrue(s.Directory.AwaitingLayout(remote, "studio/t3"));
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t2")); // finished
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t8")); // missing
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t7")); // unavailable origin
+        Assert.IsFalse(s.Directory.AwaitingLayout(remote, "studio/t4")); // missing parent
+        Assert.IsFalse(s.Directory.AwaitingLayout(remote, "studio/t5")); // cycle
+        await p.ReplyLayout();
+        int studio = await p.ReadDocument(Peer.Studio);
+        await p.Fence();
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t1"));
+        Assert.IsFalse(s.Directory.AwaitingLayout(remote, "studio/t3"));
+        Assert.IsTrue(s.Directory.AwaitingLayout(local, "t9"));
+        await p.Reply(studio, Peer.Layout(Peer.Space("work", "/Work", "t6")));
+        await p.Fence();
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t9"));
+        Assert.AreEqual("t9", s.Directory.Backstage.Single().Address);
+    }
+
+    [TestMethod]
     public async Task MirroredChildrenUseGatewayAddressesAndCollapseFinishedIntermediateHops()
     {
         using var p = new Peer();

@@ -142,12 +142,14 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         return true;
     }
 
-    internal void Slide(bool open, double fullWidth)
+    internal void Slide(bool open, double fullWidth, Thickness border = default)
     {
         // On expansion hold just the surface so the scrollbar still fits. On
         // collapse reveal the final-width grid from the left, clipping at the right.
         if (open && HoldDrawingSurface(0)) return;
-        host.Width = fullWidth * widthShare;
+        // A card's 88% includes its stroke. Staging the outer width on the
+        // inner host can add a column that disappears as the animation ends.
+        host.Width = Math.Max(0, fullWidth * widthShare - border.Left - border.Right);
         host.HorizontalAlignment = open ? HorizontalAlignment.Left : HorizontalAlignment.Right;
     }
 

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Porchlight.Core;
 
 namespace Porchlight.App;
@@ -12,6 +13,8 @@ public sealed partial class MainWindow
     BackstagePicker? picker;
     BackstageTerminal? card;
     BackstageScope? cardScope;
+    ViewerHost? cardView;
+    Task releasingCard = Task.CompletedTask;
 
     void ShowSpaceBackstage(object sender, RoutedEventArgs args)
     {
@@ -32,7 +35,7 @@ public sealed partial class MainWindow
             picker = null;
             if (closing) return;
             if (target != null) OpenCard(target, scope);
-            else RestorePaneFocus((auxiliary ?? viewerHost).Mounted);
+            else RestorePaneFocus((cardView ?? viewerHost).Mounted);
         });
         picker.Update(directory, requested);
         picker.Show(anchor, placement);
@@ -40,8 +43,9 @@ public sealed partial class MainWindow
 
     async void OpenCard(TerminalRef target, BackstageScope scope)
     {
-        if (closing || session?.Directory is not { } directory ||
-            directory.Backstage.FirstOrDefault(t => t.Target == target) is not { } item) return;
+        if (closing || session is not { } gateway) return;
+        var directory = gateway.Directory;
+        if (directory.Backstage.FirstOrDefault(t => t.Target == target) is not { } item) return;
         startupPending = false;
         if (createIntent == selectionIntent) ++selectionIntent;
         bool same = card?.Target == target && ExitBanner.Visibility != Visibility.Visible;
@@ -52,20 +56,49 @@ public sealed partial class MainWindow
         RefreshBackstage(directory);
         if (same)
         {
-            RestorePaneFocus(auxiliary?.Mounted);
+            RestorePaneFocus(cardView?.Mounted);
             return;
         }
-        // Retiring the previous stream must not uncover or mark the workspace seen.
-        _ = CloseAuxiliaryAsync();
-        CardLoading.IsActive = true;
+
+        // Cover before waiting for the previous renderer. Switching cards must
+        // never briefly re-enable input or mark the workspace seen.
+        var previous = RetireCardView();
+        var view = cardView = new ViewerHost(BackstageHost, 0.88);
+        bool Current() => !closing && view == cardView;
         try
         {
-            if (await OpenAuxiliaryAsync(BackstageHost, target, 0.88)) CardLoading.IsActive = false;
+            CardLoading.IsActive = true;
+            SyncWatchAndSidebar();
+            viewerHost.SetInteractive(false);
+            if (mainActive) DismissBackstage.Focus(FocusState.Programmatic);
+            var loadingFocus = view.SafeFocusMarker();
+            await previous;
+            if (loadingSettings != null) await loadingSettings;
+            if (!Current()) return;
+            if (session != gateway || gateway.Directory.Backstage.FirstOrDefault(t => t.Target == target) is not { } live)
+                throw new CoreException("That terminal or machine is no longer available.");
+            view.Activate(mainActive);
+            var bridge = MountViewer(view, gateway, target, live.Machine.IsLocal, AttachmentRole.Auxiliary);
+            bool ready = await bridge.Ready;
+            if (!Current()) return;
+            CardLoading.IsActive = false;
+            if (ready && mainActive && !bridge.Completion.IsCompleted && view.SafeFocusMarker() == loadingFocus) view.Focus();
+
+            var end = await bridge.Completion;
+            if (!Current()) return;
+            if (end.Kind == EndKind.Exited)
+            {
+                ExitMessage.Text = end.Message;
+                ExitBanner.Visibility = Visibility.Visible;
+                return;
+            }
         }
         catch (Exception ex) when (ex is CoreException || TerminalHost.IsNativeFailure(ex))
         {
-            if (!closing) ShowStatus(ex is CoreException ? ex.Message : "Could not host the Backstage terminal.");
+            if (!Current()) return;
+            ShowStatus(ex is CoreException ? ex.Message : "Could not host the Backstage terminal.");
         }
+        DismissCard(automatic: true);
     }
 
     void RefreshBackstage(MachineDirectory directory)
@@ -74,7 +107,7 @@ public sealed partial class MainWindow
         if (card == null || cardScope == null) return;
         if (!directory.Machines.Contains(card.Origin) || !directory.Machines.Contains(card.Machine))
         {
-            DismissCard();
+            DismissCard(automatic: true);
             return;
         }
         // Catalog removal can precede final DATA and CLOSE. Retain the last
@@ -129,27 +162,38 @@ public sealed partial class MainWindow
         Breadcrumbs.Children.Add(new FontIcon { Glyph = "\uE76C", FontSize = 10 });
     }
 
-    void CardEnded(SessionEnd end)
+    Task RetireCardView()
     {
-        if (end.Kind != EndKind.Exited) { DismissCard(); return; }
-        ExitMessage.Text = end.Message;
-        ExitBanner.Visibility = Visibility.Visible;
-        CardLoading.IsActive = false;
+        var view = cardView;
+        cardView = null;
+        if (view?.Mounted != null) releasingCard = view.DismissAsync();
+        return releasingCard;
+    }
+
+    bool CardHasFocus()
+    {
+        // The native focus marker stands in for TermControl without projecting it.
+        for (var node = cardView?.SafeFocusMarker() as DependencyObject; node != null; node = VisualTreeHelper.GetParent(node))
+            if (node == BackstageCard) return true;
+        return false;
     }
 
     void BackdropTapped(object sender, TappedRoutedEventArgs args) => DismissCard();
     void DismissClicked(object sender, RoutedEventArgs args) => DismissCard();
 
-    void DismissCard()
+    void DismissCard(bool automatic = false)
     {
         if (card == null) return;
+        bool restore = mainActive && (!automatic || CardHasFocus());
         card = null;
         cardScope = null;
         BackstageLayer.Visibility = Visibility.Collapsed;
         CardLoading.IsActive = false;
-        _ = CloseAuxiliaryAsync();
+        _ = RetireCardView();
+        viewerHost.SetInteractive(true);
+        SyncWatchAndSidebar();
         SelectionStatus();
-        if (!mainActive) return;
+        if (!restore) return;
         if (ReadyPane != null) RestorePaneFocus(viewerHost.Mounted);
         else if (requested != null) focusOnUncover = (revision, viewerHost.SafeFocusMarker());
     }

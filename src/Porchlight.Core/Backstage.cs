@@ -45,7 +45,7 @@ internal sealed partial class TerminalCatalog
             return LiveTerminal.IsLocal(id) ? Execution(parent)?.AddressOf(id) : null;
         }
 
-        // Walk outwards from placed origins. With one immutable parent per address,
+        // Walk outwards from available origins. With one immutable parent per address,
         // no cycle or missing-parent component can ever be reached from a root.
         var children = lineage.Where(e => e.Value.Parent != null).ToLookup(e => Resolve(e.Value.Parent), e => e.Key);
         var tabs = directory.Terminals.ToDictionary(t => t.Address);
@@ -57,8 +57,11 @@ internal sealed partial class TerminalCatalog
             var tab = tabs.GetValueOrDefault(address);
             var saved = layouts?.GetValueOrDefault(origin.Id)?.Locate(LiveTerminal.LocalIdOf(address), null).SpaceId;
             if (saved != null || live.ContainsKey(address)) edge.SavedSpace = saved;
-            if ((tab?.Space.Id ?? edge.SavedSpace ?? edge.Label) is not { } id) continue;
-            var space = spaces.GetValueOrDefault((origin.Id, id));
+            var id = tab?.Space.Id ?? edge.SavedSpace ?? edge.Label;
+            bool awaiting = directory.AwaitingLayout(origin);
+            if (id == null && !awaiting) continue;
+            if (awaiting && live.ContainsKey(address)) directory.PendingPlacements.Add(new(origin.Id, address));
+            var space = id == null ? null : spaces.GetValueOrDefault((origin.Id, id));
             pending.Push((address, null));
             while (pending.TryPop(out var current))
             {
@@ -67,8 +70,13 @@ internal sealed partial class TerminalCatalog
                     var parent = current.Parent;
                     if (live.TryGetValue(child, out var entry) && Execution(child) is { Available: true } machine)
                     {
-                        parent = new(new(machine.Id, child), machine, origin, space, tab, parent, entry.Title, entry.Program.Name, entry.Folder);
-                        nodes.Add(parent);
+                        var target = new TerminalRef(machine.Id, child);
+                        if (awaiting) directory.PendingPlacements.Add(target);
+                        if (id != null)
+                        {
+                            parent = new(target, machine, origin, space, tab, parent, entry.Title, entry.Program.Name, entry.Folder);
+                            nodes.Add(parent);
+                        }
                     }
                     pending.Push((child, parent));
                 }

@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Input;
 using Porchlight.Core;
 using Windows.System;
@@ -25,11 +26,15 @@ internal sealed record BackstageScope(string MachineId, string? SpaceId = null, 
     }
 }
 
-internal sealed record BackstageChoice(BackstageTerminal Terminal, string Header, string Path, bool Current)
+internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<BackstageChoice>(rows)
+{
+    public string Header => this[0].Terminal.Root?.Title ?? "Closed Terminals";
+}
+
+internal sealed record BackstageChoice(BackstageTerminal Terminal, string Path, bool Current)
 {
     public string Title => Terminal.Title;
     public string Caption => Terminal.Folder is { } folder ? $"{Terminal.Address} · {folder}" : Terminal.Address;
-    public bool HasHeader => Header.Length > 0;
     public bool HasPath => Path.Length > 0;
     public override string ToString() => $"{Title}, {Caption}";
 }
@@ -37,6 +42,7 @@ internal sealed record BackstageChoice(BackstageTerminal Terminal, string Header
 public sealed partial class BackstagePicker : Grid
 {
     readonly Flyout flyout = new();
+    readonly CollectionViewSource groups = new() { IsSourceGrouped = true };
     readonly BackstageScope scope;
     readonly TerminalRef? current;
     BackstageTerminal[] items = [];
@@ -85,10 +91,14 @@ public sealed partial class BackstagePicker : Grid
             var path = string.Join(" › ", Ancestors(t).Select(a => a.Title));
             if (!Matches(t.Title) && !Matches(t.Address) && !Matches(t.Program) && !Matches(t.Folder) &&
                 !Matches(t.Root?.Title) && !Matches(path)) continue;
-            bool header = scope.Grouped && (rows.Count == 0 || rows[^1].Terminal.Root != t.Root);
-            rows.Add(new(t, header ? t.Root?.Title ?? "Closed Terminals" : "", path, t.Target == current));
+            rows.Add(new(t, path, t.Target == current));
         }
-        Results.ItemsSource = rows;
+        if (scope.Grouped)
+        {
+            groups.Source = rows.GroupBy(r => r.Terminal.Root?.Address).Select(g => new BackstageGroup(g)).ToArray();
+            Results.ItemsSource = groups.View;
+        }
+        else Results.ItemsSource = rows;
         Empty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (rows.Count != 0) Select(Math.Max(0, rows.FindIndex(r => r.Terminal.Target == previous)));
     }

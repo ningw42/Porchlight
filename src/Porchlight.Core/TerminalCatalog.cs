@@ -148,7 +148,7 @@ internal sealed partial class TerminalCatalog
         var prior = lineage.GetValueOrDefault(id!);
         lineage[id!] = new(parent, label, seq) { SavedSpace = prior?.SavedSpace };
         if (state != "live" || t.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String)
-            return live.Remove(id!) || prior != lineage[id!];
+            return live.Remove(id!) || prior == null || prior.Parent != parent || prior.Label != label;
         var report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Seen: Seen(labels)));
         t.TryGetProperty("foreground", out var fg);
         var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? previous?.GetValueOrDefault(id!, seq) ?? seq;

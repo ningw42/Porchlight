@@ -22,6 +22,19 @@ function Results {
     if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
 }
 
+function CheckGroupHeader($name) {
+    $byName = [PropertyCondition]::new([AutomationElement]::NameProperty, $name)
+    $header = WaitFor "visible group header: $name" {
+        $element = (FindId Results).FindFirst('Descendants', $byName)
+        if ($element -and !$element.Current.IsOffscreen) { $element }
+    }
+    foreach ($item in Results) {
+        if ($item.FindFirst('Descendants', $byName) -or $item.Current.BoundingRectangle.IntersectsWith($header.Current.BoundingRectangle)) {
+            throw "Group header '$name' is inside selectable terminal '$($item.Current.Name)'"
+        }
+    }
+}
+
 $Startup = 'Default'
 Invoke-SmokeFixture -BeforeConnect {
     $state.extraTargets = @{
@@ -35,6 +48,7 @@ Invoke-SmokeFixture -BeforeConnect {
     InvokeButton SpaceBackstage
     [void](WaitFor 'single-item picker before attaching' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results)[0].Current.Name -like 'worker, studio/t85*' })
     if (FindId BackstageCard) { throw 'A single item bypassed the picker' }
+    CheckGroupHeader pwsh
     SendFixtureKey $root Escape
     CheckTerminalFocus t74
     InvokeButton SpaceBackstage
@@ -142,11 +156,27 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     if (FindId BackstageCard) { throw 'Explicit navigation left the card open' }
 }
 
-Invoke-SmokeFixture -SelectBackstage 'studio/t85' -BeforeConnect {
+# Only the live target's origin can supply a missing placement. Neither an
+# unrelated layout nor an unresponsive origin can suppress the error forever.
+foreach ($withheld in 'core-studio', 'core-local') {
+    Invoke-SmokeFixture -SelectAddress 'studio/t85' -ExpectUnavailable -BeforeConnect {
+        $state.withholdLayout = $withheld
+        $state.extraTargets = @{
+            t89 = @{address='t89'; state='live'}
+            'core-studio/t85' = @{address='studio/t85'; state='live'; parent=$(if ($withheld -eq 'core-local') { 't74' } else { 't89' })}
+        }
+    } -Test {
+        [void](WaitFor "withheld layout on $withheld" { $state.layoutWithheld })
+        if (FindId BackstageCard) { throw 'An unknown placement opened a card' }
+    }
+}
+
+Invoke-SmokeFixture -SelectAddress 'studio/t85' -BeforeConnect {
     $state.delayLocalLayout = $true
     $state.layouts = [hashtable]::Synchronized(@{})
     $state.extraTargets = @{
         'core-studio/t85' = @{address='studio/t85'; name='helper'; state='live'; parent='t74'}
+        t86 = @{address='t86'; name='sibling child'; state='live'; parent='t76'}
     }
     $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='core-studio/t85'; resizeCount=0})
     (FindId SidebarToggle).SetFocus()
@@ -161,9 +191,18 @@ Invoke-SmokeFixture -SelectBackstage 'studio/t85' -BeforeConnect {
     CheckCard core-studio/t85
     if (FindId Crumb-t74) { throw 'Exited root is still in the breadcrumb' }
     InvokeButton CardSwitcher
-    [void](WaitFor 'Closed Terminals group after handoff' {
-        (FindId BackstageSearch).Current.HasKeyboardFocus -and (FindId Results).FindFirst('Descendants',[PropertyCondition]::new([AutomationElement]::NameProperty,'Closed Terminals'))
-    })
+    [void](WaitFor 'switcher search after handoff' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    CheckGroupHeader 'work sibling'
+    CheckGroupHeader 'Closed Terminals'
+    $rows = @(Results)
+    if ($rows.Count -ne 2 -or $rows[0].Current.Name -notlike 'sibling child,*') { throw 'Expected live tab before Closed Terminals' }
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'Down skips the closed group header' { $rows[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected })
+    SendFixtureKey $root UpArrow
+    [void](WaitFor 'Up returns to the live group' { $rows[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected })
+    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('studio/t85')
+    [void](WaitFor 'filtered closed group only' { @(Results).Count -eq 1 -and @(Results)[0].Current.Name -like 'helper,*' })
+    CheckGroupHeader 'Closed Terminals'
     SendFixtureKey $root Escape
     CheckCard core-studio/t85
     $state.holdAttach = $true

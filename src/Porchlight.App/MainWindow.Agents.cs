@@ -13,7 +13,7 @@ public sealed partial class MainWindow
     const string StaleAgentNotice = "That terminal is no longer available.";
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalRef? viewed, shownViewed;
-    TerminalRef? ReadyPane => card == null && auxiliary == null && viewerHost.Mounted?.Completion.IsCompleted == false ? viewed : null;
+    TerminalRef? ReadyPane => card == null && viewerHost.Mounted?.Completion.IsCompleted == false ? viewed : null;
     bool mainActive, settingsActive, settlingActivation;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;

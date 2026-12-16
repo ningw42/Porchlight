@@ -3,8 +3,6 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using WinRT;
 
@@ -48,35 +46,11 @@ public sealed partial class MainWindow
             await pipe.ConnectAsync(3000, stop);
             using var reader = new StreamReader(pipe);
             using var writer = new StreamWriter(pipe) { AutoFlush = true };
-            const double share = 0.88;
-            var layer = new Grid();
-            foreach (double width in new[] { (1 - share) / 2, share, (1 - share) / 2 })
-                layer.ColumnDefinitions.Add(new() { Width = new GridLength(width, GridUnitType.Star) });
-            var second = new Border { Margin = new Thickness(0, 32, 0, 32) };
-            Grid.SetColumn(second, 1);
-            AutomationProperties.SetName(second, "Auxiliary");
-            AutomationProperties.SetAutomationId(second, "AuxiliaryHost");
-            layer.Children.Add(second);
             while (await reader.ReadLineAsync(stop) is { } command)
             {
-                if (command == "mount")
-                {
-                    WorkspaceFrame.Children.Insert(1, layer);
-                    bool mounted = await OpenAuxiliaryAsync(second, new("core-studio", "studio/t74"), share);
-                    if (!mounted) WorkspaceFrame.Children.Remove(layer);
-                    await writer.WriteLineAsync(mounted ? "mounted" : "refused");
-                    continue;
-                }
-                if (command == "dismiss")
-                {
-                    await CloseAuxiliaryAsync();
-                    WorkspaceFrame.Children.Remove(layer);
-                    await writer.WriteLineAsync("dismissed");
-                    continue;
-                }
                 if (command == "fail-close")
                 {
-                    second.Tag = "fail-close";
+                    BackstageHost.Tag = "fail-close";
                     await writer.WriteLineAsync("armed");
                     continue;
                 }
@@ -85,12 +59,12 @@ public sealed partial class MainWindow
                     await writer.WriteLineAsync(clipboardWrites.ToString());
                     continue;
                 }
-                if (command is not ("open" or "fail" or "retire" or "auxiliary-link")) return;
+                if (command is not ("open" or "fail" or "retire" or "card-link")) return;
                 shellCalls = 0;
                 shellDigest = null;
                 failLaunch = command == "fail";
                 processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                using (var host = MarshalInspectable<Border>.CreateMarshaler(command == "auxiliary-link" ? second : PaneHost))
+                using (var host = MarshalInspectable<Border>.CreateMarshaler(command == "card-link" ? BackstageHost : PaneHost))
                 {
                     int hr;
                     while ((hr = ActivateFixtureLink(host.ThisPtr)) == 1) await Task.Delay(50, stop);

@@ -43,7 +43,11 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
             .OrderBy(s => s.Id, StringComparer.Ordinal);
         return [.. saved, .. unsaved];
     }
-    public bool AwaitingLayout(Machine machine) => machine.Available && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
+    // A mirrored terminal can depend on another machine's layout, never on
+    // an unrelated outstanding read. Only live, rooted targets enter this set.
+    internal HashSet<TerminalRef> PendingPlacements { get; } = [];
+    public bool AwaitingLayout(Machine machine, string? address = null) => machine.Available && ExpectsLayouts &&
+        (address == null ? !LayoutSpaces.ContainsKey(machine.Id) : PendingPlacements.Contains(new(machine.Id, address)));
 
     public TerminalSpace? StartupSpace(Machine machine, string? address)
     {
