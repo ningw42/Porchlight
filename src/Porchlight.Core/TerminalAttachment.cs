@@ -29,7 +29,12 @@ public sealed class TerminalAttachment : IAsyncDisposable
     internal int RequestId { get; }
     internal TerminalRef Target { get; }
     internal uint Channel { get; private set; }
-    internal bool Detaching { get; set; }
+    public bool Detaching { get => Volatile.Read(ref detaching); internal set => Volatile.Write(ref detaching, value); }
+    bool detaching;
+    internal Queue<Frame> Output { get; } = new();
+    internal int PendingBytes { get; set; }
+    internal Task? Renderer { get; set; }
+    internal SessionEnd? WireEnd { get; set; }
     bool closeIssued;
     internal CoreSession.Outbox Writes { get; } = new();
     bool automaticInput;
@@ -81,7 +86,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
         if (chars.Length != 0) consume!(chars);
     }
 
-    internal SessionEnd Closed(byte[] bytes, bool wasDetaching)
+    internal SessionEnd Closed(byte[] bytes)
     {
         // The reader has sealed Writes under the same gate used by TakeWrite. A
         // merely queued CLOSE (e.g. behind blocked input) cannot have been acknowledged.
@@ -95,7 +100,6 @@ public sealed class TerminalAttachment : IAsyncDisposable
         if (reason is "holder_lost" or "host_shutdown" or "server_stop" or "stopped_by_restart" or "signaled")
             return new(EndKind.Disconnected, "Terminal stream lost; no program exit confirmed.");
         if (reason is not ("exited" or "killed")) throw new InvalidDataException("Invalid close reason.");
-        if (!wasDetaching) Decode([], flush: true);
         string code = msg.TryGetProperty("exit_code", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out var n) ? $" (code {n})" : "";
         return new(EndKind.Exited, "Program " + reason + code + ".");
     }

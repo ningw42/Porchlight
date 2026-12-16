@@ -14,7 +14,7 @@
 
 - The gateway multiplexes one `Workspace` lease per visited Root `TerminalRef` plus at most one `Auxiliary` Backstage lease. Pin each to its execution machine ID. Match grants by request ID and streams by unique channel; keep deadlines, decoding and ordered writes per lease.
 - Send CLOSE on every granted channel before waiting on shutdown. While another viewer needs the pipe, retire a timed-out renderer but reserve its slot until refusal or CLOSE; discard late data and close late grants without replaying input.
-- Credit original bytes only after the decoder and renderer accept them, including for hidden Roots.
+- Drain each lease’s output in order off the pipe reader, bounded by its credit window. Credit original bytes only after decoding and rendering, including for hidden Roots. Join in-flight callbacks before completing a lease.
 - Coalesce pending program clipboard writes per pane. Drop unfocused program writes at receipt and check authorization again at UI delivery; an explicit user copy supersedes earlier queued text.
 - `CursorBlinkStream` forwards each decoded chunk synchronously. Only renderer-local cursor blink edits wait for a safe VT boundary, including across chunk boundaries; explicit program cursor choices take precedence.
 - Distinguish detach, transport loss, and confirmed program exit.
