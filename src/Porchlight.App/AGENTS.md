@@ -11,7 +11,7 @@
 # Selection and lifetime
 
 - Agent jumps validate the exact machine ID and address before changing selection. Only a ready, uncovered workspace in the active main window can be watched. Covering clears the watch and notice suppression before auxiliary mount; neither Settings activation nor keyboard focus determines seen state.
-- Keep the covered workspace mounted, attached and resizing. Disable hit testing, keyboard input and focus, not output or synchronous VT replies. Restore the same view on dismissal. Retire both connections before releasing their respective controls on shutdown.
+- Keep the covered workspace mounted, attached and resizing. Disable hit testing, keyboard input and focus, not output or synchronous VT replies. Uncover immediately on dismissal; defer native release and reuse until the retiring callbacks finish. On shutdown retire both connections in parallel.
 - Remember the selected tab per machine and space for this window only. Enter a neighboring space through the same tab memory as sidebar selection, without expanding a group or changing sidebar mode.
 - Release the viewer and clear the strip and add button as soon as the selected space is pruned. Keep the pending exit through our own detach acknowledgment; a real stream end still belongs to that selection until navigation supersedes it.
 - A create click selects only the shell confirmed by both the launch reply and its catalog placement. An unanswered launch stays pending. After acknowledgment, wait up to 30 seconds for a live placement, then release the controls without retrying or selecting a late tab. Later navigation or disconnect revokes the selection intent.
@@ -35,7 +35,7 @@
 - Give the mounted `TermControl` a fresh, getter-only `ControlSettings` via `UpdateControlSettings` for every control-settings edit. The control owns font, scrollbar, cursor shape, and palette update semantics; keep its connection attached.
 - Cursor blink is renderer-local: deliver live changes at a safe VT boundary, never to the program. The preview paints the effective blink mode as part of its specimen reload.
 - Keep window sizing under user control: program resize requests leave the window and terminal grid unchanged. User-driven pane resizes update the attached terminal, and size queries report the actual grid.
-- At UI delivery, discard hyperlink activations from covered or retired panes before scheduling a shell open. Use the terminal’s execution machine’s locality and keep raw targets out of logs, status messages, and notifications on both success and failure.
+- At UI delivery, discard hyperlink activations from covered or retired panes before scheduling a shell open. Resolve locality from the terminal’s execution machine and keep raw targets out of logs, status messages, and notifications on both success and failure.
 - Clipboard reads require a user paste. Only an explicit, default-off opt-in lets programs in the focused, interactive view write plain text via OSC 52. Keep terminal input, output, and clipboard contents out of logs.
 - Confine WinRT control types and renderer properties (`CursorStyle`, `ScrollbarState`, `IntenseIsBold`/`IntenseIsBright`, `float` font size, comma-formatted `FontFace`, widened `NativeFeatures`) to `ControlSettings` and the native adapter boundary.
 

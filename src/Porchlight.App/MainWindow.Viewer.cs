@@ -12,6 +12,8 @@ public sealed partial class MainWindow
 {
     readonly TerminalOptionsState terminalOptions = new();
     ViewerHost? auxiliary;
+    object? focusAfterCover;
+    Task releasingAuxiliary = Task.CompletedTask;
     TerminalRef? requested;
     readonly ViewerHost viewerHost;
     object? releasedPaneFocus; // Where XAML put focus when it removed the focused terminal.
@@ -90,7 +92,7 @@ public sealed partial class MainWindow
         // connection before Start, so its initial blink precedes the program's first DATA.
         var initial = terminalOptions.Current;
         var bridge = new PaneConnection(gateway, target, role, initial);
-        bool Current() => !closing && host.Interactive && host.Connection == bridge && host.Settings != null && !bridge.Completion.IsCompleted;
+        bool Current() => !closing && host.AcceptsGestures(bridge);
         var dispatcher = DispatcherQueue;
         var copies = new PaneClipboardWrites(drain => dispatcher.TryEnqueue(drain.Invoke),
             () => host.Focused && terminalOptions.Current.AllowOsc52ClipboardWrite, WriteClipboardIfCurrent);
@@ -204,24 +206,34 @@ public sealed partial class MainWindow
     }
 
     // The caller owns layout and chrome. Cover before native Start, not after the grant.
-    async Task OpenAuxiliaryAsync(Border host, TerminalRef target, double widthShare)
+    async Task<bool> OpenAuxiliaryAsync(Border host, TerminalRef target, double widthShare)
     {
         if (closing || auxiliary != null || session is not { } gateway) throw new InvalidOperationException();
-        var directory = gateway.Directory;
-        var machine = directory.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
-        if (machine == null || directory.StartupSpace(machine, target.Address) == null)
-            throw new CoreException("That terminal or machine is no longer available.");
         if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
         var view = auxiliary = new ViewerHost(host, widthShare);
         try
         {
             SyncWatchAndSidebar();
             viewerHost.SetInteractive(false);
+            focusAfterCover = viewerHost.SafeFocusMarker();
+            await releasingAuxiliary;
+            if (loadingSettings != null) await loadingSettings;
+            if (view != auxiliary || closing) return false;
+            var directory = gateway.Directory;
+            var machine = directory.Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
+            if (session != gateway || machine == null || directory.StartupSpace(machine, target.Address) == null)
+                throw new CoreException("That terminal or machine is no longer available.");
             view.Activate(mainActive);
             var bridge = MountViewer(view, gateway, target, machine.IsLocal, AttachmentRole.Auxiliary);
-            if (await bridge.Ready && !bridge.Completion.IsCompleted && view == auxiliary && mainActive && !closing)
-                view.Focus();
+            if (!await bridge.Ready || bridge.Completion.IsCompleted || view != auxiliary || closing)
+            {
+                if (view == auxiliary) await CloseAuxiliaryAsync();
+                return false;
+            }
+            if (mainActive && viewerHost.SafeFocusMarker() == focusAfterCover) view.Focus();
+            focusAfterCover = null;
             _ = ObserveEnd();
+            return true;
 
             async Task ObserveEnd()
             {
@@ -236,28 +248,26 @@ public sealed partial class MainWindow
         }
     }
 
-    async Task CloseAuxiliaryAsync()
+    Task CloseAuxiliaryAsync()
     {
-        if (auxiliary is not { } view) return;
-        await view.Retire();
-        if (view != auxiliary) return;
-        try { if (view.Connection != null) view.CloseAndCaptureFocus(); }
-        finally
+        if (auxiliary is not { } view) return releasingAuxiliary;
+        bool restore = !closing && mainActive && (view.HasKeyboardFocus() || viewerHost.SafeFocusMarker() == focusAfterCover);
+        focusAfterCover = null;
+        auxiliary = null;
+        if (view.Connection != null) releasingAuxiliary = view.DismissAsync();
+        if (!closing)
         {
-            auxiliary = null;
-            if (!closing)
-            {
-                viewerHost.SetInteractive(true);
-                SyncWatchAndSidebar();
-                if (mainActive && ReadyPane != null) RestorePaneFocus(viewerHost.Connection);
-            }
+            viewerHost.SetInteractive(true);
+            SyncWatchAndSidebar();
+            if (restore && ReadyPane != null) RestorePaneFocus(viewerHost.Connection);
         }
+        return releasingAuxiliary;
     }
 
     PaneConnection? FocusedViewer()
     {
         var view = auxiliary ?? viewerHost;
-        return !closing && view.Settings != null && view.HasKeyboardFocus() ? view.Connection : null;
+        return !closing && view.Mounted != null && view.HasKeyboardFocus() ? view.Mounted : null;
     }
 
     void RestorePaneFocus(PaneConnection? captured)

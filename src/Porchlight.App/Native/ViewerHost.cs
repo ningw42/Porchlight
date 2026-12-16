@@ -36,6 +36,8 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
 
     internal PaneConnection? Connection { get; private set; }
     internal TerminalOptionsSession? Settings { get; private set; }
+    internal PaneConnection? Mounted => Settings != null ? Connection : null;
+    internal bool AcceptsGestures(PaneConnection source) => Interactive && Mounted == source && !source.Completion.IsCompleted;
     internal bool Interactive { get; private set; } = true;
     bool active, inside;
     internal bool Focused => Interactive && active && inside;
@@ -59,11 +61,21 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         return Connection?.CloseAsync() ?? Task.CompletedTask;
     }
 
+    // The control stays parented until the last output callback returns.
+    internal async Task DismissAsync()
+    {
+        var stopping = Retire();
+        host.Visibility = Visibility.Collapsed;
+        await stopping;
+        if (Connection != null) CloseAndCaptureFocus();
+    }
+
     internal void Mount(ulong hwnd, TerminalOptions initial, PaneConnection connection,
         TypedEventHandler<object, string> copy, TypedEventHandler<object, TypedEventHandler<object, string>> paste,
         TypedEventHandler<object, string> open)
     {
         Connection = connection;
+        host.Visibility = Visibility.Visible;
         host.GotFocus += GotFocus;
         host.LostFocus += LostFocus;
         var settings = new ControlSettings(initial);

@@ -62,8 +62,9 @@ public sealed partial class MainWindow
                 if (command == "mount")
                 {
                     WorkspaceFrame.Children.Insert(1, layer);
-                    await OpenAuxiliaryAsync(second, new("core-studio", "studio/t74"), share);
-                    await writer.WriteLineAsync("mounted");
+                    bool mounted = await OpenAuxiliaryAsync(second, new("core-studio", "studio/t74"), share);
+                    if (!mounted) WorkspaceFrame.Children.Remove(layer);
+                    await writer.WriteLineAsync(mounted ? "mounted" : "refused");
                     continue;
                 }
                 if (command == "dismiss")

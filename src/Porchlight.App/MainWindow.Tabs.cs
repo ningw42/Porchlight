@@ -75,7 +75,7 @@ public sealed partial class MainWindow
         {
             if (!handoff.Pending) TrackSelection(null);
             if (requested == null) return;
-            var retiring = viewerHost.Settings != null ? viewerHost.Connection : null;
+            var retiring = viewerHost.Mounted;
             bool focused = mainActive && retiring != null && FocusedViewer() == retiring;
             RequestViewer(null);
             if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused);

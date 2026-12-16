@@ -125,12 +125,18 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
                 if (!$heldAttachReply) { throw 'No held attachment to refuse' }
                 $refusal = @{ jsonrpc='2.0'; id=$heldAttachId; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
                 WriteFrame 0 0 ($utf8.GetBytes($refusal))
-                $active = 0; $state.activeAddress = $null; $heldAttachReply = $null
+                if ($heldChannel -eq $active) { $active = 0 } else { $auxiliary = 0 }
+                $heldView.activeAddress = $null; $heldAttachReply = $null
             }
             'grant-attach' {
                 WriteFrame 0 0 $heldAttachReply
                 $heldAttachReply = $null
-                WriteFrame $active 0 ($utf8.GetBytes("Fixture $($state.activeAddress)`r`n"))
+                WriteFrame $heldChannel 0 ($utf8.GetBytes("Fixture $($heldView.activeAddress)`r`n"))
+            }
+            'ack-auxiliary' {
+                if (!$state.auxiliary.awaitingAck) { throw 'Expected a pending auxiliary CLOSE' }
+                WriteFrame $auxiliary 2 ([byte[]]@())
+                $auxiliary = 0; $state.auxiliary.activeAddress = $null; $state.auxiliary.awaitingAck = $false
             }
             'disconnect' {
                 $state.disconnected = $true
@@ -252,8 +258,10 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
             2 {
                 if ($channel -eq $auxiliary) {
                     if ($n -or !($state.closing -or $view.expectDetach)) { throw 'Unexpected auxiliary CLOSE' }
+                    $view.expectDetach = $false
+                    if ($view.holdClose) { $view.holdClose = $false; $view.awaitingAck = $true; break }
                     WriteFrame $channel 2 ([byte[]]@())
-                    $auxiliary = 0; $view.activeAddress = $null; $view.expectDetach = $false
+                    $auxiliary = 0; $view.activeAddress = $null
                     break
                 }
                 if ($n -or $holdingClose) { throw "Expected one empty CLOSE on channel $active" }
@@ -310,25 +318,21 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
         }
         'terminal.attach' {
             $address = $request.params.terminal
-            if ($active -and !$auxiliary -and $state.auxiliary.nextTerminal -ceq $address -and $targets.ContainsKey($address)) {
-                $view = $state.auxiliary
-                $auxiliary = $nextChannel++; $view.activeAddress = $address; $view.nextTerminal = $null
-                $view.columns = $request.params.cols; $view.rows = $request.params.rows
-                WriteFrame 0 0 (Reply $request.id @{ channel=$auxiliary; terminal=$targets[$address] })
-                WriteFrame $auxiliary 0 ($utf8.GetBytes("Fixture $address`r`n"))
-                continue messages
+            $view = if ($active -and !$auxiliary -and $state.auxiliary.nextTerminal -ceq $address) { $state.auxiliary }
+                elseif (!$active) { $state }
+                else { throw "Attach to $address before empty CLOSE acknowledgement on channel $active" }
+            if (!$subscribed -or !$view.nextTerminal -or $address -cne $view.nextTerminal -or !$targets.ContainsKey($address)) {
+                throw "Unexpected terminal.attach: $address (authorized selection: '$($view.nextTerminal)')"
             }
-            if ($active) { throw "Attach to $address before empty CLOSE acknowledgement on channel $active" }
-            if (!$subscribed -or !$state.nextTerminal -or $address -cne $state.nextTerminal -or !$targets.ContainsKey($address)) {
-                throw "Unexpected terminal.attach: $address (authorized selection: '$($state.nextTerminal)')"
-            }
-            $active = $nextChannel++; $state.activeAddress = $address; $state.nextTerminal = $null
-            $state.columns = $request.params.cols; $state.rows = $request.params.rows
-            $result = @{ channel=$active; terminal=$targets[$address] }
-            if ($state.holdAttach) {
-                $heldAttachId = $request.id
+            $granted = $nextChannel++
+            if ($view -eq $state) { $active = $granted } else { $auxiliary = $granted }
+            $view.activeAddress = $address; $view.nextTerminal = $null
+            $view.columns = $request.params.cols; $view.rows = $request.params.rows
+            $result = @{ channel=$granted; terminal=$targets[$address] }
+            if ($view.holdAttach) {
+                $heldAttachId = $request.id; $heldChannel = $granted; $heldView = $view
                 $heldAttachReply = Reply $request.id $result
-                $state.holdAttach = $false
+                $view.holdAttach = $false
                 continue messages
             }
         }
@@ -432,8 +436,8 @@ $header = [byte[]]::new(9); $active = 0; $holdingClose = $null; $subscribed = $f
     }
     WriteFrame 0 0 (Reply $request.id $result)
     if ($request.method -ceq 'terminal.attach') {
-        WriteFrame $active 0 ($utf8.GetBytes("Fixture $address`r`n"))
-        if ($state.paintCells) { PaintCells $request.params.rows }
+        WriteFrame $granted 0 ($utf8.GetBytes("Fixture $address`r`n"))
+        if ($view.paintCells) { PaintCells $request.params.rows }
         if ($deferredLayout) { WriteFrame 0 0 $deferredLayout; $deferredLayout = $null }
     }
 }

@@ -64,14 +64,32 @@ foreach ($instant in $false,$true) {
             CursorProbe $remote "`e[H`e]8;;$file`aLink`e]8;;`a`e[1;2H`e[5n" "`e[0n" 'to render a file link'
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($file)))
             Drive auxiliary-link "$digest 0 -"
-            $aux.expectDetach = $true
-            Drive dismiss dismissed
-            CheckScope core-local Work $localWork t74
+            $aux.expectDetach = $aux.holdClose = $true
+            $writer.WriteLine('dismiss')
+            $dismissed = $reader.ReadLineAsync()
+            [void](WaitFor 'auxiliary CLOSE' { $aux.awaitingAck })
             CheckTerminalFocus t74
+            if ($dismissed.IsCompleted) { throw 'Workspace waited for the auxiliary CLOSE deadline' }
+            SendCatalogEdit ack-auxiliary
+            if ($dismissed.WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult() -cne 'dismissed') { throw 'Failed to release auxiliary' }
+            CheckScope core-local Work $localWork t74
             $after = (WaitForTerminalText PaneHost $root @('Fixture t74','covered output')).DocumentRange.GetEnclosingElement()
             if (!$original.Equals($after) -or !$after.Current.IsEnabled -or $aux.activeAddress) { throw 'Workspace was replaced or not restored' }
-            $aux.nextTerminal = $remote
-            Drive mount mounted # The window must close both grants, not just the workspace.
+            $aux.nextTerminal = $remote; $aux.holdAttach = $true
+            $writer.WriteLine('mount')
+            [void](WaitFor 'auxiliary request to refuse' { !$aux.holdAttach })
+            SendCatalogEdit refuse-attach
+            if ($reader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult() -cne 'refused') { throw 'Expected refused mount' }
+            CheckTerminalFocus t74
+            $aux.nextTerminal = $remote; $aux.holdAttach = $true
+            $writer.WriteLine('mount')
+            [void](WaitFor 'auxiliary request with the workspace already covered' { !$aux.holdAttach -and !$original.Current.IsEnabled })
+            $button = FindId SettingsButton
+            $button.SetFocus()
+            SendCatalogEdit grant-attach
+            if ($reader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult() -cne 'mounted') { throw 'Late mount failed' }
+            if (!$button.Current.HasKeyboardFocus) { throw 'Late auxiliary grant stole focus' }
+            # Leave both grants open for window shutdown.
         }
     } finally { $control.Dispose() }
 }
