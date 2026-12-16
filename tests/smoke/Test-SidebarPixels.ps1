@@ -27,6 +27,7 @@ try {
     $frameMs = 1000.0 / $hz
     # Capture adjacent scanlines in one frame: the blank end of the banner row for the
     # painted pane edge, and the next row for VT markers. Neither needs a right gutter.
+    $grid = $State.roots[$State.activeAddress]
     $text = WaitForTerminalText PaneHost $Frame "Fixture $($State.activeAddress)"
     $banner = $text.DocumentRange.FindText('Fixture', $false, $false).GetBoundingRectangles()[0]
     $r = $Frame.Current.BoundingRectangle; $x = [int]$r.Left; $y = [int]$banner.Bottom - 1
@@ -58,7 +59,7 @@ try {
     if ($wide.Left -lt 0 -or $wide.Body -le $wide.Left -or $wide.Wide -le $wide.Body -or $wide.Last -le $wide.Wide) {
         throw 'Fixture colors are not visible before the sidebar pixel check'
     }
-    $wideCols = $State.columns; $cellWidth = ($wide.Body - $wide.Left) / 2
+    $wideCols = $grid.columns; $cellWidth = ($wide.Body - $wide.Left) / 2
     if ([Math]::Abs(($wide.Last - $wide.Wide + 1) - 3 * $cellWidth) -gt 1) { throw 'Wide repaint marker is not at the trailing columns' }
 
     if (!$Instant) {
@@ -79,14 +80,14 @@ try {
         $State.repaintDelayMs = $delay; $sawSlide = $false
         $times = for ($i = 0; $i -le 10; $i++) {
             # Start every measurement with a visibly fresh narrow frame, not last trial's yellow marker.
-            $resizes = $State.resizeCount; $Toggle.Toggle(); $clock.Restart()
+            $resizes = $grid.resizeCount; $Toggle.Toggle(); $clock.Restart()
             do {
                 $s = Sample
                 $narrowReady = $s.Narrow -ge 0 -and [Math]::Abs($s.Narrow - $wide.Wide) -le $cellWidth -and $s.Wide -lt 0
             } while (!$narrowReady -and $clock.ElapsedMilliseconds -lt 2000)
-            $narrowCols = $State.columns; $left = $Frame.Current.BoundingRectangle.Left
-            if (!$narrowReady -or $left -le $r.Left -or $narrowCols -ge $wideCols -or $State.resizeCount -ne $resizes + 1) {
-                throw "Expected one narrow repaint before collapse ($delay ms, trial $i); marker $($s.Narrow), cols $narrowCols, resizes $($State.resizeCount - $resizes)"
+            $narrowCols = $grid.columns; $left = $Frame.Current.BoundingRectangle.Left
+            if (!$narrowReady -or $left -le $r.Left -or $narrowCols -ge $wideCols -or $grid.resizeCount -ne $resizes + 1) {
+                throw "Expected one narrow repaint before collapse ($delay ms, trial $i); marker $($s.Narrow), cols $narrowCols, resizes $($grid.resizeCount - $resizes)"
             }
             $settled = $null; $clock.Restart(); $Toggle.Toggle() # Include dispatch and delivery of the resize in both arms.
             do {
@@ -103,7 +104,7 @@ try {
                 } else { $settled = $null } # A stale/blank right side before repaint is allowed. A later flash resets the clock.
             } while ($ms -lt 2000 -and ($ms -lt 350 -or $null -eq $settled -or $ms - $settled -lt 2 * $frameMs))
             if ($null -eq $settled -or $ms - $settled -lt 2 * $frameMs -or $bounds.Left -ne $r.Left -or
-                $State.columns -ne $wideCols -or $State.resizeCount -ne $resizes + 2) {
+                $grid.columns -ne $wideCols -or $grid.resizeCount -ne $resizes + 2) {
                 throw "Collapse did not settle at the original wide grid with one resize ($delay ms, trial $i)"
             }
             if ($settled -lt $delay) { throw "Counted a stale frame as repainted at $settled ms, before the $delay ms delay" }
