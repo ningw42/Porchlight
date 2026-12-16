@@ -334,17 +334,55 @@ public class AgentSessionTests
         await Send(p, Status(24, "blocked", terminal: "t2")); Assert.IsEmpty(s.DrainNotifications()); // orphan never notifies
     }
 
-    [TestMethod]
-    public async Task GatewayLossClearsLiveRosterRetractsAlertsAndCancelsTurnSettle()
+    [TestMethod, DataRow(AttachmentRole.Workspace), DataRow(AttachmentRole.Auxiliary)]
+    public async Task GatewayLossCompletesIdleSiblingBeforeBlockedRendererReturns(AttachmentRole role)
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
+        var limit = TimeSpan.FromSeconds(4);
+        using var p = new Peer();
+        using var release = new ManualResetEventSlim();
+        var clock = new FakeTimeProvider();
         await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")], clock);
-        await Send(p, Status(1, "blocked"), Status(2, "done", terminal: "t2"));
-        Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
-        p.Dispose(); await s.Completion.WaitAsync(TimeSpan.FromSeconds(4));
-        clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.Directory.Terminals);
-        Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var output = new List<string>();
+        var busy = await p.Attach(s, chars => {
+            entered.TrySetResult();
+            release.Wait();
+            output.Add(new string(chars));
+        }, "t1");
+        var idle = s.Attach("t2", 24, 80, _ => { }, s.Identity.Id, role);
+        await p.Attached((await p.Request("terminal.attach")).Id, 5, "t2");
+        Assert.IsTrue(await idle.Accepted.WaitAsync(limit));
+        SessionEnd end;
+        Task shutdown;
+        try
+        {
+            await p.Write(4, 0, "first"u8.ToArray());
+            await entered.Task.WaitAsync(limit);
+            await p.Write(4, 0, "queued"u8.ToArray());
+            await p.Write(5, 0, [65]); await p.Credit(5, 1);
+            await Send(p, Status(1, "blocked"), Status(2, "done", terminal: "t2"));
+            Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
+            var cleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            s.CatalogChanged += () => { if (s.Terminals.Count == 0) cleared.TrySetResult(); };
+
+            p.Dispose();
+            end = await s.GatewayEnded.WaitAsync(limit);
+            Assert.AreEqual(EndKind.Disconnected, end.Kind);
+            Assert.AreEqual(end, await idle.Completion.WaitAsync(limit));
+            await cleared.Task.WaitAsync(limit);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.Terminals);
+            Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
+            shutdown = s.DisposeAsync().AsTask();
+            Assert.IsFalse(busy.Completion.IsCompleted);
+            Assert.IsFalse(s.Completion.IsCompleted);
+            Assert.IsFalse(shutdown.IsCompleted);
+        }
+        finally { release.Set(); }
+        Assert.AreEqual(end, await busy.Completion.WaitAsync(limit));
+        CollectionAssert.AreEqual(new[] { "first" }, output);
+        Assert.AreEqual(end, await s.Completion.WaitAsync(limit));
+        await shutdown.WaitAsync(limit);
     }
 
     [TestMethod]

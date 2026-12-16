@@ -25,6 +25,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     readonly Channel<bool> writable = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { SingleReader = true });
     readonly Outbox control = new();
     long writeOrder;
+    readonly TaskCompletionSource<SessionEnd> gatewayEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly List<TerminalAttachment> attachments = [];
     uint events;
@@ -76,6 +77,9 @@ public sealed partial class CoreSession : IAsyncDisposable
     }
     public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
     public CoreIdentity Identity { get; private set; } = null!;
+    /// The pipe is closed and the live catalog is empty. Render callbacks may still be running.
+    public Task<SessionEnd> GatewayEnded => gatewayEnded.Task;
+    /// Full teardown, including all attachment render workers.
     public Task<SessionEnd> Completion => ended.Task;
     public event Action? CatalogChanged; // Reader or turn-settle timer; marshal to UI, then read the projections.
 
@@ -389,26 +393,45 @@ public sealed partial class CoreSession : IAsyncDisposable
             CancelMachinePoll();
             foreach (var call in mutations.Values) call.Reply.SetCanceled();
             mutations.Clear();
-            foreach (var lease in attachments) ClearDeadline(lease);
+            foreach (var lease in attachments)
+            {
+                ClearDeadline(lease);
+                // Seal the queue under the same gate as dequeue, even if the writer failed first.
+                lease.Detaching = true;
+                if (end.Kind == EndKind.Disconnected) lease.DiscardOutput();
+            }
             writable.Writer.TryComplete(); stop.Cancel();
         }
         // Async pipe operations observe stop. Join first; disposing a duplex BufferedStream
         // after closing its underlying PipeStream can throw while forwarding Flush.
         try { await Task.WhenAll(r, w).ConfigureAwait(false); } catch { /* end above is authoritative */ }
         DisposePipe();
-        Task[] renderers;
-        lock (gate) renderers = attachments.Select(a => a.Renderer).OfType<Task>().ToArray();
-        await Task.WhenAll(renderers).ConfigureAwait(false);
+        List<Task> renderers = [];
         lock (gate)
         {
             control.Clear();
-            foreach (var lease in attachments.ToArray()) FinishAttachment(lease, end);
+            foreach (var lease in attachments.ToArray())
+            {
+                if (lease.Renderer is not { } renderer) FinishAttachment(lease, end);
+                else
+                {
+                    // The worker finishes its own lease after the last callback, just as for CLOSE.
+                    lease.WireEnd ??= end;
+                    lease.Writes.Clear();
+                    renderers.Add(renderer);
+                }
+            }
             directory = new([], []);
             ledger.Close();
-            stop.Dispose();
         }
         try { if (end.Kind == EndKind.Disconnected) CatalogChanged?.Invoke(); }
-        finally { ended.TrySetResult(end); }
+        finally
+        {
+            gatewayEnded.SetResult(end);
+            await Task.WhenAll(renderers).ConfigureAwait(false);
+            stop.Dispose();
+            ended.SetResult(end);
+        }
     }
 
     void DisposePipe()

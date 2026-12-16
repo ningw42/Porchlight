@@ -14,7 +14,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     readonly TaskCompletionSource<bool> accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly Decoder decoder = Encoding.UTF8.GetDecoder();
-    Action<char[]>? consume;
+    volatile Action<char[]>? consume;
 
     internal TerminalAttachment(CoreSession session, int requestId, TerminalRef target, Action<char[]> consume, AttachmentRole role)
     {
@@ -83,7 +83,15 @@ public sealed class TerminalAttachment : IAsyncDisposable
     {
         var chars = new char[decoder.GetCharCount(bytes, flush)];
         decoder.GetChars(bytes, chars, flush);
-        if (chars.Length != 0) consume!(chars);
+        if (chars.Length != 0) consume?.Invoke(chars);
+    }
+
+    internal void DiscardOutput()
+    {
+        // A worker may be decoding outside the session gate. Revoke delivery too;
+        // a callback that already acquired the delegate still owns the lease until it returns.
+        consume = null;
+        Output.Clear();
     }
 
     internal SessionEnd Closed(byte[] bytes)

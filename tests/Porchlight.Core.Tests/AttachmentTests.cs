@@ -58,8 +58,8 @@ public class AttachmentTests
         await shutdown.WaitAsync(Limit);
     }
 
-    [TestMethod]
-    public async Task BlockedBackgroundRendererDoesNotDelayGrantsSiblingCreditOrCatalogEvents()
+    [TestMethod, DataRow("exited"), DataRow("killed")]
+    public async Task BlockedBackgroundRendererDoesNotDelayGrantsSiblingCreditOrCatalogEvents(string reason)
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
@@ -75,19 +75,19 @@ public class AttachmentTests
         var sibling = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id);
         try
         {
-            await p.Write(4, 0, "second"u8.ToArray());
+            await p.Write(4, 0, [.. "second"u8, 0xe2]); // An incomplete scalar must flush after the trailing DATA.
             await p.Attached((await p.Request("terminal.attach")).Id, 5, "t8");
             Assert.IsTrue(await sibling.Accepted.WaitAsync(TimeSpan.FromSeconds(2)));
             await p.Write(5, 0, [65]); await p.Credit(5, 1);
             await p.TerminalEvent(81, "t10", "created", Peer.Owned("t10"));
             Assert.IsTrue(s.Terminals.Any(t => t.Address == "t10"));
-            await p.Write(4, 2, "{\"reason\":\"exited\"}"u8.ToArray());
+            await p.Write(4, 2, JsonSerializer.SerializeToUtf8Bytes(new { reason }));
             await p.Fence();
             Assert.IsFalse(hidden.Completion.IsCompleted);
         }
         finally { release.Set(); }
         Assert.AreEqual(EndKind.Exited, (await hidden.Completion.WaitAsync(Limit)).Kind);
-        Assert.AreEqual("firstsecond", output.ToString());
+        Assert.AreEqual("firstsecond\uFFFD", output.ToString());
         await p.Detach(sibling, 5);
     }
 
