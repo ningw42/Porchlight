@@ -24,14 +24,44 @@ function Results {
 
 function CheckGroupHeader($name) {
     $byName = [PropertyCondition]::new([AutomationElement]::NameProperty, $name)
-    $header = WaitFor "visible group header: $name" {
-        $element = (FindId Results).FindFirst('Descendants', $byName)
-        if ($element -and !$element.Current.IsOffscreen) { $element }
-    }
-    foreach ($item in Results) {
-        if ($item.FindFirst('Descendants', $byName) -or $item.Current.BoundingRectangle.IntersectsWith($header.Current.BoundingRectangle)) {
-            throw "Group header '$name' is inside selectable terminal '$($item.Current.Name)'"
+    # The flyout can still be sliding when UIA first exposes its children.
+    [void](WaitFor "group header outside selectable rows: $name" {
+        $header = (FindId Results).FindFirst('Descendants', $byName)
+        if (!$header -or $header.Current.IsOffscreen) { return }
+        $rows = @(Results)
+        foreach ($item in $rows) {
+            if ($item.FindFirst('Descendants', $byName)) { throw "Group header '$name' belongs to a terminal row" }
+            if ($item.Current.BoundingRectangle.IntersectsWith($header.Current.BoundingRectangle)) { return }
         }
+        $rows.Count -gt 0
+    })
+}
+
+# A switch can lose its target while the old card is still detaching. In
+# browse mode there is no workspace selection to supply a status instead.
+$Startup = 'Browse'
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{
+        t85 = @{address='t85'; name='Review'; state='live'; parent='t74'}
+        t86 = @{address='t86'; name='Trace'; state='live'; parent='t85'}
+    }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t86'; resizeCount=0})
+    ActivateFixtureWindow
+} -Test {
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'browse picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
+    SendFixtureKey $root DownArrow
+    SendFixtureKey $root Enter
+    [void](WaitForTerminalText BackstageCard $root 'Fixture t86')
+    $state.auxiliary.expectDetach = $state.auxiliary.holdClose = $true
+    InvokeButton Crumb-t85
+    [void](WaitFor 'switch waiting for outgoing card CLOSE' { $state.auxiliary.awaitingAck })
+    SendCatalogEdit finish-terminal t85
+    [void](WaitFor 'switch target exited' { (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 1' })
+    SendCatalogEdit ack-auxiliary
+    [void](WaitFor 'failed switch dismissed the card' { !(FindId BackstageCard) })
+    if ((FindId Status).Current.Name -cne 'That terminal or machine is no longer available.') {
+        throw 'Automatic card dismissal erased the Backstage error while browsing'
     }
 }
 

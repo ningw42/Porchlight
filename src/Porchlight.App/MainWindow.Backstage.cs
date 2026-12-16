@@ -65,6 +65,7 @@ public sealed partial class MainWindow
         var previous = RetireCardView();
         var view = cardView = new ViewerHost(BackstageHost, 0.88);
         bool Current() => !closing && view == cardView;
+        string? failure = null;
         try
         {
             CardLoading.IsActive = true;
@@ -96,9 +97,11 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is CoreException || TerminalHost.IsNativeFailure(ex))
         {
             if (!Current()) return;
-            ShowStatus(ex is CoreException ? ex.Message : "Could not host the Backstage terminal.");
+            failure = ex is CoreException ? ex.Message : "Could not host the Backstage terminal.";
         }
         DismissCard(automatic: true);
+        // Dismissal restores the workspace status, which can be empty while browsing.
+        if (failure != null) ShowStatus(failure);
     }
 
     void RefreshBackstage(MachineDirectory directory)
