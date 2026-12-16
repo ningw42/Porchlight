@@ -56,8 +56,9 @@
 - Route on the window’s owner thread. Channels marshal user actions back to that thread; programmatic withdrawal is not a dismissal. Only activation requests navigation, and the center never writes seen labels.
 - Finish the current delivery before applying nested callbacks in arrival order. A failed delivery must not strand later callbacks or shutdown.
 - Once shutdown is requested, discard pending routing changes and ignore new ones. All disposal callers share one completion for channel cleanup.
-- Show other terminals in-app immediately. Becoming ready withdraws an existing notice; later unread arrivals for that pane remain hidden while it is viewed. Announce only foreground arrivals, not a catalog backlog drained on activation.
-- Mirror background arrivals even for the ready pane. Withdraw only active background notices; returning clears them without touching the cards.
+- Show other terminals in-app immediately. Becoming ready withdraws an existing notice; later unread arrivals for that pane remain hidden while it is viewed. Use the same eligibility for announcements and chimes: only fresh arrivals for unviewed terminals while already foreground.
+- Queue one chime after all cards in an eligible batch, preferring `NeedsInput` over `Done`. Activation backlogs and revealed cards stay silent.
+- Mirror background arrivals as toasts even for the ready pane, never as chimes. Track and withdraw only active toasts; returning clears them without touching the cards.
 
 # Settings persistence
 

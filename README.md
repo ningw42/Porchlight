@@ -8,9 +8,13 @@ Sub-agents launched from a Porchlight terminal on the same machine appear as tem
 
 Choose **Agents** in the sidebar to see reporting agents across machines, with those waiting for input or review first. Switching sidebar views leaves your terminal and typing alone. Select an agent or a nested sub-agent to open its terminal; viewing a completed turn in the active main window marks it seen.
 
-When an agent in another terminal needs input or finishes, a card appears over the workspace, even when the sidebar is hidden or you’re using another app. Click the card to open that terminal, or dismiss it with **×** to keep the turn unread. While you’re away, Windows can also notify you, including about the terminal already on screen. Click a Windows notification to return to its terminal. Windows shows the app, status, machine, and space—not the terminal title.
+When an agent in another terminal needs input or finishes, a card appears over the workspace, even when the sidebar is hidden or you’re using another app. Click the card to open that terminal, or dismiss it with **×** to keep the turn unread. While you’re using Porchlight, new cards chime once per update, with input requests taking priority. The terminal you’re viewing stays quiet.
 
-Returning to Porchlight clears its Windows notifications and leaves the cards in place. Settings counts as part of Porchlight unless the main window is minimized. A turn that finishes behind Settings stays unread until you return to its pane in the main window.
+While you’re away, Windows handles notifications and their sounds, including for the terminal already on screen. Windows respects Do Not Disturb and your notification sound settings. Click a Windows notification to return to its terminal. Windows shows the app, status, machine, and space—not the terminal title.
+
+Both cards and Windows notifications use **Calendar Reminder** for input requests and **Notification** for completed turns. To change or silence either sound system-wide, open `mmsys.cpl` → **Sounds** and choose a sound or **(None)** for that event.
+
+Returning to Porchlight clears its Windows notifications without replaying sounds and leaves the cards in place. Settings counts as part of Porchlight unless the main window is minimized. A turn that finishes behind Settings stays unread until you return to its pane in the main window.
 
 Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning HerdR core to end that terminal. When the selected program ends, whether you click × or type `exit`, Porchlight opens the tab to its right, or the one to its left if it was last in the strip. Losing the connection or a background tab ending won’t switch you to another terminal.
 

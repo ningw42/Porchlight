@@ -4,6 +4,9 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
 function Read-NotificationLog { Get-Content -LiteralPath $log | ConvertFrom-Json }
+function Read-RecordedToast($address) {
+    Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq $address }
+}
 
 $Startup = 'Default'
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-notices-' + [guid]::NewGuid().ToString('N'))
@@ -25,23 +28,27 @@ try {
         $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
         SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
         [void](WaitFor 'other terminal card while Settings is active' { (FindId NoticeTitle).Current.Name -ceq 'build logs' })
-        if (Read-NotificationLog) { throw 'Settings was treated as background' }
+        $alerts = @(WaitFor 'flushed Settings notification' { Get-Content -LiteralPath $log })
+        if ($alerts.Count -ne 1 -or $alerts[0] -cne '{"action":"chime","kind":"NeedsInput"}') {
+            throw 'Expected only a NeedsInput chime while Settings was active'
+        }
 
         $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
         $window.SetWindowVisualState('Minimized')
         [void](WaitFor 'main window minimized with Settings still active' { $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
         SendAgentEvent status t74 @{status=@{app='codex'; state='idle'}}
-        [void](WaitFor 'toast for the rendered terminal' { Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.address -ceq 't74' -and $_.kind -ceq 'Done' } })
+        $rendered = WaitFor 'toast for the rendered terminal' { Read-RecordedToast t74 }
+        if ($rendered.kind -cne 'Done') { throw 'Expected a completion for the rendered terminal' }
         if ((FindId NoticeTitle).Current.Name -cne 'build logs' -or (FindId NoticeOverflow)) { throw 'Rendered terminal appeared in the card stack' }
         SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}}
-        $entry = WaitFor 'flushed background prompt' { Read-NotificationLog | Where-Object address -CEQ 't75' }
-        if ($entry.action -cne 'show' -or $entry.machineId -cne 'core-local' -or $entry.address -cne 't75' -or $entry.kind -cne 'NeedsInput' -or
+        $entry = WaitFor 'flushed background prompt' { Read-RecordedToast t75 }
+        if ($entry.machineId -cne 'core-local' -or $entry.kind -cne 'NeedsInput' -or
             $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {
             throw 'Wrong background notification for the local prompt'
         }
         $state.catalogEdit.SetResult('background-turn')
-        $done = WaitFor 'flushed remote completion' { Read-NotificationLog | Where-Object address -CEQ 'studio/t76' }
-        if ($done.action -cne 'show' -or $done.machineId -cne 'core-studio' -or $done.kind -cne 'Done' -or
+        $done = WaitFor 'flushed remote completion' { Read-RecordedToast 'studio/t76' }
+        if ($done.machineId -cne 'core-studio' -or $done.kind -cne 'Done' -or
             $null -ne $done.requestedInput -or $done.app -cne 'Pi' -or $done.machineName -cne 'studio' -or $done.spaceName -cne 'Work') {
             throw 'Wrong background notification for the remote completion'
         }
@@ -76,7 +83,7 @@ try {
         if ($CheckFocus) { CheckTerminalFocus t75 }
     }
     $entries = @(Read-NotificationLog)
-    if (($entries.action -join ',') -cne 'show,show,show,withdraw,withdraw_all') {
+    if (($entries.action -join ',') -cne 'chime,show,show,show,withdraw,withdraw_all') {
         throw "Unexpected notification sequence: $($entries.action -join ',')"
     }
     if ($entries | Where-Object { $_.PSObject.Properties.Name -contains 'title' -or (($_ | ConvertTo-Json -Compress) -match 'ScopeJobs|private-|remote sibling') }) {

@@ -6,6 +6,7 @@ GetWindowLongW
 IsZoomed
 MonitorFromRect
 NCCALCSIZE_PARAMS
+PlaySoundW
 PostMessageW
 RemoveWindowSubclass
 S_OK

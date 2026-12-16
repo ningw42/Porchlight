@@ -24,6 +24,7 @@
 # Rendering and privacy
 
 - Keep terminal titles in-process. Windows notifications and diagnostic recordings carry only structured routing and display fields; register with Windows only on first background delivery.
+- Map each notification kind to the same Windows sound event for foreground chimes and background toasts. Play foreground aliases asynchronously on System Sounds, outside the toast queue. Leave background audio and quiet rules to Windows. Terminal bells are independent.
 - An active main window is foreground. Active Settings also counts as foreground unless the main window is minimized. Let activation handoffs settle before routing background arrivals; pane focus and clipboard authorization follow main-window activation only.
 - In-app notices stay live over the workspace independently of pane layout and keyboard focus. Bind clicks to the displayed notice’s terminal; a queued click must not navigate to its replacement.
 - The live terminal fills the workspace frame. In both the live pane and Settings preview, the first visible cell starts at the terminal control’s top-left edge.
