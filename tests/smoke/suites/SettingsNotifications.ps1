@@ -28,12 +28,42 @@ function CheckNotificationRow($settings, $kind, [bool]$master, [bool]$enabled, $
     })
 }
 
+# Hold EOF on a private settings stream until an actual gateway edge has updated the roster.
+# Browse has no pane to mount, so the fixture can reach this point before Settings is ready.
+function CheckPendingSettings([bool]$enabled) {
+    $Startup = 'Browse'
+    $name = 'porchlight-settings-' + [guid]::NewGuid().ToString('N')
+    $stream = [IO.Pipes.NamedPipeServerStream]::new($name, 'Out', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
+    $connected = $stream.WaitForConnectionAsync()
+    try {
+        Invoke-SmokeFixture -Instant -SettingsPath "\\.\pipe\$name" -NotificationLog $log -BeforeConnect { ActivateFixtureWindow } -Test {
+            if (!$connected.Wait(3000)) { throw 'Viewer did not open the settings stream' }
+            $data = [Text.Encoding]::UTF8.GetBytes("[notifications]`nenabled = $($enabled.ToString().ToLowerInvariant())`n")
+            $stream.Write($data, 0, $data.Length)
+            $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
+            $window.SetWindowVisualState('Minimized')
+            [void](WaitFor 'minimized before startup arrival' { $window.Current.WindowVisualState -eq 'Minimized' })
+            SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'}}
+            [void](WaitFor 'roster before settings finish loading' { (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' })
+            if ((SettingsButton) -or (FindId ActivateNotice) -or (RecordedActions)) { throw 'Delivered before loading settings' }
+            $window.SetWindowVisualState('Normal')
+            ActivateFixtureWindow
+            $stream.Dispose()
+            [void](WaitFor 'settings loaded' { SettingsButton })
+            if ($enabled) { [void](WaitFor 'backlogged card' { (FindId NoticeTitle).Current.Name -ceq 'build logs' }) }
+            if ((!$enabled -and (FindId ActivateNotice)) -or (RecordedActions)) { throw 'Announced or replayed a suppressed startup arrival' }
+        }
+    } finally { $stream.Dispose() }
+}
+
 $Startup = 'Default'
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('porchlight-smoke-preferences-' + [guid]::NewGuid().ToString('N'))
 $file = Join-Path $scratch 'settings.toml'
 $log = Join-Path $scratch 'alerts.jsonl'
 try {
     [void][IO.Directory]::CreateDirectory($scratch)
+    CheckPendingSettings $false
+    CheckPendingSettings $true
     $prefix = "[appearance]`nmode='Light' # keep`n[notifications]`nenabled = false # focus`n[notifications.future]`nextra=1`n"
     [IO.File]::WriteAllText($file, $prefix)
     Invoke-SmokeFixture -Instant -SettingsPath $file -NotificationLog $log -BeforeConnect {

@@ -9,6 +9,29 @@ namespace Porchlight.Core.Tests;
 public class NotificationSettingsTests
 {
     [TestMethod]
+    [DataRow("[notifications.done]\nsound = Reminder")]
+    [DataRow("# comment\n[notifications] # preserve\ndone.sound = Reminder")]
+    [DataRow("[notifications]\nenabled=true\n[notifications]\nenabled=false")]
+    [DataRow("[notifications.done\nsound='None'")]
+    public async Task AppendingASectionAfterDamagedNotificationsKeepsBothSeparate(string broken)
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, broken);
+        var warnings = new WarningCollector();
+        var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+        var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        StringAssert.Contains(warnings.Snapshot().Single(), "[notifications]");
+        settings.SetColorMode(ColorMode.Dark);
+        await store.FlushAsync();
+        var text = await File.ReadAllTextAsync(temp.Root.SettingsPath);
+        StringAssert.StartsWith(text, broken);
+        StringAssert.StartsWith(text[broken.Length..].ReplaceLineEndings("\n"), "\n[appearance]");
+        var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+        Assert.AreEqual(ColorMode.Dark, reopened.Mode);
+    }
+
+    [TestMethod]
     public async Task PartialRulesRoundTripAllSoundsWithoutChangingUnknownKeysOrOtherSections()
     {
         using var temp = new TempSettingsDirectory();
@@ -59,6 +82,8 @@ public class NotificationSettingsTests
     [DataRow("sound = 'Silent'")]
     [DataRow("sound = Reminder")]
     [DataRow("sound = ")]
+    [DataRow("sound = \"SMS")]
+    [DataRow("sound = [")]
     public async Task StartupWarningIsolatesBrokenNotificationsAndPreservesTheirBytes(string bad)
     {
         using var temp = new TempSettingsDirectory();

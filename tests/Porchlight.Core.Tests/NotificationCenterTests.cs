@@ -509,6 +509,18 @@ public class NotificationCenterTests
         Assert.IsEmpty(system.Shown);
     }
 
+    [TestMethod]
+    public void FailedReplacementCannotLeaveThePreviousKindActive()
+    {
+        center.SetPresence(false, null, [Arrival(Local with { Kind = NotificationKind.NeedsInput })]);
+        card.OnShow = _ => throw new InvalidOperationException("card busy");
+        system.OnShow = _ => throw new InvalidOperationException("toast busy");
+        Assert.ThrowsExactly<AggregateException>(() => center.SetPresence(false, null, [Arrival(Local)]));
+        center.SetOptions(NotificationOptions.Default with { NeedsInput = new(false, NotificationSound.Reminder) });
+        Assert.IsEmpty(card.Visible);
+        Assert.IsEmpty(system.Visible);
+    }
+
     abstract class Channel
     {
         public event Action<TerminalRef>? Activated;

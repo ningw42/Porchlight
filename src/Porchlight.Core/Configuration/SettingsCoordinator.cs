@@ -96,19 +96,13 @@ public sealed class SettingsCoordinator
     public bool SetNotificationsEnabled(bool enabled) => SetNotifications(NotificationOptions with { Enabled = enabled });
 
     public bool SetNotificationKindEnabled(NotificationKind kind, bool enabled) =>
-        SetRule(kind, NotificationOptions.For(kind) with { Enabled = enabled });
+        SetNotifications(NotificationOptions.WithRule(kind, rule => rule with { Enabled = enabled }));
 
     public bool SetNotificationKindSound(NotificationKind kind, NotificationSound sound)
     {
         if (!Enum.IsDefined(sound)) throw new ArgumentOutOfRangeException(nameof(sound));
-        return SetRule(kind, NotificationOptions.For(kind) with { Sound = sound });
+        return SetNotifications(NotificationOptions.WithRule(kind, rule => rule with { Sound = sound }));
     }
-
-    bool SetRule(NotificationKind kind, NotificationKindRule rule) => SetNotifications(kind switch {
-        NotificationKind.NeedsInput => NotificationOptions with { NeedsInput = rule },
-        NotificationKind.Done => NotificationOptions with { Done = rule },
-        _ => throw new ArgumentOutOfRangeException(nameof(kind))
-    });
 
     bool SetNotifications(NotificationOptions next)
     {

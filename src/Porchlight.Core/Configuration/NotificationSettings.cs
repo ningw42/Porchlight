@@ -21,8 +21,7 @@ public sealed record NotificationSettings(NotificationOptions Options)
             if (raw is not TomlTable rule) throw new FormatException($"{path} must be a table.");
             var sound = fallback.Sound;
             if (rule.TryGetValue("sound", out var value) &&
-                (value is not string name || !Enum.IsDefined(typeof(NotificationSound), name) ||
-                 !Enum.TryParse(name, out sound)))
+                (value is not string name || !Enum.TryParse(name, out sound) || Enum.GetName(sound) != name))
                 throw new FormatException($"{path}.sound must be None, Default, IM, Mail, Reminder, or SMS.");
             return new(Enabled(rule, path, fallback.Enabled), sound);
         }

@@ -8,8 +8,8 @@ public sealed class NotificationCenter : IAsyncDisposable
     readonly IInAppNotificationChannel inApp;
     readonly ISystemNotificationChannel? system;
     NotificationOptions options;
-    readonly Dictionary<TerminalRef, NotificationKind> cards = [];
-    readonly Dictionary<TerminalRef, NotificationKind> toasts = [];
+    readonly ActiveNotices cards;
+    readonly ActiveNotices? toasts;
     readonly Queue<Action> deliveries = [];
     TerminalRef? viewed, cardViewed;
     bool foreground = true;
@@ -25,6 +25,8 @@ public sealed class NotificationCenter : IAsyncDisposable
         this.inApp = inApp;
         this.system = system;
         this.options = options ?? NotificationOptions.Default;
+        cards = new(inApp.Withdraw, inApp.WithdrawAll);
+        if (system != null) toasts = new(system.Withdraw, system.WithdrawAll);
         inApp.Activated += ActivateInApp;
         inApp.Dismissed += Dismiss;
         if (system != null) system.Activated += ActivateBackground;
@@ -45,18 +47,18 @@ public sealed class NotificationCenter : IAsyncDisposable
         // Inspect the active targets at delivery time: a reentrant edit follows the whole batch.
         deliveries.Enqueue(() =>
         {
-            WithdrawDisabled(cards, WithdrawCard);
-            WithdrawDisabled(toasts, WithdrawToast);
+            WithdrawDisabled(cards);
+            if (toasts != null) WithdrawDisabled(toasts);
         });
         Drain();
 
-        void WithdrawDisabled(Dictionary<TerminalRef, NotificationKind> active, Action<TerminalRef> withdraw)
+        void WithdrawDisabled(ActiveNotices active)
         {
-            foreach (var (target, kind) in active)
+            foreach (var (target, kind) in active.Targets)
             {
                 if (disposal != null) return;
                 if (previous.For(kind).Enabled && !next.For(kind).Enabled)
-                    Deliver(() => withdraw(target));
+                    Deliver(() => active.Withdraw(target));
             }
         }
     }
@@ -78,7 +80,7 @@ public sealed class NotificationCenter : IAsyncDisposable
         // foreground arrival can announce; only delivery while away needs an OS mirror.
         bool announce = appForeground && foreground;
         foreground = appForeground;
-        if (appForeground) deliveries.Enqueue(ClearBackground);
+        if (appForeground && toasts != null) deliveries.Enqueue(toasts.Clear);
         // A catalog drain has at most one edge per target. Remove resolved alerts before a
         // view change can reveal them; keep arrivals in their original priority order.
         if (batch != null)
@@ -88,7 +90,7 @@ public sealed class NotificationCenter : IAsyncDisposable
         {
             if (cardViewed == viewed) return;
             inApp.SetViewed(viewed);
-            if (viewed != null) cards.Remove(viewed);
+            if (viewed != null) cards.Forget(viewed);
             cardViewed = viewed;
         });
         // Navigation withdraws the toast once; retrying a failed card update is not another navigation.
@@ -103,20 +105,12 @@ public sealed class NotificationCenter : IAsyncDisposable
                 if (change.Notification is not { } notice || !Allowed(notice.Kind)) continue;
                 var sound = options.For(notice.Kind).Sound;
                 bool announceArrival = announce && notice.Target != viewed;
-                // Either channel may display a notice before reporting a delivery failure.
-                deliveries.Enqueue(() =>
-                {
-                    cards[notice.Target] = notice.Kind;
-                    inApp.Show(notice, announceArrival);
-                });
+                deliveries.Enqueue(() => cards.Show(notice, () => inApp.Show(notice, announceArrival)));
                 if (announceArrival && sound != NotificationSound.None &&
                     (chime == NotificationSound.None || notice.Kind == NotificationKind.NeedsInput))
                     chime = sound;
-                if (!appForeground && system != null) deliveries.Enqueue(() =>
-                {
-                    toasts[notice.Target] = notice.Kind;
-                    system.Show(notice, sound);
-                });
+                if (!appForeground && system != null)
+                    deliveries.Enqueue(() => toasts!.Show(notice, () => system.Show(notice, sound)));
             }
         if (system != null && chime != NotificationSound.None) deliveries.Enqueue(() => system.Chime(chime));
         Drain();
@@ -124,48 +118,58 @@ public sealed class NotificationCenter : IAsyncDisposable
 
     void QueueWithdrawal(TerminalRef target)
     {
-        deliveries.Enqueue(() => WithdrawCard(target));
+        deliveries.Enqueue(() => cards.Withdraw(target));
         QueueBackgroundWithdrawal(target);
     }
 
     void QueueBackgroundWithdrawal(TerminalRef target)
     {
-        if (system != null) deliveries.Enqueue(() => WithdrawToast(target));
+        if (toasts != null) deliveries.Enqueue(() => toasts.Withdraw(target));
     }
 
-    void WithdrawCard(TerminalRef target)
+    // Channels can fail either before or after displaying a notice. Always track before
+    // calling out, and forget only after a successful withdrawal or view change.
+    sealed class ActiveNotices(Action<TerminalRef> withdraw, Action withdrawAll)
     {
-        if (!cards.ContainsKey(target)) return;
-        inApp.Withdraw(target);
-        cards.Remove(target);
-    }
+        readonly Dictionary<TerminalRef, NotificationKind> targets = [];
+        public IEnumerable<KeyValuePair<TerminalRef, NotificationKind>> Targets => targets;
 
-    void WithdrawToast(TerminalRef target)
-    {
-        if (!toasts.ContainsKey(target)) return;
-        system!.Withdraw(target);
-        toasts.Remove(target);
-    }
+        public void Show(AgentNotification notice, Action show)
+        {
+            bool replacing = targets.TryGetValue(notice.Target, out var old) && old != notice.Kind;
+            targets[notice.Target] = notice.Kind;
+            try { show(); }
+            catch (Exception error) when (replacing)
+            {
+                // No way to know which kind survived. Retract the superseded target.
+                try { Withdraw(notice.Target); }
+                catch (Exception cleanup) { throw new AggregateException(error, cleanup); }
+                throw;
+            }
+        }
 
-    void ClearCards()
-    {
-        if (cards.Count == 0) return;
-        inApp.WithdrawAll();
-        cards.Clear();
-    }
+        public void Forget(TerminalRef target) => targets.Remove(target);
 
-    void ClearBackground()
-    {
-        if (toasts.Count == 0) return;
-        system!.WithdrawAll();
-        toasts.Clear();
+        public void Withdraw(TerminalRef target)
+        {
+            if (!targets.ContainsKey(target)) return;
+            withdraw(target);
+            targets.Remove(target);
+        }
+
+        public void Clear()
+        {
+            if (targets.Count == 0) return;
+            withdrawAll();
+            targets.Clear();
+        }
     }
 
     public void Clear()
     {
         if (disposal != null) return;
-        deliveries.Enqueue(ClearCards);
-        deliveries.Enqueue(ClearBackground);
+        deliveries.Enqueue(cards.Clear);
+        if (toasts != null) deliveries.Enqueue(toasts.Clear);
         Drain();
     }
 
@@ -225,8 +229,8 @@ public sealed class NotificationCenter : IAsyncDisposable
         inApp.Activated -= ActivateInApp;
         inApp.Dismissed -= Dismiss;
         if (system != null) system.Activated -= ActivateBackground;
-        var closeCard = Close(inApp, ClearCards);
-        var closeSystem = system == null ? Task.CompletedTask : Close(system, ClearBackground);
+        var closeCard = Close(inApp, cards.Clear);
+        var closeSystem = system == null ? Task.CompletedTask : Close(system, toasts!.Clear);
         await Task.WhenAll(closeCard, closeSystem);
 
         static async Task Close(IAsyncDisposable channel, Action withdrawAll)

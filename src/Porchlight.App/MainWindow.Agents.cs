@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalRef? viewed, shownViewed;
     TerminalRef? ReadyPane => card == null && viewerHost?.Mounted?.Retiring == false ? viewed : null;
-    bool mainActive, settingsActive, settlingActivation;
+    bool mainActive, settingsActive, settlingActivation, backgroundWhileLoading;
     MachineDirectory? shownDirectory;
     IReadOnlyList<Agent>? shownAgents;
 
@@ -77,9 +77,15 @@ public sealed partial class MainWindow
 
     void SyncNotifications()
     {
-        if (closing || notifications == null) return;
+        if (closing) return;
         bool appForeground = mainActive || (settingsActive && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized });
         if (settlingActivation && !appForeground) return;
+        if (notifications == null)
+        {
+            // An activation can overtake gateway edges held for the first settings read.
+            if (session != null && !appForeground) backgroundWhileLoading = true;
+            return;
+        }
         notifications.SetPresence(appForeground, ReadyPane, session?.DrainNotifications());
     }
 
