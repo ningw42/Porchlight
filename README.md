@@ -8,6 +8,8 @@ Switching tabs or closing the window leaves programs running. **Closing a tab is
 
 You need a Windows ARM64 or x64 desktop and an installed HerdR core (`herdr-core` / `hc`). Porchlight starts a local core automatically when needed. Follow [Build and launch](build-and-run.md) to install Porchlight in your Start menu, run a development build, or configure launch options.
 
+Use [Settings → Notifications](build-and-run.md#agent-notifications) to pause agent alerts, keep only input requests or completed turns, or choose a different Windows sound for each. **Agents** still shows what needs your attention.
+
 ## Architecture
 
 - [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. It retains a terminal view for each visited workspace tab, hosts a single overlay view for Backstage, and routes agent notifications and Settings.

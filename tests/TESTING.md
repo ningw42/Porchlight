@@ -22,6 +22,8 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 - **Flags:** Add `-CheckFocus` to include `SettingsFocus` under `-Suite Settings` and run keyboard-focus assertions (keep the fixture in the foreground). Add `-Startup Browse` or `-Startup Select` to test alternate launch modes in suites that do not pin their own startup mode.
 - **Auto-skipping OS probes:** OS gates skip specific pixel assertions while other selected checks continue. High Contrast skips absolute color probes in `SettingsColors`, `SettingsPersistence`, `Sidebar`, `SpaceRows`, and `SettingsLayout` (relative-contrast scrollbar checks in `SettingsLayout` and `SettingsTypography` still require unoccluded scrollbars); disabled Transparency Effects or missing Windows 11 Mica skip backdrop contrast probes; disabled Windows animations skip transient label pixel probes in `SpaceRows`; single-DPI or non-negative-origin fresh launches report unavailable multi-monitor launch coverage at summary (moving an open window does not test launch on another display).
 
+Notification checks use fixture-owned settings and either `--no-notifications` or `--notification-log` for **all** playback, including Settings previews. The harness checks that HKCU notification registration is unchanged. `SettingsNotifications` checks saved startup rules, live withdrawals, attention and read marks, and recorded sound names; use the [manual checks](#windows-notification-activation-and-sounds) for real audio and toast activation.
+
 ### Suite selection
 
 Omit `-Suite` when changing startup, window lifecycle, or shared fixture code. Standard suites run by default; opt-in suites require explicit selection or a dedicated build.
@@ -33,8 +35,8 @@ Omit `-Suite` when changing startup, window lifecycle, or shared fixture code. S
 | Warm tab switching or terminal grid/resize | `-Suite WarmSwitch,TerminalResize` | Standard (`-Verbose` logs physical bounds and DPI). |
 | Viewer or preview renderer lifetime | `-Suite ViewerLifetime,ViewerRecovery,PreviewLifetime` | Opt-in. Add `-ViewerLifetimeBatches 6` (default `2`, up to `30`) for a longer soak. |
 | Backstage pickers, overlay card, or `--select` | `-Suite Backstage` | Standard. |
-| Agent roster, seen state, cards, or toasts | `-Suite Agents,AgentNotices,BackgroundNotifications` | Standard. |
-| Settings window, themes, fonts, cursor, or TOML persistence | `-Suite Settings` | Standard umbrella for `SettingsPlacement`, `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, and `SettingsPersistence` (plus `SettingsFocus` with `-CheckFocus`). |
+| Agent roster, seen state, cards, or toasts | `-Suite Agents,AgentNotices,BackgroundNotifications,SettingsNotifications` | Standard. |
+| Settings window, themes, fonts, cursor, or TOML persistence | `-Suite Settings` | Standard umbrella for `SettingsPlacement`, `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, `SettingsPersistence`, and `SettingsNotifications` (plus `SettingsFocus` with `-CheckFocus`). |
 | Font shaping, ligatures, or variable axes | `-Suite FontRendering` | Opt-in. Requires variable `Cascadia Code` installed and an unobscured specimen. |
 | Space-switch tab layout latency | `-MeasureSwitchTabs 12` | Opt-in benchmark (`1..96`); run separately from `-Suite` and `-CheckSidebarPixels`. |
 
@@ -60,7 +62,8 @@ $out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getPro
 ### Windows notification activation and sounds
 
 1. Launch Porchlight normally with notifications enabled and a non-sensitive test agent. Maximize, then minimize the window, let an unwatched agent request input, and click the Windows toast: the window should restore maximized with terminal focus. Repeat with the maximized window behind another app. Dismiss a third toast in Windows and confirm its workspace card remains; with the main window visible but unfocused, click the card directly and confirm it opens that card’s terminal. With a screen reader, confirm only new foreground cards are announced and returning from background does not repeat alerts.
-2. With notification audio on and Do Not Disturb off, check `mmsys.cpl` → **Sounds** for **Calendar Reminder** (`Notification.Reminder`) and **Notification** (`Notification.Default`). While viewing another terminal, trigger an input request then a completed turn in separate updates: verify Calendar Reminder then Notification play on **System Sounds** in Volume Mixer (and trigger Sound Sentry if enabled). Repeat while minimized (only Windows toasts play sounds; returning is silent). Set one event to **(None)**, confirm silence with no fallback beep on both routes while the other still plays, then restore your sound settings.
+2. With notification audio on and Do Not Disturb off, check `mmsys.cpl` → **Sounds** for **Calendar Reminder** (`Notification.Reminder`) and **Notification** (`Notification.Default`). While viewing another terminal, trigger an input request then a completed turn in separate updates: verify Calendar Reminder then Notification play on **System Sounds** in Volume Mixer (and trigger Sound Sentry if enabled). Repeat while minimized (only Windows toasts play sounds; returning is silent). In **Settings → Notifications**, try each sound and ▶. IM and SMS can sound alike. Set a row to **None** and verify both routes are silent for that kind while its card, screen-reader announcement and Windows toast still work.
+3. Minimize the main window behind Settings. Turn off one kind with both kinds in Notification Center; only its notifications should vanish. Turn off **Agent notifications** to clear the rest. Re-enable it and check that only new events appear. Restore your preferences.
 
 ### Backstage keyboard passthrough and Settings pointer click
 

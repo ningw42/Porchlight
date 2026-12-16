@@ -38,11 +38,12 @@
 
 - Supervise only placed Root (`parent == null`) reporting terminals for `Agents`, attention, notifications, and coalesced per-terminal `porchlight.seen` writes (respecting lower shared watermarks as unread and falling back to local read history when absent).
 - Treat snapshots, resyncs, replacements, and newly connected routes as silent baselines, hold `working -> idle` briefly for the matching `turn` event, and re-validate `Watch` under `gate` against an uncovered, live `Workspace` lease.
-- `NotificationCenter` drains deliveries FIFO on the owner thread across re-entrant callbacks and failures, never writes `porchlight.seen`, chimes once per foreground arrival batch (`NeedsInput` over `Done`, silent on activation backlogs and tab switches), mirrors background arrivals as toasts including the ready pane, and withdraws only tracked active toasts.
+- Keep notification rules out of the ledger, attention and `porchlight.seen`. Drain deliveries and edits FIFO on the owner thread across re-entrant callbacks and failures. Track cards (including hidden ones) and toasts until successful removal; tightening withdraws affected notices, enabling never replays.
+- Mirror background arrivals including the ready pane. Chime once per foreground batch (audible `NeedsInput` over audible `Done`; silent on activation backlogs and tab switches). `None` mutes audio only.
 
 # Settings
 
-- Fail closed on invalid storage paths or unexpected zero-buffer `GetCurrentPackageFullName` results; create directories lazily on write, replace files atomically while preserving TOML formatting and comments, block all writes on unreadable or syntax-invalid files, and isolate per-section decode failures.
+- Fail closed on invalid storage paths or unexpected zero-buffer `GetCurrentPackageFullName` results; create directories lazily on write, replace files atomically while preserving TOML formatting and comments, isolate per-section decode failures, and block writes on unreadable or syntax-invalid files unless broken notification table bodies can be isolated losslessly from a valid remainder.
 - Resolve fields in order—defaults -> `SettingsStore` -> CLI overrides -> in-window edits—keeping persisted scheme names ASCII-stable, keeping imported `--wt-scheme` colors distinct even when names match built-ins, and never reconstructing persisted state from resolved options.
 - Reapply an explicit cursor-blink preference on scheme change while leaving program-controlled blink untouched, and compare only rendered values in `RendersSamePreviewAs`.
 

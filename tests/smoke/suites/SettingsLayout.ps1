@@ -434,6 +434,58 @@ function CheckSettingsMixedDpiMaximize($settings) {
     }
 }
 
+function CheckNotificationsLayout($settings) {
+    $handle = [IntPtr]$settings.Current.NativeWindowHandle
+    $original = GetWindowFrameGeometry $handle
+    $heading = FindId NotificationsPageHeading $settings
+    if ($heading.Current.Name -cne 'Notifications' -or $heading.GetCurrentPropertyValue([AutomationElement]::HeadingLevelProperty) -ne 'Level1') {
+        throw 'Missing Notifications page heading'
+    }
+    foreach ($width in 550,1150) {
+        $target = SetSettingsWidth $handle $original $width
+        [void](WaitFor "expanded notification rows and joined sound pickers at $width DIPs" {
+            $window = $settings.Current.BoundingRectangle
+            if ([Math]::Abs($window.Width - $target.Window.Width) -gt 1) { return }
+            $left = (FindId NotificationsCategory $settings).Current.BoundingRectangle.Right
+            $expander = FindId AgentNotificationsExpander $settings
+            $master = FindId AgentNotificationsSwitch $expander
+            if (!$master -or $master.Current.Name -cne 'Agent notifications') { return }
+            $bottom = $master.Current.BoundingRectangle.Bottom
+            foreach ($kind in 'NeedsInput','Done') {
+                $play = FindId "${kind}Preview" $expander
+                $combo = FindId "${kind}Sound" $expander
+                $toggle = FindId "${kind}Switch" $expander
+                foreach ($control in $play,$combo,$toggle) {
+                    $r = $control.Current.BoundingRectangle
+                    if (!$control.Current.IsEnabled -or !$control.Current.Name -or $control.Current.IsOffscreen -or $r.IsEmpty -or
+                        $r.Left -lt $left -or $r.Right -gt $window.Right -or $r.Top -lt $bottom) { return }
+                }
+                $p = $play.Current.BoundingRectangle; $c = $combo.Current.BoundingRectangle; $t = $toggle.Current.BoundingRectangle
+                # ComboBox includes a four-DIP focus margin in its automation bounds.
+                $scale = $original.WindowDpi / 96.0
+                if ($t.Width -lt 40 * $scale -or [Math]::Abs($p.Right - $c.Left) -gt 5 * $scale -or
+                    $c.Right -ge $t.Left -or $p.Bottom -le $t.Top -or $c.Top -ge $t.Bottom) { return }
+                $bottom = $t.Bottom
+            }
+            $true
+        })
+    }
+    [void](SetRestoredWindowBounds $handle $original.Window)
+    if ($CheckFocus) {
+        foreach ($id in 'DoneSwitch','AgentNotificationsSwitch') {
+            $last = FindId $id $settings
+            if ($id -eq 'AgentNotificationsSwitch') {
+                (SettingsToggle $settings $id).Toggle()
+                [void](WaitFor 'master disables both rows' { !(FindId DoneSwitch $settings).Current.IsEnabled })
+            }
+            $last.SetFocus()
+            [void](WaitFor "$id focused" { $last.Current.HasKeyboardFocus })
+            SendFixtureKey $settings Tab
+            CheckCategoryFocus $settings NotificationsCategory
+        }
+    }
+}
+
 function CheckAppearanceLayout($settings) {
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
     $original = GetWindowFrameGeometry $settingsHwnd
@@ -478,9 +530,13 @@ Invoke-SmokeFixture -BeforeConnect {
         SendFixtureKey $settings Tab
         CheckCategoryFocus $settings AppearanceCategory
     }
-    if ((FindId AppearanceCategory $settings).Current.BoundingRectangle.Top -ge (FindId TerminalCategory $settings).Current.BoundingRectangle.Top) {
-        throw 'Expected Appearance above Terminal'
+    $middle = (FindId TerminalCategory $settings).Current.BoundingRectangle.Top
+    if ((FindId AppearanceCategory $settings).Current.BoundingRectangle.Top -ge $middle -or
+        (FindId NotificationsCategory $settings).Current.BoundingRectangle.Top -le $middle) {
+        throw 'Expected Appearance, Terminal, Notifications in order'
     }
+    SelectSettingsPage $settings Notifications
+    CheckNotificationsLayout $settings
     CloseSettings $settings
 } -Test {
     CheckNoGatewayControls $root

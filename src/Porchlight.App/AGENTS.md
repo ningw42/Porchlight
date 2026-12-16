@@ -29,7 +29,8 @@
 # Notifications and privacy
 
 - Strip orphan COM toast activation arguments before parsing and prefer a clean relaunch so Windows App SDK’s raw command-line check does not consume the first live toast click.
-- Register `AppNotificationManager` lazily on first background toast delivery, and play foreground chimes asynchronously on System Sounds outside the toast queue.
+- Leave catalog edges undrained until saved notification rules load. Bind Settings without writing or previewing on navigation; only deliberate sound changes and play buttons preview.
+- Register `AppNotificationManager` only on first background toast delivery. Play chimes and previews asynchronously on System Sounds outside the toast queue, independently of terminal bells.
 - Let multi-window activation transitions settle before routing background arrivals (an active `SettingsWindow` counts as foreground unless `MainWindow` is minimized; pane focus and clipboard follow `MainWindow` only), and freeze the displayed in-app notice card across `PointerActivated` until button release.
 - Keep terminal titles, raw hyperlink targets, terminal I/O, and clipboard contents out of OS toasts, `--notification-log`, status messages, and logs.
 - Require user paste for clipboard reads; drop unfocused OSC 52 writes at arrival and re-check focus, active view eligibility, and default-off permission at UI delivery.
