@@ -23,7 +23,7 @@ internal sealed class ProgramNames
         shells = table.Shells;
         interpreters = table.Interpreters;
         Shell = new("shell", table.Programs["shell"].Name);
-        // Herdr uses the first matching key in lexical order when names collide.
+        // herdr-app uses the first matching key in lexical order when names collide.
         foreach (var (key, entry) in table.Programs.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
             var program = new ProgramName(key, entry.Name);
@@ -99,7 +99,7 @@ internal sealed class ProgramNames
         return Shell;
     }
 
-    // Decode only Herdr's & 'word' 'word' convention, not PowerShell syntax or expansions.
+    // Decode only the & 'word' 'word' convention used by herdr-app, not PowerShell syntax or expansions.
     static string[]? QuotedWords(string line)
     {
         if (!line.StartsWith("& ", StringComparison.Ordinal)) return null;

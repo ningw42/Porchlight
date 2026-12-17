@@ -13,6 +13,6 @@
     <EmbeddedResource Include="ProgramNames.json" LogicalName="Porchlight.Core.ProgramNames.json" />
     <EmbeddedResource Include="Configuration/Catppuccin/*.json" />
     <None Update="Configuration/Catppuccin/LICENSE.txt" CopyToOutputDirectory="PreserveNewest" TargetPath="Catppuccin-LICENSE.txt" />
-    <None Update="Herdr-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="herdr-app-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

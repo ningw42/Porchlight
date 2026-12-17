@@ -82,7 +82,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
                 if (string.IsNullOrEmpty(id) || id.Contains('/') || id.Any(char.IsControl) ||
                     !ValidAlias(name)) throw new InvalidDataException("Invalid machine directory.");
                 if (!prefixes.Add(id) || name != id && !prefixes.Add(name!))
-                    throw new CoreException("Ambiguous machine directory: IDs and aliases must identify just one machine. Rename conflicting aliases in HerdR and reconnect.");
+                    throw new CoreException("Ambiguous machine directory: IDs and aliases must identify just one machine. Rename conflicting aliases in herdr-core and reconnect.");
                 var state = entry.GetProperty("state").GetString();
                 if (state is not ("connected" or "connecting" or "needs_login" or "needs_update" or "unreachable")) state = "unavailable";
                 machines.Add(new(id, name!, state, false));

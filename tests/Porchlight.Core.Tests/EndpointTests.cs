@@ -31,7 +31,7 @@ public class EndpointTests
         Assert.IsFalse(fromConfig.IsExplicit);
 
         var badToml = Assert.ThrowsExactly<CoreException>(() => Resolve("[[invalid"));
-        StringAssert.Contains(badToml.Message, "Invalid HerdR config.toml");
+        StringAssert.Contains(badToml.Message, "Invalid herdr-core config.toml");
 
         var duplicateKey = Assert.ThrowsExactly<CoreException>(() => Resolve("a = 1\na = 2"));
         Assert.AreEqual(CoreEndpoint.InvalidConfigMessage, duplicateKey.Message);

@@ -225,7 +225,7 @@ public sealed partial class MainWindow : Window
                 explicitPipe,
                 onStarting: () => DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (pending && !closing) ShowStatus("Starting HerdR…");
+                    if (pending && !closing) ShowStatus("Starting herdr-core…");
                 }),
                 cancellationToken: lifetime.Token);
             pending = false;
@@ -533,7 +533,7 @@ public sealed partial class MainWindow : Window
     {
         if (requested != null || card != null || session == null || closing) return;
         ShowStatus(startupPending ? "" : viewerNotice ?? (selectedMachine is { Available: false } m
-            ? $"{m.DisplayName}: {m.State.Replace('_', ' ')}. Check the connection in HerdR, then reopen Porchlight." : ""));
+            ? $"{m.DisplayName}: {m.State.Replace('_', ' ')}. Check this machine's route with hc machine ls, then reopen Porchlight." : ""));
     }
     void Controls()
     {

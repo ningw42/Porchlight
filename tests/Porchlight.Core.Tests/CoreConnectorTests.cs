@@ -348,12 +348,12 @@ public class CoreConnectorTests
     [DataRow("invalid-hc-session", "HC_SESSION")]
     [DataRow("invalid-hc-session-with-hc-socket", "HC_SESSION")]
     [DataRow("invalid-hc-session-with-config-socket", "HC_SESSION")]
-    [DataRow("malformed-config", "Invalid HerdR config.toml")]
+    [DataRow("malformed-config", "Invalid herdr-core config.toml")]
     [DataRow("non-string-config-socket", "config.socket")]
-    [DataRow("unreadable-config-acl", "Cannot read HerdR config.toml")]
-    [DataRow("unreadable-config-io", "Cannot read HerdR config.toml")]
-    [DataRow("unreadable-config-arg", "Cannot read HerdR config.toml")]
-    [DataRow("unreadable-env-io", "Cannot read HerdR configuration")]
+    [DataRow("unreadable-config-acl", "Cannot read herdr-core config.toml")]
+    [DataRow("unreadable-config-io", "Cannot read herdr-core config.toml")]
+    [DataRow("unreadable-config-arg", "Cannot read herdr-core config.toml")]
+    [DataRow("unreadable-env-io", "Cannot read herdr-core configuration")]
     public async Task ConfigurationErrorsPreserveDistinctClientAuthoredCategoriesWithoutLeakingSentinels(string kind, string expectedFragment)
     {
         const string sentinel = "SENTINEL_RAW_BOUNDARY_DETAIL_98765";
@@ -444,7 +444,7 @@ public class CoreConnectorTests
     }
 
     [TestMethod]
-    public async Task MissingHerdrReportsNotFoundWithoutLeakingCandidateOutput()
+    public async Task MissingHerdrCoreReportsNotFoundWithoutLeakingCandidateOutput()
     {
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -470,7 +470,7 @@ public class CoreConnectorTests
             connector.ConnectAsync(onStarting: () => startingCalls++));
 
         Assert.AreEqual(1, startingCalls);
-        StringAssert.Contains(ex.Message, "not found");
+        StringAssert.Contains(ex.Message, "herdr-core was not found");
         Assert.IsFalse(ex.Message.Contains("UNRELATED_SECRET_VERSION", StringComparison.Ordinal));
     }
 

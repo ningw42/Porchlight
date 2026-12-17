@@ -146,13 +146,14 @@ try {
     $togglePattern = $toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($togglePattern.Current.ToggleState -ne 'On') { $togglePattern.Toggle() }
 
+    $startingStatus = 'Starting herdr-core…'
     $sawStarting = $false
     $connectedGroupId = $null
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($viewer.HasExited) { throw "Porchlight exited early ($($viewer.ExitCode)) during cold start." }
 
         $status = Find-ById $root 'Status'
-        if ($status -and !$status.Current.IsOffscreen -and $status.Current.Name -ceq "Starting HerdR$([char]0x2026)") {
+        if ($status -and !$status.Current.IsOffscreen -and $status.Current.Name -ceq $startingStatus) {
             $sawStarting = $true
         }
 
@@ -206,7 +207,7 @@ try {
     $ownedStartTicks = $startTicks
 
     if (!$sawStarting) {
-        throw "Connected to $connectedGroupId, but never observed 'Starting HerdR…' during cold start."
+        throw "Connected to $connectedGroupId, but never observed '$startingStatus' during cold start."
     }
 
     Check-Owner $viewer.MainWindowHandle $viewer.Id
@@ -221,7 +222,7 @@ try {
         throw "Scratch core identity changed after Porchlight closed ($($after.Hello.core.id)/$($after.Status.pid) vs $ownedCoreId/$ownedPid)."
     }
 
-    "Passed: cold launch showed 'Starting HerdR…', connected to Local [$ownedCoreId, PID $ownedPid] on $pipePath, and daemon survived Porchlight close."
+    "Passed: cold launch showed '$startingStatus', connected to Local [$ownedCoreId, PID $ownedPid] on $pipePath, and daemon survived Porchlight close."
 } catch {
     $mainFailed = $true
     throw
