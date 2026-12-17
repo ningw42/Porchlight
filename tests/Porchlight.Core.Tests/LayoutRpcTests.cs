@@ -79,9 +79,9 @@ public class LayoutRpcTests
         await using var s = await open.WaitAsync(TimeSpan.FromSeconds(4));
         await p.ReadDocument(); // Leave the local request pending throughout both refreshes.
         int retired = await p.ReadDocument("original");
-        s.RefreshMachines(); await p.Call("machine.list"); await Listing("original", "unreachable"); await p.Fence();
+        p.AdvancePoll(); await p.Call("machine.list"); await Listing("original", "unreachable"); await p.Fence();
         Assert.IsEmpty(s.Terminals);
-        s.RefreshMachines(); await p.Call("machine.list"); await Listing(currentId, "connected");
+        p.AdvancePoll(); await p.Call("machine.list"); await Listing(currentId, "connected");
         int current = await p.ReadDocument(currentId); Assert.AreNotEqual(retired, current);
         await p.Reply(current, Layout("Current")); await p.Reply(retired, Layout("Stale")); await p.Fence();
         if (currentId != "original")

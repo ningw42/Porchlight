@@ -19,7 +19,7 @@ public class CheckoutRpcTests
         timed_out = false, truncated = false, stdout = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{top}\n{branch}\n")), stderr = "" });
     static string Name(CoreSession s, string address) => s.Terminals.Single(t => t.Address == address).Space.DisplayName;
 
-    static Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true, TimeProvider? time = null) =>
+    static Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true, FakeTimeProvider? time = null) =>
         p.OpenSnapshot(terminals, docs: true, remote: remote, exec: exec, time: time);
 
     static async Task<int> Probe(Peer p, string cwd, string? on = null)
@@ -81,26 +81,40 @@ public class CheckoutRpcTests
         Assert.AreEqual("repo", s.Directory.SpacesFor(remote).Single().DisplayName);
     }
 
-    [TestMethod]
-    public async Task BufferedMirrorsReuseTheLayoutAndCheckoutsWhenFoldersStayVisibleAcrossAnAliasChange()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task RenameKeepsLeasesLayoutsAndEvenExpiredCheckoutNamesWithoutWireChurn(bool eventsFirst)
     {
         const string cwd = "/work/repo/src", renamed = "office/" + Local;
+        static object Child(string alias) => new { address = alias + "/t75", state = "live", parent = alias + "/" + Local };
         using var p = new Peer();
-        await using var s = await Open(p, [Terminal(Remote, cwd), Terminal("studio/t75", "/tools/lib")], remote: true);
+        await using var s = await p.OpenSnapshot([Terminal(Remote, cwd), Child(Alias)], docs: true, remote: true,
+            exec: true, save: true, terminalGet: true);
         await p.ReplyLayout();
-        await p.Reply(await p.ReadDocument(MachineId), Peer.Layout(Space("work", Local), Space("tools", "t75")));
-        await Checkout(p, await Probe(p, cwd, MachineId), "/work/repo");
-        await Checkout(p, await Probe(p, "/tools/lib", MachineId), "/tools"); await p.Fence();
+        await p.Reply(await p.ReadDocument(MachineId), Peer.Layout(Space("work", Local)));
+        await Checkout(p, await Probe(p, cwd, MachineId), "/work/repo"); await p.Fence();
         Assert.AreEqual("repo", Name(s, Remote));
-        Assert.AreEqual("tools", Name(s, "studio/t75"));
-
-        // Both new mirrors are buffered before the listing changes; no projection loses either folder.
-        await p.TerminalEvent(81, renamed, "created", Terminal(renamed, cwd));
-        await p.TerminalEvent(82, "office/t75", "created", Terminal("office/t75", "/tools/lib"));
-        await p.RefreshRemote(s, MachineId, "office");
-        Assert.AreEqual("repo", Name(s, renamed));
-        Assert.AreEqual("tools", Name(s, "office/t75"));
+        var root = await p.Attach(s, _ => { }, new(MachineId, Local));
+        var card = s.Attach(s.Directory.Backstage.Single().Target, 24, 80, _ => { }, AttachmentRole.Auxiliary);
+        await p.Attached((await p.Request("terminal.attach")).Id, 5, "studio/t75"); Assert.IsTrue(await card.Accepted);
+        p.Clock.Advance(TimeSpan.FromMinutes(2)); await p.Call("machine.list");
+        async Task Echo()
+        {
+            await p.TerminalEvent(81, Remote, "removed", null);
+            await p.TerminalEvent(82, "studio/t75", "removed", null);
+            await p.TerminalEvent(83, renamed, "created", Terminal(renamed, cwd));
+            await p.TerminalEvent(84, "office/t75", "created", Child("office"));
+            await p.Fence();
+        }
+        if (eventsFirst) { await Echo(); Assert.AreEqual("repo", Name(s, Remote)); }
+        await p.Reply(4, new { machines = new[] { new { id = MachineId, name = "office", state = "connected" } } });
         await p.Fence();
+        if (!eventsFirst) await Echo();
+        Assert.AreEqual("repo", Name(s, renamed));
+        Assert.AreEqual("office/t75", s.Directory.Backstage.Single().Address);
+        root.Input([1]); card.Input([2]);
+        CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(4, 0));
+        CollectionAssert.AreEqual(new byte[] { 2 }, await p.Expect(5, 0));
+        await p.Detach(card, 5); await p.Detach(root, 4); await p.Fence();
     }
 
     [TestMethod]

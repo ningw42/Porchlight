@@ -238,6 +238,22 @@ public class AttachmentTests
         finally { renderer.Release(); p.Dispose(); }
     }
 
+    [TestMethod, DataRow("studio/t74"), DataRow("office/t74")]
+    public async Task GrantDuringRenameAcceptsRequestOrCurrentAlias(string granted)
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t74")], docs: false, remote: true);
+        p.AdvancePoll(); await p.Call("machine.list");
+        var lease = s.Attach(new(Peer.Studio, Peer.Address), 24, 80, _ => { });
+        var (id, args) = await p.Request("terminal.attach");
+        Assert.AreEqual(Peer.Studio + "/t74", args.GetProperty("terminal").GetString());
+        await p.Reply(4, new { machines = new[] { new { id = Peer.Studio, name = "office", state = "connected" } } });
+        await p.Attached(id, address: granted);
+        Assert.IsTrue(await lease.Accepted.WaitAsync(Limit)); await p.Fence();
+        Assert.AreEqual("office/t74", s.Terminals.Single().Address);
+        await p.Detach(lease, 4);
+    }
+
     public enum Loss { Offline, Reassigned, Unplaced }
 
     [TestMethod, DataRow(Loss.Offline, AttachmentRole.Workspace), DataRow(Loss.Reassigned, AttachmentRole.Workspace),
@@ -252,7 +268,7 @@ public class AttachmentTests
         await p.Attached((await p.Request("terminal.attach")).Id, 7, remote); Assert.IsTrue(await cached.Accepted);
         if (loss != Loss.Unplaced)
         {
-            s.RefreshMachines();
+            p.AdvancePoll();
             await p.Reply((await p.Request("machine.list")).Id, new {
                 machines = new[] { new { id = loss == Loss.Offline ? Peer.Studio : "replacement", name = "studio",
                     state = loss == Loss.Offline ? "unreachable" : "connected" } }
@@ -299,8 +315,8 @@ public class AttachmentTests
         var auxiliary = s.Attach(new(Peer.Studio, Peer.Address), 24, 80, _ => { }, AttachmentRole.Auxiliary);
         int id = (await p.Request("terminal.attach")).Id;
         auxiliary.Input("discard"u8);
-        if (timeout) clock.Advance(TimeSpan.FromSeconds(10));
-        s.RefreshMachines();
+        if (timeout) p.AdvancePoll();
+        else await p.TerminalEvent(81, remote, "removed", null);
         object[] machines = renamedOffline ? [new { id = Peer.Studio, name = "office", state = "unreachable" }] : [];
         await p.Reply((await p.Request("machine.list")).Id, new { machines });
         await p.Attached(id, 7, renamedOffline ? "office/t74" : remote);
@@ -451,7 +467,8 @@ public class AttachmentTests
         var closing = lease.DisposeAsync();
         if (accepted) Assert.IsEmpty(await p.Expect(4, 2));
         // The peer never answers. Without a trusted close boundary, do not reuse the pipe.
-        await closing.AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+        p.Clock.Advance(TimeSpan.FromSeconds(2));
+        await closing.AsTask().WaitAsync(Limit);
         Assert.AreEqual(accepted, await lease.Accepted);
         Assert.AreNotEqual(EndKind.Exited, (await lease.Completion).Kind);
         Assert.AreNotEqual(EndKind.Exited, (await s.Completion.WaitAsync(Limit)).Kind);

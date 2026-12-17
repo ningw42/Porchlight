@@ -76,9 +76,9 @@ public class KillTests
             await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(target).WaitAsync(Limit));
 
         await Reject(new("unknown", Local)); await Reject(new(RemoteId, "t99"));
-        s.RefreshMachines(); await ListMachines(p, state: "unreachable"); await p.Fence();
+        p.AdvancePoll(); await ListMachines(p, state: "unreachable"); await p.Fence();
         await Reject(new(RemoteId, Local));
-        s.RefreshMachines(); await ListMachines(p, id: "replacement"); await p.Fence();
+        p.AdvancePoll(); await ListMachines(p, id: "replacement"); await p.Fence();
         Assert.AreEqual(Local, s.Terminals.Single().Address);
         await p.TerminalEvent(81, Remote, "created", Peer.Owned(Remote));
         Assert.IsTrue(s.Terminals.Any(t => t.Address == Remote)); // Same displayed address, different machine.

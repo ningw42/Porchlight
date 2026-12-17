@@ -239,7 +239,7 @@ public class LayoutReconciliationTests
         await using var s = await p.OpenSnapshot([], docs: true, remote: true, terminalGet: true, save: true);
         async Task SetState(string state)
         {
-            s.RefreshMachines();
+            p.AdvancePoll();
             await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { new { id = Peer.Studio, name = "studio", state } } });
         }
         await p.ReplyLayout();

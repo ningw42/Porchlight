@@ -13,7 +13,7 @@ public class AgentSessionTests
         turn, status_ms = ms, parent, labels = labels ?? Peer.Labels, cwd = "/Work", foreground = new { argv = new[] { "tig" } }, title = "✳ Public tab"
     };
 
-    static async Task<CoreSession> Connect(Peer peer, object[] terminals, TimeProvider? clock = null, object[]? machines = null, bool actions = false)
+    static async Task<CoreSession> Connect(Peer peer, object[] terminals, FakeTimeProvider? clock = null, object[]? machines = null, bool actions = false)
     {
         var opening = peer.Open(time: clock);
         await peer.Hello(machines: machines != null, kill: actions, run: actions, label: actions);
@@ -331,6 +331,26 @@ public class AgentSessionTests
         Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
     }
 
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task RenameDoesNotSettleOrCancelAPendingTurn(bool eventsFirst)
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "working")], machines: [Route("connected")]);
+        if (!eventsFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
+        await Send(p, Status(1, "idle", terminal: "studio/t1"));
+        async Task Echo() => await Send(p, Event(2, "removed", null, "studio/t1"),
+            Event(3, "created", Terminal("office/t1", "idle"), "office/t1"));
+        if (eventsFirst) { await Echo(); await p.Call("machine.list"); }
+        await p.Reply(4, new { machines = new[] { new { id = "stable", name = "office", state = "connected" } } });
+        if (!eventsFirst) await Echo();
+        await p.Fence();
+        Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status);
+        Assert.IsEmpty(s.DrainNotifications());
+        await Send(p, Event(4, "turn", new { turn = 1 }, "office/t1"));
+        Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
+        p.Clock.Advance(TimeSpan.FromSeconds(1)); Assert.IsEmpty(s.DrainNotifications());
+    }
+
     [TestMethod, DataRow("blocked", true), DataRow("working", false)]
     public async Task BufferedRemoteBaselineKeepsOnlyAStillActivePrompt(string state, bool active)
     {
@@ -341,7 +361,8 @@ public class AgentSessionTests
         Assert.AreEqual(NotificationKind.NeedsInput, prompt.Notification!.Kind);
 
         await Send(p, Event(2, "created", Terminal("office/t1", state), "office/t1"));
-        await p.RefreshRemote(s, "stable", "office");
+        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { new { id = "stable", name = "office", state = "connected" } } });
+        await p.Fence();
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.AreEqual(prompt.Target, s.Agents.Single().Target);
         if (active) Assert.IsEmpty(s.DrainNotifications());
@@ -356,19 +377,20 @@ public class AgentSessionTests
         await using var s = await Connect(p, [Terminal(address, "working")], clock, [Route("unreachable")]);
         async Task Availability(string state)
         {
-            s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route(state) } }); await p.Fence();
+            await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route(state) } }); await p.Fence();
         }
         await Send(p, Status(1, "blocked", terminal: address));
         Assert.IsEmpty(s.Agents); await Availability("connected");
         Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(2, "idle", terminal: address));
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
-        await Availability("unreachable"); Assert.IsEmpty(s.Agents); Assert.IsNull(s.DrainNotifications().Single().Notification);
-        await Availability("connected"); Assert.IsEmpty(s.DrainNotifications());
+        p.AdvancePoll(); await Availability("unreachable"); Assert.IsEmpty(s.Agents); Assert.IsNull(s.DrainNotifications().Single().Notification);
+        p.AdvancePoll(); await Availability("connected"); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Event(3, "created", Terminal("t1", "error")), Event(4, "restarted", Terminal("t1", "idle")));
         Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(5, "working"), Status(6, "done"), Line("missed", new { seq = 20, terminals = new[] {
             Terminal("t1", "blocked"), Terminal("t2", "working", parent: "t1") } }));
+        await Availability("connected");
         clock.Advance(TimeSpan.FromSeconds(1)); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(21, "blocked", terminal: "t2"), Event(22, "removed", null), Status(23, "done", terminal: "t2"));
         Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.DrainNotifications());
@@ -456,10 +478,10 @@ public class AgentSessionTests
         var pane = await p.Attach(s, _ => { }, target);
         s.Watch(target); int id = await Label(p, "stable/t1", "8");
         await p.Reply(id, new { }); await Send(p, Event(1, "labels", new { labels = Seen("8") }, address));
-        s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("unreachable") } });
+        p.AdvancePoll(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("unreachable") } });
         Assert.IsEmpty(await p.Expect(4, 2)); // Keep CLOSE outstanding through reconnection.
         await Send(p, Event(2, "labels", new { labels = Seen("7") }, address));
-        s.RefreshMachines(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("connected") } });
+        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("connected") } });
         s.Watch(target); // A stale activation cannot re-watch the retired route.
         await p.Fence(); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
         await p.Write(4, 2, []); Assert.IsTrue((await pane.Completion).IsLocalDetach);

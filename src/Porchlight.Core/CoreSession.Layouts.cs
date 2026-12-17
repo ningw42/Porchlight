@@ -248,7 +248,6 @@ public sealed partial class CoreSession
         lock (gate)
         {
             directory = next;
-            publishedSeq = catalog.Sequence;
             // Track the displayed selection independently of the cached leases.
             if (selectedExit != null)
             {
