@@ -175,7 +175,8 @@ public sealed partial class MainWindow
         selectedExit?.StreamEnded(end.Kind, mainActive && FocusedViewer() == bridge);
         RequestViewer(null);
         EvictRoot(target);
-        ClearTerminalSelection(end.Message);
+        // The directory owns the notice when it detaches a dropped or removed route.
+        if (!end.IsLocalDetach) ClearTerminalSelection(end.Message);
         RefreshList(gateway);
     }
 

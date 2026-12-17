@@ -302,3 +302,108 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
     if (SpaceItem core-studio 'Studio Draft') { throw 'Studio Draft was not removed' }
 }
+
+function CheckGroupOrder($expected) {
+    $groups = (FindId MachineBrowser).FindAll('Descendants', [Condition]::TrueCondition) |
+        ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ -like 'MachineGroup-*' }
+    if (($groups -join ',') -cne $expected) { throw "Wrong machine order: $($groups -join ',')" }
+}
+
+function EmptyWorkspace {
+    $strip = FindId TerminalTabs
+    $strip -and !$strip.Current.IsEnabled -and !(FindId AddButton $strip) -and
+        !$strip.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::TabItem)) -and
+        (PaneMatches $null '')
+}
+
+# Keep one route connecting so silent drops are observed on the 1s cadence, inside the UIA deadline.
+$Startup = 'Default'
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraMachines = @(@{id='core-dialing'; name='dialing'; state='connecting'})
+} -Test {
+    ExpandGroup core-extra $false
+    if ($CheckFocus) { FocusFixturePane t74 }
+    $layout = @{ version=1; value=@{ schema=1; spaces=@(
+        @{ id='first'; folder='/First'; terminals=@('t1') }
+        @{ id='second'; folder='/Second'; terminals=@('t2','t3') }
+    ) } }
+    $records = foreach ($id in 't1','t2','t3') { @{ address=$id; name="shell $id"; state='live' } }
+    SendMachineEdit add core-lab -Name lab -Terminals $records -Layout $layout
+    [void](WaitFor 'added machine with both saved spaces' {
+        (FindId MachineGroup-core-lab).Current.Name -ceq 'lab, connected' -and (SpaceItem core-lab First) -and (SpaceItem core-lab Second)
+    })
+    CheckScope core-local Work $localWork t74
+    CheckGroupOrder 'MachineGroup-core-local,MachineGroup-core-dialing,MachineGroup-core-extra,MachineGroup-core-lab,MachineGroup-core-studio'
+    if (IsExpanded core-extra) { throw 'Adding lab expanded extra' }
+    if ($CheckFocus) { CheckTerminalFocus t74 }
+
+    $second = @{ 'core-lab/t2'='lab/t2 · shell t2'; 'core-lab/t3'='lab/t3 · shell t3' }
+    SelectSpace core-lab Second $second core-lab/t2
+    CommitTerminal $second core-lab/t3
+    foreach ($stateName in 'unreachable','needs_login') {
+        SendMachineEdit drop core-lab -Status $stateName
+        $caption = $stateName.Replace('_',' ')
+        [void](WaitFor "lab $caption with no live tabs or viewers" {
+            (FindId MachineGroup-core-lab).Current.Name -ceq "lab, $caption" -and !(FindId Spaces-core-lab) -and
+                !$state.roots['core-lab/t2'] -and !$state.roots['core-lab/t3'] -and (EmptyWorkspace)
+        })
+        $action = if ($stateName -eq 'needs_login') { 'hc machine login lab' } else { 'hc machine ls' }
+        $status = (FindId Status).Current.Name
+        if ((StatusHidden) -or $status -notlike "*$action*" -or $status -match 'reopen Porchlight|Detached\.') {
+            throw "Expected $action after $stateName, got '$status'"
+        }
+        $toggle.Toggle()
+        [void](WaitFor 'same offline guidance with sidebar hidden' { (FindId WorkspaceStatus).Current.Name -ceq $status })
+        $toggle.Toggle()
+        [void](WaitFor 'offline guidance returns to the sidebar' { (FindId Status).Current.Name -ceq $status -and !(FindId WorkspaceStatus) })
+        AuthorizeAttach core-lab/t3
+        SendMachineEdit reconnect core-lab
+        CheckScope core-lab Second $second core-lab/t3
+        [void](WaitForTerminalText PaneHost $root 'Fixture core-lab/t3')
+    }
+
+    # A recovery in the background must not reselect, attach, or move typing focus.
+    SendMachineEdit drop core-lab -Status needs_login
+    [void](WaitFor 'lab offline again' { !$state.roots['core-lab/t3'] -and (EmptyWorkspace) })
+    SelectSpace core-local Work $localWork t74
+    SendMachineEdit reconnect core-lab
+    [void](WaitFor 'saved lab spaces restored in the background' { SpaceItem core-lab Second })
+    CheckScope core-local Work $localWork t74
+    if ($CheckFocus) { CheckTerminalFocus t74 }
+    if (IsExpanded core-extra) { throw 'Reconnecting lab expanded extra' }
+
+    # Removing a group above the focused row must not detach and reinsert that row.
+    $studio = SpaceItem core-studio Work
+    if ($CheckFocus) {
+        $studio.SetFocus()
+        [void](WaitFor 'keyboard focus on studio before removing lab' { $studio.Current.HasKeyboardFocus })
+    }
+    SendMachineEdit remove core-lab
+    [void](WaitFor 'unselected lab removed' { !(FindId MachineGroup-core-lab) })
+    CheckScope core-local Work $localWork t74
+    if ($CheckFocus -and !$studio.Current.HasKeyboardFocus) { throw 'Removing lab moved focus out of studio' }
+    if (IsExpanded core-extra) { throw 'Removing lab expanded extra' }
+
+    SelectSpace core-studio Work $remoteWork core-studio/t74
+    CommitTerminal $remoteWork core-studio/t76
+    $pane = (WaitForTerminalText PaneHost $root 'Fixture core-studio/t76').DocumentRange.GetEnclosingElement()
+    if ($CheckFocus) { FocusFixturePane core-studio/t76 }
+    SendMachineEdit rename core-studio -Name atlas
+    $renamed = @{ 'core-studio/t74'='atlas/t74 · remote twin'; 'core-studio/t76'='atlas/t76 · remote sibling' }
+    CheckScope core-studio Work $renamed core-studio/t76
+    CheckGroupOrder 'MachineGroup-core-local,MachineGroup-core-studio,MachineGroup-core-dialing,MachineGroup-core-extra'
+    if ((FindId MachineGroup-core-studio).Current.Name -cne 'atlas, connected' -or (IsExpanded core-extra)) {
+        throw 'Renaming studio did not update its header in place or changed unrelated expansion'
+    }
+    $current = (WaitForTerminalText PaneHost $root 'Fixture core-studio/t76').DocumentRange.GetEnclosingElement()
+    if (![Automation]::Compare($pane, $current)) { throw 'Rename replaced the mounted Root' }
+    if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
+    CommitTerminal $renamed core-studio/t74 # Warm sibling must still have its original channel.
+    SendMachineEdit remove core-studio
+    [void](WaitFor 'selected machine removed, both Roots retired and no stale selection or notice' {
+        !(FindId MachineGroup-core-studio) -and !$state.roots['core-studio/t74'] -and !$state.roots['core-studio/t76'] -and
+            (EmptyWorkspace) -and (StatusHidden) -and !(SpacePattern core-local Work).Current.IsSelected
+    })
+    if (IsExpanded core-extra) { throw 'Removing studio expanded extra' }
+    SelectSpace core-local Work $localWork t74
+}

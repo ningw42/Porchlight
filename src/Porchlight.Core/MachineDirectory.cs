@@ -9,6 +9,14 @@ public sealed record Machine(string Id, string Name, string State, bool IsLocal)
 {
     internal static bool ValidId([NotNullWhen(true)] string? id) => !string.IsNullOrEmpty(id) && !id.Contains('/') && !id.Any(char.IsControl);
     public bool Available => State == "connected";
+    public string? OfflineGuidance => State switch {
+        "connected" => null,
+        "connecting" => $"Connecting to {DisplayName}… Check progress with hc machine ls.",
+        "needs_login" => $"{DisplayName} needs login. Run hc machine login {Name}.",
+        "needs_update" => $"{DisplayName} needs an update. Update herdr-core on {DisplayName}.",
+        "unreachable" => $"{DisplayName} is unreachable. Check your connection and run hc machine ls.",
+        _ => $"{DisplayName} is unavailable. Check its status with hc machine ls."
+    };
     internal string AddressOf(string localId) => IsLocal ? localId : $"{Name}/{localId}";
     internal string RouteOf(string localId) => IsLocal ? localId : $"{Id}/{localId}";
     internal string? RouteAlias => IsLocal ? null : Name;

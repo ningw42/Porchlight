@@ -391,6 +391,13 @@ public sealed partial class MainWindow : Window
         var machines = catalog.Machines;
         var rows = MachineGroups.Children;
         var existing = rows.Cast<MachineSpaceGroup>().ToDictionary(g => g.Machine.Id);
+        // Remove departures and moving aliases first. Moving the rows they passed instead
+        // would tear focused controls out of the visual tree on unrelated machines.
+        for (int i = rows.Count - 1; i >= 0; --i)
+        {
+            var old = ((MachineSpaceGroup)rows[i]).Machine;
+            if (catalog.FindMachine(old.Id)?.Name != old.Name) rows.RemoveAt(i);
+        }
         for (int i = 0; i < machines.Count; ++i)
         {
             var m = machines[i];
@@ -401,17 +408,11 @@ public sealed partial class MainWindow : Window
                 group.SpaceInvoked += () => DismissCard();
                 group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
-                rows.Insert(i, group);
             }
-            else if (rows[i] != group)
-            {
-                rows.Remove(group);
-                rows.Insert(i, group);
-            }
+            if (i == rows.Count || rows[i] != group) rows.Insert(i, group);
             group.Stack.Display("Machine", catalog.Backstage.Count(new BackstageScope(m.Id).Contains));
             group.Display(m, catalog.SpacesFor(m), m.Id == selection.Machine?.Id ? selection.Space : null);
         }
-        while (rows.Count > machines.Count) rows.RemoveAt(rows.Count - 1);
     }
 
     void ExpandMachine(Machine machine) =>
@@ -491,8 +492,8 @@ public sealed partial class MainWindow : Window
     void SelectionStatus()
     {
         if (requested != null || card != null || session == null || closing) return;
-        ShowStatus(viewerNotice ?? (selection.Machine is { Available: false } m
-            ? $"{m.DisplayName}: {m.State.Replace('_', ' ')}. Check this machine's route with hc machine ls, then reopen Porchlight." : ""));
+        var offline = selection.Machine?.OfflineGuidance;
+        ShowStatus(offline ?? viewerNotice ?? "", disconnected: offline != null);
     }
     void Controls()
     {

@@ -95,6 +95,11 @@ Invoke-SmokeFixture -BeforeConnect {
     $child.SetFocus()
     CheckCard core-studio/t85
     if ((FindId CardSwitcher).Current.Name -notlike '*studio*') { throw 'Missing remote execution cue' }
+    SendMachineEdit rename core-studio -Name lab
+    [void](WaitFor 'renamed execution host on the same focused Backstage card' {
+        (FindId CardSwitcher).Current.Name -ceq 'lab · worker' -and (FindId Crumb-t74) -and $child.Current.HasKeyboardFocus
+    })
+    CheckCard core-studio/t85
     $aux.expectInputByte = 27
     SendFixtureKey $root Escape
     [void](WaitFor 'Escape passes through to the card' { $null -eq $aux.expectInputByte })
@@ -119,6 +124,39 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitForTerminalText BackstageCard $root 'Fixture core-studio/t85')
     InvokeButton DismissExit
     CheckTerminalFocus t76
+}
+
+# An agent picker on a different machine shows the origin above the Local workspace.
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraMachines = @(@{id='core-dialing'; name='dialing'; state='connecting'})
+    $state.extraTargets = @{
+        'core-studio/t74' = @{address='studio/t74'; name='remote twin'; state='live'; status=@{app='pi'; state='working'}}
+        'core-studio/t85' = @{address='studio/t85'; name='helper'; state='live'; parent='studio/t74'}
+    }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='core-studio/t85'; resizeCount=0})
+    ActivateFixtureWindow
+} -Test {
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+    $original.SetFocus()
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    InvokeButton AgentBackstage-core-studio-t74
+    [void](WaitFor 'remote picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 1 })
+    SendFixtureKey $root Enter
+    CheckCard core-studio/t85
+    $child = (WaitForTerminalText BackstageCard $root 'Fixture core-studio/t85').DocumentRange.GetEnclosingElement()
+    SendMachineEdit rename core-studio -Name atlas
+    [void](WaitFor 'updated origin breadcrumb on the mounted card' {
+        $card = FindId BackstageCard
+        $card -and $card.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'atlas')) -and
+            (FindId Crumb-core-studio/t74) -and $child.Current.HasKeyboardFocus
+    })
+    CheckCard core-studio/t85
+    SendMachineEdit drop core-studio -Status unreachable
+    [void](WaitFor 'drop dismisses the card and restores the covered Local Root' {
+        !(FindId BackstageCard) -and !$state.auxiliary.activeAddress -and $original.Current.IsEnabled -and $original.Current.HasKeyboardFocus
+    })
+    (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
+    CheckScope core-local Work $localWork t74
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect {
