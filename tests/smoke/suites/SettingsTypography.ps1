@@ -59,8 +59,9 @@ function CheckFontSize($settings, $text, $live) {
 
 function QueryFeatures($picker, $prefix) {
     $edit = FindId TextBox $picker
-    $edit.SetFocus()
+    # Focus opens the popup. Filter first so the unfiltered list can't satisfy the query.
     $edit.GetCurrentPattern([ValuePattern]::Pattern).SetValue($prefix)
+    $edit.SetFocus()
 }
 
 function Suggestion($settings, $tag) {
@@ -70,8 +71,8 @@ function Suggestion($settings, $tag) {
 }
 
 function ComparisonName($row) {
-    # HelpText describes the candidate before Draw runs. Only a successful draw puts the
-    # specimen in the content view; a failed draw leaves the unavailable label instead.
+    # Invalidation removes the old specimen from the content view before the new draw.
+    # The row's HelpText alone can already describe the new candidate.
     $comparison = @($row.FindAll('Descendants', [Automation]::ContentViewCondition) | Where-Object {
         $_.Current.Name -ceq 'Feature comparison unavailable' -or $_.Current.Name -cmatch ' off then on: '
     })
@@ -159,16 +160,15 @@ function CheckOpenTypePicker($settings) {
     $handle = [IntPtr]$settings.Current.NativeWindowHandle
     $original = SaveWindowRect $handle
     $width = [int](460 * [PorchlightChrome]::GetDpiForWindow($handle) / 96)
-    try {
-        [void](SetRestoredWindowBounds $handle (NewScreenRect $original.X $original.Y $width $original.Height))
-        [void](WaitFor 'ss01 comparison wraps in narrow Settings' {
-            $r = Suggestion $settings ss01
-            $r -and $r.Current.BoundingRectangle.Height -gt $wide.Height -and (RenderedSample $r)
-        })
-        [void](CheckComparisonsAndFindSs01 $settings $picker)
-    } finally {
-        [void](SetRestoredWindowBounds $handle $original)
-    }
+    [void](SetRestoredWindowBounds $handle (NewScreenRect $original.X $original.Y $width $original.Height))
+    [void](WaitFor 'ss01 comparison wraps in narrow Settings' {
+        $r = Suggestion $settings ss01
+        if (!$r) { return }
+        $bounds = $r.Current.BoundingRectangle
+        $bounds.Width -lt $wide.Width -and $bounds.Height -gt $wide.Height -and (RenderedSample $r)
+    })
+    [void](CheckComparisonsAndFindSs01 $settings $picker)
+    [void](SetRestoredWindowBounds $handle $original)
     $row = WaitFor 'ss01 comparison at the restored width' {
         $r = Suggestion $settings ss01
         if ($r -and $r.Current.BoundingRectangle.Width -eq $wide.Width -and (RenderedSample $r)) { $r }
@@ -268,7 +268,6 @@ function CheckIntenseTextStyle($settings, $text, $address, $originalPane) {
     SelectColorMode $settings Light
     SelectSettingsPage $settings Terminal
     $lightText = WaitForTerminalText TerminalPreviewSample $settings $previewLines
-    CheckThemedComparisons $settings
     [void](WaitFor 'Latte normal black on preview └─ under Bold' {
         (TextSpanColor $lightText '└─') -ceq '#5C5F77' -and (TextSpanColor $lightText 'git') -ceq '#DF8E1D'
     })
@@ -353,6 +352,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     SetSteadyCursor $settings Underscore
     CheckLiveCursor t75 Steady Underscore
     CheckIntenseTextStyle $settings $text t75 $originalPane
+    CheckThemedComparisons $settings
 
     # Leave a non-default dark scheme active for the remaining font and persistence checks.
     SelectSettingsPage $settings Appearance
