@@ -111,7 +111,7 @@ function ExtraRoutes([switch]$settled) {
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
     $state.layouts = [hashtable]::Synchronized(@{})
-    $state.extraMachines = @(ExtraRoutes)
+    $state.extraMachines = @(ExtraRoutes | ForEach-Object { [hashtable]::Synchronized($_) })
 } -Test {
     CheckNoAttachButtons; CheckLocalOrder; CheckHeaderVisualMapping
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
@@ -166,7 +166,9 @@ Invoke-SmokeFixture -BeforeConnect {
     $missing = FindId MachineGroup-core-missing
     if ($CheckFocus) { (FindId SettingsButton).SetFocus() }
     # Only the next machine.list can observe this change. Neither route has a live terminal.
-    $state.extraMachines = @(ExtraRoutes -settled)
+    foreach ($route in ExtraRoutes -settled) {
+        ($state.extraMachines | Where-Object id -CEQ $route.id).state = $route.state
+    }
     [void](WaitFor 'dialing connected with its saved space, missing unavailable' {
         $dialing.Current.Name -ceq 'dialing, connected' -and (SpaceItem core-dialing 'Saved on dialing') -and
             $missing.Current.Name -ceq 'missing, unavailable'

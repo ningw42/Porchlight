@@ -82,6 +82,11 @@ function SendCatalogEdit([string[]]$edits, [string]$route, [hashtable]$end, [swi
         [void](WaitFor "fixture took $edit" { $state.catalogEdit -ne $pending })
     }
 }
+function SendMachineEdit([ValidateSet('drop','reconnect','rename','add','remove')][string]$operation,
+    [string]$id, [string]$Name, [string]$Status, [hashtable[]]$Terminals, [hashtable]$Layout) {
+    $state.machineEdit = @{ id=$id; name=$Name; status=$PSBoundParameters['Status']; terminals=$Terminals; layout=$Layout }
+    SendCatalogEdit $operation
+}
 function SendAgentEvent($type, $address, $data) {
     $state.agentEvent = @{ type=$type; terminal=$address; data=$data }
     SendCatalogEdit agent-event

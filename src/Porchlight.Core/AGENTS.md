@@ -12,7 +12,9 @@
 - Identify terminal sessions by `TerminalRef(MachineId, LocalId)` with a bare `tN`. Use alias addresses only at the wire, launch and display boundaries.
 - Pin `terminal.*`, `machine.exec` and `doc.*` requests to remote IDs, omit `on` on Local, and validate attach grants against the requested or current alias of that ID. Inbound `doc` events identify remotes by alias.
 - Retain layouts by machine ID across connected renames. Cache checkout names by machine ID and folder only while the folder stays visible.
-- Poll only while a machine is `connecting`. On alias reassignment, retire only records confirmed under the previous binding and break its cross-machine parent links; each `machine.list` reply confirms only records published before its request.
+- Run one `MachineWatch` request at a time: poll after 1s while any machine is `connecting`, 10s otherwise. Credit the subscription frame before checking immediately on `missed`, bound remote `removed`, or a new unbound/offline alias edge. Coalesce unresolved hints into one follow-up; viewer activity never polls.
+- Hold removed or missing remote mirrors through a listing requested at or after their sequence. Lift renames together and absorb either echo order without disturbing placement, Backstage lineage, attachments, probes or agent turns.
+- Each `machine.list` confirms only records consumed before dispatch. On alias reassignment, retire only records confirmed under the previous binding and break their cross-machine parent links. Project only available machines’ terminals and detach leases when their routes drop.
 
 # Attachments, streams, and hyperlinks
 

@@ -16,6 +16,12 @@ function PaintCells($view, [bool]$wide = $false) {
     WriteFrame $view.channel 0 ($utf8.GetBytes("$fill`e[0m`e[H"))
 }
 function WriteEvent($e) {
+    # Subsequent rename records and missed snapshots include the latest agent state.
+    if ($e.type -in 'status','turn','labels') {
+        foreach ($target in $targets.Values) {
+            if ($target.address -ceq $e.terminal) { $target[$e.type] = $e.data[$e.type] }
+        }
+    }
     $script:eventSeq++
     $e.seq = $script:eventSeq
     $event = @{ method='event'; params=$e } | ConvertTo-Json -Depth 8 -Compress
@@ -62,6 +68,74 @@ function PublishCreated($route, $record) {
     if ($targets.ContainsKey($route)) { throw "Fixture address already in use: $route" }
     $targets[$route] = $record
     WriteEvent @{ type='created'; terminal=$record.address; data=$record }
+}
+# The gateway owns one mutable directory. Mutate it before publishing any mirror events;
+# routes and open channels stay keyed by core ID, never by a renamed wire alias.
+$machines = @{
+    'core-studio' = @{ id='core-studio'; name='studio'; state='connected' }
+    'core-extra' = @{ id='core-extra'; name='extra'; state='needs_login' }
+}
+foreach ($machine in $state.extraMachines) { $machines.Add($machine.id, $machine) }
+function SendMissed {
+    $script:eventSeq++
+    $snapshot = @{ seq=$script:eventSeq; documents_missed=$true; terminals=@($targets.Values) }
+    $line = @{ method='missed'; params=$snapshot } | ConvertTo-Json -Depth 12 -Compress
+    WriteFrame $eventChannel 0 ($utf8.GetBytes("$line`n"))
+}
+function EditMachine($operation, $change) {
+    $id = $change.id
+    $machine = $machines[$id]
+    if (!$subscribed -or !$id -or ($operation -in 'add','rename' -and !$change.name)) { throw "Invalid machine edit: $operation $id" }
+    if (!$machine -and $operation -ne 'add') { throw "Unknown fixture machine: $id" }
+    $routes = @($targets.Keys | Where-Object { $_.StartsWith("$id/", [StringComparison]::Ordinal) })
+    if ($operation -in 'drop','remove') {
+        foreach ($route in $routes) {
+            if ($state.roots[$route]) { $state.roots[$route].expectDetach = $true }
+            if ($state.auxiliary.activeAddress -ceq $route) { $state.auxiliary.expectDetach = $true }
+        }
+    }
+    switch ($operation) {
+        'drop' { $machine.state = $change.status ?? 'unreachable' } # Silent; mirrors survive.
+        'reconnect' {
+            $machine.state = 'connected'
+            SendMissed
+        }
+        'add' {
+            $machines.Add($id, @{ id=$id; name=$change.name; state=($change.status ?? 'connected') })
+            $layouts[$id] = $change.layout ?? @{ version=0; value=$null }
+            foreach ($record in $change.terminals) {
+                $local = $record.address.Split('/')[-1]
+                $record.address = "$($change.name)/$local"
+                $targets.Add("$id/$local", $record)
+            }
+            if ($machines[$id].state -ceq 'connected') { SendMissed }
+        }
+        'remove' {
+            $machines.Remove($id)
+            $layouts.Remove($id)
+            foreach ($route in $routes) {
+                $address = $targets[$route].address
+                $targets.Remove($route)
+                WriteEvent @{ type='removed'; terminal=$address }
+            }
+        }
+        'rename' {
+            $old = $machine.name
+            $machine.name = $change.name
+            foreach ($record in $targets.Values) {
+                if ($record.parent -and $record.parent.StartsWith("$old/", [StringComparison]::Ordinal)) {
+                    $record.parent = $machine.name + $record.parent.Substring($old.Length)
+                }
+            }
+            foreach ($route in $routes) {
+                $record = $targets[$route]
+                $address = $record.address
+                $record.address = $machine.name + $route.Substring($id.Length)
+                WriteEvent @{ type='removed'; terminal=$address }
+                WriteEvent @{ type='created'; terminal=$record.address; data=$record }
+            }
+        }
+    }
 }
 $createdSpaces = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $script:eventSeq = 79; $eventChannel = 9; $nextChannel = 41
@@ -115,8 +189,10 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
         $exitSignal = $state.exitSignal; $state.exitSignal = $null
         # Snapshot the event before allowing the next command to replace its payload.
         $agentEvent = $state.agentEvent
+        $machineEdit = $state.machineEdit
         $state.catalogEdit = [Threading.Tasks.TaskCompletionSource[string]]::new()
         switch ($edit) {
+            { $_ -in 'drop','reconnect','rename','add','remove' } { EditMachine $edit $machineEdit }
             { $_ -in 'confirm-create','confirm-after-navigation' } {
                 if (!$run -or $state.nextTerminal) { throw 'No isolated create to confirm' }
                 # No CLOSE or attach is authorized by a late confirmation after navigation.
@@ -157,12 +233,14 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                 $heldSeenReply = $null
             }
             'background-turn' {
-                foreach ($phase in 'working','idle') { WriteEvent @{ type='status'; terminal='studio/t76'; data=@{status=@{app='pi'; state=$phase}} } }
-                WriteEvent @{ type='turn'; terminal='studio/t76'; data=@{turn=8} }
+                $address = $targets['core-studio/t76'].address
+                foreach ($phase in 'working','idle') { WriteEvent @{ type='status'; terminal=$address; data=@{status=@{app='pi'; state=$phase}} } }
+                WriteEvent @{ type='turn'; terminal=$address; data=@{turn=8} }
             }
             'agent-vanished' {
+                $address = $targets['core-studio/t76'].address
                 $targets.Remove('core-studio/t76')
-                WriteEvent @{ type='removed'; terminal='studio/t76' }
+                WriteEvent @{ type='removed'; terminal=$address }
             }
             'agent-event' { WriteEvent $agentEvent }
             'agent-resumed' {
@@ -228,7 +306,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                 WriteEvent @{ type='foreground'; terminal='t74'; data=$targets.t74.foreground }
                 $layouts['core-studio'].value.spaces[0].folder = '/work/Renamed Work'
                 $layouts['core-studio'].version++
-                WriteEvent @{ type='doc'; machine='studio'; data=@{name='porchlight'} }
+                WriteEvent @{ type='doc'; machine=$machines['core-studio'].name; data=@{name='porchlight'} }
             }
             default { throw "Unexpected fixture command: $edit" }
         }
@@ -277,7 +355,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                     break
                 }
                 $route = $view.activeAddress
-                if ($n -or (!$state.closing -and $targets.ContainsKey($route))) { throw "Unexpected CLOSE on $route" }
+                if ($n -or (!$state.closing -and !$view.expectDetach -and $targets.ContainsKey($route))) { throw "Unexpected CLOSE on $route" }
                 if ($state.endOnDetach.route -ceq $route) {
                     EndStream $route $state.endOnDetach.end; $state.endOnDetach = $null
                 } else {
@@ -313,18 +391,18 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
     }
     if ($kind -ne 0) { throw "Unexpected RPC frame kind $kind" }
     $request = $utf8.GetString($body) | ConvertFrom-Json
-    if ($state.switchesOnly -and $request.method -cne 'terminal.attach') { throw "Unexpected benchmark RPC: $($request.method)" }
+    if ($state.switchesOnly -and $request.method -cnotin 'terminal.attach','machine.list') { throw "Unexpected benchmark RPC: $($request.method)" }
     switch -CaseSensitive ($request.method) {
         'machine.list' {
-            if ($listed -and (!$subscribed -or !$expectMachinePoll)) { throw 'Unexpected machine.list without a connecting route' }
+            if ($listed -and !$subscribed) { throw 'Duplicate startup machine.list' }
+            if ($state.switchesOnly) {
+                $switchPolls++
+                if ($switchPolls -gt [math]::Ceiling($state.switchesOnly.Elapsed.TotalSeconds / 10) + 1) {
+                    throw "Excessive machine.list during warm switches: $switchPolls"
+                }
+            }
             $listed = $true
-            $machines = @(
-                @{ id='core-studio'; name='studio'; state='connected' }
-                @{ id='core-extra'; name='extra'; state='needs_login' }
-            )
-            if ($state.extraMachines) { $machines += $state.extraMachines }
-            $expectMachinePoll = 'connecting' -cin $machines.state
-            $result = @{ machines=$machines }
+            $result = @{ machines=@($machines.Values) }
         }
         'events.subscribe' {
             if (!$listed -or $subscribed) { throw 'Expected one subscription after the initial machine.list' }; $subscribed = $true
@@ -400,7 +478,9 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
         }
         'terminal.get' {
             $address = $request.params.terminal
-            if (!$state.layouts -or $address -cnotmatch '^(core-(studio|dialing)/)?t[1-9][0-9]*$') { throw "Unexpected terminal.get: $address" }
+            if (!$state.layouts -or $address -cnotmatch '^(?:([^/]+)/)?t[1-9][0-9]*$' -or ($Matches[1] -and !$machines[$Matches[1]])) {
+                throw "Unexpected terminal.get: $address"
+            }
             $result = if ($address -in 't70','core-dialing/t70' -or $address -ceq $state.recovering) { @{ state='finished'; reason='holder_lost'; keep=$true } }
                 elseif ($targets.ContainsKey($address)) { $targets[$address] }
                 else { @{ state='finished'; reason='killed' } }
@@ -421,11 +501,11 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
         'doc.get' {
             if ($request.params.name -cne 'porchlight') { throw 'Unexpected document request' }
             $machine = $request.params.on ?? 'core-local'
-            if ($machine -ceq 'core-dialing' -and !($machines | Where-Object { $_.id -ceq 'core-dialing' -and $_.state -ceq 'connected' })) {
+            if ($machine -cne 'core-local' -and $machines[$machine].state -cne 'connected') {
                 throw 'Layout read before route connected'
             }
+            if (!$layouts[$machine]) { $layouts[$machine] = @{ version=0; value=$null } }
             $result = $layouts[$machine]
-            if (!$result) { throw 'Unexpected document target' }
             if ($state.withholdLayout -ceq $machine) {
                 $state.layoutWithheld = $true
                 continue messages
