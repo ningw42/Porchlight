@@ -22,7 +22,7 @@ internal sealed class RecordedNotificationChannel : ISystemNotificationChannel
     }
 
     public void Show(AgentNotification notice, NotificationSound sound) => Append(JsonSerializer.Serialize(new {
-        action = "show", machineId = notice.Target.MachineId, address = notice.Target.Address,
+        action = "show", machineId = notice.Target.MachineId, localId = notice.Target.LocalId,
         kind = notice.Kind.ToString(), sound = sound.ToString(), requestedInput = notice.RequestedInput?.ToString(),
         app = notice.App, machineName = notice.MachineName, spaceName = notice.SpaceName
     }));
@@ -33,7 +33,7 @@ internal sealed class RecordedNotificationChannel : ISystemNotificationChannel
     }
 
     public void Withdraw(TerminalRef target) => Append(JsonSerializer.Serialize(new {
-        action = "withdraw", machineId = target.MachineId, address = target.Address
+        action = "withdraw", machineId = target.MachineId, localId = target.LocalId
     }));
 
     public void WithdrawAll() => Append("{\"action\":\"withdraw_all\"}");

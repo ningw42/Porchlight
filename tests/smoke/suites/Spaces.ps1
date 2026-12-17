@@ -191,7 +191,7 @@ Invoke-SmokeFixture -BeforeConnect {
     SelectSpace core-local Work $localWork ($startupTerminal ?? 't74')
     if ($startupTerminal -ceq 't76') { CommitTerminal $localWork t74 }
     $localWork.t74 = 't74 · Git Changes'; $localWork.t73 = 't73 · new sibling'
-    $state.catalogEdit.SetResult('insert')
+    SendCatalogEdit insert -NoWait
     CheckScope core-local Work $localWork t74 # Inserted t73 and renamed t74; no new viewer.
     $strip = FindId TerminalTabs
     $saved = (Find-TerminalItem $strip $viewer.Id $localWork.t74).Current.BoundingRectangle
@@ -214,7 +214,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CommitTerminal $localWork t76
     SelectSpace core-studio Work $remoteWork core-studio/t76 # Same terminal ID, different viewer/route.
 
-    $state.catalogEdit.SetResult('finish-hidden')
+    SendCatalogEdit finish-hidden -NoWait
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76 # Same viewer through the sidebar rename.
     [void](WaitFor 'retirement of the hidden local twin' { !$state.roots.t76 -and $state.roots['core-studio/t76'] })
     # Drop finished t76 and use the first saved tab, t74 (not the label-only t73).
@@ -240,7 +240,7 @@ Invoke-SmokeFixture -BeforeConnect {
         $settings = FindId SettingsButton; $settings.SetFocus()
         [void](WaitFor 'Settings focus before late confirmation' { $settings.Current.HasKeyboardFocus })
     }
-    $state.catalogEdit.SetResult('confirm-after-navigation')
+    SendCatalogEdit confirm-after-navigation -NoWait
     # Fence on the launch completing, not just the earlier UI selection of t76.
     [void](WaitFor 'creation unblocked after the exact event' { (SpaceButton Local).Current.IsEnabled })
     $remoteWork['core-studio/t73'] = 'studio/t73 · fixture shell'
@@ -249,7 +249,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # Clipped WinUI headers can have empty bounds. Check their actual strip order, not coordinates.
     $order = $strip.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::TabItem)) |
         ForEach-Object { $_.Current.AutomationId }
-    if (($order -join ',') -cne 'TerminalTab-studio/t74,TerminalTab-studio/t76,TerminalTab-studio/t83,TerminalTab-studio/t73') {
+    if (($order -join ',') -cne 'TerminalTab-core-studio/t74,TerminalTab-core-studio/t76,TerminalTab-core-studio/t83,TerminalTab-core-studio/t73') {
         throw "New shell did not append after the unplaced tab: $($order -join ', ')"
     }
     if ($CheckFocus -and !$settings.Current.HasKeyboardFocus) { throw 'Late create took focus from Settings' }
@@ -259,7 +259,7 @@ Invoke-SmokeFixture -BeforeConnect {
     ClickCreate Local t81 'C:/fixture/Local Draft'
     [void](WaitFor 'local space named for its first terminal cwd' { SpaceItem core-local 'Local Draft' })
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
-    $state.catalogEdit.SetResult('confirm-create')
+    SendCatalogEdit confirm-create -NoWait
     CheckScope core-local 'Local Draft' $localDraft t81
 
     # Event first, late ack, no navigation: add a tab without reopening its collapsed machine.
@@ -267,7 +267,7 @@ Invoke-SmokeFixture -BeforeConnect {
     ClickCreate Local t82 'C:/fixture/second pane' $state.runSpace
     $localDraft.t82 = 't82 · fixture shell'
     CheckLateCreate $localDraft t81
-    $state.catalogEdit.SetResult('confirm-create')
+    SendCatalogEdit confirm-create -NoWait
     CheckViewerTabs $localDraft t82
     if (IsExpanded core-local) { throw 'Adding a tab reopened its collapsed machine' }
     ExpandGroup core-local $true
@@ -281,7 +281,7 @@ Invoke-SmokeFixture -BeforeConnect {
     ExpandGroup core-studio $false
     ClickCreate studio t82 '/work/Studio Draft'
     CheckScope core-local 'second pane' $localDraft t82
-    $state.catalogEdit.SetResult('confirm-create')
+    SendCatalogEdit confirm-create -NoWait
     CheckScope core-studio 'Studio Draft' @{'core-studio/t82'='studio/t82 · fixture shell'} core-studio/t82
     if (!(IsExpanded core-studio) -or (SpaceItem core-local 'Studio Draft') -or (SpaceItem core-studio 'second pane')) {
         throw 'Created spaces must appear only under their own expanded machine'

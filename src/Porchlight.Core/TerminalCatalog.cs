@@ -2,18 +2,37 @@ using System.Text.Json;
 
 namespace Porchlight.Core;
 
-public sealed record LiveTerminal(string Address, string? Name, TerminalSpace Space)
+public sealed record TerminalRef(string MachineId, string LocalId)
 {
+    public string MachineId { get; } = Machine.ValidId(MachineId) ? MachineId :
+        throw new ArgumentException("Expected a core ID.", nameof(MachineId));
+    public string LocalId { get; } = LiveTerminal.IsLocal(LocalId) ? LocalId :
+        throw new ArgumentException("Expected a bare terminal ID.", nameof(LocalId));
+}
+
+public sealed record LiveTerminal
+{
+    public LiveTerminal(Machine machine, string localId, string? name, TerminalSpace space)
+    {
+        Target = new(machine.Id, localId);
+        Address = machine.AddressOf(localId);
+        Name = name;
+        Space = space;
+        Title = name ?? Address;
+    }
+
+    public TerminalRef Target { get; }
+    public string Address { get; }
+    public string? Name { get; }
+    public TerminalSpace Space { get; }
     internal const string SpaceLabel = "porchlight.space", SeenLabel = "porchlight.seen";
     internal string? Folder { get; init; }
-    internal string LocalId => LocalIdOf(Address);
     internal AgentReport Report { get; init; } = new();
     internal string Program { get; init; } = "";
-    public string Title { get; init; } = Name ?? Address;
+    public string Title { get; init; }
     // The compact header is just Title. Details/automation also disambiguate identical captions.
     public string Label => Name == null || Name == Title ? $"{Address} · {Title}" : $"{Address} · {Name} · {Title}";
     // The gateway mirrors tN (local) and alias/tN (directly configured machine).
-    public string? MachineAlias => AliasOf(Address);
     internal static string LocalIdOf(string address) => address[(address.IndexOf('/') + 1)..];
     internal static string? AliasOf(string address) => address.IndexOf('/') is >= 0 and var slash ? address[..slash] : null;
     public override string ToString() => Label;
@@ -53,7 +72,7 @@ internal sealed partial class TerminalCatalog
         public ProgramName Program => Agent ?? Foreground ?? Launch;
         public (string? SpaceId, int Order) Placement(SpaceLayout layout) => layout.Locate(LiveTerminal.LocalIdOf(Address), SpaceLabel);
         public string Title => TabTitles.Format(Address, Name, Program, Agent != null, TitleCandidate);
-        public LiveTerminal Describe(TerminalSpace space) => new(Address, Name, space) {
+        public LiveTerminal Describe(Machine machine, TerminalSpace space) => new(machine, LiveTerminal.LocalIdOf(Address), Name, space) {
             Report = Report, Folder = Folder, Program = Program.Name, Title = Title
         };
     }
@@ -61,7 +80,6 @@ internal sealed partial class TerminalCatalog
     readonly MemoryStream partial = new();
     ulong seq;
     public ulong Sequence => seq;
-    public event Action<string?>? TerminalChanged;
     public event Action<string?>? DocumentChanged;
     public event Action? DocumentsMissed;
 
@@ -89,7 +107,7 @@ internal sealed partial class TerminalCatalog
                 if (place.SpaceId is not { } id) continue;
                 if (!names.TryGetValue(id, out var space))
                     names[id] = space = layout.DescribeSpace(id, CheckoutFolder(entry.Folder), home);
-                visible.Add(entry.Describe(space));
+                visible.Add(entry.Describe(machine, space));
             }
             if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds
                 .Select(id => names.GetValueOrDefault(id) ?? layout.DescribeSpace(id, null, home)).ToArray();
@@ -273,7 +291,6 @@ internal sealed partial class TerminalCatalog
                     CatalogEventKind.Labels => Relabel(address, data), CatalogEventKind.Replacement => Update(data),
                     CatalogEventKind.Removal => live.Remove(address), CatalogEventKind.Other => false, _ => Observe(kind, address, data)
                 };
-                if (changed) TerminalChanged?.Invoke(LiveTerminal.AliasOf(address));
                 return observed?.Invoke(new(kind, address), changed) ?? changed;
             default: return false; // heartbeat or additive protocol extension
         }

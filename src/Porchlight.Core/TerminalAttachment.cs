@@ -17,10 +17,10 @@ public sealed class TerminalAttachment : IAsyncDisposable
     readonly Decoder decoder = Encoding.UTF8.GetDecoder();
     Action<char[]>? consume;
 
-    internal TerminalAttachment(CoreSession session, object gate, int requestId, TerminalRef target, Action<char[]> consume, AttachmentRole role)
+    internal TerminalAttachment(CoreSession session, object gate, int requestId, TerminalRef target, string requestAddress, Action<char[]> consume, AttachmentRole role)
     {
         this.session = session; this.gate = gate;
-        RequestId = requestId; Target = target; this.consume = consume; Role = role;
+        RequestId = requestId; Target = target; RequestAddress = requestAddress; this.consume = consume; Role = role;
     }
 
     // Mutated under the session gate. A timeout can retire the renderer, but its
@@ -30,6 +30,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     internal SessionEnd? EarlyEnd { get; set; }
     internal int RequestId { get; }
     internal TerminalRef Target { get; }
+    internal string RequestAddress { get; }
     internal uint Channel { get; private set; }
     public bool Detaching { get => Volatile.Read(ref detaching); internal set => Volatile.Write(ref detaching, value); }
     bool detaching;

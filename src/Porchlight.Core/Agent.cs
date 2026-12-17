@@ -1,6 +1,5 @@
 namespace Porchlight.Core;
 
-public sealed record TerminalRef(string MachineId, string Address);
 public enum AgentStatus { NeedsInput, Done, Working, Idle }
 public enum InputRequest { Permission, Question, Auth }
 public sealed record Agent(TerminalRef Target, Machine Machine, LiveTerminal Terminal, string App, AgentStatus Status,

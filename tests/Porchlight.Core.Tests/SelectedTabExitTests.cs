@@ -13,8 +13,8 @@ public class SelectedTabExitTests
         LayoutSpaces = new Dictionary<string, TerminalSpace[]> { [Host.Id] = spaces },
         PendingPrunes = new HashSet<(string, string)>(checking == null ? [] : [(Host.Id, checking.Id)])
     };
-    static MachineDirectory Moved() => new([Host], [new("t1", null, Other), new("t3", null, Other), .. Catalog("t2").Terminals]);
-    static MachineDirectory Catalog(params string[] ids) => new([Host], ids.Select(id => new LiveTerminal(id, null, Work)).ToArray());
+    static MachineDirectory Moved() => new([Host], [new(Host, "t1", null, Other), new(Host, "t3", null, Other), .. Catalog("t2").Terminals]);
+    static MachineDirectory Catalog(params string[] ids) => new([Host], ids.Select(id => new LiveTerminal(Host, id, null, Work)).ToArray());
 
     [TestMethod]
     [DataRow(true)]
@@ -112,7 +112,7 @@ public class SelectedTabExitTests
         var strip = Catalog("t1", "t2", "t3");
         exit.StreamEnded(EndKind.Exited, paneFocused: focused);
         Assert.IsNull(exit.Reconcile(Catalog("t1", "t2", "t3"), strip));
-        var remaining = Catalog(strip.Terminals.Where(tab => tab.Address != departing).Select(tab => tab.Address).ToArray());
+        var remaining = Catalog(strip.Terminals.Where(tab => tab.Target.LocalId != departing).Select(tab => tab.Target.LocalId).ToArray());
         Assert.AreEqual(new TabHandoff(Tab(neighbor), expectedFocus), exit.Reconcile(remaining, strip));
     }
 
@@ -122,8 +122,8 @@ public class SelectedTabExitTests
         var above = new TerminalSpace("above", "Above");
         var empty = new TerminalSpace("empty", "Recovering");
         var last = new TerminalSpace("last", "Last");
-        var live = new LiveTerminal[] { new("t2", null, above), new("t3", null, Other), new("t4", null, last) };
-        var before = Layout([above, new("gone", "Gone"), new("old", "Old"), Work, empty, Other, last], [.. live, new("t1", null, Work)]);
+        var live = new LiveTerminal[] { new(Host, "t2", null, above), new(Host, "t3", null, Other), new(Host, "t4", null, last) };
+        var before = Layout([above, new("gone", "Gone"), new("old", "Old"), Work, empty, Other, last], [.. live, new(Host, "t1", null, Work)]);
         var after = Layout([above, empty, Other, last], live);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
@@ -136,7 +136,7 @@ public class SelectedTabExitTests
     {
         var first = new TerminalSpace("first", "First");
         var empty = new TerminalSpace("empty", "Recovering");
-        var before = Layout([first, Other, empty, Work], [new("t1", null, Work), new("t2", null, Other), new("t3", null, first)]);
+        var before = Layout([first, Other, empty, Work], [new(Host, "t1", null, Work), new(Host, "t2", null, Other), new(Host, "t3", null, first)]);
         var after = Layout([first, Other, empty], before.Terminals.Skip(1).ToArray());
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         if (kill) exit.BeginKill();
@@ -150,8 +150,8 @@ public class SelectedTabExitTests
 
     static (MachineDirectory Before, MachineDirectory Checking) LastTabUnderReview()
     {
-        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
-        var checking = Layout([Work, Other], [new("t2", null, Other)], checking: Work);
+        var before = new MachineDirectory([Host], [new(Host, "t1", null, Work), new(Host, "t2", null, Other)]);
+        var checking = Layout([Work, Other], [new(Host, "t2", null, Other)], checking: Work);
         return (before, checking);
     }
 
@@ -175,7 +175,7 @@ public class SelectedTabExitTests
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(checking, before));
-        var settled = new MachineDirectory([Host], recovered ? [new("t3", null, Work), .. checking.Terminals] : checking.Terminals) {
+        var settled = new MachineDirectory([Host], recovered ? [new(Host, "t3", null, Work), .. checking.Terminals] : checking.Terminals) {
             LayoutSpaces = checking.LayoutSpaces
         };
         Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(settled, checking));
@@ -190,7 +190,7 @@ public class SelectedTabExitTests
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
         exit.ObservePlacement(checking);
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(checking, before));
-        exit.ObservePlacement(new([Host], recovered ? [new("t3", null, Work), .. checking.Terminals] : checking.Terminals) {
+        exit.ObservePlacement(new([Host], recovered ? [new(Host, "t3", null, Work), .. checking.Terminals] : checking.Terminals) {
             LayoutSpaces = checking.LayoutSpaces
         });
         var pruned = new MachineDirectory([Host], checking.Terminals);
@@ -202,8 +202,8 @@ public class SelectedTabExitTests
     public void AnEmptySavedSpaceCannotRedirectInputToItsLiveTwinOnAnotherMachine()
     {
         var remote = new Machine("core-b", "studio", "connected", false);
-        var before = Layout([Work, Other], [new("t1", null, Work), new("studio/t2", null, Other)], remote: remote);
-        var after = Layout([Other], [new("studio/t2", null, Other)], remote: remote);
+        var before = Layout([Work, Other], [new(Host, "t1", null, Work), new(remote, "t2", null, Other)], remote: remote);
+        var after = Layout([Other], [new(remote, "t2", null, Other)], remote: remote);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.StreamEnded(EndKind.Exited, paneFocused: true);
         Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(after, before));
@@ -212,8 +212,8 @@ public class SelectedTabExitTests
     [TestMethod, DataRow(EndKind.Disconnected), DataRow(EndKind.Detached)]
     public void StreamLossAfterPruningNeverCompletesARefusedClose(EndKind kind)
     {
-        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
-        var after = new MachineDirectory([Host], [new("t2", null, Other)]);
+        var before = new MachineDirectory([Host], [new(Host, "t1", null, Work), new(Host, "t2", null, Other)]);
+        var after = new MachineDirectory([Host], [new(Host, "t2", null, Other)]);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.BeginKill();
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(after, before));
@@ -225,8 +225,8 @@ public class SelectedTabExitTests
     [TestMethod]
     public void LaunchIntentCancelsAnArmedSpaceHandoffEvenIfLaunchFails()
     {
-        var before = new MachineDirectory([Host], [new("t1", null, Work), new("t2", null, Other)]);
-        var after = new MachineDirectory([Host], [new("t2", null, Other)]);
+        var before = new MachineDirectory([Host], [new(Host, "t1", null, Work), new(Host, "t2", null, Other)]);
+        var after = new MachineDirectory([Host], [new(Host, "t2", null, Other)]);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.BeginKill();
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(after, before));
@@ -240,8 +240,8 @@ public class SelectedTabExitTests
     public void TheLastOrderBeforePruningWinsEvenWhenTheWindowMissesAnInsertion()
     {
         var above = new TerminalSpace("above", "Above");
-        var before = Layout([above, Work], [new("t1", null, Work), new("t2", null, above)]);
-        var checking = Layout([above, Work, Other], [new("t2", null, above), new("t3", null, Other)], checking: Work);
+        var before = Layout([above, Work], [new(Host, "t1", null, Work), new(Host, "t2", null, above)]);
+        var checking = Layout([above, Work, Other], [new(Host, "t2", null, above), new(Host, "t3", null, Other)], checking: Work);
         var pruned = new MachineDirectory([Host], checking.Terminals);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.ObservePlacement(before);
@@ -314,7 +314,7 @@ public class SelectedTabExitTests
     public void OvertakenLiveRepaintDoesNotDisableALaterExitInTheSettledSpace()
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        var moving = new MachineDirectory([Host], [new("t1", null, Other)]);
+        var moving = new MachineDirectory([Host], [new(Host, "t1", null, Other)]);
         var settled = Catalog("t1", "t2");
         exit.ObservePlacement(moving);
         exit.ObservePlacement(settled);
@@ -329,7 +329,7 @@ public class SelectedTabExitTests
     {
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.BeginKill();
-        exit.ObservePlacement(new([Host], [new("t1", null, Other), .. Catalog("t2").Terminals]));
+        exit.ObservePlacement(new([Host], [new(Host, "t1", null, Other), .. Catalog("t2").Terminals]));
         var removed = Catalog("t2");
         exit.ObservePlacement(removed); // No UI reconciliation between the two directory revisions.
         exit.KillAccepted();

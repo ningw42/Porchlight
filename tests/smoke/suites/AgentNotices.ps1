@@ -64,7 +64,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 
     SendAgentEvent status t77 @{status=@{app='codex'; state='blocked'; kind='permission'}}
     WaitNotice 'Codex · Needs input: Permission' 'build logs' 'Local · Tools'
-    $state.catalogEdit.SetResult('background-turn') # A newer remote Done cannot displace a prompt.
+    SendCatalogEdit background-turn -NoWait # A newer remote Done cannot displace a prompt.
     WaitNotice 'Codex · Needs input: Permission' 'build logs' 'Local · Tools' 1
     SendAgentEvent status t78 @{status=@{app='codex'; state='blocked'}}
     WaitNotice 'Needs input' 'Codex' 'Local · Tools' 2 # Rejected terminal title falls back to the app, once.
@@ -74,7 +74,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern DismissNotice ([InvokePattern]::Pattern)).Invoke()
     WaitNotice 'Codex · Needs input: Permission' 'build logs' 'Local · Tools' 1
     if ($CheckFocus) { CheckTerminalFocus t74 }
-    $state.catalogEdit.SetResult('agent-resumed')
+    SendCatalogEdit agent-resumed -NoWait
     WaitNotice 'Pi · Done' 'remote sibling' 'studio · Work'
     if (!$bounds.Equals($term.Current.BoundingRectangle) -or $state.roots.t74.resizeCount -ne $resizes) { throw 'A notice moved or resized the terminal' }
     if ($CheckFocus) {
@@ -102,7 +102,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $settings = OpenSettings -WaitForActivation
     $settingsHwnd = [IntPtr]$settings.Current.NativeWindowHandle
     WaitNotice 'Pi · Needs input' 'remote twin' 'studio · Work'
-    $state.catalogEdit.SetResult('grant-attach')
+    SendCatalogEdit grant-attach -NoWait
     [void](WaitFor 'ready tab withdraws its card without taking focus or marking it seen' {
         (PaneMatches core-studio/t74 $remoteWork['core-studio/t74']) -and !(FindId ActivateNotice) -and
             [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd -and !$state.focusedAddress
@@ -125,7 +125,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
     $stale = Pattern ActivateNotice ([InvokePattern]::Pattern)
     SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'}}
     WaitNotice 'Pi · Needs input' 'π - ScopeJobs' 'Local · Personal' 1
-    $state.catalogEdit.SetResult('agent-vanished')
+    SendCatalogEdit agent-vanished -NoWait
     WaitNotice 'Pi · Needs input' 'π - ScopeJobs' 'Local · Personal'
     $toggle.Toggle()
     [void](WaitFor 'hidden sidebar before invoking a stale card' { !(FindId MachineBrowser) })
@@ -151,6 +151,6 @@ Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
     SendAgentEvent status t78 @{status=@{app='pi'; state='blocked'}}
     WaitNotice 'Pi · Needs input' 'test logs' 'Local · Tools' 1 # Old × did not dismiss the replacement Done.
     $toggle.Toggle()
-    $state.catalogEdit.SetResult('disconnect')
+    SendCatalogEdit disconnect -NoWait
     [void](WaitFor 'disconnect clears the notice and workspace' { !(FindId ActivateNotice) -and !(FindId MachineBrowser).Current.IsEnabled })
 }

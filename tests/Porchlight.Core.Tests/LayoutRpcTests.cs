@@ -104,7 +104,7 @@ public class LayoutRpcTests
             byte[] missed = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "missed", @params = new { seq, terminals = new[] { Peer.Owned() } } }), 10];
             await p.Write(9, 0, missed); await p.Credit(9, missed.Length); // no duplicate request before reply
         }
-        var lease = s.Attach(Peer.Address, 24, 80, _ => {}, s.Identity.Id);
+        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 24, 80, _ => {});
         var (attachId, _) = await p.Request("terminal.attach"); Assert.AreNotEqual(first, attachId);
         await p.Write(0, 0, JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id = first, error = new { code = -32601, message = "unsupported" } }));
         int retry = await p.ReadDocument(); Assert.AreNotEqual(first, retry); Assert.AreNotEqual(attachId, retry);

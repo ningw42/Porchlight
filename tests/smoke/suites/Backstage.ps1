@@ -222,7 +222,7 @@ Invoke-SmokeFixture -BeforeConnect {
     SelectChild 81
     $toggle.Toggle()
     [void](WaitFor 'sidebar hidden before gateway loss' { !(FindId MachineBrowser) })
-    $state.catalogEdit.SetResult('disconnect')
+    SendCatalogEdit disconnect -NoWait
     [void](WaitFor 'gateway loss clears Backstage and the workspace and shows the disconnect' {
         $status = FindId WorkspaceStatus
         $status -and !$status.Current.IsOffscreen -and $status.Current.Name -like 'Connection lost*' -and

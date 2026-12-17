@@ -123,16 +123,19 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         projected = null; agents = [];
     }
 
-    public void Publish(MachineDirectory directory, CatalogEvent change)
+    public void Publish(MachineDirectory directory, CatalogEventKind change, TerminalRef? changedTarget)
     {
         var remaining = entries.Keys.ToHashSet();
         foreach (var machine in directory.Machines)
             foreach (var terminal in directory.On(machine))
             {
-                var target = new TerminalRef(machine.Id, terminal.Address);
+                var target = terminal.Target;
                 remaining.Remove(target);
-                var kind = change.Kind == CatalogEventKind.Resync || change.Address == terminal.Address ? change.Kind : CatalogEventKind.Other;
+                var kind = change == CatalogEventKind.Resync || changedTarget == target ? change : CatalogEventKind.Other;
                 entries.TryGetValue(target, out var entry);
+                // A mirror buffered before its alias was listed has no live event to replay.
+                // Reconcile the baseline without losing an alert that still applies.
+                if (entry != null && entry.Machine.Name != machine.Name) kind = CatalogEventKind.Resync;
                 if (entry == null || kind == CatalogEventKind.Replacement || kind == CatalogEventKind.Resync && terminal.Report.Turn < entry.Report.Turn)
                 {
                     if (entry != null) Baseline(entry);
@@ -147,7 +150,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                     if (previous.Seen != entry.Report.Seen) entry.ObserveSeen(previous.Seen);
                     if (kind == CatalogEventKind.Resync || entry.Report.State == null)
                         Baseline(entry, kind == CatalogEventKind.Resync ? previous : null);
-                    else if (change.Address == terminal.Address) Observe(entry, previous, kind);
+                    else if (changedTarget == target) Observe(entry, previous, kind);
                 }
                 if (target == watched && terminal.Report.State != null) MarkSeen(entry);
             }
@@ -197,11 +200,9 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
     static bool NewSharedRead(Entry entry, AgentReport previous) =>
         previous.Seen != entry.Report.Seen && entry.Report.Seen >= entry.Report.Turn;
 
-    public bool ObserveUnchanged(CatalogEvent change)
+    public bool ObserveUnchanged(TerminalRef? target)
     {
-        var entry = entries.Values.FirstOrDefault(e => e.Target.Address == change.Address);
-        if (entry == null) return false;
-        if (entry.Pending == null) return false;
+        if (target == null || !entries.TryGetValue(target, out var entry) || entry.Pending == null) return false;
         return SettleTurn(entry, entry.Report.State, entry.Report.Turn);
     }
 
@@ -263,12 +264,12 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
     public IReadOnlyList<Agent> Agents(MachineDirectory directory)
     {
         if (directory == projected) return agents;
-        var backstage = directory.Backstage.ToLookup(t => t.Root?.Address);
+        var backstage = directory.Backstage.ToLookup(t => t.Root?.Target);
         var rows = from m in directory.Machines from t in directory.On(m)
                    where t.Report.State.HasValue
-                   let target = new TerminalRef(m.Id, t.Address)
+                   let target = t.Target
                    select new Agent(target, m, t, t.Program, entries[target].Status(target == watched),
-                       t.Report.Kind, t.Report.StatusMs, backstage[t.Address].ToArray());
+                       t.Report.Kind, t.Report.StatusMs, backstage[target].ToArray());
         projected = directory;
         return agents = rows.OrderBy(a => a.Status)
             .ThenBy(a => a.Status <= AgentStatus.Done && !a.StatusMs.HasValue)

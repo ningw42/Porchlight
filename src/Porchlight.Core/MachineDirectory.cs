@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 
 namespace Porchlight.Core;
@@ -6,10 +7,13 @@ namespace Porchlight.Core;
 // belong to the gateway; Porchlight never dials a machine itself.
 public sealed record Machine(string Id, string Name, string State, bool IsLocal)
 {
+    internal static bool ValidId([NotNullWhen(true)] string? id) => !string.IsNullOrEmpty(id) && !id.Contains('/') && !id.Any(char.IsControl);
     public bool Available => State == "connected";
     internal string AddressOf(string localId) => IsLocal ? localId : $"{Name}/{localId}";
     internal string RouteOf(string localId) => IsLocal ? localId : $"{Id}/{localId}";
     internal string? RouteAlias => IsLocal ? null : Name;
+    internal TerminalRef? ResolveAddress(string? address) => address != null && LiveTerminal.IsAddress(address) && LiveTerminal.AliasOf(address) == RouteAlias
+        ? new(Id, LiveTerminal.LocalIdOf(address)) : null;
     public string DisplayName => IsLocal ? "Local" : Name;
     public override string ToString() => DisplayName;
 }
@@ -25,18 +29,31 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     public IReadOnlyList<Machine> Machines { get; } = machines;
     public IReadOnlyList<LiveTerminal> Terminals { get; } = terminals;
     public IReadOnlyList<BackstageTerminal> Backstage { get; internal set; } = [];
-    internal bool Contains(string address, AttachmentRole role) => Terminals.Any(t => t.Address == address) ||
-        role == AttachmentRole.Auxiliary && Backstage.Any(t => t.Address == address);
+    readonly Dictionary<string, Machine> byId = machines.ToDictionary(m => m.Id);
+    public Machine? FindMachine(string machineId) => byId.GetValueOrDefault(machineId);
+    public bool IsAvailable(string machineId) => FindMachine(machineId) is { Available: true };
+    public string AddressOf(TerminalRef target) => FindMachine(target.MachineId)?.AddressOf(target.LocalId) ?? target.LocalId;
+
+    // Resolve external addresses once, at the CLI or gateway boundary.
+    public TerminalRef? ResolveAddress(string? address)
+    {
+        if (address == null) return null;
+        var alias = LiveTerminal.AliasOf(address);
+        return Machines.FirstOrDefault(m => m.RouteAlias == alias)?.ResolveAddress(address);
+    }
+
+    internal bool Contains(TerminalRef target, AttachmentRole role) => Terminals.Any(t => t.Target == target) ||
+        role == AttachmentRole.Auxiliary && Backstage.Any(t => t.Target == target);
     public string? LayoutWarning { get; internal init; }
     internal bool ExpectsLayouts { get; init; }
     internal IReadOnlySet<(string MachineId, string SpaceId)> PendingPrunes { get; init; } = new HashSet<(string, string)>();
     internal IReadOnlyDictionary<string, TerminalSpace[]> LayoutSpaces { get; init; } = new Dictionary<string, TerminalSpace[]>();
-    readonly ILookup<string?, LiveTerminal> byMachine = terminals.ToLookup(t => t.MachineAlias, StringComparer.Ordinal);
-    internal IEnumerable<LiveTerminal> On(Machine machine) => machine.Available ? byMachine[machine.RouteAlias] : [];
+    readonly ILookup<string, LiveTerminal> byMachine = terminals.ToLookup(t => t.Target.MachineId, StringComparer.Ordinal);
+    internal IEnumerable<LiveTerminal> On(Machine machine) => byMachine[machine.Id];
 
     public IReadOnlyList<TerminalSpace> SpacesFor(Machine machine)
     {
-        if (!machine.Available) return [];
+        if (!IsAvailable(machine.Id)) return [];
         var saved = LayoutSpaces.GetValueOrDefault(machine.Id) ?? [];
         var ids = saved.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
         var unsaved = On(machine).Select(t => t.Space).Where(s => ids.Add(s.Id))
@@ -46,19 +63,19 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     // A mirrored terminal can depend on another machine's layout, never on
     // an unrelated outstanding read. Only live, rooted targets enter this set.
     internal HashSet<TerminalRef> PendingPlacements { get; } = [];
-    public bool AwaitingLayout(Machine machine, string? address = null) => machine.Available && ExpectsLayouts &&
-        (address == null ? !LayoutSpaces.ContainsKey(machine.Id) : PendingPlacements.Contains(new(machine.Id, address)));
+    public bool AwaitingLayout(Machine machine, TerminalRef? target = null) => target != null
+        ? PendingPlacements.Contains(target)
+        : IsAvailable(machine.Id) && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
 
     public (Machine? Owner, TerminalSpace? Space) LocateRoot(TerminalRef target)
     {
-        var owner = Machines.FirstOrDefault(m => m.Id == target.MachineId && m.Available);
-        return (owner, owner == null ? null : StartupSpace(owner, target.Address));
+        return FindMachine(target.MachineId) is { Available: true } owner ? (owner, StartupSpace(owner, target)) : (null, null);
     }
 
-    public TerminalSpace? StartupSpace(Machine machine, string? address)
+    public TerminalSpace? StartupSpace(Machine machine, TerminalRef? target)
     {
         var live = On(machine);
-        if (address != null) return live.FirstOrDefault(t => t.Address == address)?.Space;
+        if (target != null) return live.FirstOrDefault(t => t.Target == target)?.Space;
         var spaces = SpacesFor(machine);
         var occupied = live.Select(t => t.Space.Id).ToHashSet(StringComparer.Ordinal);
         return spaces.FirstOrDefault(s => occupied.Contains(s.Id)) ?? spaces.FirstOrDefault();
@@ -79,8 +96,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
             {
                 var id = entry.GetProperty("id").GetString();
                 var name = entry.GetProperty("name").GetString();
-                if (string.IsNullOrEmpty(id) || id.Contains('/') || id.Any(char.IsControl) ||
-                    !ValidAlias(name)) throw new InvalidDataException("Invalid machine directory.");
+                if (!Machine.ValidId(id) || !ValidAlias(name)) throw new InvalidDataException("Invalid machine directory.");
                 if (!prefixes.Add(id) || name != id && !prefixes.Add(name!))
                     throw new CoreException("Ambiguous machine directory: IDs and aliases must identify just one machine. Rename conflicting aliases in herdr-core and reconnect.");
                 var state = entry.GetProperty("state").GetString();

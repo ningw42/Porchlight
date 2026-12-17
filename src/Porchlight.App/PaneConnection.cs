@@ -55,7 +55,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
                 // No native work runs inline here, nor can the first DATA beat the initial mode.
                 _ = ObserveLocal(output.StartAsync());
                 sent = (rows, cols);
-                attachment = stream = session.Attach(target.Address, rows, cols, output.Render, target.MachineId, role);
+                attachment = stream = session.Attach(target, rows, cols, output.Render, role);
             }
             bool ok = await stream.Accepted;
             lock (gate)

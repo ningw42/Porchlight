@@ -130,6 +130,16 @@ public class RemoteTests
     }
 
     [TestMethod]
+    [DataRow("", "t1")]
+    [DataRow("core/other", "t1")]
+    [DataRow("core\n", "t1")]
+    [DataRow(Id, Remote)]
+    [DataRow(Id, "t0")]
+    [DataRow(Id, "t1l")]
+    public void TerminalIdentityRequiresACoreIdAndABareLocalId(string machineId, string localId) =>
+        Assert.Throws<ArgumentException>(() => new TerminalRef(machineId, localId));
+
+    [TestMethod]
     public void OnlyHerdrCoreIdShapesAreReservedAsTerminalAddresses()
     {
         foreach (var id in new[] { "t1", "t19", "t1b", "t1z", "t65jk" })
@@ -153,9 +163,9 @@ public class RemoteTests
         Assert.AreEqual(4, s.Directory.Machines.Count); Assert.IsTrue(s.Directory.Machines[0].IsLocal);
         Assert.IsFalse(s.Directory.Machines.Single(m => m.Name == "away").Available);
         CollectionAssert.AreEquivalent(new[]{Local,Remote}, s.Terminals.Select(t => t.Address).ToArray());
-        foreach (var invalid in new[]{"away/t1","ghost/t1","studio/nested/t4","studio/t99"})
-            Assert.ThrowsExactly<CoreException>(() => s.Attach(invalid,24,80,_=>{},Id));
-        Assert.ThrowsExactly<CoreException>(() => s.Attach(Remote,24,80,_=>{},"wrong-core"));
+        foreach (var invalid in new TerminalRef[] { new("absent", "t1"), new("ghost", "t1"), new(Id, "t99"), new("wrong-core", Local) })
+            Assert.ThrowsExactly<CoreException>(() => s.Attach(invalid, 24, 80, _ => { }));
+        Assert.AreEqual(new TerminalRef(Id, Local), s.Terminals.Single(t => t.Address == Remote).Target);
     }
 
     [TestMethod, DataRow(Remote,Id,true), DataRow(Local,Id,false), DataRow("another/t74",Id,false), DataRow(Remote,"replacement",false)]
@@ -164,7 +174,7 @@ public class RemoteTests
         using var p = new Peer(); await using var s = await Open(p);
         // Refreshing the machine directory can race a click on Attach. Replies may be interleaved.
         s.RefreshMachines(); s.RefreshMachines();
-        var lease = s.Attach(Remote,26,89,_=>{},Id);
+        var lease = s.Attach(new(Id, Local), 26, 89, _ => { });
         lease.Input([65]); await p.Call("machine.list");
         var (id,q) = await p.Request("terminal.attach"); Assert.AreEqual(Id + "/" + Local, q.GetProperty("terminal").GetString());
         await Machines(p, Machine(id:refreshedId)); // even a matching alias can now refer to a different machine
@@ -199,6 +209,9 @@ public class RemoteTests
         var evt = JsonSerializer.SerializeToUtf8Bytes(new { method="event", @params=new {seq=81, type="removed", terminal=Remote} });
         await p.Write(9,0,[..evt,10]); await p.Credit(9,evt.Length+1);
         Assert.AreEqual(Local,s.Terminals.Single().Address);
+        // Late close feedback still needs to distinguish the removed remote from its local twin.
+        Assert.AreEqual(Remote, s.Directory.AddressOf(new(Id, Local)));
+        Assert.AreEqual(Local, s.Directory.AddressOf(new(s.Identity.Id, Local)));
         local.Focus(true); CollectionAssert.AreEqual(new byte[]{1},await p.Expect(4,4));
         await p.Detach(local,4);
     }

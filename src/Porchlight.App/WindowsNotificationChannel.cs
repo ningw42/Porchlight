@@ -42,7 +42,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     }
 
     static string Tag(TerminalRef target) => Convert.ToHexString(SHA256.HashData(
-        Encoding.UTF8.GetBytes($"{target.MachineId.Length}:{target.MachineId}{target.Address}")));
+        Encoding.UTF8.GetBytes($"{target.MachineId}/{target.LocalId}")));
 
     static (string Alias, AppNotificationSoundEvent Event) Sound(NotificationSound sound) => sound switch
     {
@@ -71,7 +71,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
         if (manager == null) return Task.CompletedTask;
         var builder = new AppNotificationBuilder().SetScenario(AppNotificationScenario.Default);
         var toast = (sound == NotificationSound.None ? builder.MuteAudio() : builder.SetAudioEvent(Sound(sound).Event))
-            .AddArgument("instance", instance).AddArgument("machineId", notice.Target.MachineId).AddArgument("address", notice.Target.Address)
+            .AddArgument("instance", instance).AddArgument("machineId", notice.Target.MachineId).AddArgument("localId", notice.Target.LocalId)
             .AddText(notice.Heading()).AddText(notice.Context()).BuildNotification();
         toast.Group = instance;
         toast.Tag = Tag(notice.Target);
@@ -87,9 +87,12 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
             if (closing) return;
             var values = args.Arguments;
             if (values.TryGetValue("instance", out var id) && id == instance &&
-                values.TryGetValue("machineId", out var machine) && machine.Length != 0 &&
-                values.TryGetValue("address", out var address) && address.Length != 0)
-                dispatcher.TryEnqueue(() => { if (!closing) Activated?.Invoke(new(machine, address)); });
+                values.TryGetValue("machineId", out var machine) &&
+                values.TryGetValue("localId", out var localId))
+            {
+                var target = new TerminalRef(machine, localId);
+                dispatcher.TryEnqueue(() => { if (!closing) Activated?.Invoke(target); });
+            }
         }
         catch (Exception) { /* Ignore an unreadable activation or a dispatcher already shutting down. */ }
     }

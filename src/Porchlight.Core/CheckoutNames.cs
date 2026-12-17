@@ -8,26 +8,33 @@ namespace Porchlight.Core;
 // never a shell line, in its normal working directory (not inside the checkout).
 internal sealed class CheckoutNames(TimeProvider time)
 {
-    sealed record Location(Machine Machine, string Folder);
-    sealed class Probe { public string? Top; public bool NeedsRead = true; public long Checked; }
+    sealed record Location(string MachineId, string Folder);
+    sealed class Probe(bool isLocal)
+    {
+        public readonly bool IsLocal = isLocal;
+        public string? Top;
+        public bool NeedsRead = true;
+        public long Checked;
+    }
     readonly Dictionary<Location, Probe> cache = [];
     readonly Dictionary<int, Probe> inFlight = [];
+
     readonly HashSet<Location> visible = [];
 
-    // Only terminal or document activity on this route can age out its cached names.
-    public void MarkRouteChanged(string? alias)
+    // Only terminal or document activity on this machine can age out its cached names.
+    public void MarkExpiredForRefresh(string machineId)
     {
         foreach (var (key, probe) in cache)
-            if (!probe.NeedsRead && probe.Top != null && key.Machine.RouteAlias == alias && time.GetElapsedTime(probe.Checked) >= TimeSpan.FromMinutes(1))
+            if (key.MachineId == machineId && !probe.NeedsRead && probe.Top != null && time.GetElapsedTime(probe.Checked) >= TimeSpan.FromMinutes(1))
                 probe.NeedsRead = true;
     }
 
     public string? Lookup(Machine machine, string folder)
     {
         if (!MachineDirectory.IsMachineFolder(folder)) return null;
-        var key = new Location(machine, folder);
+        var key = new Location(machine.Id, folder);
         visible.Add(key);
-        if (!cache.TryGetValue(key, out var probe)) cache.Add(key, probe = new());
+        if (!cache.TryGetValue(key, out var probe)) cache.Add(key, probe = new(machine.IsLocal));
         return probe.Top;
     }
 
@@ -44,7 +51,7 @@ internal sealed class CheckoutNames(TimeProvider time)
             int id = nextId();
             inFlight.Add(id, probe);
             string[] argv = ["git", "-C", key.Folder, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"];
-            object args = key.Machine.IsLocal ? new { argv, timeout = 30 } : new { argv, timeout = 30, on = key.Machine.Id };
+            object args = probe.IsLocal ? new { argv, timeout = 30 } : new { argv, timeout = 30, on = key.MachineId };
             send(new(0, Kind.Data, Wire.Request(id, "machine.exec", args)));
         }
     }

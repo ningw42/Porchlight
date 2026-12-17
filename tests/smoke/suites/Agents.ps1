@@ -112,7 +112,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SelectMode AgentsMode
     $agentsMode = Pattern AgentsMode ([SelectionItemPattern]::Pattern)
     $roster = FindId AgentRoster
-    $parentId = 'AgentRow-core-studio-studio/t76'; $childId = 'AgentRow-core-studio-studio/t85'
+    $parentId = 'AgentRow-core-studio-t76'; $childId = 'AgentRow-core-studio-t85'
     $order = 'AgentRow-core-local-t77',$parentId,'AgentRow-core-local-t76','AgentRow-core-local-t75','AgentRow-core-local-t80','AgentRow-core-local-t81'
     function AgentButtons {
         $roster.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) |
@@ -145,7 +145,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     # Return to a full roster before exercising row invocations.
     ResizeFixtureInDips 1200 800
     [void](WaitFor 'visible attention count of two' { (VisibleBadge).Current.Name -ceq '2' })
-    $state.catalogEdit.SetResult('agent-resumed')
+    SendCatalogEdit agent-resumed -NoWait
     $afterResume = $order[1,0,2,3,4,5] -join ','
     [void](WaitFor 'resumed agent moves below Done and badge updates' {
         (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1' -and ((AgentButtons).Current.AutomationId -join ',') -ceq $afterResume
@@ -162,10 +162,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(VisibleBadge)
     })
     CheckSwitcherLayout (FindId $parentId) 0 $scale
-    $state.catalogEdit.SetResult('release-seen')
+    SendCatalogEdit release-seen -NoWait
     if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
     $settings = OpenSettings -WaitForActivation
-    $state.catalogEdit.SetResult('background-turn')
+    SendCatalogEdit background-turn -NoWait
     [void](WaitFor 'rendered completion stays unread under Settings without a card' {
         (FindId $parentId).Current.Name -clike 'Done,*' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and !(FindId ActivateNotice)
     })
@@ -188,8 +188,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SelectSpace core-studio Work $remoteWork core-studio/t76 # Remember the jumped-to root, not the first sibling.
     SelectMode AgentsMode
     $stale = Pattern AgentRow-core-local-t77 ([InvokePattern]::Pattern)
-    SendCatalogEdit finish-terminal t77
-    [void](WaitFor 'local agent left the roster' { !(FindId AgentRow-core-local-t77) })
+    # Invoke as soon as the row leaves the roster. The normal 80 ms fixture
+    # polling delay can outlive the detached button's automation peer.
+    SendCatalogEdit finish-terminal t77 -NoWait
+    [void](WaitFor 'local agent left the roster' { !(FindId AgentRow-core-local-t77) } -FastPoll)
     $stale.Invoke() # A click carrying the old identity, after the catalog changed. No attach/detach authorized.
     [void](WaitFor 'stale-target notice without replacing the pane' {
         (FindId Status).Current.Name -ceq 'That terminal is no longer available.' -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76'])
@@ -201,7 +203,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'refocusing the live root clears the stale-target notice' { StatusHidden })
     SelectMode SpacesMode
-    $state.catalogEdit.SetResult('disconnect')
+    SendCatalogEdit disconnect -NoWait
     [void](WaitFor 'disconnected machine browser is disabled' { !(FindId MachineBrowser).Current.IsEnabled })
     SelectMode AgentsMode
     [void](WaitFor 'disconnected roster is empty and disabled' {

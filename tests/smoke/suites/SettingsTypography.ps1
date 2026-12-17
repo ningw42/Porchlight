@@ -407,7 +407,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
         }
         CloseSettings $settings
     }
-    $state.catalogEdit.SetResult('retitle') # Require fresh traffic on the original peer after the repeated teardowns.
+    SendCatalogEdit retitle -NoWait # Require fresh traffic on the original peer after the repeated teardowns.
     $personal.t75 = 't75 · π - Porchlight'
     CheckScope core-local Personal $personal t75
     $mounted = WaitForTerminalText PaneHost $root 'Fixture t75'

@@ -303,7 +303,7 @@ public class NotificationCenterTests
     {
         var first = new InvalidOperationException("card failed");
         var second = new InvalidOperationException("toast failed");
-        var resolved = Local with { Target = new("local", "resolved") };
+        var resolved = Local with { Target = new("local", "t2") };
         center.SetPresence(false, null, [Arrival(resolved)]);
         card.OnShow = n => { if (n == Local) throw first; };
         system.OnShow = n => { if (n == Local) throw second; };

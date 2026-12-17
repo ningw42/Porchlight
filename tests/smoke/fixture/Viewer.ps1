@@ -61,22 +61,24 @@ function WaitForTerminalText($hostId, $within, [string[]]$expected) {
         $text
     }
 }
-function WaitFor($description, [scriptblock]$condition) {
+function WaitFor($description, [scriptblock]$condition, [switch]$FastPoll) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         if ($peer.State -in 'Failed','Stopped' -or ($peer.State -eq 'Completed' -and !$state.disconnected)) { Receive-Job $peer; throw 'Fixture stopped unexpectedly' }
         if ($viewer.HasExited) { throw "Viewer exited ($($viewer.ExitCode)) waiting for $description" }
         $v = & $condition; if ($v) { return $v }
-        Start-Sleep -Milliseconds 80
+        if (!$FastPoll) { Start-Sleep -Milliseconds 80 }
     } while ($clock.Elapsed.TotalSeconds -lt 10)
     $status = if ($root) { (FindId Status).Current.Name }
     throw "Timed out waiting for $description (Status: $status)"
 }
 # Release held fixture work in order. A routed edit carries its terminal and optional stream CLOSE.
-function SendCatalogEdit([string[]]$edits, [string]$route, [hashtable]$end) {
+function SendCatalogEdit([string[]]$edits, [string]$route, [hashtable]$end, [switch]$NoWait) {
+    if ($NoWait -and $edits.Count -ne 1) { throw 'Only one catalog edit can be sent without waiting' }
     foreach ($edit in $edits) {
         if ($route) { $state.exitSignal = @{route=$route; end=$end} }
         $pending = $state.catalogEdit; $pending.SetResult($edit)
+        if ($NoWait) { return }
         [void](WaitFor "fixture took $edit" { $state.catalogEdit -ne $pending })
     }
 }

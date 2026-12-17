@@ -18,8 +18,8 @@ public sealed partial class MainWindow
 
     void ShowSpaceBackstage(object sender, RoutedEventArgs args)
     {
-        if (selectedMachine != null && selectedSpace != null)
-            ShowPicker(SpaceBackstage, new(selectedMachine.Id, selectedSpace.Id), FlyoutPlacementMode.BottomEdgeAlignedRight);
+        if (selectedMachineId != null && selectedSpace != null)
+            ShowPicker(SpaceBackstage, new(selectedMachineId, selectedSpace.Id), FlyoutPlacementMode.BottomEdgeAlignedRight);
     }
 
     void SwitchBackstage(object sender, RoutedEventArgs args)
@@ -108,7 +108,8 @@ public sealed partial class MainWindow
     {
         picker?.Update(directory, requested);
         if (card == null || cardScope == null) return;
-        if (!directory.Machines.Contains(card.Origin) || !directory.Machines.Contains(card.Machine))
+        if (directory.FindMachine(card.Origin.Id) is not { Available: true } origin ||
+            directory.FindMachine(card.Machine.Id) is not { Available: true } execution)
         {
             DismissCard(automatic: true);
             return;
@@ -118,24 +119,24 @@ public sealed partial class MainWindow
         var live = directory.Backstage.FirstOrDefault(t => t.Target == card.Target);
         var item = live ?? card;
         card = item;
-        var root = live?.Root ?? directory.Terminals.FirstOrDefault(t => t.Address == item.Root?.Address);
-        var space = root?.Space ?? directory.SpacesFor(item.Origin).FirstOrDefault(s => s.Id == item.Space?.Id);
-        if (cardScope.AgentAddress == null || root?.Address != cardScope.AgentAddress ||
-            shownAgents?.Any(a => a.Target.Address == cardScope.AgentAddress) != true)
+        var root = live?.Root ?? directory.Terminals.FirstOrDefault(t => t.Target == item.Root?.Target);
+        var space = root?.Space ?? directory.SpacesFor(origin).FirstOrDefault(s => s.Id == item.Space?.Id);
+        if (cardScope.AgentTarget == null || root?.Target != cardScope.AgentTarget ||
+            shownAgents?.Any(a => a.Target == cardScope.AgentTarget) != true)
             cardScope = new(item.Origin.Id, space?.Id);
         CardSwitcher.IsEnabled = directory.Backstage.Any(cardScope.Contains);
         CardTitle.Text = item.Title;
         bool remote = item.Machine.Id != item.Origin.Id;
         ExecutionHost.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
-        ExecutionHost.Text = item.Machine.DisplayName;
-        AutomationProperties.SetName(CardSwitcher, remote ? $"{item.Machine.DisplayName} · {item.Title}" : item.Title);
+        ExecutionHost.Text = execution.DisplayName;
+        AutomationProperties.SetName(CardSwitcher, remote ? $"{execution.DisplayName} · {item.Title}" : item.Title);
         Breadcrumbs.Children.Clear();
-        if (space == null || item.Origin.Id != selectedMachine?.Id || space.Id != selectedSpace?.Id)
+        if (space == null || item.Origin.Id != selectedMachineId || space.Id != selectedSpace?.Id)
         {
-            Crumb(item.Origin.DisplayName);
+            Crumb(origin.DisplayName);
             if (space != null) Crumb(space.DisplayName);
         }
-        if (root != null) Crumb(root.Title, new(item.Origin.Id, root.Address), root: true);
+        if (root != null) Crumb(root.Title, root.Target, root: true);
         foreach (var ancestor in BackstagePicker.Ancestors(item))
         {
             var link = live != null ? ancestor : directory.Backstage.FirstOrDefault(t => t.Target == ancestor.Target);
@@ -154,7 +155,7 @@ public sealed partial class MainWindow
                 Content = text, Style = (Style)Application.Current.Resources["SubtleButtonStyle"], Padding = new(2, 4, 2, 4)
             };
             AutomationProperties.SetName(button, label);
-            AutomationProperties.SetAutomationId(button, $"Crumb-{target.Address}");
+            AutomationProperties.SetAutomationId(button, $"Crumb-{AutomationKey(target)}");
             button.Click += (_, _) =>
             {
                 if (root) JumpTo(target);

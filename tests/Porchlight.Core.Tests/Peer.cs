@@ -124,6 +124,12 @@ sealed class Peer : IDisposable
         await Reply((await Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
         return await opening.WaitAsync(TimeSpan.FromSeconds(4));
     }
+    internal async Task RefreshRemote(CoreSession session, string id, string name, string state = "connected")
+    {
+        session.RefreshMachines();
+        await Reply((await Request("machine.list")).Id, new { machines = new[] { new { id, name, state } } });
+        await Fence();
+    }
     internal static object Space(string id, string folder, params string[] terminals) => new { id, folder, terminals };
     internal static object Layout(params object[] spaces) => new { version = 1, value = new { schema = 1, spaces } };
     internal static void CheckDocument(JsonElement args, string? on)
@@ -166,9 +172,11 @@ sealed class Peer : IDisposable
         var task = Open(); await Hello(auto);
         await Call("events.subscribe"); await Subscribe(); return await task;
     }
-    internal async Task<TerminalAttachment> Attach(CoreSession s, Action<char[]> consume, string address = Address, string? machineId = null)
+    internal async Task<TerminalAttachment> Attach(CoreSession s, Action<char[]> consume, TerminalRef? target = null)
     {
-        var lease = s.Attach(address,24,80,consume,machineId ?? s.Identity.Id);
+        target ??= new(s.Identity.Id, Address);
+        var address = s.Terminals.Single(t => t.Target == target).Address;
+        var lease = s.Attach(target, 24, 80, consume);
         await Attached((await Request("terminal.attach")).Id, address: address);
         Assert.IsTrue(await lease.Accepted.WaitAsync(deadline.Token)); return lease;
     }

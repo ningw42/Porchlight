@@ -57,7 +57,7 @@ public sealed partial class MainWindow
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();
         if (viewerNotice == StaleAgentNotice) viewerNotice = null;
-        ChooseTab(machine, space, target);
+        ChooseTab(space, target);
         ExpandMachine(machine);
         ShowScope(catalog, machine, space);
         if (viewed == target && mainActive) RestorePaneFocus(viewerHost?.Mounted);
@@ -134,7 +134,7 @@ public sealed partial class MainWindow
             {
                 row = new AgentRow(target);
                 row.Click += (_, _) => JumpTo(target);
-                row.Stack.Click += (_, _) => ShowPicker(row.Stack, new(target.MachineId, AgentAddress: target.Address),
+                row.Stack.Click += (_, _) => ShowPicker(row.Stack, new(target.MachineId, AgentTarget: target),
                     FlyoutPlacementMode.RightEdgeAlignedTop);
                 rows.Insert(index, row);
             }

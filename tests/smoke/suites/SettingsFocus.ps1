@@ -121,7 +121,7 @@ Invoke-SmokeFixture -Test {
     [void](WaitFor 'Settings category focused before program exit' { (FindId AppearanceCategory $settings).Current.HasKeyboardFocus })
     # Fence the opening focus notifications on the live stream before the fake peer retires its channel.
     CursorProbe t75 "`e[5n" "`e[0n" 'to answer a status query while Settings has focus'
-    $state.catalogEdit.SetResult('exit-t75')
+    SendCatalogEdit exit-t75 -NoWait
     $exitNotice = 'Program exited (code 0).'
     [void](WaitFor 'normal exit and removal of the mounted t75 while Settings is open' {
         (FindId Status).Current.Name -ceq $exitNotice -and (TabsMatch @() '') -and (PaneMatches $null '') -and
