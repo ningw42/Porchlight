@@ -81,6 +81,31 @@ public class CheckoutRpcTests
         Assert.AreEqual("repo", s.Directory.SpacesFor(remote).Single().DisplayName);
     }
 
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task ConnectedRenameKeepsTheLayoutAndCachedCheckoutWithoutMetadataRequests(bool mirrorFirst)
+    {
+        const string cwd = "/work/repo/src", renamed = "office/" + Local;
+        using var p = new Peer();
+        await using var s = await Open(p, [Terminal(Remote, cwd), Terminal("studio/t75", "/tools/lib")], remote: true);
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument(MachineId), Peer.Layout(Space("work", Local), Space("tools", "t75")));
+        await Checkout(p, await Probe(p, cwd, MachineId), "/work/repo");
+        await Checkout(p, await Probe(p, "/tools/lib", MachineId), "/tools"); await p.Fence();
+        Assert.AreEqual("repo", Name(s, Remote));
+        Assert.AreEqual("tools", Name(s, "studio/t75"));
+
+        async Task Mirror()
+        {
+            await p.TerminalEvent(81, renamed, "created", Terminal(renamed, cwd));
+            await p.TerminalEvent(82, "office/t75", "created", Terminal("office/t75", "/tools/lib"));
+        }
+        if (mirrorFirst) await Mirror();
+        await p.RefreshRemote(s, MachineId, "office");
+        if (!mirrorFirst) await Mirror();
+        Assert.AreEqual("repo", Name(s, renamed));
+        Assert.AreEqual("tools", Name(s, "office/t75"));
+    }
+
     [TestMethod]
     public async Task LayoutEditRechecksAnExpiredCheckoutOnItsOwnMachine()
     {

@@ -34,7 +34,8 @@ public class CreateShellTests
     {
         using var p = new Peer(); await using var s = await Connect(p);
         var machine = s.Directory.Machines.Single(m => !m.IsLocal);
-        var create = s.CreateShellAsync(machine, newSpace ? null : s.Directory.SpacesFor(machine).Single(), newSpace ? "t74" : Remote);
+        var create = s.CreateShellAsync(machine.Id, newSpace ? null : s.Directory.SpacesFor(machine).Single().Id,
+            new(newSpace ? s.Identity.Id : machine.Id, "t74"));
         var (id, args) = await p.Request("terminal.run");
         Assert.AreEqual("remote-id", args.GetProperty("on").GetString());
         Assert.IsTrue(args.GetProperty("keep").GetBoolean()); Assert.IsTrue(args.GetProperty("no_parent").GetBoolean());
@@ -50,7 +51,7 @@ public class CreateShellTests
         if (ackFirst) await p.Reply(id, new { address });
         await Created(p, "t75", labels); // The local twin is never confirmation, in either delivery order.
         Assert.IsFalse(create.IsCompleted);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(machine, null).WaitAsync(Limit));
+        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(machine.Id).WaitAsync(Limit));
         await Created(p, address, labels, 82);
         if (!ackFirst) { Assert.IsFalse(create.IsCompleted); await p.Reply(id, new { address }); }
         var tab = await create.WaitAsync(Limit);
@@ -74,7 +75,7 @@ public class CreateShellTests
     {
         using var p = new Peer(); await using var s = await ConnectToEmptySavedSpace(p);
         var local = s.Directory.Machines.Single(); var space = s.Directory.SpacesFor(local).Single(x => x.Id == "sp-empty");
-        var create = s.CreateShellAsync(local, space, "t74"); // The current pane is outside this space.
+        var create = s.CreateShellAsync(local.Id, space.Id, new(local.Id, "t74")); // The current pane is outside this space.
         var (id, args) = await p.Request("terminal.run");
         Assert.AreEqual(@"C:\work", args.GetProperty("cwd").GetString());
         var labels = args.GetProperty("labels"); Assert.AreEqual("sp-empty", labels.GetProperty("porchlight.space").GetString());
@@ -94,7 +95,7 @@ public class CreateShellTests
         Assert.AreEqual(NullabilityState.NotNull, idContract.ReadState);
         var spaceId = space.Id;
         Assert.AreEqual("local", spaceId);
-        var create = s.CreateShellAsync(local, space, "t74");
+        var create = s.CreateShellAsync(local.Id, space.Id, new(local.Id, "t74"));
         var (id, args) = await p.Request("terminal.run");
         Assert.IsFalse(args.TryGetProperty("on", out _));
         var labels = args.GetProperty("labels");
@@ -110,12 +111,14 @@ public class CreateShellTests
         using var p = new Peer(); await using var s = await Connect(p);
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
         Task Reject(Task<LiveTerminal> create) => Assert.ThrowsExactlyAsync<CoreException>(() => create.WaitAsync(Limit));
-        await Reject(s.CreateShellAsync(remote with { State = "unreachable" }, null));
-        await Reject(s.CreateShellAsync(remote with { Id = "previous-core" }, null));
-        await Reject(s.CreateShellAsync(remote, new("gone", "Gone"))); await p.Fence();
-        var first = s.CreateShellAsync(remote, null); var (id, _) = await p.Request("terminal.run");
-        await Reject(s.CreateShellAsync(remote, null)); await p.Reply(id, new { address = "t75" }); await Reject(first);
-        var second = s.CreateShellAsync(remote, null); await p.Refuse((await p.Request("terminal.run")).Id);
+        await p.RefreshRemote(s, remote.Id, "studio", "unreachable");
+        await Reject(s.CreateShellAsync(remote.Id));
+        await p.RefreshRemote(s, remote.Id, "studio");
+        await Reject(s.CreateShellAsync("previous-core"));
+        await Reject(s.CreateShellAsync(remote.Id, "gone")); await p.Fence();
+        var first = s.CreateShellAsync(remote.Id); var (id, _) = await p.Request("terminal.run");
+        await Reject(s.CreateShellAsync(remote.Id)); await p.Reply(id, new { address = "t75" }); await Reject(first);
+        var second = s.CreateShellAsync(remote.Id); await p.Refuse((await p.Request("terminal.run")).Id);
         await Reject(second); await p.Fence();
     }
 
@@ -123,7 +126,7 @@ public class CreateShellTests
     public async Task ClosingTheGatewayReleasesPendingCreation(bool acknowledged)
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var create = s.CreateShellAsync(s.Directory.Machines.Single(m => !m.IsLocal), null);
+        var create = s.CreateShellAsync(s.Directory.Machines.Single(m => !m.IsLocal).Id);
         var (id, _) = await p.Request("terminal.run");
         if (acknowledged) { await p.Reply(id, new { address = "studio/t75" }); await p.Fence(); }
         await s.DisposeAsync();
@@ -136,7 +139,7 @@ public class CreateShellTests
         using var p = new Peer(timeoutSeconds: 60); await using var s = await Connect(p);
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
         var space = s.Directory.SpacesFor(remote).Single();
-        var launch = s.CreateShellAsync(remote, space);
+        var launch = s.CreateShellAsync(remote.Id, space.Id);
         var (id, args) = await p.Request("terminal.run");
         const string address = "studio/t75";
         await Created(p, address, args.GetProperty("labels"));
@@ -149,7 +152,7 @@ public class CreateShellTests
         StringAssert.Contains(notice.Message, address);
         await p.Fence(); // Abandon selection only: no automatic retry, kill, or attach.
 
-        var next = s.CreateShellAsync(remote, space); // Separate user intent on the same connection.
+        var next = s.CreateShellAsync(remote.Id, space.Id); // Separate user intent on the same connection.
         var (nextId, nextArgs) = await p.Request("terminal.run"); Assert.AreNotEqual(id, nextId);
         // Even a later catalog entry for the old address cannot select it for the new click.
         await Created(p, address, args.GetProperty("labels"), 83);
@@ -176,11 +179,11 @@ public class CreateShellTests
     {
         using var p = new Peer(); await using var s = await Connect(p);
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        var launch = s.CreateShellAsync(remote, null); var (runId, args) = await p.Request("terminal.run");
-        var kill = s.KillTerminalAsync("t74", s.Identity.Id); var (killId, _) = await p.Request("terminal.kill");
+        var launch = s.CreateShellAsync(remote.Id); var (runId, args) = await p.Request("terminal.run");
+        var kill = s.KillTerminalAsync(new(s.Identity.Id, "t74")); var (killId, _) = await p.Request("terminal.kill");
         Assert.AreNotEqual(runId, killId);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(remote, null));
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync("t74", s.Identity.Id));
+        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(remote.Id));
+        await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(new(s.Identity.Id, "t74")));
         await Created(p, "studio/t75", args.GetProperty("labels"));
         if (launchFirst)
         {
@@ -200,8 +203,8 @@ public class CreateShellTests
     public async Task DisconnectReleasesBothMutations()
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var launch = s.CreateShellAsync(s.Directory.Machines.Single(m => !m.IsLocal), null); await p.Request("terminal.run");
-        var kill = s.KillTerminalAsync("t74", s.Identity.Id); await p.Request("terminal.kill");
+        var launch = s.CreateShellAsync(s.Directory.Machines.Single(m => !m.IsLocal).Id); await p.Request("terminal.run");
+        var kill = s.KillTerminalAsync(new(s.Identity.Id, "t74")); await p.Request("terminal.kill");
         p.Dispose();
         await Assert.ThrowsExactlyAsync<CoreException>(() => launch.WaitAsync(Limit));
         await Assert.ThrowsExactlyAsync<CoreException>(() => kill.WaitAsync(Limit));
@@ -215,7 +218,7 @@ public class CreateShellTests
     {
         using var p = new Peer(); await using var s = await ConnectToEmptySavedSpace(p);
         var machine = s.Directory.Machines.Single(); var space = s.Directory.SpacesFor(machine).Single(x => x.Id == "sp-empty");
-        var launch = s.CreateShellAsync(machine, space);
+        var launch = s.CreateShellAsync(machine.Id, space.Id);
         var (id, args) = await p.Request("terminal.run"); Assert.AreEqual(@"C:\work", args.GetProperty("cwd").GetString());
         await p.Refuse(id, kind, message);
         if (retry)
@@ -231,11 +234,31 @@ public class CreateShellTests
     }
 
     [TestMethod]
+    public async Task RetriedLaunchConfirmsTheSameMachineAcrossAliasChanges()
+    {
+        using var p = new Peer(); await using var s = await Connect(p);
+        const string machineId = "remote-id";
+
+        var launch = s.CreateShellAsync(machineId, source: new(machineId, "t74"));
+        var first = await p.Request("terminal.run");
+        await p.RefreshRemote(s, machineId, "office");
+        await p.Refuse(first.Id, "spawn_failed", "missing working directory");
+        var retry = await p.Request("terminal.run");
+        Assert.AreEqual(machineId, retry.Args.GetProperty("on").GetString());
+        await p.RefreshRemote(s, machineId, "desk");
+        await p.Reply(retry.Id, new { address = "office/t75" });
+        await Created(p, "desk/t75", retry.Args.GetProperty("labels"));
+        var tab = await launch.WaitAsync(Limit);
+        Assert.AreEqual(new TerminalRef(machineId, "t75"), tab.Target);
+        Assert.AreEqual("desk/t75", tab.Address);
+    }
+
+    [TestMethod]
     public async Task RemoteHomeRetryOmitsCwdKeepsRouteAndDoesNotRetryAgain()
     {
         using var p = new Peer(); await using var s = await Connect(p);
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        var launch = s.CreateShellAsync(remote, s.Directory.SpacesFor(remote).Single(), Remote);
+        var launch = s.CreateShellAsync(remote.Id, s.Directory.SpacesFor(remote).Single().Id, new(remote.Id, "t74"));
         var (id, args) = await p.Request("terminal.run");
         Task MissingFolder(int call) => p.Refuse(call, "spawn_failed", "missing working directory");
         await MissingFolder(id);
@@ -252,7 +275,7 @@ public class CreateShellTests
     {
         using var p = new Peer(); await using var s = await p.Connect();
         Assert.IsFalse(s.SupportsCreate);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(s.Directory.Machines.Single(), null));
+        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(s.Directory.Machines.Single().Id));
         await p.Fence();
     }
 }

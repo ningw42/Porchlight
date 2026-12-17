@@ -7,7 +7,7 @@ public sealed partial class CoreSession
     // Reader-owned after negotiation. Only one get OR set is outstanding per machine.
     sealed class LayoutSlot(Machine machine, bool supportsWrites)
     {
-        public readonly Machine Machine = machine;
+        public Machine Machine = machine;
         public SpaceLayout? Projection;
         public LayoutDocument? Layout;
         public LayoutDocument? Writable => supportsWrites && Failure == null ? Layout : null;
@@ -42,9 +42,19 @@ public sealed partial class CoreSession
         PumpDocument(slot);
     }
 
-    void RetireLayout(Machine machine)
+    void ReconcileLayouts(IReadOnlyDictionary<string, Machine> current)
     {
-        if (slots.Remove(machine.Id, out var slot)) documentRequests.Remove(slot.RequestId);
+        foreach (var (id, slot) in slots)
+        {
+            if (current.GetValueOrDefault(id) is { Available: true } machine) slot.Machine = machine;
+            else
+            {
+                slots.Remove(id);
+                documentRequests.Remove(slot.RequestId);
+            }
+        }
+        foreach (var machine in machines)
+            if (machine.Available && !slots.ContainsKey(machine.Id)) RequestDocument(machine);
     }
 
     void EnqueueMetadata(Frame frame)
@@ -97,7 +107,7 @@ public sealed partial class CoreSession
             if (!slot.ReadRequested) slot.Projection ??= new(); // Release startup without discarding a previous projection.
             BlockWrites(slot);
         }
-        if (supportsCheckout) checkoutNames.MarkRouteChanged(slot.Machine.RouteAlias);
+        if (supportsCheckout) checkoutNames.MarkRouteChanged(slot.Machine.Id);
         PublishCatalog();
     }
 
@@ -110,8 +120,9 @@ public sealed partial class CoreSession
     // Under gate, before releasing the launch reply: the next frame can already place this ID.
     void ProtectPendingPlacement(JsonElement run)
     {
-        if (supportsTerminalGet && supportsLayoutWrites && creation is { } launch && Wire.Text(run, "address") is { } address)
-            pendingPlacement = (new(launch.Machine.Id, address), launch.Task);
+        if (supportsTerminalGet && supportsLayoutWrites && creation is { } launch &&
+            Wire.Text(run, "address") is { } address && LiveTerminal.IsAddress(address))
+            pendingPlacement = (new(launch.MachineId, LiveTerminal.LocalIdOf(address)), launch.Task);
     }
 
     // A placement timeout may be the last activity on this pipe. Resume checks on the
@@ -129,7 +140,7 @@ public sealed partial class CoreSession
     {
         var address = machine.AddressOf(localId);
         return catalog.IsLive(address) || pendingPlacement is { Target: var target } &&
-            target.MachineId == machine.Id && target.Address == address;
+            target.MachineId == machine.Id && target.LocalId == localId;
     }
 
     bool NeedsProbe(LayoutSlot slot, string localId) =>
@@ -186,13 +197,12 @@ public sealed partial class CoreSession
         CatalogChanged?.Invoke();
     }
 
-    void UpdateCatalog(CatalogEvent change = default)
+    void UpdateCatalog(CatalogEventKind change = default, TerminalRef? changedTarget = null)
     {
         foreach (var probe in terminalRequests.Values)
         {
-            var address = probe.Slot.Machine.AddressOf(probe.LocalId);
-            if (change.Kind == CatalogEventKind.Resync || change.Address == address &&
-                change.Kind is CatalogEventKind.Replacement or CatalogEventKind.Removal) probe.Stale = true;
+            if (change == CatalogEventKind.Resync || change is CatalogEventKind.Replacement or CatalogEventKind.Removal &&
+                changedTarget?.MachineId == probe.Slot.Machine.Id && changedTarget.LocalId == probe.LocalId) probe.Stale = true;
         }
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warnings = supportsLayoutWrites ? string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>()) : "";
@@ -210,7 +220,7 @@ public sealed partial class CoreSession
                 bool edited = doc.AppendUnplaced(next.On(slot.Machine));
                 if (supportsTerminalGet)
                 {
-                    if (change.Kind == CatalogEventKind.Resync || change.Address is { } address && LiveTerminal.AliasOf(address) == slot.Machine.RouteAlias)
+                    if (change == CatalogEventKind.Resync || changedTarget?.MachineId == slot.Machine.Id)
                         slot.Retained.Clear();
                     slot.ConfirmedDead.RemoveWhere(id => IsLiveOrLaunching(slot.Machine, id));
                 }
@@ -247,12 +257,13 @@ public sealed partial class CoreSession
             }
             foreach (var lease in attachments)
                 if (Disowned(lease.Target, lease.Role)) BeginDetach(lease);
-            ledger.Publish(next, change);
+            ledger.Publish(next, change, changedTarget);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
     }
 
     // Reader under gate. A still-live tab losing ownership isn't an exit, even after an accepted kill.
-    bool Disowned(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) => AvailableMachine(target.MachineId, target.Address) == null ||
-        catalog.IsLive(target.Address) && !directory.Contains(target.Address, role);
+    bool Disowned(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
+        directory.FindMachine(target.MachineId) is not { Available: true } machine ||
+        catalog.IsLive(machine.AddressOf(target.LocalId)) && !directory.Contains(target, role);
 }

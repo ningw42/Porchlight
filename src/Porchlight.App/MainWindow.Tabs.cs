@@ -25,9 +25,12 @@ public sealed partial class MainWindow
             ? handoff : handoff with { Focus = HandoffFocus.None };
     }
 
+    string AutomationKey(TerminalRef target) => target.MachineId == session?.Identity.Id
+        ? target.LocalId : $"{target.MachineId}/{target.LocalId}";
+
     // Keep the native tab (and keyboard focus) when only the foreground title changes.
     // Neither a display name nor a position in the strip identifies a terminal.
-    void ShowTerminalTabs(Machine? machine, IReadOnlyList<LiveTerminal> terminals)
+    void ShowTerminalTabs(IReadOnlyList<LiveTerminal> terminals)
     {
         if (session == null) previousStrip = [];
         var existing = shownTabs.ToDictionary(tab => (TerminalRef)tab.Tag);
@@ -37,12 +40,12 @@ public sealed partial class MainWindow
         for (int i = 0; i < terminals.Count; ++i)
         {
             var terminal = terminals[i];
-            var target = new TerminalRef(machine!.Id, terminal.Address);
+            var target = terminal.Target;
             if (!existing.TryGetValue(target, out var tab))
             {
                 tab = new TabViewItem { Tag = target, IsClosable = session?.SupportsKill == true, MaxWidth = 240 };
                 tab.Tapped += (_, _) => DismissCard();
-                AutomationProperties.SetAutomationId(tab, $"TerminalTab-{terminal.Address}");
+                AutomationProperties.SetAutomationId(tab, $"TerminalTab-{AutomationKey(target)}");
             }
             next[i] = tab;
             if (!Equals(tab.Header, terminal.Title)) tab.Header = terminal.Title;
@@ -73,10 +76,10 @@ public sealed partial class MainWindow
 
     void FollowExitedTab(TabHandoff handoff)
     {
-        if (handoff.Neighbor is { } next && selectedMachine is { } machine && selectedSpace is { } space)
+        if (handoff.Neighbor is { } next && selectedMachineId == next.MachineId && selectedSpace is { } space)
         {
             viewerNotice = null;
-            spaceTabs.Remember(machine, space, next.Address);
+            spaceTabs.Remember(space, next);
             SelectTerminal(next, space.Id, handoff.Focus);
         }
         else
@@ -107,16 +110,16 @@ public sealed partial class MainWindow
         RequestViewer(null);
     }
 
-    void CreateSpaceRequested(MachineSpaceGroup group) => _ = CreateShell(group.Machine, null);
+    void CreateSpaceRequested(MachineSpaceGroup group) => _ = CreateShell(group.Machine.Id, null);
 
     void AddTabClicked(TabView sender, object args)
     {
-        if (selectedMachine != null && selectedSpace != null) _ = CreateShell(selectedMachine, selectedSpace);
+        if (selectedMachineId != null && selectedSpace != null) _ = CreateShell(selectedMachineId, selectedSpace.Id);
     }
 
-    async Task CreateShell(Machine machine, TerminalSpace? space)
+    async Task CreateShell(string machineId, string? spaceId)
     {
-        if (closing || createIntent.HasValue || !machine.Available || session is not { SupportsCreate: true } gateway) return;
+        if (closing || createIntent.HasValue || session is not { SupportsCreate: true } gateway || !gateway.Directory.IsAvailable(machineId)) return;
         DismissCard();
         var intent = ++selectionIntent;
         createIntent = intent;
@@ -126,8 +129,7 @@ public sealed partial class MainWindow
         Controls();
         try
         {
-            var source = requested?.MachineId == machine.Id ? requested.Address : null;
-            var launch = gateway.CreateShellAsync(machine, space, source);
+            var launch = gateway.CreateShellAsync(machineId, spaceId, requested);
             // The deadline is for feedback, not cancellation: either half of the confirmation can be late.
             LiveTerminal created;
             try { created = await launch.WaitAsync(TimeSpan.FromSeconds(10)); }
@@ -139,12 +141,11 @@ public sealed partial class MainWindow
             }
             if (closing || session != gateway || intent != selectionIntent) return;
             var catalog = gateway.Directory;
-            if (!catalog.Machines.Contains(machine) || catalog.Terminals.FirstOrDefault(t => t.Address == created.Address) is not { } terminal ||
-                terminal.Space.Id != created.Space.Id) return;
+            if (catalog.LocateRoot(created.Target) is not ({ } machine, { } space) || space.Id != created.Space.Id) return;
             viewerNotice = null;
-            spaceTabs.Remember(machine, terminal.Space, terminal.Address);
-            if (space == null) ExpandMachine(machine);
-            ShowScope(catalog, machine, terminal.Space, enterSpace: true);
+            spaceTabs.Remember(space, created.Target);
+            if (spaceId == null) ExpandMachine(machine);
+            ShowScope(catalog, machine, space, enterSpace: true);
         }
         catch (CoreException ex)
         {
@@ -163,7 +164,7 @@ public sealed partial class MainWindow
         // The close glyph may belong to an unselected tab. Do not select it or detach a viewer.
         var tab = e.Tab;
         if (updatingSelection || closing || !tab.IsClosable || !shownTabs.Contains(tab) || tab.Tag is not TerminalRef target ||
-            session is not { SupportsKill: true } gateway || selectedMachine?.Id != target.MachineId || selectedSpace == null) return;
+            session is not { SupportsKill: true } gateway || selectedMachineId != target.MachineId || selectedSpace == null) return;
         tab.IsClosable = false;
         var close = requested == target ? selectedExit : null;
         if (close != null)
@@ -171,16 +172,17 @@ public sealed partial class MainWindow
             closeFocus = WorkspaceFocus();
             close.BeginKill();
         }
+        string Caption() => stripDirectory.Terminals.FirstOrDefault(t => t.Target == target)?.Address ?? target.LocalId;
         bool CanShowFeedback() => !closing && session == gateway && shownTabs.Contains(tab) &&
             (close == null || close == selectedExit && requested == target);
         try
         {
-            var kill = gateway.KillTerminalAsync(target.Address, target.MachineId);
+            var kill = gateway.KillTerminalAsync(target);
             // The deadline is for feedback, not cancellation: a late acceptance still completes the close.
             try { await kill.WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (TimeoutException)
             {
-                var waiting = $"Still waiting to close {target.Address}. Check herdr-core on that machine.";
+                var waiting = $"Still waiting to close {Caption()}. Check herdr-core on that machine.";
                 if (CanShowFeedback()) ShowStatus(viewerNotice = waiting);
                 try { await kill; }
                 finally
@@ -207,7 +209,7 @@ public sealed partial class MainWindow
             }
             if (CanShowFeedback())
             {
-                viewerNotice = $"Could not confirm closing {target.Address}. {ex.Message}";
+                viewerNotice = $"Could not confirm closing {Caption()}. {ex.Message}";
                 ShowStatus(viewerNotice);
             }
         }

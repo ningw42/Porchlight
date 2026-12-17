@@ -249,7 +249,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # Clipped WinUI headers can have empty bounds. Check their actual strip order, not coordinates.
     $order = $strip.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::TabItem)) |
         ForEach-Object { $_.Current.AutomationId }
-    if (($order -join ',') -cne 'TerminalTab-studio/t74,TerminalTab-studio/t76,TerminalTab-studio/t83,TerminalTab-studio/t73') {
+    if (($order -join ',') -cne 'TerminalTab-core-studio/t74,TerminalTab-core-studio/t76,TerminalTab-core-studio/t83,TerminalTab-core-studio/t73') {
         throw "New shell did not append after the unplaced tab: $($order -join ', ')"
     }
     if ($CheckFocus -and !$settings.Current.HasKeyboardFocus) { throw 'Late create took focus from Settings' }

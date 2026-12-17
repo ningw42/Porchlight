@@ -117,7 +117,7 @@ public sealed class SelectedTabExit
         }
 
         if (placement != shown) follow = false;
-        slot ??= Array.FindIndex(outgoing.TabsInSpace(owner, shown.SpaceId), t => t.Address == Target.Address);
+        slot ??= Array.FindIndex(outgoing.TabsInSpace(owner, shown.SpaceId), t => t.Target == Target);
         SuppressFollowForCreation();
         var tabs = catalog.TabsInSpace(owner, shown.SpaceId);
         bool removed = tabs.Length == 0 && !catalog.SpacesFor(owner).Any(s => s.Id == shown.SpaceId);
@@ -137,7 +137,7 @@ public sealed class SelectedTabExit
         var focus = killPending || killAccepted ? HandoffFocus.FromSelection :
             paneFocused ? HandoffFocus.FromPane : HandoffFocus.None;
         if (tabs.Length != 0)
-            return new(new(owner.Id, tabs[Math.Min(slot.Value, tabs.Length - 1)].Address), focus);
+            return new(tabs[Math.Min(slot.Value, tabs.Length - 1)].Target, focus);
 
         var live = catalog.On(owner).ToLookup(t => t.Space.Id);
         foreach (var id in Neighbors(shown.LastWithSpace ?? outgoingSpaceOrder!, owner))

@@ -8,21 +8,21 @@ using Windows.System;
 
 namespace Porchlight.App;
 
-internal sealed record BackstageScope(string MachineId, string? SpaceId = null, string? AgentAddress = null)
+internal sealed record BackstageScope(string MachineId, string? SpaceId = null, TerminalRef? AgentTarget = null)
 {
-    public bool Grouped => SpaceId != null && AgentAddress == null;
+    public bool Grouped => SpaceId != null && AgentTarget == null;
 
     public bool Contains(BackstageTerminal item) => item.Origin.Id == MachineId &&
-        (AgentAddress != null ? item.Root?.Address == AgentAddress : item.Space?.Id == SpaceId);
+        (AgentTarget != null ? item.Root?.Target == AgentTarget : item.Space?.Id == SpaceId);
 
     public IEnumerable<BackstageTerminal> Items(MachineDirectory directory, TerminalRef? selected)
     {
         var items = directory.Backstage.Where(Contains);
         if (!Grouped) return items;
-        var groups = items.ToLookup(t => t.Root?.Address);
-        var tabs = directory.Terminals.Where(t => t.Space.Id == SpaceId && groups.Contains(t.Address))
-            .OrderByDescending(t => t.Address == selected?.Address);
-        return tabs.SelectMany(t => groups[t.Address]).Concat(groups[null]);
+        var groups = items.ToLookup(t => t.Root?.Target);
+        var tabs = directory.Terminals.Where(t => t.Space.Id == SpaceId && groups.Contains(t.Target))
+            .OrderByDescending(t => t.Target == selected);
+        return tabs.SelectMany(t => groups[t.Target]).Concat(groups[null]);
     }
 }
 
@@ -95,7 +95,7 @@ public sealed partial class BackstagePicker : Grid
         }
         if (scope.Grouped)
         {
-            groups.Source = rows.GroupBy(r => r.Terminal.Root?.Address).Select(g => new BackstageGroup(g)).ToArray();
+            groups.Source = rows.GroupBy(r => r.Terminal.Root?.Target).Select(g => new BackstageGroup(g)).ToArray();
             Results.ItemsSource = groups.View;
         }
         else Results.ItemsSource = rows;

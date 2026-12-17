@@ -112,7 +112,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SelectMode AgentsMode
     $agentsMode = Pattern AgentsMode ([SelectionItemPattern]::Pattern)
     $roster = FindId AgentRoster
-    $parentId = 'AgentRow-core-studio-studio/t76'; $childId = 'AgentRow-core-studio-studio/t85'
+    $parentId = 'AgentRow-core-studio-t76'; $childId = 'AgentRow-core-studio-t85'
     $order = 'AgentRow-core-local-t77',$parentId,'AgentRow-core-local-t76','AgentRow-core-local-t75','AgentRow-core-local-t80','AgentRow-core-local-t81'
     function AgentButtons {
         $roster.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) |

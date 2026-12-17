@@ -29,7 +29,7 @@ public class SpaceLayoutTests
         Assert.AreEqual("t3", dir.TerminalsIn(local, new("sp2", "Porchlight")).Single().Address);
         CollectionAssert.AreEqual(new[] { "studio/t4", "studio/t3", "studio/t1", "studio/t5" },
             dir.TerminalsIn(remote, new("sp1", "Remote work")).Select(t => t.Address).ToArray());
-        Assert.IsNull(dir.StartupSpace(remote, "studio/t2"));
+        Assert.IsNull(dir.StartupSpace(remote, new(remote.Id, "t2")));
     }
 
     [TestMethod]
@@ -58,13 +58,13 @@ public class SpaceLayoutTests
         var work = new TerminalSpace("sp2", "Work");
         var personal = new TerminalSpace("sp1", "Personal");
         var saved = new Dictionary<string, TerminalSpace[]> { [Local.Id] = [archive, work, personal] };
-        var dir = new MachineDirectory([Local, Remote], [new("t1", null, personal),
-            new("t2", null, work), new("studio/t1", null, work)]) { LayoutSpaces = saved };
+        var dir = new MachineDirectory([Local, Remote], [new(Local, "t1", null, personal),
+            new(Local, "t2", null, work), new(Remote, "t1", null, work)]) { LayoutSpaces = saved };
         Assert.AreEqual(work, dir.StartupSpace(Local, null));
-        Assert.AreEqual(personal, dir.StartupSpace(Local, "t1"));
+        Assert.AreEqual(personal, dir.StartupSpace(Local, new(Local.Id, "t1")));
         Assert.AreEqual(work, dir.StartupSpace(Remote, null));
-        Assert.IsNull(dir.StartupSpace(Local, "studio/t1")); // An explicit miss must not attach a neighbor.
-        Assert.IsNull(dir.StartupSpace(Local, "t9"));
+        Assert.IsNull(dir.StartupSpace(Local, new(Remote.Id, "t1"))); // An explicit miss must not attach a neighbor.
+        Assert.IsNull(dir.StartupSpace(Local, new(Local.Id, "t9")));
         var empty = new MachineDirectory([Local, Remote], []) { LayoutSpaces = saved };
         Assert.AreEqual(archive, empty.StartupSpace(Local, null));
         Assert.IsNull(empty.StartupSpace(Remote, null));

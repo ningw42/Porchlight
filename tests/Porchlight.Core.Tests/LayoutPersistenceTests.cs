@@ -120,7 +120,7 @@ public class LayoutPersistenceTests
         AssertSaved(first.Value, "t7", "t4", "t8");
         await p.Fence(); AssertShown(s, local, "Editor", "Shell", "Logs");
 
-        var launch = s.CreateShellAsync(local, s.Directory.SpacesFor(local).Single(), "t7");
+        var launch = s.CreateShellAsync(local.Id, s.Directory.SpacesFor(local).Single().Id, new(local.Id, "t7"));
         var (run, args) = await p.Request("terminal.run"); var labels = args.GetProperty("labels");
         Assert.AreEqual(Work, labels.GetProperty("porchlight.space").GetString());
         var born = Terminal("t1", "New", labels); // Lexically before Logs, but created after it.
@@ -243,7 +243,7 @@ public class LayoutPersistenceTests
         await p.Reply(retry.Id, new { version = 3 }); await p.Fence();
         AssertShown(s, local, "Shell", "Editor", "Logs"); Assert.IsNull(s.Directory.LayoutWarning);
 
-        var launch = s.CreateShellAsync(local, s.Directory.SpacesFor(local).Single());
+        var launch = s.CreateShellAsync(local.Id, s.Directory.SpacesFor(local).Single().Id);
         var (run, args) = await p.Request("terminal.run"); var labels = args.GetProperty("labels");
         await p.Reply(run, new { address = "t1" });
         var save = await Save(p, 3, eventBytes: await Created(p, 81, "t1", Terminal("t1", "New", labels)));

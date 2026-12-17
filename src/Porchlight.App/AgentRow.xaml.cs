@@ -13,11 +13,11 @@ public sealed partial class AgentRow : Button
     {
         InitializeComponent();
         Target = target;
-        AutomationProperties.SetAutomationId(StackButton, $"AgentBackstage-{target.MachineId}-{target.Address}");
+        AutomationProperties.SetAutomationId(StackButton, $"AgentBackstage-{target.MachineId}-{target.LocalId}");
         RegisterPropertyChangedCallback(IsPointerOverProperty, (_, _) => RevealStack());
         GotFocus += (_, _) => RevealStack();
         LostFocus += (_, _) => RevealStack();
-        AutomationProperties.SetAutomationId(this, $"AgentRow-{target.MachineId}-{target.Address}");
+        AutomationProperties.SetAutomationId(this, $"AgentRow-{target.MachineId}-{target.LocalId}");
     }
 
     internal BackstageStack Stack => StackButton;

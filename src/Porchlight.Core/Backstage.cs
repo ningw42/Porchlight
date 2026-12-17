@@ -5,7 +5,7 @@ public sealed class BackstageTerminal(TerminalRef target, Machine machine, Machi
     LiveTerminal? root, BackstageTerminal? parent, string title, string program, string? folder)
 {
     public TerminalRef Target { get; } = target;
-    public string Address => Target.Address;
+    public string Address => Machine.AddressOf(Target.LocalId);
     public Machine Machine { get; } = machine;
     public Machine Origin { get; } = origin;
     public TerminalSpace? Space { get; } = space;
@@ -14,6 +14,7 @@ public sealed class BackstageTerminal(TerminalRef target, Machine machine, Machi
     public string Title { get; } = title;
     public string Program { get; } = program;
     public string? Folder { get; } = folder;
+    internal ulong FirstSeen { get; init; }
 }
 
 internal sealed partial class TerminalCatalog
@@ -48,19 +49,20 @@ internal sealed partial class TerminalCatalog
         // Walk outwards from available origins. With one immutable parent per address,
         // no cycle or missing-parent component can ever be reached from a root.
         var children = lineage.Where(e => e.Value.Parent != null).ToLookup(e => Resolve(e.Value.Parent), e => e.Key);
-        var tabs = directory.Terminals.ToDictionary(t => t.Address);
+        var tabs = directory.Terminals.ToDictionary(t => t.Target);
         var nodes = new List<BackstageTerminal>();
         var pending = new Stack<(string Address, BackstageTerminal? Parent)>();
         foreach (var (address, edge) in lineage)
         {
             if (edge.Parent != null || Execution(address) is not { Available: true } origin) continue;
-            var tab = tabs.GetValueOrDefault(address);
-            var saved = layouts?.GetValueOrDefault(origin.Id)?.Locate(LiveTerminal.LocalIdOf(address), null).SpaceId;
+            var root = new TerminalRef(origin.Id, LiveTerminal.LocalIdOf(address));
+            var tab = tabs.GetValueOrDefault(root);
+            var saved = layouts?.GetValueOrDefault(origin.Id)?.Locate(root.LocalId, null).SpaceId;
             if (saved != null || live.ContainsKey(address)) edge.SavedSpace = saved;
             var id = tab?.Space.Id ?? edge.SavedSpace ?? edge.Label;
             bool awaiting = directory.AwaitingLayout(origin);
             if (id == null && !awaiting) continue;
-            if (awaiting && live.ContainsKey(address)) directory.PendingPlacements.Add(new(origin.Id, address));
+            if (awaiting && live.ContainsKey(address)) directory.PendingPlacements.Add(root);
             var space = id == null ? null : spaces.GetValueOrDefault((origin.Id, id));
             pending.Push((address, null));
             while (pending.TryPop(out var current))
@@ -70,11 +72,13 @@ internal sealed partial class TerminalCatalog
                     var parent = current.Parent;
                     if (live.TryGetValue(child, out var entry) && Execution(child) is { Available: true } machine)
                     {
-                        var target = new TerminalRef(machine.Id, child);
+                        var target = new TerminalRef(machine.Id, LiveTerminal.LocalIdOf(child));
                         if (awaiting) directory.PendingPlacements.Add(target);
                         if (id != null)
                         {
-                            parent = new(target, machine, origin, space, tab, parent, entry.Title, entry.Program.Name, entry.Folder);
+                            parent = new(target, machine, origin, space, tab, parent, entry.Title, entry.Program.Name, entry.Folder) {
+                                FirstSeen = entry.FirstSeen
+                            };
                             nodes.Add(parent);
                         }
                     }
@@ -85,9 +89,9 @@ internal sealed partial class TerminalCatalog
 
         // Sort siblings after collapsing exited hops. Filtering this forest by
         // container or live root preserves depth-first picker order.
-        var forest = nodes.OrderBy(t => live[t.Address].FirstSeen)
-            .ThenBy(t => LiveTerminal.LocalIdOf(t.Address).Length)
-            .ThenBy(t => LiveTerminal.LocalIdOf(t.Address), StringComparer.Ordinal)
+        var forest = nodes.OrderBy(t => t.FirstSeen)
+            .ThenBy(t => t.Target.LocalId.Length)
+            .ThenBy(t => t.Target.LocalId, StringComparer.Ordinal)
             .ThenBy(t => t.Address, StringComparer.Ordinal).Reverse().ToLookup(t => t.Parent);
         var stack = new Stack<BackstageTerminal>(forest[null]);
         nodes.Clear();

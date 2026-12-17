@@ -187,7 +187,7 @@ public class LayoutReconciliationTests
         await using var s = await p.OpenSnapshot([], docs: true, remote: true, save: true, run: true, terminalGet: true);
         int local = await p.ReadDocument(), remote = await p.ReadDocument(Peer.Studio);
         var studio = s.Directory.Machines.Single(m => !m.IsLocal);
-        var launch = s.CreateShellAsync(studio, null);
+        var launch = s.CreateShellAsync(studio.Id);
         var (run, args) = await p.Request("terminal.run");
         var space = args.GetProperty("labels").GetProperty("porchlight.space").GetString()!;
         await p.Reply(run, new { address = "studio/t1" });
@@ -269,7 +269,7 @@ public class LayoutReconciliationTests
         await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(Peer.Space("remote", "", stale)));
         await Probe(p, Peer.Studio + "/t1000");
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
-        var lease = s.Attach(Peer.Address, 24, 80, _ => { }, s.Identity.Id);
+        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 24, 80, _ => { });
         // Leave the remote unanswered. It must not exhaust the shared control outbox.
         while (true)
         {
@@ -332,7 +332,7 @@ public class LayoutReconciliationTests
         var clock = new FakeTimeProvider();
         await using var s = await p.OpenSnapshot([], docs: true, save: true, run: true, terminalGet: true, time: clock);
         int read = await p.ReadDocument();
-        var launch = s.CreateShellAsync(s.Directory.Machines.Single(), null);
+        var launch = s.CreateShellAsync(s.Directory.Machines.Single().Id);
         var (run, args) = await p.Request("terminal.run");
         var space = args.GetProperty("labels").GetProperty("porchlight.space").GetString()!;
         await p.Reply(run, new { address = "t1" });

@@ -14,9 +14,9 @@ public class SessionTests
         Assert.AreEqual(Peer.Address,s.Terminals.Single().Address);
         using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
         var rendered = new StringBuilder();
-        var lease = s.Attach(Peer.Address, 27, 92, chars => {
+        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 27, 92, chars => {
             rendered.Append(chars); entered.Set(); if (!release.Wait(5000)) throw new TimeoutException();
-        }, s.Identity.Id);
+        });
         var (id,q) = await p.Request("terminal.attach");
         Assert.AreEqual(Peer.Address,q.GetProperty("terminal").GetString()); Assert.AreEqual(92,q.GetProperty("cols").GetInt32());
         Assert.AreEqual(27,q.GetProperty("rows").GetInt32()); Assert.AreEqual(2000,q.GetProperty("history").GetInt32());
@@ -47,7 +47,7 @@ public class SessionTests
         var stale = Line("event",new {seq=80, type="removed", terminal=Peer.Address});
         await p.Write(9,0,stale[..8]); await p.Subscribe(); await p.Credit(9,8);
         await using var s = await connecting;
-        Assert.ThrowsExactly<CoreException>(() => s.Attach("other/t10",20,80,_=>{},s.Identity.Id));
+        Assert.ThrowsExactly<CoreException>(() => s.Attach(new("other", "t10"), 20, 80, _ => { }));
         var created = Line("event",new {seq=81,type="created",terminal="t8",data=Peer.Owned("t8")});
         byte[] rest = [..stale[8..],..created]; await p.Write(9,0,rest); await p.Credit(9,rest.Length);
         Assert.AreEqual(2,s.Terminals.Count);
@@ -85,7 +85,7 @@ public class SessionTests
     public async Task ClosingDuringAttachDoesNotWaitForRpcOrReportExit()
     {
         using var p = new Peer(); await using var s = await p.Connect();
-        var lease = s.Attach(Peer.Address,24,80,_=>{},s.Identity.Id); await p.Call("terminal.attach");
+        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 24, 80, _ => { }); await p.Call("terminal.attach");
         await s.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
         Assert.IsFalse(await lease.Accepted); Assert.AreEqual(EndKind.Detached,(await lease.Completion).Kind);
         Assert.AreEqual(EndKind.Detached,(await s.Completion).Kind);
@@ -101,7 +101,7 @@ public class SessionTests
     public async Task InvalidAttachIdentityOrChannelFailsClosed(int channel, string address, bool disposeBeforeReply)
     {
         using var p = new Peer(); await using var s = await p.Connect();
-        var lease = s.Attach(Peer.Address,24,80,_=>{},s.Identity.Id); lease.Input([65]);
+        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 24, 80, _ => { }); lease.Input([65]);
         int id = (await p.Request("terminal.attach")).Id;
         var closing = disposeBeforeReply ? lease.DisposeAsync().AsTask() : Task.CompletedTask;
         await p.Attached(id,(uint)channel,address);

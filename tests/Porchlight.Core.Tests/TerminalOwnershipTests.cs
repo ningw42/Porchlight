@@ -41,7 +41,7 @@ public class TerminalOwnershipTests
             Agent("t7", "t7", Peer.Labels), Agent("t8", " ", Peer.Labels)
         ], docs: false);
         Assert.AreEqual("t1", s.Terminals.Single().Address);
-        Assert.AreEqual("t1", s.Agents.Single().Target.Address);
+        Assert.AreEqual("t1", s.Agents.Single().Target.LocalId);
     }
 
     [TestMethod]
@@ -55,22 +55,22 @@ public class TerminalOwnershipTests
         ], docs: true, remote: true);
         var local = s.Directory.Machines.Single(m => m.IsLocal);
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        Assert.IsTrue(s.Directory.AwaitingLayout(local, "t1"));
-        Assert.IsTrue(s.Directory.AwaitingLayout(remote, "studio/t3"));
-        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t2")); // finished
-        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t8")); // missing
-        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t7")); // unavailable origin
-        Assert.IsFalse(s.Directory.AwaitingLayout(remote, "studio/t4")); // missing parent
-        Assert.IsFalse(s.Directory.AwaitingLayout(remote, "studio/t5")); // cycle
+        Assert.IsTrue(s.Directory.AwaitingLayout(local, new(local.Id, "t1")));
+        Assert.IsTrue(s.Directory.AwaitingLayout(remote, new(remote.Id, "t3")));
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, new(local.Id, "t2"))); // finished
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, new(local.Id, "t8"))); // missing
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, new(local.Id, "t7"))); // unavailable origin
+        Assert.IsFalse(s.Directory.AwaitingLayout(remote, new(remote.Id, "t4"))); // missing parent
+        Assert.IsFalse(s.Directory.AwaitingLayout(remote, new(remote.Id, "t5"))); // cycle
         await p.ReplyLayout();
         int studio = await p.ReadDocument(Peer.Studio);
         await p.Fence();
-        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t1"));
-        Assert.IsFalse(s.Directory.AwaitingLayout(remote, "studio/t3"));
-        Assert.IsTrue(s.Directory.AwaitingLayout(local, "t9"));
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, new(local.Id, "t1")));
+        Assert.IsFalse(s.Directory.AwaitingLayout(remote, new(remote.Id, "t3")));
+        Assert.IsTrue(s.Directory.AwaitingLayout(local, new(local.Id, "t9")));
         await p.Reply(studio, Peer.Layout(Peer.Space("work", "/Work", "t6")));
         await p.Fence();
-        Assert.IsFalse(s.Directory.AwaitingLayout(local, "t9"));
+        Assert.IsFalse(s.Directory.AwaitingLayout(local, new(local.Id, "t9")));
         Assert.AreEqual("t9", s.Directory.Backstage.Single().Address);
     }
 
@@ -92,7 +92,7 @@ public class TerminalOwnershipTests
         var remote = directory.Machines.Single(m => !m.IsLocal);
         Assert.AreEqual(4, directory.Backstage.Count);
         var leaf = directory.Backstage.Single(t => t.Address == "studio/t3");
-        Assert.AreEqual(new TerminalRef(Peer.Studio, "studio/t3"), leaf.Target);
+        Assert.AreEqual(new TerminalRef(Peer.Studio, "t3"), leaf.Target);
         Assert.AreSame(local, leaf.Origin);
         Assert.AreSame(directory.SpacesFor(local).Single(), leaf.Space);
         Assert.AreEqual("t8", leaf.Root?.Address);
@@ -100,7 +100,18 @@ public class TerminalOwnershipTests
         Assert.IsNull(leaf.Parent?.Parent);
         Assert.AreSame(remote, directory.Backstage.Single(t => t.Address == "t1").Origin);
         CollectionAssert.AreEqual(new[] { "studio/t7", "studio/t10", "studio/t3" },
-            s.Agents.Single(a => a.Machine == local).Backstage.Select(t => t.Address).ToArray());
+            s.Agents.Single(a => a.Machine.Id == local.Id).Backstage.Select(t => t.Address).ToArray());
+    }
+
+    [TestMethod]
+    public async Task BackstageUsesTheCurrentAliasToDisplayAnIdQualifiedChild()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Agent("t5", Peer.Address),
+            Agent("core-studio/t3", Peer.Address)], docs: false, remote: true);
+        var child = s.Directory.Backstage.First();
+        Assert.AreEqual(new TerminalRef(Peer.Studio, "t3"), child.Target);
+        Assert.AreEqual("studio/t3", child.Address);
     }
 
     [TestMethod]
@@ -142,7 +153,7 @@ public class TerminalOwnershipTests
             docs: false, remote: true);
         var workspace = await p.Attach(s, _ => { });
         var target = s.Directory.Backstage.Single().Target;
-        var card = s.Attach(child, 24, 80, _ => { }, target.MachineId, AttachmentRole.Auxiliary);
+        var card = s.Attach(target, 24, 80, _ => { }, AttachmentRole.Auxiliary);
         await p.Attached((await p.Request("terminal.attach")).Id, channel: 5, address: child);
         Assert.IsTrue(await card.Accepted);
         s.RefreshMachines();
@@ -178,7 +189,7 @@ public class TerminalOwnershipTests
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")],
             docs: false, remote: true);
-        Assert.AreEqual("studio/t2", s.Agents.Single().Backstage.Single().Target.Address);
+        Assert.AreEqual(new TerminalRef(Peer.Studio, "t2"), s.Agents.Single().Backstage.Single().Target);
         s.RefreshMachines();
         await p.Reply((await p.Request("machine.list")).Id,
             new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
@@ -235,9 +246,9 @@ public class TerminalOwnershipTests
         await p.Reply(list, new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
         await p.Fence();
         var agent = s.Agents.Single();
-        Assert.AreEqual(new TerminalRef("replacement", "studio/t1"), agent.Target);
+        Assert.AreEqual(new TerminalRef("replacement", "t1"), agent.Target);
         Assert.AreEqual("Replacement", agent.Terminal.Space.DisplayName);
-        Assert.AreEqual(new TerminalRef("replacement", "studio/t3"), agent.Backstage.Single().Target);
+        Assert.AreEqual(new TerminalRef("replacement", "t3"), agent.Backstage.Single().Target);
         Assert.IsEmpty(s.DrainNotifications());
     }
 }

@@ -99,7 +99,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # Refocusing is not a selection change: preserve the close feedback as well as the pending follow.
     $retryNotice = SidebarStatus
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
-    (Pattern 'AgentRow-core-studio-studio/t77' ([InvokePattern]::Pattern)).Invoke()
+    (Pattern 'AgentRow-core-studio-t77' ([InvokePattern]::Pattern)).Invoke()
     if ($CheckFocus) { CheckTerminalFocus core-studio/t77 }
     if ((SidebarStatus) -cne $retryNotice) { throw 'Refocusing an agent discarded its close feedback' }
     (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()

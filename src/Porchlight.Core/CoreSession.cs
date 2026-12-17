@@ -136,7 +136,8 @@ public sealed partial class CoreSession : IAsyncDisposable
             !Wire.Contains(h,"methods","events.subscribe") || !Wire.Contains(h,"methods","terminal.attach"))
             throw new CoreException("Incompatible core. Select a running generation 1 core with framed events.subscribe and terminal.attach.");
         var core = h.GetProperty("core");
-        if (core.GetProperty("id").GetString() is not { Length: > 0 } id) throw new InvalidDataException();
+        var id = core.GetProperty("id").GetString();
+        if (!Machine.ValidId(id)) throw new InvalidDataException();
         Identity = new(core.GetProperty("name").GetString() ?? "unnamed", id, h.GetProperty("version").GetString() ?? "unknown");
         helloAuto = Wire.Contains(h,"features","automatic_input");
         SupportsMachineList = Wire.Contains(h, "methods", "machine.list");
@@ -178,7 +179,6 @@ public sealed partial class CoreSession : IAsyncDisposable
             catalog.Consume(e.Bytes, ObserveCatalog);
             if (e.Bytes.Length != 0) await Wire.WriteAsync(pipe, Wire.Credit(e), ct).ConfigureAwait(false);
         }
-        if (supportsCheckout) catalog.TerminalChanged += checkoutNames.MarkRouteChanged;
         if (supportsDocuments)
         {
             catalog.DocumentChanged += alias => {
@@ -223,29 +223,21 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (Stopping) throw new CoreException("Connection closed. Reconnect and select again.");
     }
 
-    Machine? AvailableMachine(string machineId, string address)
-    {
-        var alias = LiveTerminal.AliasOf(address);
-        return machines.FirstOrDefault(m => m.Available && m.Id == machineId && m.RouteAlias == alias);
-    }
+    // Under gate, the latest listing may already have retired a still-visible machine.
+    Machine? AvailableMachine(string machineId) => machines.FirstOrDefault(m => m.Id == machineId && m.Available);
 
-    // Called under gate. A refreshed machine list may already have retired a still-visible alias.
-    string? TerminalRoute(string address, string expectedMachineId, AttachmentRole role = AttachmentRole.Workspace)
-    {
-        if (!directory.Contains(address, role)) return null;
-        // Pin the outbound route even if a later refresh reassigns this alias.
-        return AvailableMachine(expectedMachineId, address)?.RouteOf(LiveTerminal.LocalIdOf(address));
-    }
+    Machine? TerminalMachine(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
+        directory.Contains(target, role) ? AvailableMachine(target.MachineId) : null;
 
-    string RequireTerminalRoute(string address, string expectedMachineId, AttachmentRole role = AttachmentRole.Workspace) =>
-        TerminalRoute(address, expectedMachineId, role) ??
+    Machine RequireTerminalMachine(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
+        TerminalMachine(target, role) ??
         throw new CoreException("That program or machine is no longer available. Select a live terminal on the intended machine.");
 
     int? SendSeen(TerminalRef target, ulong turn)
     {
-        if (!supportsLabel || Stopping || TerminalRoute(target.Address, target.MachineId) is not { } route) return null;
+        if (!supportsLabel || Stopping || TerminalMachine(target) is not { } machine) return null;
         int id = NextActionId();
-        Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.label", new { terminal = route,
+        Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.label", new { terminal = machine.RouteOf(target.LocalId),
             labels = new Dictionary<string, string> { [LiveTerminal.SeenLabel] = turn.ToString(System.Globalization.CultureInfo.InvariantCulture) } })));
         return id;
     }
@@ -264,15 +256,15 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     /// Requests termination, not removal. Only the event stream changes the catalog. Completes on the
     /// core's answer or disconnect, however late; the single slot stays held until then.
-    public async Task KillTerminalAsync(string address, string expectedMachineId)
+    public async Task KillTerminalAsync(TerminalRef target)
     {
-        ArgumentNullException.ThrowIfNull(expectedMachineId);
+        ArgumentNullException.ThrowIfNull(target);
         Task<JsonElement> reply;
         lock (gate)
         {
             CheckConnected();
             if (!SupportsKill) throw new CoreException("This core does not support terminal.kill.");
-            reply = SendMutation("terminal.kill", new { terminal = RequireTerminalRoute(address, expectedMachineId) });
+            reply = SendMutation("terminal.kill", new { terminal = RequireTerminalMachine(target).RouteOf(target.LocalId) });
         }
         try
         {
@@ -282,22 +274,22 @@ public sealed partial class CoreSession : IAsyncDisposable
         catch (OperationCanceledException) { throw new CoreException("Connection closed before terminal.kill was confirmed."); }
     }
 
-    public TerminalAttachment Attach(string address, int rows, int cols, Action<char[]> consume, string expectedMachineId,
+    public TerminalAttachment Attach(TerminalRef target, int rows, int cols, Action<char[]> consume,
         AttachmentRole role = AttachmentRole.Workspace)
     {
         TerminalAttachment.CheckSize(rows, cols);
         ArgumentNullException.ThrowIfNull(consume);
-        ArgumentNullException.ThrowIfNull(expectedMachineId);
+        ArgumentNullException.ThrowIfNull(target);
         lock (gate)
         {
             CheckConnected();
             if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role));
-            var target = new TerminalRef(expectedMachineId, address);
             if (attachments.Exists(a => a.Role == role && (role == AttachmentRole.Auxiliary || a.Target == target)))
                 throw new CoreException("Detach the current viewer before replacing it.");
-            string route = RequireTerminalRoute(address, expectedMachineId, role);
+            var machine = RequireTerminalMachine(target, role);
+            string route = machine.RouteOf(target.LocalId);
             int id = NextActionId();
-            var lease = new TerminalAttachment(this, gate, id, target, consume, role);
+            var lease = new TerminalAttachment(this, gate, id, target, machine.AddressOf(target.LocalId), consume, role);
             attachments.Add(lease);
             if (role == AttachmentRole.Auxiliary) ledger.Watch(null);
             ArmDeadline(lease, detach: false);
@@ -542,13 +534,19 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     bool ObserveCatalog(CatalogEvent change, bool changed)
     {
+        var target = directory.ResolveAddress(change.Address);
+        if (supportsCheckout && changed)
+        {
+            if (change.Kind == CatalogEventKind.Resync) checkoutNames.Resync();
+            else if (target != null) checkoutNames.MarkRouteChanged(target.MachineId);
+        }
         // A later removal can settle a lost terminal that was already absent from the live list.
         if (changed || change.Kind == CatalogEventKind.Replacement || supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
         {
-            UpdateCatalog(change);
+            UpdateCatalog(change.Kind, target);
             return true;
         }
-        lock (gate) return ledger.ObserveUnchanged(change);
+        lock (gate) return ledger.ObserveUnchanged(target);
     }
 
     void AcceptMachines(JsonElement reply)
@@ -563,13 +561,16 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (changed)
         {
             // Retire the prior binding, not full records buffered since the last confirmed listing.
+            var current = machines.ToDictionary(m => m.Id);
             foreach (var old in previous)
-                if (!old.IsLocal && !machines.Any(m => m.Name == old.Name && m.Id == old.Id)) catalog.RetireRoute(old, machinesConfirmedThrough);
-            if (supportsDocuments)
             {
-                foreach (var old in previous.Except(machines).Where(m => m.Available)) RetireLayout(old);
-                foreach (var added in machines.Except(previous).Where(m => m.Available)) RequestDocument(added);
+                var next = current.GetValueOrDefault(old.Id);
+                if (!old.IsLocal && next?.Name != old.Name) catalog.RetireRoute(old, machinesConfirmedThrough);
+                if (!supportsCheckout || !old.Available) continue;
+                if (next?.Available != true) checkoutNames.Resync(old.Id);
+                else if (next.Name != old.Name) checkoutNames.Rename(old.Id);
             }
+            if (supportsDocuments) ReconcileLayouts(current);
             UpdateCatalog();
         }
         lock (gate)
@@ -625,11 +626,13 @@ public sealed partial class CoreSession : IAsyncDisposable
                 return false;
             }
             var ch = Wire.Channel(result);
-            string address = lease.Target.Address;
-            bool available = AvailableMachine(lease.Target.MachineId, address) != null;
+            var machine = directory.FindMachine(lease.Target.MachineId);
+            bool available = machine?.Available == true;
+            var address = result.GetProperty("terminal").GetProperty("address").GetString();
+            bool matches = address == lease.RequestAddress || machine != null && address == machine.AddressOf(lease.Target.LocalId);
             // A retired route can still answer its pinned request. Only use that grant
             // to CLOSE, and only keep this pipe if another viewer needs it.
-            if (ch == events || OnChannel(ch) != null || result.GetProperty("terminal").GetProperty("address").GetString() != address ||
+            if (ch == events || OnChannel(ch) != null || !matches ||
                 !available && (!lease.Detaching || !PipeNeeded(lease)))
                 throw new CoreException("Unexpected attach channel or terminal identity. Reconnect and reselect.");
             lease.Grant(ch, available, helloAuto && Wire.Flag(result, "automatic_input"));

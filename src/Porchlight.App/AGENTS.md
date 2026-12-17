@@ -6,6 +6,7 @@
 
 # Terminal views, selection, and focus
 
+- Key views, tabs, Backstage links, agent rows and notifications by `TerminalRef(MachineId, LocalId)`, never a display address or machine snapshot.
 - Mount one `ViewerHost` per visited Root on first selection and switch warm views synchronously in one XAML turn. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
 - Keep a removed displayed Root mounted for trailing output until `CLOSE`, kill handoff, space prune, or navigation; evict unplaced hidden Roots silently.
 - Watch only a ready, uncovered workspace Root in the active main window: pickers keep the watch, opening the Backstage card clears it immediately, and retiring a hidden Root leaves the displayed Root watched.
