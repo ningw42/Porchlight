@@ -467,13 +467,13 @@ public sealed partial class MainWindow : Window
     {
         if (updatingSelection || closing || session == null || selection.Machine is not { Available: true } machine ||
             selection.Space is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: TerminalRef target } || target.MachineId != machine.Id) return;
-        ChooseTab(machine, space, target);
+        ChooseTab(stripDirectory, machine, space, target);
     }
 
-    void ChooseTab(Machine machine, TerminalSpace space, TerminalRef target)
+    void ChooseTab(MachineDirectory catalog, Machine machine, TerminalSpace space, TerminalRef target)
     {
         ++selectionIntent;
-        selection.Navigate(machine, space);
+        selection.Navigate(catalog, machine, space);
         selection.Remember(space, target);
         if (requested == target)
         {
@@ -516,7 +516,7 @@ public sealed partial class MainWindow : Window
         retiringSession = s.DisposeAsync().AsTask();
         ClearSelection();
         session = null;
-        selection.Navigate(null, null);
+        selection.Navigate(s.Directory, null, null);
         notifications?.Clear();
         ShowScope(s.Directory);
         ShowStatus(end.Message, disconnected: true);

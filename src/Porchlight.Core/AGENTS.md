@@ -39,7 +39,8 @@
 - Append live Roots before pruning confirmed dead IDs (`exited`, `killed`, `not_found` via `terminal.get`), keep `holder_lost` and offline tabs retained until cleared by `doc.get`, `Resync`, or machine catalog activity, and protect pending launches.
 - Reject UNC folders, save `""` (never local `%USERPROFILE%`) when a remote space’s initial folder is unknown, and run `git -C` via `machine.exec` as an `argv` vector without a shell or target `cwd` (skipping Local `home`).
 - Use OSC terminal titles only for active agents whose tab is unnamed or named after their program.
-- Keep workspace selection per window and per stable machine ID. Suspend the desired space and remembered Root across drops; wait for layout and pending prunes on reconnect, falling back to live placements on timeout. Navigation supersedes recovery; removal forgets the machine.
+- Carry membership and drop revisions across directory snapshots: one repaint can span an entire outage or removal and re-add.
+- Keep workspace selection per window and per stable machine ID. Suspend the space and remembered Root across drops; timeout may show a live fallback without forgetting the destination. Only workspace navigation supersedes recovery; removal forgets the machine.
 - Publish placements from the reader under `CoreSession.gate` via volatile references and decide handoffs on the window thread: follow only after catalog removal **and** a confirmed exit or accepted `terminal.kill`, preferring the vacated slot, last tab, then surviving spaces below/above on the same machine.
 - Revoke pending handoffs on navigation, gateway loss, pending creation, space move, live disownment (even after an accepted kill), or unaccepted stream loss, and cancel space handoff if a pending-prune space settles before repaint.
 

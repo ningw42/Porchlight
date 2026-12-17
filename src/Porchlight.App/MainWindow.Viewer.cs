@@ -39,7 +39,8 @@ public sealed partial class MainWindow
 
     void RequestViewer(TerminalRef? target, HandoffFocus focus = HandoffFocus.None)
     {
-        if (requested == target) return;
+        // A drop and reconnect can share a repaint. The same Root then needs a fresh attachment.
+        if (requested == target && (target == null || viewerHost?.Mounted?.Retiring != true)) return;
         var outgoing = requested;
         requested = target;
         long version = ++revision;

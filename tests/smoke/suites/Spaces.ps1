@@ -322,7 +322,11 @@ Invoke-SmokeFixture -BeforeConnect {
     $state.extraMachines = @(@{id='core-dialing'; name='dialing'; state='connecting'})
 } -Test {
     ExpandGroup core-extra $false
-    if ($CheckFocus) { FocusFixturePane t74 }
+    $studio = WaitFor 'unrelated studio row' { SpaceItem core-studio Work }
+    if ($CheckFocus) {
+        $studio.SetFocus()
+        [void](WaitFor 'keyboard focus on studio before adding lab' { $studio.Current.HasKeyboardFocus })
+    }
     $layout = @{ version=1; value=@{ schema=1; spaces=@(
         @{ id='first'; folder='/First'; terminals=@('t1') }
         @{ id='second'; folder='/Second'; terminals=@('t2','t3') }
@@ -335,7 +339,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckScope core-local Work $localWork t74
     CheckGroupOrder 'MachineGroup-core-local,MachineGroup-core-dialing,MachineGroup-core-extra,MachineGroup-core-lab,MachineGroup-core-studio'
     if (IsExpanded core-extra) { throw 'Adding lab expanded extra' }
-    if ($CheckFocus) { CheckTerminalFocus t74 }
+    if ($CheckFocus -and !$studio.Current.HasKeyboardFocus) { throw 'Adding lab moved focus out of studio' }
 
     $second = @{ 'core-lab/t2'='lab/t2 · shell t2'; 'core-lab/t3'='lab/t3 · shell t3' }
     SelectSpace core-lab Second $second core-lab/t2
@@ -372,12 +376,14 @@ Invoke-SmokeFixture -BeforeConnect {
     if ($CheckFocus) { CheckTerminalFocus t74 }
     if (IsExpanded core-extra) { throw 'Reconnecting lab expanded extra' }
 
-    # Removing a group above the focused row must not detach and reinsert that row.
-    $studio = SpaceItem core-studio Work
+    # Reordering and removing a group above the focused row must not reinsert that row.
     if ($CheckFocus) {
         $studio.SetFocus()
-        [void](WaitFor 'keyboard focus on studio before removing lab' { $studio.Current.HasKeyboardFocus })
+        [void](WaitFor 'keyboard focus on studio before renaming lab' { $studio.Current.HasKeyboardFocus })
     }
+    SendMachineEdit rename core-lab -Name build
+    [void](WaitFor 'unselected lab renamed' { (FindId MachineGroup-core-lab).Current.Name -ceq 'build, connected' })
+    if ($CheckFocus -and !$studio.Current.HasKeyboardFocus) { throw 'Renaming lab moved focus out of studio' }
     SendMachineEdit remove core-lab
     [void](WaitFor 'unselected lab removed' { !(FindId MachineGroup-core-lab) })
     CheckScope core-local Work $localWork t74

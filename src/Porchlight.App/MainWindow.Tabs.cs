@@ -125,7 +125,7 @@ public sealed partial class MainWindow
         createIntent = intent;
         var origin = selectedExit;
         if (origin != null) origin.CreatingShell = true;
-        selection.CancelPending();
+        selection.CancelStartup();
         Controls();
         try
         {
@@ -143,9 +143,10 @@ public sealed partial class MainWindow
             var catalog = gateway.Directory;
             if (catalog.LocateRoot(created.Target) is not ({ } machine, { } space) || space.Id != created.Space.Id) return;
             viewerNotice = null;
+            selection.Navigate(catalog, machine, space);
             selection.Remember(space, created.Target);
             if (spaceId == null) ExpandMachine(machine);
-            ShowScope(catalog, selection.Enter(catalog, machine, space));
+            ShowScope(catalog, new(created.Target));
         }
         catch (CoreException ex)
         {

@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         if (closing || session is not { } gateway) return;
         var directory = gateway.Directory;
         if (directory.Backstage.FirstOrDefault(t => t.Target == target) is not { } item) return;
-        selection.CancelPending();
+        selection.CancelStartup();
         if (createIntent == selectionIntent) ++selectionIntent;
         bool same = card?.Target == target && ExitBanner.Visibility != Visibility.Visible;
         card = item;

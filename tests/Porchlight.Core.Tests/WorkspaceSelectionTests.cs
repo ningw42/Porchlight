@@ -29,11 +29,10 @@ public class WorkspaceSelectionTests
         Assert.AreEqual("unreachable", selection.Machine?.State);
         Assert.IsNull(selection.Space);
 
-        int missed = await p.WriteMissed(81, terminals);
-        await p.ReplyLayout(); await p.Credit(9, missed); await p.ListMachines(Peer.Machine());
-        int read = await p.ReadDocument(Peer.Studio); await p.Fence();
+        int read = await Reconnect(p, terminals);
         Assert.IsNull(selection.Refresh(s.Directory));
         Assert.IsNull(selection.Space);
+        selection.CancelStartup(); // Opening an overlay is not workspace navigation.
         await p.Reply(read, layout); await p.Fence();
         Assert.AreEqual(choice, selection.Refresh(s.Directory)?.Root);
         Assert.AreEqual("second", selection.Space?.Id);
@@ -78,9 +77,7 @@ public class WorkspaceSelectionTests
         selection.Enter(s.Directory, machine, s.Directory.SpacesFor(machine).Last());
         await p.PollRemote(Peer.Studio, "studio", "unreachable");
         selection.Refresh(s.Directory);
-        int missed = await p.WriteMissed(81, Peer.Target("studio/t1"));
-        await p.ReplyLayout(); await p.Credit(9, missed); await p.ListMachines(Peer.Machine());
-        await p.Reply(await p.ReadDocument(Peer.Studio), layout);
+        await p.Reply(await Reconnect(p, Peer.Target("studio/t1")), layout);
         var (probe, args) = await p.Request("terminal.get"); await p.Fence();
         Assert.AreEqual("core-studio/t2", args.GetProperty("terminal").GetString());
         Assert.IsNull(selection.Refresh(s.Directory));
@@ -90,8 +87,8 @@ public class WorkspaceSelectionTests
         Assert.AreEqual("first", selection.Space?.Id);
     }
 
-    [TestMethod]
-    public async Task NavigationSupersedesRecoveryAndRemovalDoesNotReselectAnAddedMachine()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task NavigationSupersedesRecoveryAndRemovalDoesNotReselectAnAddedMachine(bool coalesce)
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("studio/t1"), Peer.Owned("studio/t2")],
@@ -112,13 +109,19 @@ public class WorkspaceSelectionTests
         Assert.AreEqual(choice, selection.Enter(s.Directory, remote, work).Root);
 
         p.AdvancePoll(); await p.ListMachines(); await p.Fence();
-        Assert.IsNotNull(selection.Refresh(s.Directory, choice));
-        Assert.IsNull(selection.Machine);
-        Assert.IsNull(selection.Space);
+        if (!coalesce)
+        {
+            Assert.IsNotNull(selection.Refresh(s.Directory, choice));
+            Assert.IsNull(selection.Machine);
+            Assert.IsNull(selection.Space);
+        }
         await p.Missed(81, Peer.Owned(), Peer.Owned("studio/t1"), Peer.Owned("studio/t2"));
         await p.ListMachines(Peer.Machine()); await p.Fence();
-        Assert.IsNull(selection.Refresh(s.Directory));
+        var entry = selection.Refresh(s.Directory);
+        Assert.AreEqual(coalesce, entry != null);
+        Assert.IsNull(entry?.Root);
         Assert.IsNull(selection.Machine);
+        Assert.IsNull(selection.Space);
         Assert.AreEqual(new TerminalRef(Peer.Studio, "t1"), selection.Enter(s.Directory, remote, work).Root);
     }
 
@@ -149,12 +152,13 @@ public class WorkspaceSelectionTests
         Assert.IsNull(selection.Space);
     }
 
-    [TestMethod]
-    public async Task ALateLayoutStillRestoresASavedOnlyRootIfThereWasNothingToShowAtTimeout()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task LateLayoutRestoresTheSavedRootEvenWhenALabelledSiblingWasShownAtTimeout(bool sibling)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Target("studio/t1")], docs: true, remote: true);
-        var layout = Peer.Layout(Peer.Space("saved", "/Saved", "t1"));
+        object[] terminals = sibling ? [Peer.Target("studio/t1"), Peer.Owned("studio/t2")] : [Peer.Target("studio/t1")];
+        await using var s = await p.OpenSnapshot(terminals, docs: true, remote: true);
+        var layout = Peer.Layout(Peer.Space("work", "/Work", "t1"));
         await p.ReplyLayout(); await p.Reply(await p.ReadDocument(Peer.Studio), layout); await p.Fence();
         var selection = new WorkspaceSelection(p.Clock);
         selection.Start(s.Directory, "studio", null, false);
@@ -166,9 +170,59 @@ public class WorkspaceSelectionTests
         int read = await p.ReadDocument(Peer.Studio); await p.Fence();
         Assert.IsNull(selection.Refresh(s.Directory));
         p.Clock.Advance(TimeSpan.FromSeconds(3));
-        Assert.IsNull(selection.Refresh(s.Directory)?.Root);
+        var interim = selection.Refresh(s.Directory)?.Root;
+        Assert.AreEqual(sibling ? new TerminalRef(Peer.Studio, "t2") : null, interim);
         await p.Reply(read, layout); await p.Fence();
-        Assert.AreEqual(root, selection.Refresh(s.Directory)?.Root);
+        Assert.AreEqual(root, selection.Refresh(s.Directory, interim)?.Root);
+    }
+
+    [TestMethod]
+    public async Task ACoalescedDropAndReconnectStillReplacesTheDeadAttachment()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t1")], docs: false, remote: true);
+        var selection = new WorkspaceSelection(p.Clock);
+        selection.Start(s.Directory, "studio", null, false);
+        var root = selection.Refresh(s.Directory)!.Root!;
+        var lease = await p.Attach(s, _ => { }, root);
+        p.AdvancePoll(); await p.ListMachines(Peer.Machine(state: "unreachable"));
+        await p.Expect(4, 2); await p.Write(4, 2, []); await p.Fence();
+        Assert.IsTrue((await lease.Completion).IsLocalDetach);
+        await p.Missed(81, Peer.Owned("studio/t1")); await p.ListMachines(Peer.Machine()); await p.Fence();
+        // CatalogRefreshQueue can deliver only the final connected snapshot to the window.
+        Assert.AreEqual(root, selection.Refresh(s.Directory, root)?.Root);
+        Assert.IsNull(selection.Refresh(s.Directory, root));
+    }
+
+    static async Task<int> Reconnect(Peer p, params object[] terminals)
+    {
+        int missed = await p.WriteMissed(81, terminals);
+        await p.ReplyLayout(); await p.Credit(9, missed); await p.ListMachines(Peer.Machine());
+        int read = await p.ReadDocument(Peer.Studio); await p.Fence();
+        return read;
+    }
+
+    [TestMethod]
+    public async Task AnEmptyPendingPruneIsNotALiveTimeoutFallback()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Target("studio/t1")], docs: true, remote: true,
+            save: true, terminalGet: true);
+        var layout = Peer.Layout(Peer.Space("saved", "/Saved", "t1"));
+        await p.ReplyLayout(); await p.Reply(await p.ReadDocument(Peer.Studio), layout); await p.Fence();
+        var selection = new WorkspaceSelection(p.Clock);
+        selection.Start(s.Directory, "studio", null, false);
+        var root = selection.Refresh(s.Directory)!.Root;
+        await p.PollRemote(Peer.Studio, "studio", "unreachable");
+        selection.Refresh(s.Directory, root);
+        await p.Reply(await Reconnect(p), layout);
+        await p.Call("terminal.get"); await p.Fence();
+        Assert.IsNull(selection.Refresh(s.Directory));
+        p.Clock.Advance(TimeSpan.FromSeconds(3));
+        Assert.IsNull(selection.Refresh(s.Directory));
+        Assert.IsNull(selection.Space);
+        await p.TerminalEvent(82, "studio/t1", "created", Peer.Target("studio/t1")); await p.Fence();
+        Assert.AreEqual(new TerminalRef(Peer.Studio, "t1"), selection.Refresh(s.Directory)?.Root);
     }
 
     static readonly Machine Local = new("core-a", "host", "connected", true);

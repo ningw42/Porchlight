@@ -34,6 +34,31 @@ public sealed record TerminalSpace(string Id, string DisplayName)
 
 public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyList<LiveTerminal> terminals)
 {
+    // The window can coalesce several listings into one repaint. Carry just the last
+    // membership and availability breaks for each current ID, not old directories.
+    internal long RosterVersion { get; private set; }
+    Dictionary<string, (long Added, long Dropped)> transitions = [];
+    internal (long Added, long Dropped) LastTransition(string id) => transitions.GetValueOrDefault(id);
+
+    internal void ContinueRoster(MachineDirectory previous)
+    {
+        RosterVersion = previous.RosterVersion;
+        if (Machines == previous.Machines)
+        {
+            transitions = previous.transitions;
+            return;
+        }
+        ++RosterVersion;
+        foreach (var machine in Machines)
+        {
+            var last = previous.LastTransition(machine.Id);
+            var old = previous.FindMachine(machine.Id);
+            if (old == null) last.Added = RosterVersion;
+            else if (old.Available && !machine.Available) last.Dropped = RosterVersion;
+            transitions[machine.Id] = last;
+        }
+    }
+
     public IReadOnlyList<Machine> Machines { get; } = machines;
     public IReadOnlyList<LiveTerminal> Terminals { get; } = terminals;
     public IReadOnlyList<BackstageTerminal> Backstage { get; internal set; } = [];
