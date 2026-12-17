@@ -1,4 +1,5 @@
 #include <unknwn.h>
+#include <memory>
 #undef GetCurrentTime
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.System.h>
@@ -47,12 +48,20 @@ struct ViewerKeys : winrt::implements<ViewerKeys, term::IKeyBindings>
     }
 };
 
-// As in the settings preview, keep the TermControl itself on the XAML thread. Even an
-// event's sender projected to C# would defer native destruction to managed finalization.
-extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint64_t hwnd, void* settings, void* connection, void* copy, void* paste, void* open) noexcept
+// RoutedEventArgs.OriginalSource can keep the terminal alive just like a projected sender.
+// Revoke both handlers before closing the control, including on a partially failed mount.
+struct ViewerFocus
+{
+    xaml::UIElement::GotFocus_revoker got;
+    xaml::UIElement::LostFocus_revoker lost;
+};
+
+extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint64_t hwnd, void* settings, void* connection,
+    void* copy, void* paste, void* open, void* focus, ViewerFocus** subscriptions) noexcept
 {
     try
     {
+        auto border = hostBorder(host);
         term::ControlInteractivity content(fromAbi<term::IControlSettings>(settings), nullptr, fromAbi<ITerminalConnection>(connection));
         term::TermControl control(content);
         try
@@ -75,13 +84,24 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint6
                     if (auto target = core.get()) target.PasteText(text);
                 });
             });
-            hostBorder(host).Child(control);
+            auto onFocus = fromAbi<TypedEventHandler<IInspectable, bool>>(focus);
+            auto events = std::make_unique<ViewerFocus>();
+            events->got = border.GotFocus(winrt::auto_revoke, [onFocus](auto&&, auto&&) { onFocus(nullptr, true); });
+            events->lost = border.LostFocus(winrt::auto_revoke, [onFocus](auto&&, auto&&) { onFocus(nullptr, false); });
+            border.Child(control);
+            *subscriptions = events.release();
             return S_OK;
         }
         catch (...)
         {
             try { control.Close(); } catch (...) {}
-            try { control.Detach(); } catch (...) {}
+            // A failed mount may not have installed the child. Never detach it while parented.
+            try
+            {
+                if (border.Child() == control) border.Child(nullptr);
+                control.Detach();
+            }
+            catch (...) {}
             throw;
         }
     }
@@ -99,8 +119,9 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ApplyViewerSettings(void* hos
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host, ViewerFocus* subscriptions) noexcept
 {
+    delete subscriptions;
     try
     {
         closeHostedTerminal(host, AfterUnparent::DetachRenderer);

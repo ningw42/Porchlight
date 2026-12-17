@@ -14,7 +14,8 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
 {
     const string Library = TerminalHost.Library;
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
-    static extern int MountViewer(nint host, ulong hwnd, nint settings, nint connection, nint copy, nint paste, nint open);
+    static extern int MountViewer(nint host, ulong hwnd, nint settings, nint connection,
+        nint copy, nint paste, nint open, nint focus, out nint subscriptions);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int ApplyViewerSettings(nint host, nint settings);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -26,7 +27,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int GetViewerFocusMarker(nint host, out nint marker);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
-    static extern int CloseViewer(nint host);
+    static extern int CloseViewer(nint host, nint subscriptions);
 
     sealed class LiveTarget(ViewerHost owner, PaneConnection connection) : ITerminalOptionsTarget
     {
@@ -36,6 +37,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
 
     PaneConnection? connection;
     TerminalOptionsSession? settings;
+    nint focusSubscriptions;
     bool interactive = true, active, inside;
     internal PaneConnection? Mounted => settings != null ? connection : null;
     volatile bool focused; // Program clipboard writes originate on the output thread.
@@ -50,8 +52,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         Mounted?.Focus(focused);
     }
     internal void Activate(bool value) { active = value; UpdateFocus(); }
-    void GotFocus(object sender, RoutedEventArgs args) { inside = true; UpdateFocus(); }
-    void LostFocus(object sender, RoutedEventArgs args) { inside = false; UpdateFocus(); }
+    void FocusChanged(object sender, bool value) { inside = value; UpdateFocus(); }
 
     internal object? Hide()
     {
@@ -108,12 +109,11 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         using var onCopy = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(copy);
         using var onPaste = ABI.Windows.Foundation.TypedEventHandler<object, TypedEventHandler<object, string>>.CreateMarshaler(paste);
         using var onOpen = ABI.Windows.Foundation.TypedEventHandler<object, string>.CreateMarshaler(open);
-        Marshal.ThrowExceptionForHR(MountViewer(
-            parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr, onCopy.ThisPtr, onPaste.ThisPtr, onOpen.ThisPtr));
+        using var onFocus = ABI.Windows.Foundation.TypedEventHandler<object, bool>.CreateMarshaler(FocusChanged);
+        Marshal.ThrowExceptionForHR(MountViewer(parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr,
+            onCopy.ThisPtr, onPaste.ThisPtr, onOpen.ThisPtr, onFocus.ThisPtr, out focusSubscriptions));
         connection = bridge;
         settings = new(new LiveTarget(this, bridge), initial);
-        host.GotFocus += GotFocus;
-        host.LostFocus += LostFocus;
         if (!interactive) SetInteractive(false);
     }
 
@@ -206,12 +206,13 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     void Close()
     {
         if (connection == null) return;
-        EndSidebarTransition();
-        host.GotFocus -= GotFocus;
-        host.LostFocus -= LostFocus;
         connection = null;
         inside = false;
-        using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr));
+        try { EndSidebarTransition(); }
+        finally
+        {
+            using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
+            Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr, focusSubscriptions));
+        }
     }
 }
