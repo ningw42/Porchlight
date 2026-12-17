@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -19,8 +18,8 @@ public class CheckoutRpcTests
         timed_out = false, truncated = false, stdout = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{top}\n{branch}\n")), stderr = "" });
     static string Name(CoreSession s, string address) => s.Terminals.Single(t => t.Address == address).Space.DisplayName;
 
-    static Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true, FakeTimeProvider? time = null) =>
-        p.OpenSnapshot(terminals, docs: true, remote: remote, exec: exec, time: time);
+    static Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true) =>
+        p.OpenSnapshot(terminals, docs: true, remote: remote, exec: exec);
 
     static async Task<int> Probe(Peer p, string cwd, string? on = null)
     {
@@ -81,6 +80,71 @@ public class CheckoutRpcTests
         Assert.AreEqual("repo", s.Directory.SpacesFor(remote).Single().DisplayName);
     }
 
+    [TestMethod]
+    public async Task AliasReassignmentOnlyLoadsMetadataForTheReplacementOwner()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Terminal(Remote, "/one/src")], docs: true, remote: true,
+            exec: true, save: true, terminalGet: true);
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument(MachineId), Peer.Layout(Space("work", Local)));
+        await Checkout(p, await Probe(p, "/one/src", MachineId), "/one"); await p.Fence();
+        var original = await p.Attach(s, _ => { }, new(MachineId, Local));
+        await p.TerminalEvent(81, Remote, "removed", null); await p.Call("machine.list");
+        await p.TerminalEvent(82, "studio/t2", "created", new { address = "studio/t2", state = "live", cwd = "/two/src", labels = Peer.Labels });
+        await p.Fence(); Assert.AreEqual(Remote, s.Terminals.Single().Address);
+        await p.ReplyMachines(Peer.Machine(id: "replacement"));
+        int read = await p.ReadDocument("replacement");
+        Assert.IsEmpty(await p.Expect(4, 2)); await p.Write(4, 2, []);
+        Assert.IsTrue((await original.Completion).IsLocalDetach);
+        int probe = await Probe(p, "/two/src", "replacement");
+        await p.Reply(read, Peer.Layout(Space("work", "t2")));
+        await Checkout(p, probe, "/two"); await p.Fence();
+        Assert.AreEqual(new TerminalRef("replacement", "t2"), s.Terminals.Single().Target);
+        Assert.AreEqual("two", Name(s, "studio/t2"));
+    }
+
+    [TestMethod, DataRow("a"), DataRow("c")]
+    public async Task DistinctIdSwapOrChainNeverProjectsTheOtherOwnersMirror(string rightAlias)
+    {
+        using var p = new Peer();
+        static object Root(string address, string space) => new {
+            address, state = "live", cwd = $"/{space}/src", status = new { state = "working", app = "pi" },
+            labels = new Dictionary<string, string> { ["porchlight.space"] = space }
+        };
+        var opening = p.Open();
+        await p.Hello(machines: true, docs: true, save: true, exec: true, terminalGet: true);
+        await p.ListMachines(Peer.Machine("a", "left"), Peer.Machine("b", "right"));
+        await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80,
+            terminals = new[] { Root("a/t1", "one"), Root("b/t2", "two") } });
+        await using var s = await opening;
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument("left"), Peer.Layout(Space("one", "t1")));
+        await p.Reply(await p.ReadDocument("right"), Peer.Layout(Space("two", "t2")));
+        await Checkout(p, await Probe(p, "/one/src", "left"), "/one");
+        await Checkout(p, await Probe(p, "/two/src", "right"), "/two"); await p.Fence();
+        void Check(string left, string right)
+        {
+            Assert.AreEqual(2, s.Terminals.Count);
+            Assert.AreEqual(2, s.Agents.Count);
+            Assert.AreEqual(left + "/t1", s.Terminals.Single(t => t.Target == new TerminalRef("left", "t1")).Address);
+            Assert.AreEqual(right + "/t2", s.Terminals.Single(t => t.Target == new TerminalRef("right", "t2")).Address);
+            Assert.AreEqual("one", Name(s, left + "/t1")); Assert.AreEqual("two", Name(s, right + "/t2"));
+            Assert.IsEmpty(s.DrainNotifications());
+        }
+        Check("a", "b");
+        var attached = await p.Attach(s, _ => { }, new("left", "t1"));
+        await p.TerminalEvent(81, "b/t2", "removed", null); await p.Call("machine.list");
+        await p.TerminalEvent(82, rightAlias + "/t2", "created", Root(rightAlias + "/t2", "two"));
+        await p.Fence(); Check("a", "b");
+        await p.TerminalEvent(83, "a/t1", "removed", null);
+        await p.TerminalEvent(84, "b/t1", "created", Root("b/t1", "one"));
+        await p.Fence(); Check("a", "b");
+        await p.ReplyMachines(Peer.Machine("b", "left"), Peer.Machine(rightAlias, "right"));
+        await p.Fence(); Check("b", rightAlias);
+        await p.Detach(attached, 4);
+    }
+
     [TestMethod, DataRow(false), DataRow(true)]
     public async Task RenameKeepsLeasesLayoutsAndEvenExpiredCheckoutNamesWithoutWireChurn(bool eventsFirst)
     {
@@ -106,7 +170,7 @@ public class CheckoutRpcTests
             await p.Fence();
         }
         if (eventsFirst) { await Echo(); Assert.AreEqual("repo", Name(s, Remote)); }
-        await p.Reply(4, new { machines = new[] { new { id = MachineId, name = "office", state = "connected" } } });
+        await p.ReplyMachines(Peer.Machine("office"));
         await p.Fence();
         if (!eventsFirst) await Echo();
         Assert.AreEqual("repo", Name(s, renamed));
@@ -120,12 +184,12 @@ public class CheckoutRpcTests
     [TestMethod]
     public async Task LayoutEditRechecksAnExpiredCheckoutOnItsOwnMachine()
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Open(p, [Terminal(Local, "/work/src")], time: clock);
+        using var p = new Peer();
+        await using var s = await Open(p, [Terminal(Local, "/work/src")]);
         var work = Space("work", Local);
         await p.ReplyLayout(work);
         await Checkout(p, await Probe(p, "/work/src"), "/old"); await p.Fence();
-        clock.Advance(TimeSpan.FromMinutes(2));
+        p.Clock.Advance(TimeSpan.FromMinutes(2));
         await p.Reply(await p.ChangedDocument(81), Peer.Layout(work));
         await Checkout(p, await Probe(p, "/work/src"), "/new"); await p.Fence();
         Assert.AreEqual("new", Name(s, Local));

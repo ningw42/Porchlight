@@ -113,27 +113,33 @@ sealed class Peer : IDisposable
             throw;
         }
     }
-    internal FakeTimeProvider Clock { get; private set; } = new();
-    internal void AdvancePoll() => Clock.Advance(TimeSpan.FromSeconds(10));
-    internal async Task<CoreSession> Open(CancellationToken token = default, FakeTimeProvider? time = null)
+    internal FakeTimeProvider Clock { get; } = new();
+    internal static object Machine(string name = "studio", string id = Studio, string state = "connected") => new { id, name, state };
+    internal Task ReplyMachines(params object[] machines) => Reply(4, new { machines });
+    internal async Task ListMachines(params object[] machines)
     {
-        if (time != null) Clock = time;
+        await Call("machine.list");
+        await ReplyMachines(machines);
+    }
+
+    internal void AdvancePoll() => Clock.Advance(TimeSpan.FromSeconds(10));
+    internal async Task<CoreSession> Open(CancellationToken token = default)
+    {
         return await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, Clock).ConfigureAwait(false);
     }
     internal async Task<CoreSession> OpenSnapshot(object[] terminals, bool docs, bool remote = false,
-        bool save = false, bool run = false, bool exec = false, FakeTimeProvider? time = null, bool terminalGet = false)
+        bool save = false, bool run = false, bool exec = false, bool terminalGet = false)
     {
-        var opening = Open(time: time);
+        var opening = Open();
         await Hello(docs: docs, machines: remote, save: save, run: run, exec: exec, terminalGet: terminalGet);
-        if (remote) await Reply((await Request("machine.list")).Id,
-            new { machines = new[] { new { id = Studio, name = "studio", state = "connected" } } });
+        if (remote) await ListMachines(Machine());
         await Reply((await Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
         return await opening.WaitAsync(TimeSpan.FromSeconds(4));
     }
     internal async Task PollRemote(string id, string name, string state = "connected")
     {
         AdvancePoll();
-        await Reply((await Request("machine.list")).Id, new { machines = new[] { new { id, name, state } } });
+        await ListMachines(Machine(name, id, state));
         await Fence();
     }
     internal static object Space(string id, string folder, params string[] terminals) => new { id, folder, terminals };

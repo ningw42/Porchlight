@@ -85,6 +85,24 @@ function SendMissed {
     $line = @{ method='missed'; params=$snapshot } | ConvertTo-Json -Depth 12 -Compress
     WriteFrame $eventChannel 0 ($utf8.GetBytes("$line`n"))
 }
+# Capture the origin at attach time: an ancestor may exit or be renamed before a drop.
+function GetOriginRoute($route) {
+    $visited = [Collections.Generic.HashSet[string]]::new()
+    while ($parent = $targets[$route].parent) {
+        if (!$visited.Add($route)) { throw "Cycle in fixture lineage at $route" }
+        $route = $parent
+        if ($parent.Contains('/')) {
+            $prefix, $localId = $parent.Split('/')
+            if ($prefix -in 'core-local','fixture-hostname') { $route = $localId }
+            else {
+                $owner = $machines.Values | Where-Object { $_.name -ceq $prefix -or $_.id -ceq $prefix }
+                if (!$owner) { throw "Unknown fixture parent: $parent" }
+                $route = "$($owner.id)/$localId"
+            }
+        }
+    }
+    $route
+}
 function EditMachine($operation, $change) {
     $id = $change.id
     $machine = $machines[$id]
@@ -94,7 +112,9 @@ function EditMachine($operation, $change) {
     if ($operation -in 'drop','remove') {
         foreach ($route in $routes) {
             if ($state.roots[$route]) { $state.roots[$route].expectDetach = $true }
-            if ($state.auxiliary.activeAddress -ceq $route) { $state.auxiliary.expectDetach = $true }
+        }
+        if ($auxiliary -and ($state.auxiliary.activeAddress -cin $routes -or $auxiliaryOrigin.StartsWith("$id/", [StringComparison]::Ordinal))) {
+            $state.auxiliary.expectDetach = $true
         }
     }
     switch ($operation) {
@@ -422,6 +442,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                 $view = [hashtable]::Synchronized(@{channel=$granted; activeAddress=$address; resizeCount=0; paintCells=$state.paintCells})
                 $channels[$granted] = $state.roots[$address] = $view
             } else {
+                $auxiliaryOrigin = GetOriginRoute $address
                 $auxiliary = $granted; $view = $slot; $view.activeAddress = $address
             }
             $slot.nextTerminal = $null

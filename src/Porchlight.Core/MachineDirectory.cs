@@ -34,12 +34,14 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     public bool IsAvailable(string machineId) => FindMachine(machineId) is { Available: true };
     public string AddressOf(TerminalRef target) => FindMachine(target.MachineId)?.AddressOf(target.LocalId) ?? target.LocalId;
 
+    internal Machine? FindAlias(string? alias) => Machines.FirstOrDefault(m => m.RouteAlias == alias);
+
     // Resolve external addresses once, at the CLI or gateway boundary.
     public TerminalRef? ResolveAddress(string? address)
     {
         if (address == null) return null;
         var alias = LiveTerminal.AliasOf(address);
-        return Machines.FirstOrDefault(m => m.RouteAlias == alias)?.ResolveAddress(address);
+        return FindAlias(alias)?.ResolveAddress(address);
     }
 
     internal bool Contains(TerminalRef target, AttachmentRole role) => Terminals.Any(t => t.Target == target) ||

@@ -170,26 +170,28 @@ public sealed partial class CoreSession : IAsyncDisposable
         var sub = Wire.Result(f.Bytes, 2, "events.subscribe");
         events = Wire.Channel(sub); catalog.Snapshot(sub);
         machinesConfirmedThrough = catalog.Sequence;
-        if (SupportsMachineList) machineWatch = new(time, gate, machines, () => {
-            if (!Stopping) Enqueue(MachineListRequest());
-        });
+        if (SupportsMachineList)
+        {
+            machineWatch = new(time, gate, () => { if (!Stopping) Enqueue(MachineListRequest()); });
+            catalog.UnavailableAlias += machineWatch.ObserveAlias;
+            catalog.Resynced += machineWatch.Missed;
+        }
         if (supportsDocuments) RefreshDocuments(); // Queued until negotiation ends; covers snapshot and early events.
         UpdateCatalog(); // Establish the subscription baseline before replaying early live events.
         foreach (var e in early)
         {
             if (e.Channel != events) throw new InvalidDataException();
-            catalog.Consume(e.Bytes, machineWatch, ObserveCatalog);
+            catalog.Consume(e.Bytes, directory, ObserveCatalog);
             if (e.Bytes.Length != 0) await Wire.WriteAsync(pipe, Wire.Credit(e), ct).ConfigureAwait(false);
         }
         if (supportsDocuments)
         {
             catalog.DocumentChanged += alias => {
-                var machine = machines.FirstOrDefault(m => m.Available && m.RouteAlias == alias);
-                if (machine != null) RequestDocument(machine);
+                if (directory.FindAlias(alias) is { Available: true } machine) RequestDocument(machine);
             };
-            catalog.DocumentsMissed += RefreshDocuments;
+            catalog.Resynced += RefreshDocuments;
         }
-        lock (gate) machineWatch?.Start(catalog.Sequence);
+        lock (gate) machineWatch?.Start(directory, catalog.Sequence, catalog.HasHolds);
     }
 
     static Frame MachineListRequest() => new(0, Kind.Data, Wire.Request(MachineListId, "machine.list", new { }));
@@ -429,11 +431,11 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes, machineWatch, ObserveCatalog)) CatalogChanged?.Invoke();
+                if (catalog.Consume(f.Bytes, directory, ObserveCatalog)) CatalogChanged?.Invoke();
                 lock (gate) if (!Stopping && f.Bytes.Length != 0)
                 {
                     Enqueue(Wire.Credit(f));
-                    machineWatch?.Consumed(catalog.Sequence);
+                    machineWatch?.Consumed(catalog.Sequence, catalog.HasHolds);
                 }
                 continue;
             }
@@ -539,6 +541,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             requestedAt = machineWatch?.RequestedAt ?? throw new InvalidDataException();
             machines = MachineDirectory.ReadMachines(Identity, Wire.Result(reply, MachineListId, "machine.list"));
         }
+        if (machineWatch.PassivePoll) catalog.ExpireUnpairedRemovals(requestedAt);
         bool changed = !previous.SequenceEqual(machines);
         if (changed)
         {
@@ -556,7 +559,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (changed) UpdateCatalog();
         lock (gate)
         {
-            if (!Stopping) machineWatch.Confirmed(machines, catalog.HasHolds);
+            if (!Stopping) machineWatch.Confirmed(directory, catalog.HasHolds);
         }
         if (changed) CatalogChanged?.Invoke();
     }

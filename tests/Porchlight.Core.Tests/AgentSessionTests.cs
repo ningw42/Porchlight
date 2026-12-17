@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -13,11 +12,11 @@ public class AgentSessionTests
         turn, status_ms = ms, parent, labels = labels ?? Peer.Labels, cwd = "/Work", foreground = new { argv = new[] { "tig" } }, title = "✳ Public tab"
     };
 
-    static async Task<CoreSession> Connect(Peer peer, object[] terminals, FakeTimeProvider? clock = null, object[]? machines = null, bool actions = false)
+    static async Task<CoreSession> Connect(Peer peer, object[] terminals, object[]? machines = null, bool actions = false)
     {
-        var opening = peer.Open(time: clock);
+        var opening = peer.Open();
         await peer.Hello(machines: machines != null, kill: actions, run: actions, label: actions);
-        if (machines != null) await peer.Reply((await peer.Request("machine.list")).Id, new { machines });
+        if (machines != null) await peer.ListMachines(machines);
         await peer.Reply((await peer.Request("events.subscribe")).Id, new { channel = 9, seq = 0, terminals });
         return await opening;
     }
@@ -77,7 +76,7 @@ public class AgentSessionTests
     public async Task CoalescedNoticesDrainInOrderOfTheirLatestEdge()
     {
         using var peer = new Peer();
-        await using var s = await Connect(peer, [Terminal("t1", "idle"), Terminal("t2", "idle")], new FakeTimeProvider());
+        await using var s = await Connect(peer, [Terminal("t1", "idle"), Terminal("t2", "idle")]);
         await Send(peer, Status(1, "blocked"), Status(2, "blocked", terminal: "t2"), Status(3, "working"), Status(4, "blocked"));
         CollectionAssert.AreEqual(new[] { "t2", "t1" }, s.DrainNotifications().Select(c => c.Notification!.Target.LocalId).ToArray());
     }
@@ -85,8 +84,8 @@ public class AgentSessionTests
     [TestMethod]
     public async Task ConfirmedPaneExitRetractsBeforeCompletionWithoutWaitingForCatalogRemoval()
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(p, [Terminal("t1", "working")], clock);
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working")]);
         var pane = s.Attach(new(s.Identity.Id, "t1"), 24, 80, _ => { });
         await p.Attached((await p.Request("terminal.attach")).Id, address: "t1");
         Assert.IsTrue(await pane.Accepted);
@@ -102,7 +101,7 @@ public class AgentSessionTests
         await p.Fence();
         Assert.AreEqual(1, changes);
         Assert.AreSame(directory, s.Directory);
-        clock.Advance(TimeSpan.FromSeconds(1));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
         Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Event(2, "removed", null));
         Assert.IsEmpty(s.DrainNotifications());
@@ -111,8 +110,8 @@ public class AgentSessionTests
     [TestMethod]
     public async Task WatchCancelsOnlyItsTargetAndRemembersWatchingAcrossTurnSettle()
     {
-        using var peer = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(peer, [Terminal("t1", "working"), Terminal("t2", "working")], clock);
+        using var peer = new Peer();
+        await using var s = await Connect(peer, [Terminal("t1", "working"), Terminal("t2", "working")]);
         var t1 = new TerminalRef("peer", "t1");
         var pane = await peer.Attach(s, _ => { }, new("peer", "t1"));
         await Send(peer, Status(1, "blocked"), Status(2, "blocked", terminal: "t2"));
@@ -252,7 +251,7 @@ public class AgentSessionTests
         using var p = new Peer();
         const string child = "studio/t74";
         await using var s = await Connect(p, [Terminal("t1", "working"), Terminal(child, "working", parent: "t1")],
-            machines: [new { id = Peer.Studio, name = "studio", state = "connected" }], actions: true);
+            machines: [Peer.Machine()], actions: true);
         var target = s.Agents.Single().Backstage.Single().Target;
         var lease = s.Attach(target, 24, 80, _ => { }, AttachmentRole.Auxiliary);
         var (request, args) = await p.Request("terminal.attach");
@@ -277,7 +276,7 @@ public class AgentSessionTests
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working", labels: Seen("malformed")),
             Terminal("studio/t1", "done", turn: 8, labels: Seen("7"))],
-            machines: [new { id = "stable", name = "studio", state = "connected" }], actions: true);
+            machines: [Peer.Machine(id: "stable")], actions: true);
         var remote = new TerminalRef("stable", "t1");
         var local = new TerminalRef("peer", "t1");
         var pane = await p.Attach(s, _ => { }, remote);
@@ -317,8 +316,8 @@ public class AgentSessionTests
     [DataRow("removed")]
     public async Task LossOfReportingRetractsButNeverFinishesEvenWithAPendingTurn(string cause)
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")], clock);
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")]);
         byte[] Lose(int seq, string address) => cause switch {
             "cleared" => Status(seq, null, terminal: address), "unknown" => Status(seq, "future", terminal: address),
             _ => Event(seq, cause, null, address)
@@ -326,7 +325,7 @@ public class AgentSessionTests
         await Send(p, Status(1, "blocked"), Status(2, "done", terminal: "t2"));
         Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
         await Send(p, Lose(3, "t1"), Lose(4, "t2"), Turn(5, 1));
-        clock.Advance(TimeSpan.FromMinutes(1));
+        p.Clock.Advance(TimeSpan.FromMinutes(1));
         Assert.IsEmpty(s.Agents);
         Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
     }
@@ -335,13 +334,13 @@ public class AgentSessionTests
     public async Task RenameDoesNotSettleOrCancelAPendingTurn(bool eventsFirst)
     {
         using var p = new Peer();
-        await using var s = await Connect(p, [Terminal("studio/t1", "working")], machines: [Route("connected")]);
+        await using var s = await Connect(p, [Terminal("studio/t1", "working")], machines: [Peer.Machine(id: "stable")]);
         if (!eventsFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
         await Send(p, Status(1, "idle", terminal: "studio/t1"));
         async Task Echo() => await Send(p, Event(2, "removed", null, "studio/t1"),
             Event(3, "created", Terminal("office/t1", "idle"), "office/t1"));
         if (eventsFirst) { await Echo(); await p.Call("machine.list"); }
-        await p.Reply(4, new { machines = new[] { new { id = "stable", name = "office", state = "connected" } } });
+        await p.ReplyMachines(Peer.Machine("office", "stable"));
         if (!eventsFirst) await Echo();
         await p.Fence();
         Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status);
@@ -354,16 +353,16 @@ public class AgentSessionTests
     [TestMethod, DataRow("blocked", true), DataRow("working", false)]
     public async Task BufferedRemoteBaselineKeepsOnlyAStillActivePrompt(string state, bool active)
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(p, [Terminal("studio/t1", "working")], clock, [Route("connected")]);
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "working")], [Peer.Machine(id: "stable")]);
         await Send(p, Status(1, "blocked", terminal: "studio/t1"));
         var prompt = s.DrainNotifications().Single();
         Assert.AreEqual(NotificationKind.NeedsInput, prompt.Notification!.Kind);
 
         await Send(p, Event(2, "created", Terminal("office/t1", state), "office/t1"));
-        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { new { id = "stable", name = "office", state = "connected" } } });
+        await p.ListMachines(Peer.Machine("office", "stable"));
         await p.Fence();
-        clock.Advance(TimeSpan.FromSeconds(1));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
         Assert.AreEqual(prompt.Target, s.Agents.Single().Target);
         if (active) Assert.IsEmpty(s.DrainNotifications());
         else Assert.AreEqual(new NotificationChange(prompt.Target, null), s.DrainNotifications().Single());
@@ -372,26 +371,22 @@ public class AgentSessionTests
     [TestMethod]
     public async Task RemoteAvailabilityAndReplacementRecordsAreSilentBaselines()
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
+        using var p = new Peer();
         const string address = "studio/t1";
-        await using var s = await Connect(p, [Terminal(address, "working")], clock, [Route("unreachable")]);
-        async Task Availability(string state)
-        {
-            await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route(state) } }); await p.Fence();
-        }
+        await using var s = await Connect(p, [Terminal(address, "working")], [Peer.Machine(id: "stable", state: "unreachable")]);
         await Send(p, Status(1, "blocked", terminal: address));
-        Assert.IsEmpty(s.Agents); await Availability("connected");
+        Assert.IsEmpty(s.Agents); await p.ListMachines(Peer.Machine(id: "stable")); await p.Fence();
         Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(2, "idle", terminal: address));
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
-        p.AdvancePoll(); await Availability("unreachable"); Assert.IsEmpty(s.Agents); Assert.IsNull(s.DrainNotifications().Single().Notification);
-        p.AdvancePoll(); await Availability("connected"); Assert.IsEmpty(s.DrainNotifications());
+        await p.PollRemote("stable", "studio", "unreachable"); Assert.IsEmpty(s.Agents); Assert.IsNull(s.DrainNotifications().Single().Notification);
+        await p.PollRemote("stable", "studio"); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Event(3, "created", Terminal("t1", "error")), Event(4, "restarted", Terminal("t1", "idle")));
         Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(5, "working"), Status(6, "done"), Line("missed", new { seq = 20, terminals = new[] {
             Terminal("t1", "blocked"), Terminal("t2", "working", parent: "t1") } }));
-        await Availability("connected");
-        clock.Advance(TimeSpan.FromSeconds(1)); Assert.IsEmpty(s.DrainNotifications());
+        await p.ListMachines(Peer.Machine(id: "stable")); await p.Fence();
+        p.Clock.Advance(TimeSpan.FromSeconds(1)); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(21, "blocked", terminal: "t2"), Event(22, "removed", null), Status(23, "done", terminal: "t2"));
         Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Status(24, "blocked", terminal: "t2")); Assert.IsEmpty(s.DrainNotifications()); // orphan never notifies
@@ -403,8 +398,7 @@ public class AgentSessionTests
         var limit = TimeSpan.FromSeconds(4);
         using var p = new Peer();
         using var renderer = new BlockedRenderer();
-        var clock = new FakeTimeProvider();
-        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")], clock);
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")]);
         var busy = await p.Attach(s, renderer.Render, new("peer", "t1"));
         var idle = s.Attach(new(s.Identity.Id, "t2"), 24, 80, _ => { }, role);
         await p.Attached((await p.Request("terminal.attach")).Id, 5, "t2");
@@ -428,7 +422,7 @@ public class AgentSessionTests
             Assert.AreEqual(EndKind.Disconnected, end.Kind);
             Assert.IsTrue(idle.Completion.IsCompleted);
             Assert.AreEqual(end, await idle.Completion);
-            clock.Advance(TimeSpan.FromSeconds(1));
+            p.Clock.Advance(TimeSpan.FromSeconds(1));
             Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.Terminals);
             Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
             shutdown = s.DisposeAsync().AsTask();
@@ -473,15 +467,15 @@ public class AgentSessionTests
     {
         using var p = new Peer(); const string address = "studio/t1";
         await using var s = await Connect(p, [Terminal(address, "idle", turn: 8, labels: Seen("7"))],
-            machines: [Route("connected")], actions: true);
+            machines: [Peer.Machine(id: "stable")], actions: true);
         var target = new TerminalRef("stable", "t1");
         var pane = await p.Attach(s, _ => { }, target);
         s.Watch(target); int id = await Label(p, "stable/t1", "8");
         await p.Reply(id, new { }); await Send(p, Event(1, "labels", new { labels = Seen("8") }, address));
-        p.AdvancePoll(); await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("unreachable") } });
+        p.AdvancePoll(); await p.ListMachines(Peer.Machine(id: "stable", state: "unreachable"));
         Assert.IsEmpty(await p.Expect(4, 2)); // Keep CLOSE outstanding through reconnection.
         await Send(p, Event(2, "labels", new { labels = Seen("7") }, address));
-        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { Route("connected") } });
+        await p.ListMachines(Peer.Machine(id: "stable"));
         s.Watch(target); // A stale activation cannot re-watch the retired route.
         await p.Fence(); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
         await p.Write(4, 2, []); Assert.IsTrue((await pane.Completion).IsLocalDetach);
@@ -533,10 +527,10 @@ public class AgentSessionTests
     [TestMethod, DataRow(true), DataRow(false)]
     public async Task FallbackFinishUsesLocalUnreadnessUntilTheGatewayNumbersTheTurn(bool timeout)
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(p, [Terminal("t1", "working", turn: 1, labels: Seen("1"))], clock, actions: true);
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working", turn: 1, labels: Seen("1"))], actions: true);
         await Send(p, Status(1, "idle"));
-        if (timeout) clock.Advance(TimeSpan.FromMilliseconds(250)); else await Send(p, Event(2, "title", new { title = "New" }));
+        if (timeout) p.Clock.Advance(TimeSpan.FromMilliseconds(250)); else await Send(p, Event(2, "title", new { title = "New" }));
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
         var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
@@ -560,11 +554,11 @@ public class AgentSessionTests
     [TestMethod, DataRow(true), DataRow(false)]
     public async Task ADelayedTurnAfterFallbackStillBelongsToTheWatchedFinish(bool timeout)
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(p, [Terminal("t1", "working", labels: Seen("0"))], clock, actions: true);
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working", labels: Seen("0"))], actions: true);
         var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
         s.Watch(new("peer", "t1")); await Send(p, Status(1, "idle")); s.Watch(null);
-        if (timeout) clock.Advance(TimeSpan.FromMilliseconds(250));
+        if (timeout) p.Clock.Advance(TimeSpan.FromMilliseconds(250));
         else await Send(p, Event(2, "title", new { title = "New tab" }));
         var turn = Turn(3, 1); await p.Write(9, 0, turn);
         int id = await Label(p, "t1", "1"); await p.Credit(9, turn.Length);
@@ -603,12 +597,12 @@ public class AgentSessionTests
     [TestMethod, DataRow(true), DataRow(false)]
     public async Task SettlingAnUnwatchedPromptDoesNotPublishItTwice(bool timeout)
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(p, [Terminal("t1", "working")], clock);
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("t1", "working")]);
         await Send(p, Status(1, "blocked")); Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
         int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
         if (!timeout) await Send(p, Event(2, "title", new { title = "✳ Public tab" }));
-        clock.Advance(TimeSpan.FromMilliseconds(250));
+        p.Clock.Advance(TimeSpan.FromMilliseconds(250));
         Assert.AreEqual(0, changes); Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
     }
 
@@ -696,7 +690,7 @@ public class AgentSessionTests
         Assert.IsTrue(changes.All(change => change.Notification == null));
     }
 
-    static object Route(string state) => new { id = "stable", name = "studio", state };
+
     static object Seen(object value) => new Dictionary<string, object> { ["porchlight.space"] = "work", ["porchlight.seen"] = value };
     static byte[] Turn(int seq, ulong turn, string state = "idle") => Event(seq, "turn", new { turn, state });
 
@@ -707,19 +701,19 @@ public class AgentSessionTests
     [DataRow("next event")]
     public async Task WorkingEndsOnceWithoutAnIntermediateIdle(string settle)
     {
-        using var peer = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(peer, [Terminal("t1", "working")], clock);
+        using var peer = new Peer();
+        await using var s = await Connect(peer, [Terminal("t1", "working")]);
         if (settle == "same frame") await Send(peer, Status(1, "idle"), Turn(2, 1));
         else
         {
             await Send(peer, Status(1, "idle"));
-            clock.Advance(TimeSpan.FromMilliseconds(249));
+            peer.Clock.Advance(TimeSpan.FromMilliseconds(249));
             Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status);
             Assert.IsEmpty(s.DrainNotifications());
             var directory = s.Directory;
             var changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
             if (settle == "next frame") await Send(peer, Turn(2, 1));
-            else if (settle == "timeout") clock.Advance(TimeSpan.FromMilliseconds(1));
+            else if (settle == "timeout") peer.Clock.Advance(TimeSpan.FromMilliseconds(1));
             else await Send(peer, Event(2, "title", new { title = "✳ Public tab" })); // unchanged metadata
             Assert.AreEqual(1, changes);
             if (settle != "next frame") Assert.AreSame(directory, s.Directory);
@@ -727,7 +721,7 @@ public class AgentSessionTests
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
         await Send(peer, Turn(3, 1), Status(4, "done")); // a different non-busy word is still the same finish
-        clock.Advance(TimeSpan.FromSeconds(1));
+        peer.Clock.Advance(TimeSpan.FromSeconds(1));
         Assert.IsEmpty(s.DrainNotifications());
     }
 
@@ -800,7 +794,7 @@ public class AgentSessionTests
             Terminal("t6", "done", turn: 1, ms: 33, labels: Seen("0")), Terminal("t7", "idle", turn: 1, ms: 11, labels: Seen("0")),
             Terminal("studio/t1", "idle"), Terminal("studio/t2", "working", parent: "t1"),
             Terminal("studio/t3", "blocked", parent: "studio/t1"), Terminal("studio/t4", "working", parent: "t9")],
-            machines: [new { id = "remote", name = "studio", state = "connected" }]);
+            machines: [Peer.Machine(id: "remote")]);
         CollectionAssert.AreEqual(new[] { "t5", "t3", "t4", "t7", "t6", "t1", "t2", "studio/t1" },
             s.Agents.Select(a => a.Terminal.Address).ToArray());
         CollectionAssert.AreEqual(new[] { "studio/t2", "t8" },

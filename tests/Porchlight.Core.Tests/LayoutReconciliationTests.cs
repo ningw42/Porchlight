@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -237,17 +236,12 @@ public class LayoutReconciliationTests
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([], docs: true, remote: true, terminalGet: true, save: true);
-        async Task SetState(string state)
-        {
-            p.AdvancePoll();
-            await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { new { id = Peer.Studio, name = "studio", state } } });
-        }
         await p.ReplyLayout();
         var layout = Peer.Layout(Peer.Space("work", "", "t1"));
         await p.Reply(await p.ReadDocument(Peer.Studio), layout);
         int retired = await Probe(p, Peer.Studio + "/t1");
-        await SetState("unreachable"); await p.Fence();
-        await SetState("connected"); await p.Reply(await p.ReadDocument(Peer.Studio), layout);
+        await p.PollRemote(Peer.Studio, "studio", "unreachable");
+        p.AdvancePoll(); await p.ListMachines(Peer.Machine()); await p.Reply(await p.ReadDocument(Peer.Studio), layout);
         await p.Fence(); // No duplicate request, even after reconnecting to the same machine ID.
         await p.Refuse(retired, "not_found");
         int current = await Probe(p, Peer.Studio + "/t1");
@@ -321,7 +315,7 @@ public class LayoutReconciliationTests
         await p.Reply(probe, new { reason = "holder_lost" }); await p.Fence();
         await p.TerminalEvent(82, "studio/t1", "removed", null);
         await p.Call("machine.list"); await p.Fence();
-        await p.Reply(4, new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "connected" } } });
+        await p.ReplyMachines(Peer.Machine());
         await p.Refuse(await Probe(p, Peer.Studio + "/t1"), "not_found");
         await Save(p, 1, [], Peer.Studio); await p.Fence();
         Assert.IsEmpty(s.Directory.SpacesFor(s.Directory.FindMachine(Peer.Studio)!));
@@ -347,8 +341,7 @@ public class LayoutReconciliationTests
     public async Task TimedOutLaunchReleasesItsSavedPlacementOnAnIdleMachine()
     {
         using var p = new Peer();
-        var clock = new FakeTimeProvider();
-        await using var s = await p.OpenSnapshot([], docs: true, save: true, run: true, terminalGet: true, time: clock);
+        await using var s = await p.OpenSnapshot([], docs: true, save: true, run: true, terminalGet: true);
         int read = await p.ReadDocument();
         var launch = s.CreateShellAsync(s.Directory.Machines.Single().Id);
         var (run, args) = await p.Request("terminal.run");
@@ -359,7 +352,7 @@ public class LayoutReconciliationTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         while (!launch.IsCompleted)
         {
-            clock.Advance(TimeSpan.FromSeconds(30));
+            p.Clock.Advance(TimeSpan.FromSeconds(30));
             await Task.Delay(1, deadline.Token);
         }
         await Assert.ThrowsExactlyAsync<CoreException>(() => launch);

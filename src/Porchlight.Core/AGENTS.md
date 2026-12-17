@@ -13,8 +13,9 @@
 - Pin `terminal.*`, `machine.exec` and `doc.*` requests to remote IDs, omit `on` on Local, and validate attach grants against the requested or current alias of that ID. Inbound `doc` events identify remotes by alias.
 - Retain layouts by machine ID across connected renames. Cache checkout names by machine ID and folder only while the folder stays visible.
 - Run one `MachineWatch` request at a time: poll after 1s while any machine is `connecting`, 10s otherwise. Credit the subscription frame before checking immediately on `missed`, bound remote `removed`, or a new unbound/offline alias edge. Coalesce unresolved hints into one follow-up; viewer activity never polls.
-- Hold removed or missing remote mirrors through a listing requested at or after their sequence. Lift renames together and absorb either echo order without disturbing placement, Backstage lineage, attachments, probes or agent turns.
-- Each `machine.list` confirms only records consumed before dispatch. On alias reassignment, retire only records confirmed under the previous binding and break their cross-machine parent links. Project only available machines’ terminals and detach leases when their routes drop.
+- Confirm only observations consumed before dispatch. Even a same-sequence `missed` is newer than an outstanding listing. Hold missing or removed mirrors until confirmation.
+- Batch alias moves before releasing buffered arrivals. A removal split from its rename echo gets until the next scheduled check, not an extra RPC. A snapshot missing both addresses settles at confirmation.
+- Preserve placement, Backstage lineage, attachments, probes and agent turns across renames. Retire confirmed records and sever their parent links on reassignment. Project only available machines’ terminals and detach leases when their routes drop.
 
 # Attachments, streams, and hyperlinks
 

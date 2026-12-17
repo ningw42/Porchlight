@@ -135,8 +135,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                 entries.TryGetValue(target, out var entry);
                 // A buffered mirror or rename echo can carry a newer report without a live edge.
                 // A name change alone must not cancel a pending turn or withdraw an alert.
-                if (entry != null && kind == CatalogEventKind.Other &&
-                    (entry.Report.State != terminal.Report.State || entry.Report.Turn != terminal.Report.Turn || entry.Report.Seen != terminal.Report.Seen))
+                if (entry != null && kind == CatalogEventKind.Other && !entry.Report.SameSupervision(terminal.Report))
                     kind = CatalogEventKind.Resync;
                 if (entry == null || kind == CatalogEventKind.Replacement || kind == CatalogEventKind.Resync && terminal.Report.Turn < entry.Report.Turn)
                 {

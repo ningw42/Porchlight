@@ -14,8 +14,7 @@ public class CreateShellTests
     {
         var connecting = p.Open();
         await p.Hello(run: true, kill: true, machines: true);
-        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] {
-            new { id = "remote-id", name = "studio", state = "connected" } } });
+        await p.ListMachines(Peer.Machine(id: "remote-id"));
         await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals = new object[] {
             new { address = "t74", state = "live", cwd = @"C:\local", labels = new Dictionary<string, string> { ["porchlight.space"] = "local" } },
             new { address = Remote, state = "live", foreground = new { cwd = "/remote/repo" }, labels = new Dictionary<string,string> { ["porchlight.space"] = "sp1" } } } });
@@ -175,9 +174,7 @@ public class CreateShellTests
     {
         using var p = new Peer(); var open = p.Open();
         await p.Hello(run: true, machines: true, docs: true);
-        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] {
-            new { id = otherId, name = otherName, state = "connected" },
-            new { id = "remote-id", name = "studio", state = "connected" } } });
+        await p.ListMachines(Peer.Machine(otherName, otherId), Peer.Machine(id: "remote-id"));
         // Both another remote's alias and the gateway's own name can shadow an ID.
         var error = await Assert.ThrowsExactlyAsync<CoreException>(() => open.WaitAsync(Limit));
         StringAssert.Contains(error.Message, "Ambiguous machine directory"); await p.ExpectEnd();

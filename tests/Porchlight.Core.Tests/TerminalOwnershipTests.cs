@@ -156,8 +156,7 @@ public class TerminalOwnershipTests
         await p.Attached((await p.Request("terminal.attach")).Id, channel: 5, address: child);
         Assert.IsTrue(await card.Accepted);
         p.AdvancePoll();
-        await p.Reply((await p.Request("machine.list")).Id,
-            new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "unreachable" } } });
+        await p.ListMachines(Peer.Machine(state: "unreachable"));
         Assert.IsEmpty(await p.Expect(5, 2));
         await p.Write(5, 2, []);
         Assert.AreEqual(EndKind.Detached, (await card.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
@@ -192,9 +191,37 @@ public class TerminalOwnershipTests
         }
         if (eventsFirst) { await Echo(); Check("studio"); }
         else { p.AdvancePoll(); await p.Call("machine.list"); }
-        await p.Reply(4, new { machines = new[] { new { id = Peer.Studio, name = "office", state = "connected" } } });
+        await p.ReplyMachines(Peer.Machine("office"));
         await p.Fence(); Check("office");
         if (!eventsFirst) { await Echo(); Check("office"); }
+    }
+
+    [TestMethod]
+    public async Task SplitRenameEchoKeepsTheAttachmentTabOrderAndAnExitedRootsSavedSpace()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t9"), Peer.Target("studio/t5"),
+            Agent("t3", "studio/t5")], docs: true, remote: true);
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(Peer.Space("work", "", "t5"))); await p.Fence();
+        await p.TerminalEvent(81, "studio/t5", "finished", new { reason = "exited" });
+        await p.Reply(await p.ChangedDocument(82, remote: true), Peer.Layout(Peer.Space("work", ""))); await p.Fence();
+        await p.TerminalEvent(83, "studio/t1", "created", Peer.Owned("studio/t1"));
+        var root = await p.Attach(s, _ => { }, new(Peer.Studio, "t9"));
+        await p.TerminalEvent(84, "studio/t9", "removed", null);
+        await p.ListMachines(Peer.Machine("office")); await p.Fence();
+        void Check()
+        {
+            CollectionAssert.AreEqual(new[] { "office/t9", "office/t1" }, s.Terminals.Select(t => t.Address).ToArray());
+            var orphan = s.Directory.Backstage.Single();
+            Assert.IsNull(orphan.Root); Assert.AreEqual("work", orphan.Space?.Id);
+            Assert.AreEqual("office", orphan.Origin.Name);
+        }
+        Check();
+        await p.TerminalEvent(85, "office/t9", "created", Peer.Owned("office/t9")); await p.Fence();
+        await p.PollRemote(Peer.Studio, "office"); Check();
+        root.Input([1]); CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(4, 0));
+        await p.Detach(root, 4);
     }
 
     [TestMethod]
@@ -205,10 +232,10 @@ public class TerminalOwnershipTests
             docs: false, remote: true);
         Assert.IsEmpty(s.Directory.Backstage);
         p.AdvancePoll();
-        int list = (await p.Request("machine.list")).Id;
+        await p.Call("machine.list");
         await p.TerminalEvent(81, "studio/t1", "created", Agent("studio/t1", labels: Peer.Labels));
         await p.TerminalEvent(82, "t3", "created", Agent("t3", "studio/t1"));
-        await p.Reply(list, new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+        await p.ReplyMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
         Assert.AreEqual("t3", s.Directory.Backstage.Single().Address);
         Assert.AreEqual("studio/t1", s.Terminals.Single().Address);
@@ -223,11 +250,11 @@ public class TerminalOwnershipTests
         Assert.AreEqual(Peer.Studio, s.Directory.Backstage.Single().Origin.Id);
         if (removedFirst)
         {
-            p.AdvancePoll(); await p.Call("machine.list"); await p.Reply(4, new { machines = Array.Empty<object>() }); await p.Fence();
+            p.AdvancePoll(); await p.ListMachines(); await p.Fence();
             Assert.IsEmpty(s.Directory.Backstage);
         }
         await p.Missed(81, root, child);
-        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+        await p.ListMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
         Assert.AreEqual("replacement", s.Terminals.Single().Target.MachineId);
         Assert.IsEmpty(s.Directory.Backstage);
@@ -241,8 +268,7 @@ public class TerminalOwnershipTests
             docs: false, remote: true);
         Assert.AreEqual(new TerminalRef(Peer.Studio, "t2"), s.Agents.Single().Backstage.Single().Target);
         p.AdvancePoll();
-        await p.Reply((await p.Request("machine.list")).Id,
-            new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+        await p.ListMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
         Assert.IsEmpty(s.Terminals);
         await p.TerminalEvent(81, "studio/t1", "created", Agent("studio/t1", labels: Peer.Labels));
@@ -268,7 +294,7 @@ public class TerminalOwnershipTests
         await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")],
             docs: false, remote: true);
         p.AdvancePoll();
-        int list = (await p.Request("machine.list")).Id;
+        await p.Call("machine.list");
         var root = Agent("studio/t1", labels: Peer.Labels, cwd: "/Replacement");
         var child = Agent("studio/t3", "studio/t1");
         if (resync)
@@ -286,13 +312,13 @@ public class TerminalOwnershipTests
         {
             // These records also predate the next request. A delayed reply to the old request
             // cannot claim them for the original machine, even when it reports no route change.
-            await p.Reply(list, new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "connected" } } });
-            list = (await p.Request("machine.list")).Id;
+            await p.ReplyMachines(Peer.Machine());
+            await p.Call("machine.list");
             await p.Fence();
         }
-        await p.Reply(list, new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+        await p.ReplyMachines(Peer.Machine(id: "replacement"));
         if (resync && !stalePoll)
-            await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+            await p.ListMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
         var agent = s.Agents.Single();
         Assert.AreEqual(new TerminalRef("replacement", "t1"), agent.Target);

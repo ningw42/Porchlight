@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -168,9 +167,8 @@ public class AttachmentTests
         DataRow(true, AttachmentRole.Auxiliary), DataRow(false, AttachmentRole.Auxiliary)]
     public async Task LateGrantOrAckAfterTimeoutCannotDisturbTheOtherChannel(bool granted, AttachmentRole role)
     {
-        var clock = new FakeTimeProvider();
         using var p = new Peer();
-        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
         var text = new StringBuilder();
         var expiring = s.Attach(new(s.Identity.Id, "t8"), 24, 80, c => text.Append(c), role);
         int id = (await p.Request("terminal.attach")).Id;
@@ -181,7 +179,7 @@ public class AttachmentTests
             _ = expiring.DisposeAsync(); Assert.IsEmpty(await p.Expect(7, 2));
         }
         else expiring.Input("discard"u8);
-        clock.Advance(TimeSpan.FromSeconds(granted ? 2 : 10));
+        p.Clock.Advance(TimeSpan.FromSeconds(granted ? 2 : 10));
         Assert.AreEqual(EndKind.Disconnected, (await expiring.Completion.WaitAsync(Limit)).Kind);
         Assert.AreEqual(granted, await expiring.Accepted);
         Assert.ThrowsExactly<CoreException>(() => s.Attach(new(s.Identity.Id, "t8"), 30, 90, _ => { }, role));
@@ -197,10 +195,9 @@ public class AttachmentTests
     [TestMethod, DataRow("close"), DataRow("shutdown"), DataRow("disconnect")]
     public async Task BlockedRendererKeepsItsDetachTimeoutAcrossLaterEnds(string next)
     {
-        var clock = new FakeTimeProvider();
         using var renderer = new BlockedRenderer();
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
         var expiring = await p.Attach(s, renderer.Render);
         var sibling = s.Attach(new(s.Identity.Id, "t8"), 24, 80, _ => { });
         try
@@ -211,7 +208,7 @@ public class AttachmentTests
             await renderer.Entered.WaitAsync(Limit);
             _ = expiring.DisposeAsync();
             Assert.IsEmpty(await p.Expect(4, 2));
-            clock.Advance(TimeSpan.FromSeconds(2)); // The sibling keeps the pipe alive after timeout.
+            p.Clock.Advance(TimeSpan.FromSeconds(2)); // The sibling keeps the pipe alive after timeout.
             if (next == "close")
             {
                 await p.Write(4, 2, []);
@@ -247,7 +244,7 @@ public class AttachmentTests
         var lease = s.Attach(new(Peer.Studio, Peer.Address), 24, 80, _ => { });
         int id = (await p.Request("terminal.attach")).Id;
         lease.Input([1]);
-        await p.Reply(4, new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "unreachable" } } });
+        await p.ReplyMachines(Peer.Machine(state: "unreachable"));
         await p.Attached(id, address: "studio/t74");
         Assert.IsFalse(await lease.Accepted.WaitAsync(Limit));
         Assert.IsEmpty(await p.Expect(4, 2)); await p.Write(4, 2, []);
@@ -265,7 +262,7 @@ public class AttachmentTests
         var lease = s.Attach(new(Peer.Studio, Peer.Address), 24, 80, _ => { });
         var (id, args) = await p.Request("terminal.attach");
         Assert.AreEqual(Peer.Studio + "/t74", args.GetProperty("terminal").GetString());
-        await p.Reply(4, new { machines = new[] { new { id = Peer.Studio, name = "office", state = "connected" } } });
+        await p.ReplyMachines(Peer.Machine("office"));
         await p.Attached(id, address: granted);
         Assert.IsTrue(await lease.Accepted.WaitAsync(Limit)); await p.Fence();
         Assert.AreEqual("office/t74", s.Terminals.Single().Address);
@@ -287,10 +284,7 @@ public class AttachmentTests
         if (loss != Loss.Unplaced)
         {
             p.AdvancePoll();
-            await p.Reply((await p.Request("machine.list")).Id, new {
-                machines = new[] { new { id = loss == Loss.Offline ? Peer.Studio : "replacement", name = "studio",
-                    state = loss == Loss.Offline ? "unreachable" : "connected" } }
-            });
+            await p.ListMachines(loss == Loss.Offline ? Peer.Machine(state: "unreachable") : Peer.Machine(id: "replacement"));
             await p.Write(4, 0, "live"u8.ToArray());
             Assert.IsEmpty(await p.Expect(7, 2)); await p.Credit(4, 4);
         }
@@ -307,16 +301,15 @@ public class AttachmentTests
     [TestMethod]
     public async Task SessionShutdownEndsAtTheLastGrantedDeadlineEvenWithAPendingRequest()
     {
-        var clock = new FakeTimeProvider();
         using var p = new Peer();
-        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
         var workspace = await p.Attach(s, _ => { });
         var pending = s.Attach(new(s.Identity.Id, "t8"), 24, 80, _ => { }, AttachmentRole.Auxiliary);
         await p.Request("terminal.attach");
         _ = workspace.DisposeAsync(); Assert.IsEmpty(await p.Expect(4, 2));
-        clock.Advance(TimeSpan.FromSeconds(1));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
         var shutdown = s.DisposeAsync();
-        clock.Advance(TimeSpan.FromSeconds(1)); // The pending RPC must not prolong shutdown.
+        p.Clock.Advance(TimeSpan.FromSeconds(1)); // The pending RPC must not prolong shutdown.
         await shutdown.AsTask().WaitAsync(Limit);
         Assert.IsFalse(await pending.Accepted);
         Assert.AreEqual(EndKind.Detached, (await workspace.Completion).Kind);
@@ -325,18 +318,17 @@ public class AttachmentTests
     [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(false, true)]
     public async Task LateGrantAfterRouteLossIsClosedWithoutDisturbingWorkspace(bool timeout, bool renamedOffline)
     {
-        var clock = new FakeTimeProvider();
         using var p = new Peer();
         const string remote = "studio/t74";
-        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned(remote)], docs: false, remote: true, time: clock);
+        var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned(remote)], docs: false, remote: true);
         var workspace = await p.Attach(s, _ => { });
         var auxiliary = s.Attach(new(Peer.Studio, Peer.Address), 24, 80, _ => { }, AttachmentRole.Auxiliary);
         int id = (await p.Request("terminal.attach")).Id;
         auxiliary.Input("discard"u8);
         if (timeout) p.AdvancePoll();
         else await p.TerminalEvent(81, remote, "removed", null);
-        object[] machines = renamedOffline ? [new { id = Peer.Studio, name = "office", state = "unreachable" }] : [];
-        await p.Reply((await p.Request("machine.list")).Id, new { machines });
+        object[] machines = renamedOffline ? [Peer.Machine("office", state: "unreachable")] : [];
+        await p.ListMachines(machines);
         await p.Attached(id, 7, renamedOffline ? "office/t74" : remote);
         Assert.IsEmpty(await p.Expect(7, 2)); await p.Write(7, 2, []);
         Assert.IsFalse(await auxiliary.Accepted.WaitAsync(Limit));
@@ -362,13 +354,12 @@ public class AttachmentTests
     [TestMethod]
     public async Task LastHealthyDetachRetiresPipeWithAnUnansweredTimedOutRequest()
     {
-        var clock = new FakeTimeProvider();
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
         var workspace = await p.Attach(s, _ => { });
         var auxiliary = s.Attach(new(s.Identity.Id, "t8"), 24, 80, _ => { }, AttachmentRole.Auxiliary);
         await p.Request("terminal.attach");
-        clock.Advance(TimeSpan.FromSeconds(10));
+        p.Clock.Advance(TimeSpan.FromSeconds(10));
         var timeout = await auxiliary.Completion.WaitAsync(Limit);
         Assert.AreEqual(EndKind.Disconnected, timeout.Kind);
         await p.Fence(); // The healthy workspace still needs the pipe.
@@ -380,19 +371,18 @@ public class AttachmentTests
     [TestMethod]
     public async Task LateGrantAfterAttachTimeoutGetsItsOwnCloseDeadline()
     {
-        var clock = new FakeTimeProvider();
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
         var workspace = await p.Attach(s, _ => { });
         var auxiliary = s.Attach(new(s.Identity.Id, "t8"), 24, 80, _ => { }, AttachmentRole.Auxiliary);
         int id = (await p.Request("terminal.attach")).Id;
-        clock.Advance(TimeSpan.FromSeconds(10));
+        p.Clock.Advance(TimeSpan.FromSeconds(10));
         Assert.IsFalse(await auxiliary.Accepted.WaitAsync(Limit));
         await p.Attached(id, 7, "t8"); Assert.IsEmpty(await p.Expect(7, 2));
         await p.Detach(workspace, 4);
-        clock.Advance(TimeSpan.FromMilliseconds(1999));
+        p.Clock.Advance(TimeSpan.FromMilliseconds(1999));
         await p.Fence(); // A late acknowledgment could still free the auxiliary slot.
-        clock.Advance(TimeSpan.FromMilliseconds(1));
+        p.Clock.Advance(TimeSpan.FromMilliseconds(1));
         var end = await s.Completion.WaitAsync(Limit);
         Assert.AreEqual(EndKind.Disconnected, end.Kind);
         StringAssert.Contains(end.Message, "Detach was not confirmed");

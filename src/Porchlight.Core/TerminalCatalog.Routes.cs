@@ -3,32 +3,32 @@ namespace Porchlight.Core;
 internal sealed partial class TerminalCatalog
 {
     // Removed mirrors remain live until a listing requested after the event confirms their fate.
-    sealed class Hold(ulong sequence)
+    sealed class Hold(ulong sequence, bool missing = false)
     {
         public readonly ulong Sequence = sequence;
+        public readonly bool Missing = missing;
         // A replacement or swap can reuse this exact address before the listing arrives.
-        public Entry? Arrival;
-        public Edge? Lineage;
+        public (Entry Entry, Edge Edge)? Arrival;
     }
     readonly Dictionary<string, Hold> held = [];
     public bool HasHolds => held.Count != 0;
 
-    // In an interleaved swap the first new mirror can occupy the other owner's
-    // address before that owner's removal. Keep both originals until the listing.
-    void BufferTwin(string address)
+    // A swap or chain can create a mirror on an alias that still names a different
+    // owner. Even a previously empty address must stay out of that owner's layout.
+    void BufferPossibleReassignment(string alias, string address)
     {
-        if (held.Count == 0 || held.ContainsKey(address) || !live.ContainsKey(address)) return;
+        if (held.Count == 0 || held.ContainsKey(address)) return;
         string id = LiveTerminal.LocalIdOf(address);
-        if (!held.Keys.Any(old => LiveTerminal.LocalIdOf(old) == id)) return;
-        held.Add(address, new(seq));
-        removedEchoes.Add(address);
+        if (!held.Keys.Any(old => LiveTerminal.LocalIdOf(old) == id || LiveTerminal.AliasOf(old) == alias)) return;
+        held.Add(address, new(Sequence));
+        if (live.ContainsKey(address)) removedEchoes.Add(address);
     }
 
     void Release(string address)
     {
-        if (!held.Remove(address, out var hold) || hold.Arrival == null) return;
-        live[address] = hold.Arrival;
-        lineage[address] = hold.Lineage!;
+        if (!held.Remove(address, out var hold) || hold.Arrival is not { } arrival) return;
+        live[address] = arrival.Entry;
+        lineage[address] = arrival.Edge;
     }
 
     public IEnumerable<(string Address, bool WasLive)> SettleRemovals(ulong confirmedThrough)
@@ -43,7 +43,21 @@ internal sealed partial class TerminalCatalog
             }
     }
 
-    readonly HashSet<string> removedEchoes = [], createdEchoes = [];
+    readonly HashSet<string> removedEchoes = [];
+    enum EchoOrder { ListingFirst, RemovalFirst }
+    readonly Dictionary<string, EchoOrder> createdEchoes = [];
+
+    // A removal followed by a rename is indistinguishable from a split rename echo.
+    // Give created until the next scheduled check, never a hint-driven follow-up.
+    public void ExpireUnpairedRemovals(ulong requestedAt)
+    {
+        foreach (var (address, order) in createdEchoes)
+            if (order == EchoOrder.RemovalFirst)
+            {
+                createdEchoes.Remove(address);
+                held.TryAdd(address, new(requestedAt, missing: true));
+            }
+    }
 
     public void Rebind(IReadOnlyList<Machine> previous, IReadOnlyDictionary<string, Machine> current,
         ulong confirmedThrough, ulong requestedAt)
@@ -58,12 +72,17 @@ internal sealed partial class TerminalCatalog
         }
         if (moves.Count == 0) return;
 
-        string? Move(string address, ulong sequence) => LiveTerminal.AliasOf(address) is { } alias &&
-            moves.TryGetValue(alias, out var move) && sequence <= move.Through
-                ? move.To.AddressOf(LiveTerminal.LocalIdOf(address)) : null;
+        string? Move(string address, ulong sequence)
+        {
+            if (LiveTerminal.AliasOf(address) is not { } alias || !moves.TryGetValue(alias, out var move)) return null;
+            // Events first: the removal separates this owner's original record and parent
+            // links from the arrival, even when both postdate the prior confirmation.
+            if (sequence > move.Through && (!held.TryGetValue(address, out var hold) || sequence > hold.Sequence)) return null;
+            return move.To.AddressOf(LiveTerminal.LocalIdOf(address));
+        }
 
         // Lift *all* sources first: two machines can swap names and have the same local IDs.
-        var lifted = new List<(string Address, Edge Edge, Entry? Entry)>();
+        var lifted = new List<(string Address, Edge Edge, Entry? Entry, Hold? Hold, EchoOrder Order)>();
         foreach (var (address, edge) in lineage)
         {
             var updated = edge.Parent is { } parent && Move(parent, edge.ParentSince) is { } next
@@ -75,13 +94,14 @@ internal sealed partial class TerminalCatalog
             }
             lineage.Remove(address);
             live.Remove(address, out var entry);
-            createdEchoes.Remove(address);
-            if (entry != null && !held.ContainsKey(address)) removedEchoes.Add(address);
-            lifted.Add((destination, updated, entry));
+            createdEchoes.Remove(address, out var order);
+            var hold = held.GetValueOrDefault(address);
+            if (entry != null && hold == null) removedEchoes.Add(address);
+            lifted.Add((destination, updated, entry, hold, order));
         }
         foreach (var address in held.Keys)
-            if (LiveTerminal.AliasOf(address) is { } alias && moves.ContainsKey(alias)) Release(address);
-        foreach (var (address, edge, entry) in lifted)
+            if (!live.ContainsKey(address) && LiveTerminal.AliasOf(address) is { } alias && moves.ContainsKey(alias)) Release(address);
+        foreach (var (address, edge, entry, hold, order) in lifted)
         {
             if (lineage.TryGetValue(address, out var buffered)) buffered.SavedSpace = edge.SavedSpace;
             else lineage.Add(address, edge);
@@ -90,7 +110,8 @@ internal sealed partial class TerminalCatalog
             else if (buffered == null) // A buffered edge without a live mirror already exited.
             {
                 live[address] = entry with { Address = address };
-                createdEchoes.Add(address);
+                if (hold is { Missing: true }) held[address] = new(hold.Sequence, missing: true);
+                else createdEchoes[address] = hold == null ? order : EchoOrder.RemovalFirst;
             }
         }
     }
