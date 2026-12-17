@@ -14,8 +14,7 @@ public class CreateShellTests
     {
         var connecting = p.Open();
         await p.Hello(run: true, kill: true, machines: true);
-        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] {
-            new { id = "remote-id", name = "studio", state = "connected" } } });
+        await p.ListMachines(Peer.Machine(id: "remote-id"));
         await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals = new object[] {
             new { address = "t74", state = "live", cwd = @"C:\local", labels = new Dictionary<string, string> { ["porchlight.space"] = "local" } },
             new { address = Remote, state = "live", foreground = new { cwd = "/remote/repo" }, labels = new Dictionary<string,string> { ["porchlight.space"] = "sp1" } } } });
@@ -111,9 +110,9 @@ public class CreateShellTests
         using var p = new Peer(); await using var s = await Connect(p);
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
         Task Reject(Task<LiveTerminal> create) => Assert.ThrowsExactlyAsync<CoreException>(() => create.WaitAsync(Limit));
-        await p.RefreshRemote(s, remote.Id, "studio", "unreachable");
+        await p.PollRemote(remote.Id, "studio", "unreachable");
         await Reject(s.CreateShellAsync(remote.Id));
-        await p.RefreshRemote(s, remote.Id, "studio");
+        await p.PollRemote(remote.Id, "studio");
         await Reject(s.CreateShellAsync("previous-core"));
         await Reject(s.CreateShellAsync(remote.Id, "gone")); await p.Fence();
         var first = s.CreateShellAsync(remote.Id); var (id, _) = await p.Request("terminal.run");
@@ -136,7 +135,7 @@ public class CreateShellTests
     [TestMethod]
     public async Task ShellFinishedBeforeLaunchReplyReleasesPlacementForTheNextClick()
     {
-        using var p = new Peer(timeoutSeconds: 60); await using var s = await Connect(p);
+        using var p = new Peer(); await using var s = await Connect(p);
         var remote = s.Directory.Machines.Single(m => !m.IsLocal);
         var space = s.Directory.SpacesFor(remote).Single();
         var launch = s.CreateShellAsync(remote.Id, space.Id);
@@ -148,7 +147,16 @@ public class CreateShellTests
         Assert.IsFalse(s.Terminals.Any(t => t.Address == address));
         Assert.IsFalse(launch.IsCompleted); // No definitive launch reply yet.
         await p.Reply(id, new { address });
-        var notice = await Assert.ThrowsExactlyAsync<CoreException>(() => launch.WaitAsync(TimeSpan.FromSeconds(40)));
+        await p.Fence();
+        using var deadline = new CancellationTokenSource(Limit);
+        while (!launch.IsCompleted)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            p.Clock.Advance(TimeSpan.FromSeconds(30));
+            await Task.Yield();
+        }
+        await p.Call("machine.list"); // Only one outstanding poll during the placement timeout.
+        var notice = await Assert.ThrowsExactlyAsync<CoreException>(() => launch);
         StringAssert.Contains(notice.Message, address);
         await p.Fence(); // Abandon selection only: no automatic retry, kill, or attach.
 
@@ -166,9 +174,7 @@ public class CreateShellTests
     {
         using var p = new Peer(); var open = p.Open();
         await p.Hello(run: true, machines: true, docs: true);
-        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] {
-            new { id = otherId, name = otherName, state = "connected" },
-            new { id = "remote-id", name = "studio", state = "connected" } } });
+        await p.ListMachines(Peer.Machine(otherName, otherId), Peer.Machine(id: "remote-id"));
         // Both another remote's alias and the gateway's own name can shadow an ID.
         var error = await Assert.ThrowsExactlyAsync<CoreException>(() => open.WaitAsync(Limit));
         StringAssert.Contains(error.Message, "Ambiguous machine directory"); await p.ExpectEnd();
@@ -241,11 +247,11 @@ public class CreateShellTests
 
         var launch = s.CreateShellAsync(machineId, source: new(machineId, "t74"));
         var first = await p.Request("terminal.run");
-        await p.RefreshRemote(s, machineId, "office");
+        await p.PollRemote(machineId, "office");
         await p.Refuse(first.Id, "spawn_failed", "missing working directory");
         var retry = await p.Request("terminal.run");
         Assert.AreEqual(machineId, retry.Args.GetProperty("on").GetString());
-        await p.RefreshRemote(s, machineId, "desk");
+        await p.PollRemote(machineId, "desk");
         await p.Reply(retry.Id, new { address = "office/t75" });
         await Created(p, "desk/t75", retry.Args.GetProperty("labels"));
         var tab = await launch.WaitAsync(Limit);

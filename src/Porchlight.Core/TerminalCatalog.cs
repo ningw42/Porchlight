@@ -49,7 +49,7 @@ public sealed record LiveTerminal
 }
 
 // Single reader. Derive names and allowlist structured status at ingestion, never retain command lines or report text.
-internal enum CatalogEventKind { Other, Resync, Replacement, Status, Labels, Turn, Foreground, Title, Removal }
+internal enum CatalogEventKind { Other, Resync, Rename, Replacement, Status, Labels, Turn, Foreground, Title, Removal }
 internal readonly record struct CatalogEvent(CatalogEventKind Kind, string? Address);
 
 internal sealed partial class TerminalCatalog
@@ -65,7 +65,7 @@ internal sealed partial class TerminalCatalog
     }
 
     sealed record Entry(string Address, string? Name, string? SpaceLabel, AgentReport Report,
-        ulong FirstSeen, ulong RecordSeq, string? LaunchFolder, string? ForegroundFolder,
+        ulong FirstSeen, string? LaunchFolder, string? ForegroundFolder,
         ProgramName Launch, ProgramName? Foreground, ProgramName? Agent, string? TitleCandidate)
     {
         public string? Folder => ForegroundFolder ?? LaunchFolder;
@@ -78,10 +78,13 @@ internal sealed partial class TerminalCatalog
     }
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);
     readonly MemoryStream partial = new();
-    ulong seq;
-    public ulong Sequence => seq;
+    // Wire sequence filters stale events. A missed snapshot can repeat it, but must
+    // still sort strictly after any listing already dispatched by this reader.
+    ulong wireSequence;
+    public ulong Sequence { get; private set; }
+    public event Action<string>? UnavailableAlias;
     public event Action<string?>? DocumentChanged;
-    public event Action? DocumentsMissed;
+    public event Action? Resynced;
 
     public MachineDirectory Directory(IReadOnlyList<Machine> machines, IReadOnlyDictionary<string, SpaceLayout>? layouts = null,
         Func<Machine, string, string?>? checkoutTop = null, string? layoutWarning = null,
@@ -122,37 +125,23 @@ internal sealed partial class TerminalCatalog
 
     public bool IsLive(string address) => live.ContainsKey(address);
 
-    public void RetireRoute(Machine retired, ulong confirmedThrough)
+    public void Snapshot(JsonElement p, MachineDirectory? directory = null)
     {
-        // A replacement's full records can beat machine.list, even at the same addresses.
-        foreach (var (address, entry) in live)
-            if (entry.RecordSeq <= confirmedThrough && LiveTerminal.AliasOf(address) == retired.Name) live.Remove(address);
-        foreach (var (address, edge) in lineage)
+        wireSequence = p.GetProperty("seq").GetUInt64();
+        Sequence++;
+        removedEchoes.Clear(); createdEchoes.Clear(); held.Clear();
+        var absent = live.Keys.ToHashSet();
+        foreach (var t in p.GetProperty("terminals").EnumerateArray())
         {
-            if (LiveTerminal.AliasOf(address) == retired.Name)
-            {
-                // Even a newer full record may have been projected through the old layout.
-                edge.SavedSpace = null;
-                if (edge.Sequence <= confirmedThrough) lineage.Remove(address);
-            }
-            else if (edge.Sequence <= confirmedThrough && edge.Parent is { } parent &&
-                LiveTerminal.AliasOf(parent) is { } prefix && (prefix == retired.Name || prefix == retired.Id))
-            {
-                // A local descendant must not silently acquire a different machine's parent.
-                lineage[address] = edge with { Parent = "" };
-            }
+            if (Wire.Text(t, "address") is { } address) absent.Remove(address);
+            Update(t, snapshot: true);
         }
+        foreach (var address in absent)
+            if (LiveTerminal.AliasOf(address) is { } alias && directory?.FindAlias(alias) != null) held[address] = new(Sequence, missing: true);
+            else live.Remove(address);
     }
 
-    public void Snapshot(JsonElement p)
-    {
-        seq = p.GetProperty("seq").GetUInt64();
-        var previous = live.ToDictionary(kv => kv.Key, kv => kv.Value.FirstSeen, StringComparer.Ordinal);
-        live.Clear();
-        foreach (var t in p.GetProperty("terminals").EnumerateArray()) Update(t, previous);
-    }
-
-    bool Update(JsonElement t, Dictionary<string, ulong>? previous = null)
+    bool Update(JsonElement t, bool snapshot = false)
     {
         var id = t.GetProperty("address").GetString();
         if (!LiveTerminal.IsAddress(id)) return false;
@@ -164,15 +153,30 @@ internal sealed partial class TerminalCatalog
         var state = t.GetProperty("state").GetString();
         if (state is not ("live" or "finished")) return live.Remove(id!);
         var prior = lineage.GetValueOrDefault(id!);
-        lineage[id!] = new(parent, label, seq) { SavedSpace = prior?.SavedSpace };
+        // A resync repeats wire addresses even after we severed a retired parent's link.
+        if (snapshot && prior?.Parent == "" && parent != null) parent = "";
+        var edge = new Edge(parent, label, Sequence) {
+            ParentSince = snapshot && prior != null && prior.Parent == parent ? prior.ParentSince : Sequence
+        };
         if (state != "live" || t.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String)
+        {
+            held.Remove(id!);
+            lineage[id!] = edge with { SavedSpace = prior?.SavedSpace };
             return live.Remove(id!) || prior == null || prior.Parent != parent || prior.Label != label;
+        }
         var report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Seen: Seen(labels)));
         t.TryGetProperty("foreground", out var fg);
-        var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? previous?.GetValueOrDefault(id!, seq) ?? seq;
-        var entry = new Entry(id!, Wire.Text(t, "name"), label, report, firstSeen, seq,
+        var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? Sequence;
+        var entry = new Entry(id!, Wire.Text(t, "name"), label, report, firstSeen,
             Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg), Agent(t), TabTitles.Candidate(Wire.Text(t, "title")));
-        if (live.GetValueOrDefault(id!) == entry) return false;
+        if (held.TryGetValue(id!, out var hold))
+        {
+            hold.Arrival = (entry with { FirstSeen = Sequence }, edge);
+            return false;
+        }
+        edge.SavedSpace = prior?.SavedSpace;
+        lineage[id!] = edge;
+        if (live.GetValueOrDefault(id!) == entry && prior?.Parent == parent) return false;
         live[id!] = entry;
         return true;
     }
@@ -200,8 +204,12 @@ internal sealed partial class TerminalCatalog
 
     bool Observe(CatalogEventKind kind, string address, JsonElement data)
     {
-        if (!live.TryGetValue(address, out var prior)) return false;
+        var hold = held.GetValueOrDefault(address);
+        var prior = hold?.Arrival?.Entry ?? live.GetValueOrDefault(address);
+        if (prior == null) return false;
         var updated = kind switch {
+            CatalogEventKind.Labels when data.TryGetProperty("labels", out var labels) && labels.ValueKind == JsonValueKind.Object =>
+                prior with { SpaceLabel = Wire.Text(labels, LiveTerminal.SpaceLabel), Report = prior.Report with { Seen = Seen(labels) } },
             CatalogEventKind.Foreground => prior with { ForegroundFolder = Folder(data), Foreground = programs.FromArgv(data) },
             CatalogEventKind.Status => prior with { Agent = Agent(data), Report = ReadStatus(data, prior.Report) },
             CatalogEventKind.Turn when Wire.Number(data, "turn") is { } turn => prior with {
@@ -210,24 +218,24 @@ internal sealed partial class TerminalCatalog
             _ => prior
         };
         if (updated == prior) return false;
+        if (hold?.Arrival is { } arrival)
+        {
+            var edge = kind == CatalogEventKind.Labels ? arrival.Edge with { Label = updated.SpaceLabel } : arrival.Edge;
+            hold.Arrival = (updated, edge);
+            return false;
+        }
         live[address] = updated;
+        if (kind == CatalogEventKind.Labels)
+        {
+            lineage[address] = lineage[address] with { Label = updated.SpaceLabel };
+            return true;
+        }
         // Keep hidden observations for later (e.g. the agent clears its status); don't redraw for them.
         return updated.Report != prior.Report || updated.Folder != prior.Folder || updated.Agent != prior.Agent ||
             (updated.Agent == null ? updated.Foreground != prior.Foreground : updated.TitleCandidate != prior.TitleCandidate);
     }
 
-    bool Relabel(string address, JsonElement data)
-    {
-        if (!live.TryGetValue(address, out var prior) || !data.TryGetProperty("labels", out var labels) ||
-            labels.ValueKind != JsonValueKind.Object) return false;
-        var updated = prior with { SpaceLabel = Wire.Text(labels, LiveTerminal.SpaceLabel), Report = prior.Report with { Seen = Seen(labels) } };
-        if (updated == prior) return false;
-        live[address] = updated;
-        lineage[address] = lineage[address] with { Label = updated.SpaceLabel };
-        return true;
-    }
-
-    public bool Consume(ReadOnlySpan<byte> bytes, Func<CatalogEvent, bool, bool>? observed = null)
+    public bool Consume(ReadOnlySpan<byte> bytes, MachineDirectory directory, Func<CatalogEvent, bool, bool> observed)
     {
         bool changed = false;
         while (!bytes.IsEmpty)
@@ -241,7 +249,7 @@ internal sealed partial class TerminalCatalog
             try
             {
                 using var doc = JsonDocument.Parse(line);
-                changed |= Apply(doc.RootElement, observed);
+                changed |= Apply(doc.RootElement, directory, observed);
             }
             finally { ClearPartialLine(); }
             bytes = bytes[(newline + 1)..];
@@ -255,29 +263,42 @@ internal sealed partial class TerminalCatalog
         partial.SetLength(0);
     }
 
-    bool Apply(JsonElement msg, Func<CatalogEvent, bool, bool>? observed)
+    bool Apply(JsonElement msg, MachineDirectory directory, Func<CatalogEvent, bool, bool> observed)
     {
         var p = msg.GetProperty("params");
         switch (msg.GetProperty("method").GetString())
         {
             case "missed":
-                if (p.GetProperty("seq").GetUInt64() < seq) return false;
-                Snapshot(p); DocumentsMissed?.Invoke(); return observed?.Invoke(new(CatalogEventKind.Resync, null), true) ?? true;
+                if (p.GetProperty("seq").GetUInt64() < wireSequence) return false;
+                Snapshot(p, directory);
+                Resynced?.Invoke();
+                return observed(new(CatalogEventKind.Resync, null), true);
             case "event":
                 ulong next = p.GetProperty("seq").GetUInt64();
-                if (next <= seq) return false;
-                seq = next;
+                if (next <= wireSequence) return false;
+                wireSequence = next;
+                Sequence++;
                 var type = p.GetProperty("type").GetString();
                 if (type == "doc")
                 {
-                    if (Wire.Text(p.GetProperty("data"), "name") == LayoutDocument.Name)
-                    {
-                        if (!p.TryGetProperty("machine", out var origin) || origin.ValueKind == JsonValueKind.Null) DocumentChanged?.Invoke(null);
-                        else if (origin.ValueKind == JsonValueKind.String && MachineDirectory.ValidAlias(origin.GetString())) DocumentChanged?.Invoke(origin.GetString());
-                    }
+                    var alias = Wire.Text(p, "machine");
+                    if (p.TryGetProperty("machine", out var origin) && origin.ValueKind != JsonValueKind.Null && !MachineDirectory.ValidAlias(alias))
+                        return false;
+                    if (alias != null && directory.FindAlias(alias) is not { Available: true }) UnavailableAlias?.Invoke(alias);
+                    if (Wire.Text(p.GetProperty("data"), "name") == LayoutDocument.Name) DocumentChanged?.Invoke(alias);
                     return false;
                 }
                 if (!p.TryGetProperty("terminal", out var terminal) || terminal.GetString() is not { } address || !LiveTerminal.IsAddress(address)) return false;
+                if (type == "removed" && removedEchoes.Remove(address)) return false;
+                var remote = LiveTerminal.AliasOf(address);
+                var owner = remote == null ? null : directory.FindAlias(remote);
+                if (type == "removed" && owner != null)
+                {
+                    createdEchoes.Remove(address);
+                    held[address] = new(Sequence);
+                    return false;
+                }
+                if (remote != null && owner is not { Available: true }) UnavailableAlias?.Invoke(remote);
                 p.TryGetProperty("data", out var data);
                 var kind = type switch {
                     "status" => CatalogEventKind.Status, "turn" => CatalogEventKind.Turn, "labels" => CatalogEventKind.Labels,
@@ -287,11 +308,20 @@ internal sealed partial class TerminalCatalog
                 };
                 if (kind is CatalogEventKind.Status or CatalogEventKind.Turn or CatalogEventKind.Labels && data.ValueKind != JsonValueKind.Object)
                     return false;
+                if (kind == CatalogEventKind.Replacement && createdEchoes.Remove(address) && type == "created")
+                    kind = CatalogEventKind.Rename;
+                if (kind == CatalogEventKind.Replacement)
+                {
+                    removedEchoes.Remove(address); // A new owner can reuse an unacknowledged old address.
+                    if (type == "created" && owner != null) BufferPossibleReassignment(owner.Name, address);
+                }
+                if (kind == CatalogEventKind.Removal) { held.Remove(address); createdEchoes.Remove(address); }
+                if (kind != CatalogEventKind.Replacement && held.GetValueOrDefault(address) is { Arrival: null }) return false;
                 bool changed = kind switch {
-                    CatalogEventKind.Labels => Relabel(address, data), CatalogEventKind.Replacement => Update(data),
+                    CatalogEventKind.Replacement or CatalogEventKind.Rename => Update(data),
                     CatalogEventKind.Removal => live.Remove(address), CatalogEventKind.Other => false, _ => Observe(kind, address, data)
                 };
-                return observed?.Invoke(new(kind, address), changed) ?? changed;
+                return !held.ContainsKey(address) && observed(new(kind, address), changed);
             default: return false; // heartbeat or additive protocol extension
         }
     }

@@ -9,13 +9,10 @@ public class KillTests
     const string Local = Peer.Address, Remote = "studio/" + Local, RemoteId = "core-studio";
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
-    static async Task ListMachines(Peer p, string id = RemoteId, string state = "connected") =>
-        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { new { name = "studio", id, state } } });
-
     static async Task<CoreSession> Open(Peer p, bool docs = false)
     {
         var connecting = p.Open();
-        await p.Hello(machines: true, kill: true, docs: docs); await ListMachines(p);
+        await p.Hello(machines: true, kill: true, docs: docs); await p.ListMachines(Peer.Machine());
         await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80,
             terminals = new[] { Peer.Owned(Local), Peer.Owned(Remote) } });
         return await connecting.WaitAsync(Limit);
@@ -76,9 +73,9 @@ public class KillTests
             await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(target).WaitAsync(Limit));
 
         await Reject(new("unknown", Local)); await Reject(new(RemoteId, "t99"));
-        s.RefreshMachines(); await ListMachines(p, state: "unreachable"); await p.Fence();
+        p.AdvancePoll(); await p.ListMachines(Peer.Machine(state: "unreachable")); await p.Fence();
         await Reject(new(RemoteId, Local));
-        s.RefreshMachines(); await ListMachines(p, id: "replacement"); await p.Fence();
+        p.AdvancePoll(); await p.ListMachines(Peer.Machine(id: "replacement")); await p.Fence();
         Assert.AreEqual(Local, s.Terminals.Single().Address);
         await p.TerminalEvent(81, Remote, "created", Peer.Owned(Remote));
         Assert.IsTrue(s.Terminals.Any(t => t.Address == Remote)); // Same displayed address, different machine.

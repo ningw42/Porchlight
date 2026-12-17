@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Security.Principal;
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -112,22 +113,33 @@ sealed class Peer : IDisposable
             throw;
         }
     }
-    internal async Task<CoreSession> Open(CancellationToken token = default, TimeProvider? time = null) =>
-        await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, time).ConfigureAwait(false);
-    internal async Task<CoreSession> OpenSnapshot(object[] terminals, bool docs, bool remote = false,
-        bool save = false, bool run = false, bool exec = false, TimeProvider? time = null, bool terminalGet = false)
+    internal FakeTimeProvider Clock { get; } = new();
+    internal static object Machine(string name = "studio", string id = Studio, string state = "connected") => new { id, name, state };
+    internal Task ReplyMachines(params object[] machines) => Reply(4, new { machines });
+    internal async Task ListMachines(params object[] machines)
     {
-        var opening = Open(time: time);
+        await Call("machine.list");
+        await ReplyMachines(machines);
+    }
+
+    internal void AdvancePoll() => Clock.Advance(TimeSpan.FromSeconds(10));
+    internal async Task<CoreSession> Open(CancellationToken token = default)
+    {
+        return await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, Clock).ConfigureAwait(false);
+    }
+    internal async Task<CoreSession> OpenSnapshot(object[] terminals, bool docs, bool remote = false,
+        bool save = false, bool run = false, bool exec = false, bool terminalGet = false)
+    {
+        var opening = Open();
         await Hello(docs: docs, machines: remote, save: save, run: run, exec: exec, terminalGet: terminalGet);
-        if (remote) await Reply((await Request("machine.list")).Id,
-            new { machines = new[] { new { id = Studio, name = "studio", state = "connected" } } });
+        if (remote) await ListMachines(Machine());
         await Reply((await Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
         return await opening.WaitAsync(TimeSpan.FromSeconds(4));
     }
-    internal async Task RefreshRemote(CoreSession session, string id, string name, string state = "connected")
+    internal async Task PollRemote(string id, string name, string state = "connected")
     {
-        session.RefreshMachines();
-        await Reply((await Request("machine.list")).Id, new { machines = new[] { new { id, name, state } } });
+        AdvancePoll();
+        await ListMachines(Machine(name, id, state));
         await Fence();
     }
     internal static object Space(string id, string folder, params string[] terminals) => new { id, folder, terminals };
@@ -158,6 +170,12 @@ sealed class Peer : IDisposable
         int id = await ReadDocument(remote ? Studio : null);
         await Credit(9, bytes);
         return id;
+    }
+    internal async Task Missed(int seq, params object[] terminals) => await Credit(9, await WriteMissed(seq, terminals));
+    internal async Task<int> WriteMissed(int seq, params object[] terminals)
+    {
+        byte[] line = [.. JsonSerializer.SerializeToUtf8Bytes(new { method = "missed", @params = new { seq, terminals } }), 10];
+        await Write(9, 0, line); return line.Length;
     }
     internal async Task TerminalEvent(int seq, string address, string type, object? data) =>
         await Credit(9, await WriteTerminalEvent(seq, address, type, data));

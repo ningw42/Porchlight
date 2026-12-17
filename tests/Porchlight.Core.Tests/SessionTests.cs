@@ -94,7 +94,8 @@ public class SessionTests
     public async Task MissingDetachAckIsBoundedAndNotProgramExit()
     {
         using var p = new Peer(); await using var s = await p.Connect(); var lease = await p.Attach(s,_=>{});
-        var close = s.DisposeAsync(); await p.Expect(4,2); await close.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        var close = s.DisposeAsync(); await p.Expect(4,2); p.Clock.Advance(TimeSpan.FromSeconds(2));
+        await close.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.AreEqual(EndKind.Detached,(await lease.Completion).Kind); Assert.AreEqual(EndKind.Detached,(await s.Completion).Kind);
     }
     [TestMethod, DataRow(4,"t99",false), DataRow(0,Peer.Address,false), DataRow(9,Peer.Address,false), DataRow(9,Peer.Address,true)]

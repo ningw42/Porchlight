@@ -133,9 +133,10 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                 remaining.Remove(target);
                 var kind = change == CatalogEventKind.Resync || changedTarget == target ? change : CatalogEventKind.Other;
                 entries.TryGetValue(target, out var entry);
-                // A mirror buffered before its alias was listed has no live event to replay.
-                // Reconcile the baseline without losing an alert that still applies.
-                if (entry != null && entry.Machine.Name != machine.Name) kind = CatalogEventKind.Resync;
+                // A buffered mirror or rename echo can carry a newer report without a live edge.
+                // A name change alone must not cancel a pending turn or withdraw an alert.
+                if (entry != null && kind == CatalogEventKind.Other && !entry.Report.SameSupervision(terminal.Report))
+                    kind = CatalogEventKind.Resync;
                 if (entry == null || kind == CatalogEventKind.Replacement || kind == CatalogEventKind.Resync && terminal.Report.Turn < entry.Report.Turn)
                 {
                     if (entry != null) Baseline(entry);

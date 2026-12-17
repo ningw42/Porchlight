@@ -12,9 +12,8 @@ public class LayoutRpcTests
     public async Task RemoteAndLocalTwinReceiveOnlyTheirOwnLayouts()
     {
         using var p = new Peer(); var open = p.Open();
-        await p.Hello(machines: true, docs: true); await p.Call("machine.list");
-        await p.Reply(4, new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "connected" },
-            new { id = "offline", name = "away", state = "unreachable" } } });
+        await p.Hello(machines: true, docs: true);
+        await p.ListMachines(Peer.Machine(), Peer.Machine("away", "offline", state: "unreachable"));
         await p.Call("events.subscribe");
         await p.Reply(2, new { channel = 9, seq = 80, terminals = new[] { Peer.Target(), Peer.Target("studio/t74") } });
         await using var s = await open.WaitAsync(TimeSpan.FromSeconds(4));
@@ -68,20 +67,35 @@ public class LayoutRpcTests
         Assert.IsFalse(s.Directory.AwaitingLayout(s.Directory.Machines.Single()));
     }
 
+    [TestMethod]
+    public async Task AWriteAndItsWarningFollowTheMachineAcrossRename()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t1")], docs: true, remote: true, save: true);
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout());
+        var (write, args) = await p.Request("doc.set"); Peer.CheckDocument(args, Peer.Studio);
+        await p.PollRemote(Peer.Studio, "office");
+        await p.Refuse(write); await p.Fence();
+        StringAssert.StartsWith(s.Directory.LayoutWarning, "office:");
+        await p.PollRemote(Peer.Studio, "desk");
+        StringAssert.StartsWith(s.Directory.LayoutWarning, "desk:");
+        Assert.AreEqual("desk/t1", s.Terminals.Single().Address);
+    }
+
     [TestMethod, DataRow("original"), DataRow("replacement")]
     public async Task RetiredReplyCannotOverwriteReconnectedOrReassignedMachine(string currentId)
     {
         using var p = new Peer(); var open = p.Open();
-        Task Listing(string id, string state) => p.Reply(4, new { machines = new[] { new { id, name = "studio", state } } });
-        await p.Hello(machines: true, docs: true); await p.Call("machine.list"); await Listing("original", "connected");
+        await p.Hello(machines: true, docs: true); await p.ListMachines(Peer.Machine(id: "original"));
         await p.Call("events.subscribe");
         await p.Reply(2, new { channel = 9, seq = 80, terminals = new[] { Peer.Target("studio/t74") } });
         await using var s = await open.WaitAsync(TimeSpan.FromSeconds(4));
         await p.ReadDocument(); // Leave the local request pending throughout both refreshes.
         int retired = await p.ReadDocument("original");
-        s.RefreshMachines(); await p.Call("machine.list"); await Listing("original", "unreachable"); await p.Fence();
+        p.AdvancePoll(); await p.ListMachines(Peer.Machine(id: "original", state: "unreachable")); await p.Fence();
         Assert.IsEmpty(s.Terminals);
-        s.RefreshMachines(); await p.Call("machine.list"); await Listing(currentId, "connected");
+        p.AdvancePoll(); await p.ListMachines(Peer.Machine(id: currentId));
         int current = await p.ReadDocument(currentId); Assert.AreNotEqual(retired, current);
         await p.Reply(current, Layout("Current")); await p.Reply(retired, Layout("Stale")); await p.Fence();
         if (currentId != "original")

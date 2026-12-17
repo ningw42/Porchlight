@@ -5,7 +5,7 @@ Invoke-SmokeFixture -Test {
     # Only the first pair may attach. Settle the viewer outside each sample.
     $spaces = @(SpacePattern core-local bench-1; SpacePattern core-local bench-2)
     $strip = FindId TerminalTabs
-    $state.switchesOnly = $true
+    $state.switchesOnly = [Diagnostics.Stopwatch]::StartNew()
     $times = for ($i = 0; $i -lt 14; $i++) {
         $which = $i % 2; $address = "t$($which+1)00"
         $match = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, "TerminalTab-$address")

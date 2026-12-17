@@ -36,10 +36,9 @@ public sealed partial class CoreSession : IAsyncDisposable
     IReadOnlyList<Machine> machines = [];
     MachineDirectory directory = new([], []);
     readonly TimeProvider time;
-    ITimer? machinePoll;
+    MachineWatch? machineWatch;
     bool supportsDocuments, supportsCheckout, supportsLabel;
-    ulong publishedSeq, machinesConfirmedThrough;
-    ulong? machineListRequestedAt;
+    ulong machinesConfirmedThrough;
     // Odd IDs are unique user actions, allocated under gate.
     // Even IDs >= 6 remain reader-owned metadata requests.
     int nextActionId = 3, nextMetadataId = 6;
@@ -95,13 +94,13 @@ public sealed partial class CoreSession : IAsyncDisposable
         }, null, TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan), SendSeen);
     }
 
-    internal static async Task<CoreSession> FromConnectedPipeAsync(Stream pipe, CancellationToken token = default, TimeProvider? time = null)
+    internal static async Task<CoreSession> FromConnectedPipeAsync(Stream pipe, CancellationToken token, TimeProvider time)
     {
         ArgumentNullException.ThrowIfNull(pipe);
         CoreSession? session = null;
         try
         {
-            session = new(pipe, time ?? TimeProvider.System);
+            session = new(pipe, time);
             token.ThrowIfCancellationRequested();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10), session.time);
             using var setup = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
@@ -171,52 +170,31 @@ public sealed partial class CoreSession : IAsyncDisposable
         var sub = Wire.Result(f.Bytes, 2, "events.subscribe");
         events = Wire.Channel(sub); catalog.Snapshot(sub);
         machinesConfirmedThrough = catalog.Sequence;
+        if (SupportsMachineList)
+        {
+            machineWatch = new(time, gate, () => { if (!Stopping) Enqueue(MachineListRequest()); });
+            catalog.UnavailableAlias += machineWatch.ObserveAlias;
+            catalog.Resynced += machineWatch.Missed;
+        }
         if (supportsDocuments) RefreshDocuments(); // Queued until negotiation ends; covers snapshot and early events.
         UpdateCatalog(); // Establish the subscription baseline before replaying early live events.
         foreach (var e in early)
         {
             if (e.Channel != events) throw new InvalidDataException();
-            catalog.Consume(e.Bytes, ObserveCatalog);
+            catalog.Consume(e.Bytes, directory, ObserveCatalog);
             if (e.Bytes.Length != 0) await Wire.WriteAsync(pipe, Wire.Credit(e), ct).ConfigureAwait(false);
         }
         if (supportsDocuments)
         {
             catalog.DocumentChanged += alias => {
-                var machine = machines.FirstOrDefault(m => m.Available && m.RouteAlias == alias);
-                if (machine != null) RequestDocument(machine);
+                if (directory.FindAlias(alias) is { Available: true } machine) RequestDocument(machine);
             };
-            catalog.DocumentsMissed += RefreshDocuments;
+            catalog.Resynced += RefreshDocuments;
         }
-        lock (gate) ScheduleMachinePoll();
+        lock (gate) machineWatch?.Start(directory, catalog.Sequence, catalog.HasHolds);
     }
-
-    // Called after negotiation or a processed list reply, under gate. Explicit refreshes
-    // consume the same one-shot timer and in-flight slot as automatic refreshes.
-    void ScheduleMachinePoll()
-    {
-        if (Stopping || !machines.Any(m => m.State == "connecting")) return;
-        ITimer? scheduled = null;
-        machinePoll = scheduled = time.CreateTimer(_ => {
-            // Dispose cannot retract an old callback already waiting for gate.
-            lock (gate) if (machinePoll == scheduled) RefreshMachines();
-        }, null, TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
-    }
-
-    void CancelMachinePoll() { machinePoll?.Dispose(); machinePoll = null; }
 
     static Frame MachineListRequest() => new(0, Kind.Data, Wire.Request(MachineListId, "machine.list", new { }));
-
-    public void RefreshMachines()
-    {
-        lock (gate)
-        {
-            if (!SupportsMachineList || machineListRequestedAt != null || Stopping) return;
-            CancelMachinePoll();
-            // Only observations predating this request can be confirmed by its reply.
-            machineListRequestedAt = publishedSeq;
-            Enqueue(MachineListRequest());
-        }
-    }
 
     void CheckConnected()
     {
@@ -383,7 +361,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         lock (gate)
         {
             finished = true;
-            CancelMachinePoll();
+            machineWatch?.Stop();
             foreach (var call in mutations.Values) call.Reply.SetCanceled();
             mutations.Clear();
             foreach (var lease in attachments)
@@ -453,8 +431,12 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes, ObserveCatalog)) CatalogChanged?.Invoke();
-                lock (gate) if (!closing && f.Bytes.Length != 0) Enqueue(Wire.Credit(f));
+                if (catalog.Consume(f.Bytes, directory, ObserveCatalog)) CatalogChanged?.Invoke();
+                lock (gate) if (!Stopping && f.Bytes.Length != 0)
+                {
+                    Enqueue(Wire.Credit(f));
+                    machineWatch?.Consumed(catalog.Sequence, catalog.HasHolds);
+                }
                 continue;
             }
 
@@ -534,6 +516,11 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     bool ObserveCatalog(CatalogEvent change, bool changed)
     {
+        if (change.Kind == CatalogEventKind.Rename)
+        {
+            if (changed) UpdateCatalog(); // Not terminal activity: preserve probes and pending turns.
+            return changed;
+        }
         var target = directory.ResolveAddress(change.Address);
         if (supportsCheckout && changed && target != null) checkoutNames.MarkExpiredForRefresh(target.MachineId);
         // A later removal can settle a lost terminal that was already absent from the live list.
@@ -548,26 +535,31 @@ public sealed partial class CoreSession : IAsyncDisposable
     void AcceptMachines(JsonElement reply)
     {
         var previous = machines;
+        ulong requestedAt;
         lock (gate)
         {
-            if (machineListRequestedAt == null) throw new InvalidDataException();
+            requestedAt = machineWatch?.RequestedAt ?? throw new InvalidDataException();
             machines = MachineDirectory.ReadMachines(Identity, Wire.Result(reply, MachineListId, "machine.list"));
         }
+        if (machineWatch.PassivePoll) catalog.ExpireUnpairedRemovals(requestedAt);
         bool changed = !previous.SequenceEqual(machines);
         if (changed)
         {
-            // Retire the prior binding, not full records buffered since the last confirmed listing.
             var current = machines.ToDictionary(m => m.Id);
-            foreach (var old in previous)
-                if (!old.IsLocal && current.GetValueOrDefault(old.Id)?.Name != old.Name) catalog.RetireRoute(old, machinesConfirmedThrough);
+            catalog.Rebind(previous, current, machinesConfirmedThrough, requestedAt);
             if (supportsDocuments) ReconcileLayouts(current);
-            UpdateCatalog();
         }
+        machinesConfirmedThrough = requestedAt;
+        foreach (var (address, wasLive) in catalog.SettleRemovals(machinesConfirmedThrough))
+        {
+            if (directory.ResolveAddress(address) is not { } target) continue;
+            changed |= wasLive || catalog.IsLive(address);
+            if (supportsTerminalGet) changed |= RecheckRemovedTab(target);
+        }
+        if (changed) UpdateCatalog();
         lock (gate)
         {
-            machinesConfirmedThrough = machineListRequestedAt.Value;
-            machineListRequestedAt = null;
-            ScheduleMachinePoll();
+            if (!Stopping) machineWatch.Confirmed(directory, catalog.HasHolds);
         }
         if (changed) CatalogChanged?.Invoke();
     }
@@ -620,10 +612,9 @@ public sealed partial class CoreSession : IAsyncDisposable
             bool available = machine?.Available == true;
             var address = result.GetProperty("terminal").GetProperty("address").GetString();
             bool matches = address == lease.RequestAddress || machine != null && address == machine.AddressOf(lease.Target.LocalId);
-            // A retired route can still answer its pinned request. Only use that grant
-            // to CLOSE, and only keep this pipe if another viewer needs it.
-            if (ch == events || OnChannel(ch) != null || !matches ||
-                !available && (!lease.Detaching || !PipeNeeded(lease)))
+            // A pinned grant can arrive after a drop. Validate it for CLOSE only;
+            // the directory subscription must survive even when this was the sole viewer.
+            if (ch == events || OnChannel(ch) != null || !matches || !available && !lease.Detaching)
                 throw new CoreException("Unexpected attach channel or terminal identity. Reconnect and reselect.");
             lease.Grant(ch, available, helloAuto && Wire.Flag(result, "automatic_input"));
             if (lease.Detaching)
@@ -710,7 +701,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (!closing && !finished)
             {
                 closing = true;
-                CancelMachinePoll();
+                machineWatch?.Stop();
                 foreach (var lease in attachments) BeginDetach(lease);
                 if (!PipeNeeded()) stop.Cancel();
             }
