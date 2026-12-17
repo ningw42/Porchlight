@@ -238,6 +238,24 @@ public class AttachmentTests
         finally { renderer.Release(); p.Dispose(); }
     }
 
+    [TestMethod]
+    public async Task SolePendingGrantAfterDropClosesOnlyItsChannel()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t74")], docs: false, remote: true);
+        p.AdvancePoll(); await p.Call("machine.list");
+        var lease = s.Attach(new(Peer.Studio, Peer.Address), 24, 80, _ => { });
+        int id = (await p.Request("terminal.attach")).Id;
+        lease.Input([1]);
+        await p.Reply(4, new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "unreachable" } } });
+        await p.Attached(id, address: "studio/t74");
+        Assert.IsFalse(await lease.Accepted.WaitAsync(Limit));
+        Assert.IsEmpty(await p.Expect(4, 2)); await p.Write(4, 2, []);
+        Assert.IsTrue((await lease.Completion.WaitAsync(Limit)).IsLocalDetach);
+        await p.PollRemote(Peer.Studio, "studio");
+        Assert.AreEqual("studio/t74", s.Terminals.Single().Address);
+    }
+
     [TestMethod, DataRow("studio/t74"), DataRow("office/t74")]
     public async Task GrantDuringRenameAcceptsRequestOrCurrentAlias(string granted)
     {

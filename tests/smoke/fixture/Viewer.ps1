@@ -84,8 +84,8 @@ function SendCatalogEdit([string[]]$edits, [string]$route, [hashtable]$end, [swi
 }
 function SendMachineEdit([ValidateSet('drop','reconnect','rename','add','remove')][string]$operation,
     [string]$id, [string]$Name, [string]$Status, [hashtable[]]$Terminals, [hashtable]$Layout) {
-    $state.machineEdit = @{ id=$id; name=$Name; status=$PSBoundParameters['Status']; terminals=$Terminals; layout=$Layout }
-    SendCatalogEdit $operation
+    $state.machineEdit = @{ operation=$operation; id=$id; name=$Name; status=$PSBoundParameters['Status']; terminals=$Terminals; layout=$Layout }
+    SendCatalogEdit machine
 }
 function SendAgentEvent($type, $address, $data) {
     $state.agentEvent = @{ type=$type; terminal=$address; data=$data }

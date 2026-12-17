@@ -146,6 +146,15 @@ public sealed partial class CoreSession
     bool NeedsProbe(LayoutSlot slot, string localId) =>
         !slot.Retained.Contains(localId) && !IsLiveOrLaunching(slot.Machine, localId);
 
+    // A confirmed removal can follow holder_lost long after the mirror disappeared.
+    bool RecheckRemovedTab(TerminalRef target)
+    {
+        if (!slots.TryGetValue(target.MachineId, out var slot)) return false;
+        foreach (var probe in terminalRequests.Values)
+            if (probe.Slot == slot && probe.LocalId == target.LocalId) probe.Stale = true;
+        return slot.Retained.Remove(target.LocalId);
+    }
+
     void ProbeMissing(LayoutSlot slot)
     {
         lock (gate) if (Stopping) return;

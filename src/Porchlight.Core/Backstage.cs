@@ -23,6 +23,7 @@ internal sealed partial class TerminalCatalog
     sealed record Edge(string? Parent, string? Label, ulong Sequence)
     {
         public string? SavedSpace;
+        public ulong ParentSince { get; init; } = Sequence;
     }
     readonly Dictionary<string, Edge> lineage = [];
     public bool IsChild(string address) => lineage.GetValueOrDefault(address)?.Parent != null;

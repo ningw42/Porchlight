@@ -4,6 +4,10 @@ $utf8 = [Text.Encoding]::UTF8
 function Reply($id, $result) {
     ,$utf8.GetBytes((@{ jsonrpc='2.0'; id=$id; result=$result } | ConvertTo-Json -Depth 20 -Compress))
 }
+function Refuse($id) {
+    $refusal = @{ jsonrpc='2.0'; id=$id; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
+    WriteFrame 0 0 ($utf8.GetBytes($refusal))
+}
 function WriteFrame([uint32]$channel, [byte]$kind, [byte[]]$bytes) {
     $writer.Write($channel); $writer.Write($kind); $writer.Write($bytes.Length); $writer.Write($bytes)
 }
@@ -58,8 +62,7 @@ function SendClose($step) {
         }
         'accept' { WriteFrame 0 0 (Reply $kill.id @{ address=$kill.address; state='finished'; reason='killed' }) }
         'refuse' {
-            $refusal = @{ jsonrpc='2.0'; id=$kill.id; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
-            WriteFrame 0 0 ($utf8.GetBytes($refusal))
+            Refuse $kill.id
         }
         default { throw "Unexpected close step: $step" }
     }
@@ -192,7 +195,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
         $machineEdit = $state.machineEdit
         $state.catalogEdit = [Threading.Tasks.TaskCompletionSource[string]]::new()
         switch ($edit) {
-            { $_ -in 'drop','reconnect','rename','add','remove' } { EditMachine $edit $machineEdit }
+            'machine' { EditMachine $machineEdit.operation $machineEdit }
             { $_ -in 'confirm-create','confirm-after-navigation' } {
                 if (!$run -or $state.nextTerminal) { throw 'No isolated create to confirm' }
                 # No CLOSE or attach is authorized by a late confirmation after navigation.
@@ -208,8 +211,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
             }
             'refuse-attach' {
                 if (!$heldAttachReply) { throw 'No held attachment to refuse' }
-                $refusal = @{ jsonrpc='2.0'; id=$heldAttachId; error=@{code=-32000; message='fixture refusal'} } | ConvertTo-Json -Compress
-                WriteFrame 0 0 ($utf8.GetBytes($refusal))
+                Refuse $heldAttachId
                 if ($heldChannel -eq $auxiliary) { $auxiliary = 0 } else { ReleaseRoot $heldView }
                 $heldView.activeAddress = $null; $heldAttachReply = $null
             }
@@ -403,6 +405,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
             }
             $listed = $true
             $result = @{ machines=@($machines.Values) }
+            $available = @($machines.Values | Where-Object state -CEQ connected | ForEach-Object id)
         }
         'events.subscribe' {
             if (!$listed -or $subscribed) { throw 'Expected one subscription after the initial machine.list' }; $subscribed = $true
@@ -501,8 +504,10 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
         'doc.get' {
             if ($request.params.name -cne 'porchlight') { throw 'Unexpected document request' }
             $machine = $request.params.on ?? 'core-local'
-            if ($machine -cne 'core-local' -and $machines[$machine].state -cne 'connected') {
-                throw 'Layout read before route connected'
+            if ($machine -cne 'core-local') {
+                if ($machine -cnotin $available) { throw 'Layout read before route connected' }
+                # A missed snapshot can invalidate documents before a silent drop is discovered.
+                if ($machines[$machine].state -cne 'connected') { Refuse $request.id; continue messages }
             }
             if (!$layouts[$machine]) { $layouts[$machine] = @{ version=0; value=$null } }
             $result = $layouts[$machine]

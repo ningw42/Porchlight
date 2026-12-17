@@ -76,11 +76,9 @@ public class RemoteTests
         await p.PollRemote(Id, "office", "connecting");
         Assert.IsEmpty(s.Directory.SpacesFor(remote));
         await ExpectMachinePoll(p, p.Clock); await Machines(p, Machine("office", state: "needs_login")); await p.Fence();
-        byte[] missed = [.. JsonSerializer.SerializeToUtf8Bytes(new { method = "missed", @params = new {
-            seq = 81, terminals = new[] { Peer.Target("office/t2") } } }), 10];
-        await p.Write(9, 0, missed);
+        int missed = await p.WriteMissed(81, Peer.Target("office/t2"));
         await p.Reply(await p.ReadDocument(), Peer.Layout()); // missed also invalidates Local.
-        await p.Credit(9, missed.Length); await p.Call("machine.list"); await Machines(p, Machine("office"));
+        await p.Credit(9, missed); await p.Call("machine.list"); await Machines(p, Machine("office"));
         await p.Reply(await p.ReadDocument(Id), Peer.Layout(Peer.Space("saved", "/Updated", "t2"))); await p.Fence();
         Assert.AreEqual("Updated", s.Terminals.Single().Space.DisplayName);
         await p.TerminalEvent(82, "office/t2", "removed", null);
@@ -139,6 +137,19 @@ public class RemoteTests
         clock.Advance(TimeSpan.FromMilliseconds(1)); await p.Call("machine.list");
         await Machines(p, Machine(state: state)); await p.Fence();
         Assert.AreEqual(0, changes);
+    }
+
+    [TestMethod]
+    public async Task AnOfflineAliasHintDuringAPollGetsOneChanceToResolve()
+    {
+        using var p = new Peer();
+        await using var s = await OpenConnecting(p, p.Clock, [Machine(state: "unreachable")]);
+        p.AdvancePoll(); await p.Call("machine.list");
+        await p.TerminalEvent(81, Remote, "created", Peer.Owned(Remote));
+        await Machines(p, Machine(state: "unreachable")); await p.Call("machine.list");
+        await p.TerminalEvent(82, Remote, "title", new { title = "ready" });
+        await Machines(p, Machine()); await p.Fence();
+        Assert.AreEqual(Remote, s.Terminals.Single().Address);
     }
 
     [TestMethod]
@@ -239,6 +250,12 @@ public class RemoteTests
         await Machines(p, Machine(id:refreshedId)); // even a matching alias can now refer to a different machine
         await p.Attached(id,address:replyAddress,auto:false);
         Assert.AreEqual(valid,await lease.Accepted.WaitAsync(TimeSpan.FromSeconds(4)));
+        if (refreshedId != Id)
+        {
+            Assert.IsEmpty(await p.Expect(4, 2)); await p.Write(4, 2, []);
+            Assert.IsTrue((await lease.Completion).IsLocalDetach); await p.Fence();
+            return;
+        }
         if (!valid) { Assert.AreEqual(EndKind.Disconnected,(await s.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind); await p.ExpectEnd(); return; }
         CollectionAssert.AreEqual(new byte[]{65},await p.Expect(4,0));
         lease.Input([27,91,99], synchronousReply:true); // older remote path: must still send DATA
@@ -247,8 +264,8 @@ public class RemoteTests
         await p.Detach(lease,4); await p.Fence();
     }
 
-    [TestMethod, DataRow(false), DataRow(true)]
-    public async Task SimultaneousSwapKeepsTwinsAndTheirForeignChildrenWithTheirOriginalOwners(bool eventsFirst)
+    [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(true, true)]
+    public async Task SimultaneousSwapKeepsTwinsAndTheirForeignChildrenWithTheirOriginalOwners(bool eventsFirst, bool interleaved)
     {
         using var p = new Peer();
         static object Twin(string alias, string owner) => new { address = alias + "/t1", state = "live", name = owner, labels = Peer.Labels };
@@ -264,15 +281,54 @@ public class RemoteTests
         {
             await p.TerminalEvent(81, "a/t1", "removed", null);
             if (eventsFirst) await p.Call("machine.list");
-            await p.TerminalEvent(82, "b/t1", "removed", null);
-            await p.TerminalEvent(83, "a/t1", "created", Twin("a", "right"));
-            await p.TerminalEvent(84, "b/t1", "created", Twin("b", "left"));
+            if (interleaved) await p.TerminalEvent(82, "b/t1", "created", Twin("b", "left"));
+            await p.TerminalEvent(83, "b/t1", "removed", null);
+            await p.TerminalEvent(84, "a/t1", "created", Twin("a", "right"));
+            if (!interleaved) await p.TerminalEvent(85, "b/t1", "created", Twin("b", "left"));
             await p.Fence();
         }
         if (eventsFirst) { await Echo(); Check("a", "b"); }
         else { p.AdvancePoll(); await p.Call("machine.list"); }
         await Machines(p, Machine("b", "left"), Machine("a", "right")); await p.Fence(); Check("b", "a");
         if (!eventsFirst) { await Echo(); Check("b", "a"); }
+    }
+
+    [TestMethod]
+    public async Task ExitAtANewAliasBeforeConfirmationCannotResurrectTheOldMirror()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(Remote)], docs: false, remote: true);
+        await p.TerminalEvent(81, Remote, "removed", null); await p.Call("machine.list");
+        await p.TerminalEvent(82, "office/t74", "created", Peer.Owned("office/t74"));
+        await p.TerminalEvent(83, "office/t74", "finished", new { reason = "exited" });
+        await Machines(p, Machine("office")); await p.Fence();
+        Assert.IsEmpty(s.Terminals);
+    }
+
+    [TestMethod]
+    public async Task AnAmbiguousMidSessionListingFailsClosed()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(Remote)], docs: false, remote: true);
+        p.AdvancePoll(); await p.Call("machine.list");
+        await Machines(p, Machine(), Machine(Alias, "other"));
+        Assert.AreEqual(EndKind.Disconnected, (await s.GatewayEnded.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
+        Assert.IsEmpty(s.Directory.Machines); Assert.IsEmpty(s.Terminals);
+    }
+
+    [TestMethod]
+    public async Task AReplacementAliasDoesNotInheritThePreviousOwnersExpectedRemovalEcho()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(Remote)], docs: false, remote: true);
+        await p.PollRemote(Id, "office");
+        p.AdvancePoll(); await p.Call("machine.list");
+        await Machines(p, Machine("office"), Machine(Alias, "replacement")); await p.Fence();
+        await p.TerminalEvent(81, Remote, "created", Peer.Owned(Remote));
+        Assert.AreEqual(2, s.Terminals.Count);
+        await p.TerminalEvent(82, Remote, "removed", null);
+        await p.Call("machine.list"); await Machines(p, Machine("office"), Machine(Alias, "replacement")); await p.Fence();
+        Assert.AreEqual(Id, s.Terminals.Single().Target.MachineId);
     }
 
     [TestMethod, DataRow(false), DataRow(true)]

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Core.Tests;
@@ -215,6 +214,25 @@ public class TerminalOwnershipTests
         Assert.AreEqual("studio/t1", s.Terminals.Single().Address);
     }
 
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task AResyncCannotReconnectAnOrphanToAReplacementOwner(bool removedFirst)
+    {
+        using var p = new Peer();
+        var root = Peer.Owned("studio/t1"); var child = Agent("t2", "studio/t1");
+        await using var s = await p.OpenSnapshot([root, child], docs: false, remote: true);
+        Assert.AreEqual(Peer.Studio, s.Directory.Backstage.Single().Origin.Id);
+        if (removedFirst)
+        {
+            p.AdvancePoll(); await p.Call("machine.list"); await p.Reply(4, new { machines = Array.Empty<object>() }); await p.Fence();
+            Assert.IsEmpty(s.Directory.Backstage);
+        }
+        await p.Missed(81, root, child);
+        await p.Reply((await p.Request("machine.list")).Id, new { machines = new[] { new { id = "replacement", name = "studio", state = "connected" } } });
+        await p.Fence();
+        Assert.AreEqual("replacement", s.Terminals.Single().Target.MachineId);
+        Assert.IsEmpty(s.Directory.Backstage);
+    }
+
     [TestMethod]
     public async Task ReassignedAliasDoesNotInheritThePreviousMachinesLiveTree()
     {
@@ -255,9 +273,7 @@ public class TerminalOwnershipTests
         var child = Agent("studio/t3", "studio/t1");
         if (resync)
         {
-            byte[] missed = [.. JsonSerializer.SerializeToUtf8Bytes(new { method = "missed",
-                @params = new { seq = 84, terminals = new[] { child, root } } }), 10];
-            await p.Write(9, 0, missed); await p.Credit(9, missed.Length);
+            await p.Missed(84, child, root);
         }
         else
         {

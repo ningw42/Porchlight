@@ -68,6 +68,22 @@ public class LayoutRpcTests
         Assert.IsFalse(s.Directory.AwaitingLayout(s.Directory.Machines.Single()));
     }
 
+    [TestMethod]
+    public async Task AWriteAndItsWarningFollowTheMachineAcrossRename()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t1")], docs: true, remote: true, save: true);
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout());
+        var (write, args) = await p.Request("doc.set"); Peer.CheckDocument(args, Peer.Studio);
+        await p.PollRemote(Peer.Studio, "office");
+        await p.Refuse(write); await p.Fence();
+        StringAssert.StartsWith(s.Directory.LayoutWarning, "office:");
+        await p.PollRemote(Peer.Studio, "desk");
+        StringAssert.StartsWith(s.Directory.LayoutWarning, "desk:");
+        Assert.AreEqual("desk/t1", s.Terminals.Single().Address);
+    }
+
     [TestMethod, DataRow("original"), DataRow("replacement")]
     public async Task RetiredReplyCannotOverwriteReconnectedOrReassignedMachine(string currentId)
     {

@@ -310,6 +310,24 @@ public class LayoutReconciliationTests
     }
 
     [TestMethod]
+    public async Task OnlyConfirmedRemoteRemovalRechecksARetainedTab()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Target("studio/t1")], docs: true, remote: true, save: true, terminalGet: true);
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(Peer.Space("work", "", "t1"))); await p.Fence();
+        int lost = await p.WriteTerminalEvent(81, "studio/t1", "lost", null);
+        int probe = await Probe(p, Peer.Studio + "/t1"); await p.Credit(9, lost);
+        await p.Reply(probe, new { reason = "holder_lost" }); await p.Fence();
+        await p.TerminalEvent(82, "studio/t1", "removed", null);
+        await p.Call("machine.list"); await p.Fence();
+        await p.Reply(4, new { machines = new[] { new { id = Peer.Studio, name = "studio", state = "connected" } } });
+        await p.Refuse(await Probe(p, Peer.Studio + "/t1"), "not_found");
+        await Save(p, 1, [], Peer.Studio); await p.Fence();
+        Assert.IsEmpty(s.Directory.SpacesFor(s.Directory.FindMachine(Peer.Studio)!));
+    }
+
+    [TestMethod]
     public async Task RemovalOfAnAlreadyLostTabRechecksItsRecoveryState()
     {
         using var p = new Peer();

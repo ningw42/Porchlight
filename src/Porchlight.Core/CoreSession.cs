@@ -547,7 +547,12 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (supportsDocuments) ReconcileLayouts(current);
         }
         machinesConfirmedThrough = requestedAt;
-        changed |= catalog.SettleRemovals(machinesConfirmedThrough);
+        foreach (var (address, wasLive) in catalog.SettleRemovals(machinesConfirmedThrough))
+        {
+            if (directory.ResolveAddress(address) is not { } target) continue;
+            changed |= wasLive || catalog.IsLive(address);
+            if (supportsTerminalGet) changed |= RecheckRemovedTab(target);
+        }
         if (changed) UpdateCatalog();
         lock (gate)
         {
@@ -604,10 +609,9 @@ public sealed partial class CoreSession : IAsyncDisposable
             bool available = machine?.Available == true;
             var address = result.GetProperty("terminal").GetProperty("address").GetString();
             bool matches = address == lease.RequestAddress || machine != null && address == machine.AddressOf(lease.Target.LocalId);
-            // A retired route can still answer its pinned request. Only use that grant
-            // to CLOSE, and only keep this pipe if another viewer needs it.
-            if (ch == events || OnChannel(ch) != null || !matches ||
-                !available && (!lease.Detaching || !PipeNeeded(lease)))
+            // A pinned grant can arrive after a drop. Validate it for CLOSE only;
+            // the directory subscription must survive even when this was the sole viewer.
+            if (ch == events || OnChannel(ch) != null || !matches || !available && !lease.Detaching)
                 throw new CoreException("Unexpected attach channel or terminal identity. Reconnect and reselect.");
             lease.Grant(ch, available, helloAuto && Wire.Flag(result, "automatic_input"));
             if (lease.Detaching)

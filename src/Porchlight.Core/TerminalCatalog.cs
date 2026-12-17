@@ -130,14 +130,14 @@ internal sealed partial class TerminalCatalog
         foreach (var t in p.GetProperty("terminals").EnumerateArray())
         {
             if (Wire.Text(t, "address") is { } address) absent.Remove(address);
-            Update(t);
+            Update(t, snapshot: true);
         }
         foreach (var address in absent)
             if (watch?.Bound(address) == true) held[address] = new(seq);
             else live.Remove(address);
     }
 
-    bool Update(JsonElement t)
+    bool Update(JsonElement t, bool snapshot = false)
     {
         var id = t.GetProperty("address").GetString();
         if (!LiveTerminal.IsAddress(id)) return false;
@@ -149,7 +149,11 @@ internal sealed partial class TerminalCatalog
         var state = t.GetProperty("state").GetString();
         if (state is not ("live" or "finished")) return live.Remove(id!);
         var prior = lineage.GetValueOrDefault(id!);
-        var edge = new Edge(parent, label, seq);
+        // A resync repeats wire addresses even after we severed a retired parent's link.
+        if (snapshot && prior?.Parent == "" && parent != null) parent = "";
+        var edge = new Edge(parent, label, seq) {
+            ParentSince = snapshot && prior != null && prior.Parent == parent ? prior.ParentSince : seq
+        };
         if (state != "live" || t.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String)
         {
             held.Remove(id!);
@@ -286,7 +290,7 @@ internal sealed partial class TerminalCatalog
                 if (type == "removed" && watch?.Bound(address) == true)
                 {
                     watch.Removed();
-                    if (live.ContainsKey(address)) held[address] = new(seq);
+                    held[address] = new(seq);
                     return false;
                 }
                 if (LiveTerminal.AliasOf(address) is { } remote) watch?.ObserveAlias(remote);
@@ -301,6 +305,11 @@ internal sealed partial class TerminalCatalog
                     return false;
                 if (kind == CatalogEventKind.Replacement && createdEchoes.Remove(address) && type == "created")
                     kind = CatalogEventKind.Rename;
+                if (kind == CatalogEventKind.Replacement)
+                {
+                    removedEchoes.Remove(address); // A new owner can reuse an unacknowledged old address.
+                    if (type == "created" && watch?.Bound(address) == true) BufferTwin(address);
+                }
                 if (kind == CatalogEventKind.Removal) { held.Remove(address); createdEchoes.Remove(address); }
                 if (kind != CatalogEventKind.Replacement && held.GetValueOrDefault(address) is { Arrival: null }) return false;
                 bool changed = kind switch {

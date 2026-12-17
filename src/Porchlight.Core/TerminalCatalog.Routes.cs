@@ -13,6 +13,17 @@ internal sealed partial class TerminalCatalog
     readonly Dictionary<string, Hold> held = [];
     public bool HasHolds => held.Count != 0;
 
+    // In an interleaved swap the first new mirror can occupy the other owner's
+    // address before that owner's removal. Keep both originals until the listing.
+    void BufferTwin(string address)
+    {
+        if (held.Count == 0 || held.ContainsKey(address) || !live.ContainsKey(address)) return;
+        string id = LiveTerminal.LocalIdOf(address);
+        if (!held.Keys.Any(old => LiveTerminal.LocalIdOf(old) == id)) return;
+        held.Add(address, new(seq));
+        removedEchoes.Add(address);
+    }
+
     void Release(string address)
     {
         if (!held.Remove(address, out var hold) || hold.Arrival == null) return;
@@ -20,16 +31,16 @@ internal sealed partial class TerminalCatalog
         lineage[address] = hold.Lineage!;
     }
 
-    public bool SettleRemovals(ulong confirmedThrough)
+    public IEnumerable<(string Address, bool WasLive)> SettleRemovals(ulong confirmedThrough)
     {
-        bool changed = false;
         foreach (var (address, hold) in held)
             if (hold.Sequence <= confirmedThrough)
             {
-                changed |= live.Remove(address);
+                removedEchoes.Remove(address);
+                bool wasLive = live.Remove(address);
                 Release(address);
+                yield return (address, wasLive);
             }
-        return changed;
     }
 
     readonly HashSet<string> removedEchoes = [], createdEchoes = [];
@@ -55,7 +66,7 @@ internal sealed partial class TerminalCatalog
         var lifted = new List<(string Address, Edge Edge, Entry? Entry)>();
         foreach (var (address, edge) in lineage)
         {
-            var updated = edge.Parent is { } parent && Move(parent, edge.Sequence) is { } next
+            var updated = edge.Parent is { } parent && Move(parent, edge.ParentSince) is { } next
                 ? edge with { Parent = next } : edge;
             if (Move(address, edge.Sequence) is not { } destination)
             {
@@ -68,15 +79,15 @@ internal sealed partial class TerminalCatalog
             if (entry != null && !held.ContainsKey(address)) removedEchoes.Add(address);
             lifted.Add((destination, updated, entry));
         }
-        foreach (var (_, _, entry) in lifted)
-            if (entry != null) Release(entry.Address);
+        foreach (var address in held.Keys)
+            if (LiveTerminal.AliasOf(address) is { } alias && moves.ContainsKey(alias)) Release(address);
         foreach (var (address, edge, entry) in lifted)
         {
             if (lineage.TryGetValue(address, out var buffered)) buffered.SavedSpace = edge.SavedSpace;
             else lineage.Add(address, edge);
             if (entry == null) continue;
             if (live.TryGetValue(address, out var mirror)) live[address] = mirror with { FirstSeen = entry.FirstSeen };
-            else
+            else if (buffered == null) // A buffered edge without a live mirror already exited.
             {
                 live[address] = entry with { Address = address };
                 createdEchoes.Add(address);
@@ -100,7 +111,7 @@ internal sealed partial class TerminalCatalog
                     createdEchoes.Remove(address);
                 }
             }
-            else if (edge.Sequence <= confirmedThrough && edge.Parent is { } parent &&
+            else if (edge.ParentSince <= confirmedThrough && edge.Parent is { } parent &&
                 LiveTerminal.AliasOf(parent) is { } prefix && (prefix == retired.Name || prefix == retired.Id))
             {
                 // A local descendant must not silently acquire a different machine's parent.

@@ -165,10 +165,11 @@ sealed class Peer : IDisposable
         await Credit(9, bytes);
         return id;
     }
-    internal async Task Missed(int seq, params object[] terminals)
+    internal async Task Missed(int seq, params object[] terminals) => await Credit(9, await WriteMissed(seq, terminals));
+    internal async Task<int> WriteMissed(int seq, params object[] terminals)
     {
         byte[] line = [.. JsonSerializer.SerializeToUtf8Bytes(new { method = "missed", @params = new { seq, terminals } }), 10];
-        await Write(9, 0, line); await Credit(9, line.Length);
+        await Write(9, 0, line); return line.Length;
     }
     internal async Task TerminalEvent(int seq, string address, string type, object? data) =>
         await Credit(9, await WriteTerminalEvent(seq, address, type, data));

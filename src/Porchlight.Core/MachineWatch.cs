@@ -11,9 +11,11 @@ internal sealed class MachineWatch(TimeProvider time, object gate, IReadOnlyList
     ulong consumed;
     public ulong? RequestedAt { get; private set; }
 
+    bool Available(string alias) => machines.Any(m => m.RouteAlias == alias && m.Available);
+
     public void ObserveAlias(string alias)
     {
-        if (!machines.Any(m => m.RouteAlias == alias && m.Available) && hinted.Add(alias)) pending.Add(alias);
+        if (!Available(alias) && hinted.Add(alias)) pending.Add(alias);
     }
 
     public bool Bound(string address) => LiveTerminal.AliasOf(address) is { } alias && machines.Any(m => m.RouteAlias == alias);
@@ -41,8 +43,8 @@ internal sealed class MachineWatch(TimeProvider time, object gate, IReadOnlyList
         // listing, except when the edge itself arrived during that poll.
         if (polling) hinted.IntersectWith(pending);
         polling = false;
-        hinted.RemoveWhere(alias => current.Any(m => m.RouteAlias == alias && m.Available));
-        if (missed || hasHolds || pending.Any(alias => !current.Any(m => m.RouteAlias == alias))) Request();
+        hinted.RemoveWhere(Available);
+        if (missed || hasHolds || pending.Overlaps(hinted)) Request();
         else
         {
             ClearHints();
