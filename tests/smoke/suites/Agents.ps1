@@ -188,8 +188,14 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SelectSpace core-studio Work $remoteWork core-studio/t76 # Remember the jumped-to root, not the first sibling.
     SelectMode AgentsMode
     $stale = Pattern AgentRow-core-local-t77 ([InvokePattern]::Pattern)
-    SendCatalogEdit finish-terminal t77
-    [void](WaitFor 'local agent left the roster' { !(FindId AgentRow-core-local-t77) })
+    # Invoke as soon as the row leaves the roster. The normal 80 ms fixture
+    # polling delay can outlive the detached button's automation peer.
+    $state.exitSignal = @{route='t77'}
+    $state.catalogEdit.SetResult('finish-terminal')
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (FindId AgentRow-core-local-t77) {
+        if ($clock.Elapsed.TotalSeconds -gt 10) { throw 'Local agent did not leave the roster' }
+    }
     $stale.Invoke() # A click carrying the old identity, after the catalog changed. No attach/detach authorized.
     [void](WaitFor 'stale-target notice without replacing the pane' {
         (FindId Status).Current.Name -ceq 'That terminal is no longer available.' -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76'])
