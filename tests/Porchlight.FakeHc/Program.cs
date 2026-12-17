@@ -6,7 +6,7 @@ if (args is ["--intermediate"])
 {
     WriteIdentity(Path.Combine(baseDir, "intermediate.pid"));
     SpawnHolder();
-    return 0;
+    return WaitForRelease() ? 0 : 3;
 }
 if (args is ["--child-hold"])
 {
@@ -31,8 +31,8 @@ switch (mode)
         Console.Error.Write(new string('E', 16384));
         return 0;
 
-    case "version-hang-tree":
-        if (arg != "--version") return 2;
+    case "version-hang-tree" when arg == "--version":
+    case "connect-shim-cancel" when arg == "connect":
         WriteIdentity(Path.Combine(baseDir, "parent.pid"));
         SpawnHolder();
         Thread.Sleep(TimeSpan.FromSeconds(30));
@@ -45,14 +45,13 @@ switch (mode)
         SpawnHolder(mode == "version-multi-hop" ? "--intermediate" : "--child-hold");
         Console.Write("hc 0.1.23-fake\n");
         Console.Out.Flush();
-        return 0;
+        return WaitForRelease() ? 0 : 3;
 
     case "exit-with-worker":
         if (arg is not ("--version" or "connect")) return 2;
         WriteIdentity(Path.Combine(baseDir, "parent.pid"));
         SpawnHolder(redirectOutput: arg == "--version");
-        // Let the test pin the worker before the wrapper completes normally.
-        if (!SpinWait.SpinUntil(() => File.Exists(Path.Combine(baseDir, "release")), TimeSpan.FromSeconds(10))) return 3;
+        if (!WaitForRelease()) return 3;
         Console.Write("hc 0.1.23-fake");
         return 0;
 
@@ -65,16 +64,13 @@ switch (mode)
         Console.Error.Write(new string('R', 16384));
         return 0;
 
-    case "connect-shim-cancel":
-        if (arg != "connect") return 2;
-        WriteIdentity(Path.Combine(baseDir, "parent.pid"));
-        SpawnHolder();
-        Thread.Sleep(TimeSpan.FromSeconds(30));
-        return 0;
-
     default:
         return 99;
 }
+
+// Tests pin every relevant process before allowing a launcher to exit.
+bool WaitForRelease() => SpinWait.SpinUntil(
+    () => File.Exists(Path.Combine(baseDir, "release")), TimeSpan.FromSeconds(10));
 
 static void WriteIdentity(string path)
 {

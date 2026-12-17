@@ -23,7 +23,7 @@ internal sealed class HcProcess : IDisposable
     readonly ExitSignal exit = new();
     SafeFileHandle? job;
     AnonymousPipeServerStream? stdout;
-    bool completed;
+    bool finished;
 
     HcProcess() { }
 
@@ -114,6 +114,9 @@ internal sealed class HcProcess : IDisposable
 
     internal async Task<HcRunResult.Exited> WaitForResultAsync(CancellationToken cancellationToken)
     {
+        // Discovery also waits on this token. Signal termination during cancellation,
+        // even between the process-exit and stdout waits, rather than relying on resumption.
+        using var cancellation = cancellationToken.Register(Abort);
         var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var wait = ThreadPool.RegisterWaitForSingleObject(exit, (_, _) => exited.TrySetResult(), null,
             Timeout.Infinite, executeOnlyOnce: true);
@@ -124,7 +127,7 @@ internal sealed class HcProcess : IDisposable
             if (!PInvoke.GetExitCodeProcess(exit.SafeWaitHandle, out uint code)) throw new Win32Exception();
             var prefix = output is null ? "" : await output.WaitAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            completed = true;
+            finished = true;
             return new HcRunResult.Exited((int)code, prefix);
         }
         finally
@@ -148,14 +151,18 @@ internal sealed class HcProcess : IDisposable
         }
     }
 
-    public unsafe void Dispose()
+    unsafe void Abort()
     {
-        if (!completed)
-        {
-            if (job is not null && !job.IsInvalid) PInvoke.TerminateJobObject(job, 1);
-            else if (!exit.SafeWaitHandle.IsInvalid) PInvoke.TerminateProcess(exit.SafeWaitHandle, 1);
-            if (stdout is not null) PInvoke.CancelIoEx(stdout.SafePipeHandle, null);
-        }
+        if (job is not null && !job.IsInvalid) PInvoke.TerminateJobObject(job, 1);
+        else if (!exit.SafeWaitHandle.IsInvalid) PInvoke.TerminateProcess(exit.SafeWaitHandle, 1);
+        if (stdout is not null) PInvoke.CancelIoEx(stdout.SafePipeHandle, null);
+        finished = true;
+    }
+
+    public void Dispose()
+    {
+        // WaitForResultAsync has unregistered its callback, or acquisition was abandoned.
+        if (!finished) Abort();
         job?.Dispose(); // Kill remaining probe descendants even on successful exit.
         stdout?.Dispose();
         exit.Dispose();

@@ -15,6 +15,8 @@ public class WindowsLaunchTests
 {
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
+    static HcCommand CommandFor(bool version) => version ? HcCommand.Version : HcCommand.Connect;
+
     /// Pins an OS SafeProcessHandle before validating PID, start time, and executable path,
     /// so assertions and direct-process cleanup stay bound to the verified fixture instance.
     sealed class VerifiedProcess : IDisposable
@@ -136,14 +138,13 @@ public class WindowsLaunchTests
             throw new TimeoutException($"FakeHc did not publish {identityFileName} within {timeout}.");
         }
 
-        // Each launcher publishes its identity before starting the next process. By the
-        // time we pin the worker, a short-lived launcher may have exited already.
-        public async Task WaitForLauncherExitAsync(string identityFileName)
+        public async Task ReleaseLaunchersAsync(bool multiHop = false)
         {
-            string path = Path.Combine(DirectoryPath, identityFileName);
-            Assert.IsTrue(File.Exists(path));
-            using var launcher = VerifiedProcess.TryOpen(path, ExePath);
-            if (launcher is not null) await launcher.WaitForExitAsync(Limit);
+            var wrapper = await WaitForProcessAsync("parent.pid", Limit);
+            var intermediate = multiHop ? await WaitForProcessAsync("intermediate.pid", Limit) : null;
+            File.WriteAllText(Path.Combine(DirectoryPath, "release"), "");
+            await wrapper.WaitForExitAsync(Limit);
+            if (intermediate is not null) await intermediate.WaitForExitAsync(Limit);
         }
 
         public void Dispose()
@@ -381,11 +382,10 @@ public class WindowsLaunchTests
     {
         using var sandbox = new FakeHcSandbox("exit-with-worker", "herdr-core.exe");
         using var cts = new CancellationTokenSource(Limit);
-        var command = version ? HcCommand.Version : HcCommand.Connect;
-        var run = WindowsLaunch.RunHcAsync(sandbox.ExePath, command, cts.Token);
+        var run = WindowsLaunch.RunHcAsync(sandbox.ExePath, CommandFor(version), cts.Token);
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
         Assert.IsTrue(child.IsAlive);
-        File.WriteAllText(Path.Combine(sandbox.DirectoryPath, "release"), "");
+        await sandbox.ReleaseLaunchersAsync();
 
         var result = await run.WaitAsync(Limit);
         Assert.AreEqual(new HcRunResult.Exited(0, version ? "hc 0.1.23-fake" : ""), result);
@@ -401,7 +401,7 @@ public class WindowsLaunchTests
         cts.Cancel();
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            WindowsLaunch.RunHcAsync(sandbox.ExePath, version ? HcCommand.Version : HcCommand.Connect, cts.Token));
+            WindowsLaunch.RunHcAsync(sandbox.ExePath, CommandFor(version), cts.Token));
         Assert.IsFalse(File.Exists(Path.Combine(sandbox.DirectoryPath, "invoked.txt")));
     }
 
@@ -430,8 +430,7 @@ public class WindowsLaunchTests
         var runTask = WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Version, cts.Token);
 
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
-        await sandbox.WaitForLauncherExitAsync("parent.pid");
-        if (multiHop) await sandbox.WaitForLauncherExitAsync("intermediate.pid");
+        await sandbox.ReleaseLaunchersAsync(multiHop);
         Assert.IsTrue(child.IsAlive);
         Assert.IsFalse(runTask.IsCompleted);
 
@@ -470,14 +469,14 @@ public class WindowsLaunchTests
         if (mode == "version-hang-tree")
             await sandbox.WaitForProcessAsync("parent.pid", Limit);
         else
-            await sandbox.WaitForLauncherExitAsync("parent.pid");
+            await sandbox.ReleaseLaunchersAsync();
         Assert.IsTrue(child.IsAlive);
         Assert.IsFalse(connecting.IsCompleted);
 
         clock.Advance(aggregate ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(1));
         var error = await Assert.ThrowsExactlyAsync<CoreException>(() => connecting.WaitAsync(Limit));
         StringAssert.Contains(error.Message, aggregate ? "Timed out searching" : "Could not verify");
-        await child.WaitForExitAsync(TimeSpan.FromSeconds(2));
+        Assert.IsFalse(child.IsAlive, "The worker outlived executable discovery.");
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
@@ -491,7 +490,7 @@ public class WindowsLaunchTests
 
         var runTask = WindowsLaunch.RunHcAsync(
             @"\\slow-unc\share\hc.exe",
-            version ? HcCommand.Version : HcCommand.Connect,
+            CommandFor(version),
             cts.Token,
             preflightPath: _ =>
             {
