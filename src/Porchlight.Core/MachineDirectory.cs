@@ -32,6 +32,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     readonly Dictionary<string, Machine> byId = machines.ToDictionary(m => m.Id);
     public Machine? FindMachine(string machineId) => byId.GetValueOrDefault(machineId);
     public bool IsAvailable(string machineId) => FindMachine(machineId) is { Available: true };
+    public string AddressOf(TerminalRef target) => FindMachine(target.MachineId)?.AddressOf(target.LocalId) ?? target.LocalId;
 
     // Resolve external addresses once, at the CLI or gateway boundary.
     public TerminalRef? ResolveAddress(string? address)
@@ -62,8 +63,9 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     // A mirrored terminal can depend on another machine's layout, never on
     // an unrelated outstanding read. Only live, rooted targets enter this set.
     internal HashSet<TerminalRef> PendingPlacements { get; } = [];
-    public bool AwaitingLayout(Machine machine, TerminalRef? target = null) => IsAvailable(machine.Id) && ExpectsLayouts &&
-        (target == null ? !LayoutSpaces.ContainsKey(machine.Id) : target.MachineId == machine.Id && PendingPlacements.Contains(target));
+    public bool AwaitingLayout(Machine machine, TerminalRef? target = null) => target != null
+        ? PendingPlacements.Contains(target)
+        : IsAvailable(machine.Id) && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
 
     public (Machine? Owner, TerminalSpace? Space) LocateRoot(TerminalRef target)
     {

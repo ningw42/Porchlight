@@ -141,7 +141,7 @@ Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
     # These headers round in opposite directions at 200% DPI. UIA includes the visible corner in the tab bounds.
     [void](WaitFor 'ScopeJobs tab corner at the workspace edge' { TabsInCaption $personal.t75 })
 
-    $state.catalogEdit.SetResult('retitle')
+    SendCatalogEdit retitle -NoWait
     $personal.t75 = 't75 · π - Porchlight'
     CheckScope core-local Personal $personal t75
     [void](WaitFor 'same leading corner after the selected tab is retitled' { TabsInCaption $personal.t75 })

@@ -105,7 +105,7 @@ internal sealed class LayoutDocument
         return changed;
     }
 
-    public bool AppendUnplaced(IEnumerable<LiveTerminal> terminals)
+    public bool AppendUnplaced(IEnumerable<LiveTerminal> terminals, bool isLocal)
     {
         // Input is already in strip order (snapshot ties by terminal ID, subsequent arrivals last).
         var missing = terminals.Where(t => !Projection.IsPlaced(t))
@@ -117,7 +117,7 @@ internal sealed class LayoutDocument
             {
                 var lead = group.First();
                 var folder = MachineDirectory.IsMachineFolder(lead.Folder) ? lead.Folder! :
-                    lead.IsLocalMachine ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : "";
+                    isLocal ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : "";
                 localIds = new JsonArray();
                 Value["spaces"]!.AsArray().Add(new JsonObject { ["id"] = group.Key, ["folder"] = folder, ["terminals"] = localIds });
                 terminalsBySpace.Add(group.Key, localIds);

@@ -18,7 +18,6 @@ public sealed record LiveTerminal
         Address = machine.AddressOf(localId);
         Name = name;
         Space = space;
-        IsLocalMachine = machine.IsLocal;
         Title = name ?? Address;
     }
 
@@ -26,7 +25,6 @@ public sealed record LiveTerminal
     public string Address { get; }
     public string? Name { get; }
     public TerminalSpace Space { get; }
-    internal bool IsLocalMachine { get; }
     internal const string SpaceLabel = "porchlight.space", SeenLabel = "porchlight.seen";
     internal string? Folder { get; init; }
     internal AgentReport Report { get; init; } = new();

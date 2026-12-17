@@ -308,6 +308,7 @@ public class LayoutPersistenceTests
         int bytes = await Created(p, 81, "studio/t8", Terminal("studio/t8", "Logs", Labels));
         var save = await Save(p, 0, Peer.Studio, bytes);
         AssertSaved(save.Value, "t8");
+        Assert.AreEqual("", save.Value.GetProperty("spaces")[0].GetProperty("folder").GetString());
         await p.Reply(save.Id, new { version = 1 }); await p.Fence();
         AssertShown(s, s.Directory.Machines.Single(m => !m.IsLocal), "Logs");
         Assert.AreEqual("studio/t8", s.Terminals.Single().Address);

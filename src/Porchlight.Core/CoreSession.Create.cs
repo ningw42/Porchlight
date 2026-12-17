@@ -74,8 +74,7 @@ public sealed partial class CoreSession
         }
         catch (TimeoutException)
         {
-            var address = Directory.FindMachine(target.MachineId)?.AddressOf(target.LocalId) ?? target.LocalId;
-            throw new CoreException($"herdr-core confirmed the launch of {address}, but its tab could not be confirmed within 30 seconds. Check the machine before creating another shell.");
+            throw new CoreException($"herdr-core confirmed the launch of {Directory.AddressOf(target)}, but its tab could not be confirmed within 30 seconds. Check the machine before creating another shell.");
         }
         catch (OperationCanceledException) { throw new CoreException("Connection closed before the new tab appeared."); }
         finally { CatalogChanged -= Check; }

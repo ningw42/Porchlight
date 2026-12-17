@@ -9,11 +9,9 @@ namespace Porchlight.Core;
 internal sealed class CheckoutNames(TimeProvider time)
 {
     sealed record Location(string MachineId, string Folder);
-    enum Visibility { Missing, Visible, AwaitingMirror }
     sealed class Probe(bool isLocal)
     {
         public readonly bool IsLocal = isLocal;
-        public Visibility Visibility;
         public string? Top;
         public bool NeedsRead = true;
         public long Checked;
@@ -21,25 +19,13 @@ internal sealed class CheckoutNames(TimeProvider time)
     readonly Dictionary<Location, Probe> cache = [];
     readonly Dictionary<int, Probe> inFlight = [];
 
-    // Mirrors can return one at a time after a rename. Keep each folder until it
-    // reappears, the machine leaves, or a full snapshot settles what's visible.
-    public void Rename(string machineId)
-    {
-        foreach (var (key, probe) in cache)
-            if (key.MachineId == machineId) probe.Visibility = Visibility.AwaitingMirror;
-    }
+    readonly HashSet<Location> visible = [];
 
-    public void Resync(string? machineId = null)
+    // Only terminal or document activity on this machine can age out its cached names.
+    public void MarkExpiredForRefresh(string machineId)
     {
         foreach (var (key, probe) in cache)
-            if (machineId == null || key.MachineId == machineId) probe.Visibility = Visibility.Missing;
-    }
-
-    public void MarkRouteChanged(string machineId)
-    {
-        foreach (var (key, probe) in cache)
-            if (key.MachineId == machineId && probe.Visibility != Visibility.AwaitingMirror &&
-                !probe.NeedsRead && probe.Top != null && time.GetElapsedTime(probe.Checked) >= TimeSpan.FromMinutes(1))
+            if (key.MachineId == machineId && !probe.NeedsRead && probe.Top != null && time.GetElapsedTime(probe.Checked) >= TimeSpan.FromMinutes(1))
                 probe.NeedsRead = true;
     }
 
@@ -47,19 +33,19 @@ internal sealed class CheckoutNames(TimeProvider time)
     {
         if (!MachineDirectory.IsMachineFolder(folder)) return null;
         var key = new Location(machine.Id, folder);
+        visible.Add(key);
         if (!cache.TryGetValue(key, out var probe)) cache.Add(key, probe = new(machine.IsLocal));
-        probe.Visibility = Visibility.Visible;
         return probe.Top;
     }
 
     public void FinishProjection(Func<int> nextId, Action<Frame> send)
     {
+        foreach (var key in cache.Keys.Where(k => !visible.Contains(k)).ToArray()) cache.Remove(key);
+        visible.Clear();
         foreach (var (key, probe) in cache)
         {
-            if (probe.Visibility == Visibility.AwaitingMirror) continue;
-            if (probe.Visibility == Visibility.Missing) { cache.Remove(key); continue; }
-            probe.Visibility = Visibility.Missing;
-            if (inFlight.Count >= 4 || !probe.NeedsRead || inFlight.ContainsValue(probe)) continue;
+            if (inFlight.Count >= 4) break;
+            if (!probe.NeedsRead || inFlight.ContainsValue(probe)) continue;
             probe.NeedsRead = false;
             probe.Checked = time.GetTimestamp();
             int id = nextId();

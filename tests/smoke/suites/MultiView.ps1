@@ -153,7 +153,7 @@ foreach ($instant in $false,$true) {
                 $blocked = $reader.ReadLineAsync()
                 [void](WaitFor 'hidden Root callback held' { $blocked.IsCompletedSuccessfully -and $blocked.Result -ceq 'blocked' })
                 try {
-                    $state.catalogEdit.SetResult('disconnect')
+                    SendCatalogEdit disconnect -NoWait
                     [void](WaitFor 'disconnect UI and only the blocked renderer retained' {
                         (FindId Status).Current.Name -like 'Connection lost*' -and !(FindId BackstageCard) -and
                             (PaneMatches $null '') -and [ViewerRendererThreads]::Count($viewer) -eq 1

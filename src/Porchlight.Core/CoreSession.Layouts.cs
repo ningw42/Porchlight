@@ -107,7 +107,7 @@ public sealed partial class CoreSession
             if (!slot.ReadRequested) slot.Projection ??= new(); // Release startup without discarding a previous projection.
             BlockWrites(slot);
         }
-        if (supportsCheckout) checkoutNames.MarkRouteChanged(slot.Machine.Id);
+        if (supportsCheckout) checkoutNames.MarkExpiredForRefresh(slot.Machine.Id);
         PublishCatalog();
     }
 
@@ -217,7 +217,7 @@ public sealed partial class CoreSession
             bool IsChild(string id) => catalog.IsChild(slot.Machine.AddressOf(id));
             if (slot.Writable is { } doc)
             {
-                bool edited = doc.AppendUnplaced(next.On(slot.Machine));
+                bool edited = doc.AppendUnplaced(next.On(slot.Machine), slot.Machine.IsLocal);
                 if (supportsTerminalGet)
                 {
                     if (change == CatalogEventKind.Resync || changedTarget?.MachineId == slot.Machine.Id)

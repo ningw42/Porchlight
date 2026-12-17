@@ -50,13 +50,13 @@ try {
             $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {
             throw 'Wrong background notification for the local prompt'
         }
-        $state.catalogEdit.SetResult('background-turn')
+        SendCatalogEdit background-turn -NoWait
         $done = WaitFor 'flushed remote completion' { Read-RecordedToast core-studio t76 }
         if ($done.machineId -cne 'core-studio' -or $done.kind -cne 'Done' -or $done.sound -cne 'Default' -or
             $null -ne $done.requestedInput -or $done.app -cne 'Pi' -or $done.machineName -cne 'studio' -or $done.spaceName -cne 'Work') {
             throw 'Wrong background notification for the remote completion'
         }
-        $state.catalogEdit.SetResult('agent-vanished')
+        SendCatalogEdit agent-vanished -NoWait
         [void](WaitFor 'remote exit withdraws from the background' {
             Read-NotificationLog | Where-Object { $_.action -ceq 'withdraw' -and $_.machineId -ceq 'core-studio' -and $_.localId -ceq 't76' }
         })
@@ -71,7 +71,7 @@ try {
         })
         # The rendered terminal's Done is still unread: restoring under Settings did not watch it.
         # Completing the pending tab creation now reveals that alert without displacing newer prompts.
-        $state.catalogEdit.SetResult('confirm-create')
+        SendCatalogEdit confirm-create -NoWait
         [void](WaitFor 'unseen rendered alert joins the stack when its pane is left behind Settings' {
             (PaneMatches t82 't82 · fixture shell') -and (FindId NoticeOverflow).Current.Name -ceq '+2 more' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd
         })

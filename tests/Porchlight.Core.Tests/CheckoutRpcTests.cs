@@ -81,8 +81,8 @@ public class CheckoutRpcTests
         Assert.AreEqual("repo", s.Directory.SpacesFor(remote).Single().DisplayName);
     }
 
-    [TestMethod, DataRow(true), DataRow(false)]
-    public async Task ConnectedRenameKeepsTheLayoutAndCachedCheckoutWithoutMetadataRequests(bool mirrorFirst)
+    [TestMethod]
+    public async Task BufferedMirrorsReuseTheLayoutAndCheckoutsWhenFoldersStayVisibleAcrossAnAliasChange()
     {
         const string cwd = "/work/repo/src", renamed = "office/" + Local;
         using var p = new Peer();
@@ -94,16 +94,13 @@ public class CheckoutRpcTests
         Assert.AreEqual("repo", Name(s, Remote));
         Assert.AreEqual("tools", Name(s, "studio/t75"));
 
-        async Task Mirror()
-        {
-            await p.TerminalEvent(81, renamed, "created", Terminal(renamed, cwd));
-            await p.TerminalEvent(82, "office/t75", "created", Terminal("office/t75", "/tools/lib"));
-        }
-        if (mirrorFirst) await Mirror();
+        // Both new mirrors are buffered before the listing changes; no projection loses either folder.
+        await p.TerminalEvent(81, renamed, "created", Terminal(renamed, cwd));
+        await p.TerminalEvent(82, "office/t75", "created", Terminal("office/t75", "/tools/lib"));
         await p.RefreshRemote(s, MachineId, "office");
-        if (!mirrorFirst) await Mirror();
         Assert.AreEqual("repo", Name(s, renamed));
         Assert.AreEqual("tools", Name(s, "office/t75"));
+        await p.Fence();
     }
 
     [TestMethod]

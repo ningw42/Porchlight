@@ -535,11 +535,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     bool ObserveCatalog(CatalogEvent change, bool changed)
     {
         var target = directory.ResolveAddress(change.Address);
-        if (supportsCheckout && changed)
-        {
-            if (change.Kind == CatalogEventKind.Resync) checkoutNames.Resync();
-            else if (target != null) checkoutNames.MarkRouteChanged(target.MachineId);
-        }
+        if (supportsCheckout && changed && target != null) checkoutNames.MarkExpiredForRefresh(target.MachineId);
         // A later removal can settle a lost terminal that was already absent from the live list.
         if (changed || change.Kind == CatalogEventKind.Replacement || supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
         {
@@ -563,13 +559,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             // Retire the prior binding, not full records buffered since the last confirmed listing.
             var current = machines.ToDictionary(m => m.Id);
             foreach (var old in previous)
-            {
-                var next = current.GetValueOrDefault(old.Id);
-                if (!old.IsLocal && next?.Name != old.Name) catalog.RetireRoute(old, machinesConfirmedThrough);
-                if (!supportsCheckout || !old.Available) continue;
-                if (next?.Available != true) checkoutNames.Resync(old.Id);
-                else if (next.Name != old.Name) checkoutNames.Rename(old.Id);
-            }
+                if (!old.IsLocal && current.GetValueOrDefault(old.Id)?.Name != old.Name) catalog.RetireRoute(old, machinesConfirmedThrough);
             if (supportsDocuments) ReconcileLayouts(current);
             UpdateCatalog();
         }

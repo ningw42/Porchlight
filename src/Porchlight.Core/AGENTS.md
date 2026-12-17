@@ -11,7 +11,8 @@
 - Start `connect` outside the probe job with the unmodified environment and immediate stdin EOF. On abort, stop only the direct starter so detached daemons survive. For both commands, inherit only their standard handles and never wait for inherited stdio on cancellation (`OperationCanceledException`).
 - Identify terminal sessions by `TerminalRef(MachineId, LocalId)` with a bare `tN`. Use alias addresses only at the wire, launch and display boundaries.
 - Pin `terminal.*`, `machine.exec` and `doc.*` requests to remote IDs, omit `on` on Local, and validate attach grants against the requested or current alias of that ID. Inbound `doc` events identify remotes by alias.
-- Retain layouts and checkout names by machine ID across connected renames while polling `connecting` routes. On alias reassignment, retire only records confirmed under the previous binding and break its cross-machine parent links; each `machine.list` reply confirms only records published before its request.
+- Retain layouts by machine ID across connected renames. Cache checkout names by machine ID and folder only while the folder stays visible.
+- Poll only while a machine is `connecting`. On alias reassignment, retire only records confirmed under the previous binding and break its cross-machine parent links; each `machine.list` reply confirms only records published before its request.
 
 # Attachments, streams, and hyperlinks
 

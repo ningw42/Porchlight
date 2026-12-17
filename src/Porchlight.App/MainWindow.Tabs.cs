@@ -172,7 +172,6 @@ public sealed partial class MainWindow
             closeFocus = WorkspaceFocus();
             close.BeginKill();
         }
-        string Caption() => stripDirectory.Terminals.FirstOrDefault(t => t.Target == target)?.Address ?? target.LocalId;
         bool CanShowFeedback() => !closing && session == gateway && shownTabs.Contains(tab) &&
             (close == null || close == selectedExit && requested == target);
         try
@@ -182,7 +181,7 @@ public sealed partial class MainWindow
             try { await kill.WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (TimeoutException)
             {
-                var waiting = $"Still waiting to close {Caption()}. Check herdr-core on that machine.";
+                var waiting = $"Still waiting to close {stripDirectory.AddressOf(target)}. Check herdr-core on that machine.";
                 if (CanShowFeedback()) ShowStatus(viewerNotice = waiting);
                 try { await kill; }
                 finally
@@ -209,7 +208,7 @@ public sealed partial class MainWindow
             }
             if (CanShowFeedback())
             {
-                viewerNotice = $"Could not confirm closing {Caption()}. {ex.Message}";
+                viewerNotice = $"Could not confirm closing {stripDirectory.AddressOf(target)}. {ex.Message}";
                 ShowStatus(viewerNotice);
             }
         }
