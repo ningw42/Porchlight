@@ -390,6 +390,12 @@ Invoke-SmokeFixture -BeforeConnect {
     if ($CheckFocus -and !$studio.Current.HasKeyboardFocus) { throw 'Removing lab moved focus out of studio' }
     if (IsExpanded core-extra) { throw 'Removing lab expanded extra' }
 
+    # The last group stays last. Its own focused row must stay in the visual tree.
+    SendMachineEdit rename core-studio -Name workshop
+    [void](WaitFor 'studio renamed in place' { (FindId MachineGroup-core-studio).Current.Name -ceq 'workshop, connected' })
+    if (![Automation]::Compare($studio, (SpaceItem core-studio Work))) { throw 'In-place rename replaced the space row' }
+    if ($CheckFocus -and !$studio.Current.HasKeyboardFocus) { throw 'In-place rename lost focus inside the renamed group' }
+    $remoteWork = @{ 'core-studio/t74'='workshop/t74 · remote twin'; 'core-studio/t76'='workshop/t76 · remote sibling' }
     SelectSpace core-studio Work $remoteWork core-studio/t74
     CommitTerminal $remoteWork core-studio/t76
     $pane = (WaitForTerminalText PaneHost $root 'Fixture core-studio/t76').DocumentRange.GetEnclosingElement()
@@ -412,4 +418,12 @@ Invoke-SmokeFixture -BeforeConnect {
     })
     if (IsExpanded core-extra) { throw 'Removing studio expanded extra' }
     SelectSpace core-local Work $localWork t74
+
+    # The selected Root is still live but now belongs in Backstage, not on the strip.
+    $state.roots.t74.expectDetach = $true
+    SendAgentEvent restarted t74 @{address='t74'; state='live'; parent='t76'}
+    [void](WaitFor 'connected disown clears selection and reports the detach' {
+        !$state.roots.t74 -and (TabsMatch @($localWork.t76) '') -and (PaneMatches $null '') -and
+            (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 1' -and (FindId Status).Current.Name -ceq 'Detached.'
+    })
 }

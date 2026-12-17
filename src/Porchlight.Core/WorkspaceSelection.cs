@@ -6,7 +6,7 @@ public sealed record WorkspaceEntry(TerminalRef? Root, BackstageTerminal? Card =
 // Owned by one window. The visible space can disappear without losing the user's destination.
 public sealed class WorkspaceSelection(TimeProvider time)
 {
-    readonly Dictionary<(string MachineId, string SpaceId), string> lastTab = [];
+    readonly Dictionary<(string MachineId, string SpaceId), string> lastRoot = [];
     sealed record Startup(TerminalRef? Target, bool Exact, bool Browse);
     Startup? startup;
     bool browsing;
@@ -30,7 +30,7 @@ public sealed class WorkspaceSelection(TimeProvider time)
         LayoutTimeout = null;
     }
 
-    public void Navigate(MachineDirectory catalog, Machine? machine, TerminalSpace? space)
+    void Navigate(MachineDirectory catalog, Machine? machine, TerminalSpace? space)
     {
         ObserveRoster(catalog);
         Machine = machine;
@@ -40,36 +40,33 @@ public sealed class WorkspaceSelection(TimeProvider time)
         suspendedSpaceId = null;
     }
 
-    public void Remember(TerminalSpace space, TerminalRef target)
-    {
-        browsing = false;
-        lastTab[(target.MachineId, space.Id)] = target.LocalId;
-    }
+    public WorkspaceEntry Enter(MachineDirectory catalog, Machine? machine, TerminalSpace? space, TerminalRef? root = null) =>
+        Enter(catalog, machine, space, browse: false, root);
 
-    public WorkspaceEntry Enter(MachineDirectory catalog, Machine? machine, TerminalSpace? space, bool browse = false)
+    WorkspaceEntry Enter(MachineDirectory catalog, Machine? machine, TerminalSpace? space, bool browse, TerminalRef? root = null)
     {
         Navigate(catalog, machine, space);
         browsing = browse;
         if (browse || machine == null || space == null) return new(null);
-        var target = PreferredRoot(catalog, machine, space);
-        if (target == null) lastTab.Remove((machine.Id, space.Id));
-        else Remember(space, target);
-        return new(target);
+        root ??= PreferredRoot(catalog, machine, space);
+        if (root == null) lastRoot.Remove((machine.Id, space.Id));
+        else lastRoot[(machine.Id, space.Id)] = root.LocalId;
+        return new(root);
     }
 
     TerminalRef? PreferredRoot(MachineDirectory catalog, Machine machine, TerminalSpace space)
     {
-        var tabs = catalog.TerminalsIn(machine, space);
-        var remembered = lastTab.GetValueOrDefault((machine.Id, space.Id));
-        return (tabs.FirstOrDefault(t => t.Target.LocalId == remembered) ?? tabs.FirstOrDefault())?.Target;
+        var roots = catalog.TerminalsIn(machine, space);
+        var remembered = lastRoot.GetValueOrDefault((machine.Id, space.Id));
+        return (roots.FirstOrDefault(t => t.Target.LocalId == remembered) ?? roots.FirstOrDefault())?.Target;
     }
 
     void ObserveRoster(MachineDirectory catalog)
     {
         if (rosterVersion == catalog.RosterVersion) return;
-        foreach (var key in lastTab.Keys)
+        foreach (var key in lastRoot.Keys)
             if (catalog.FindMachine(key.MachineId) == null || catalog.LastTransition(key.MachineId).Added > rosterVersion)
-                lastTab.Remove(key);
+                lastRoot.Remove(key);
         rosterVersion = catalog.RosterVersion;
     }
 
@@ -105,7 +102,7 @@ public sealed class WorkspaceSelection(TimeProvider time)
         if (requested?.MachineId == Machine.Id && catalog.LocateRoot(requested).Space is { } live)
         {
             space = live;
-            Remember(live, requested);
+            lastRoot[(Machine.Id, live.Id)] = requested.LocalId;
         }
         Space = space;
         return null;
@@ -115,19 +112,14 @@ public sealed class WorkspaceSelection(TimeProvider time)
     {
         // The layout can arrive before terminal.get confirms the last saved Root is gone.
         bool pruning = desired != null && catalog.PendingPrunes.Contains((machine.Id, desired.Id));
-        if (catalog.AwaitingLayout(machine) || pruning)
-        {
-            if (WaitingForLayout()) return dropped ? new(null) : null;
-            // Offer a live fallback without committing it as the user's choice. Navigation
-            // cancels recovery, but a late reply can still restore a saved-only Root.
-            if (Space != null) return null;
-            var fallback = (pruning ? null : desired) ?? catalog.StartupSpace(machine, null);
-            if (fallback == null || PreferredRoot(catalog, machine, fallback) is not { } root) return null;
-            Space = fallback;
-            return new(browsing ? null : root);
-        }
-        var entry = Enter(catalog, machine, desired ?? catalog.StartupSpace(machine, null), browsing);
-        return !dropped && entry.Root == requested ? null : entry;
+        bool pending = catalog.AwaitingLayout(machine) || pruning;
+        if (pending && WaitingForLayout()) return dropped ? new(null) : null;
+        var destination = (pruning ? null : desired) ?? catalog.StartupSpace(machine, null);
+        // A live fallback ends recovery: a late layout may move it, not redirect input.
+        // With nothing live yet, leave the destination suspended until placement settles.
+        if (pending && (destination == null || catalog.TerminalsIn(machine, destination).Count == 0)) return null;
+        var entry = Enter(catalog, machine, destination, browsing);
+        return !dropped && requested != null && entry.Root == requested ? null : entry;
     }
 
     WorkspaceEntry? FinishStartup(MachineDirectory catalog, Machine machine, Startup launch)
@@ -138,8 +130,7 @@ public sealed class WorkspaceSelection(TimeProvider time)
         if (!missing && catalog.Backstage.FirstOrDefault(t => t.Target == target) is { } child)
             return Enter(catalog, child.Origin, child.Space, launch.Browse) with { Card = launch.Browse ? null : child };
         var start = missing ? null : catalog.StartupSpace(machine, target);
-        if (!launch.Browse && start != null && target != null) Remember(start, target);
-        var entry = Enter(catalog, machine, start, launch.Browse);
+        var entry = Enter(catalog, machine, start, launch.Browse, target);
         return machine.Available && launch.Exact && start == null
             ? entry with { Notice = "The requested terminal is not live on this machine." } : entry;
     }

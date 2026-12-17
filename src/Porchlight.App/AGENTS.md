@@ -7,8 +7,8 @@
 # Terminal views, selection, and focus
 
 - Key views, tabs, Backstage links, agent rows and notifications by `TerminalRef(MachineId, LocalId)`, never a display address or machine snapshot.
-- Let Core’s per-window `WorkspaceSelection` suspend the space on drop, re-enter after layout or timeout, and clear it on removal. Only refresh for the current wait; never let a local detach replace offline guidance.
-- Reuse machine groups by ID. Remove departed or renamed groups before inserting in sorted order so unrelated controls retain focus and expansion. Renames update mounted Root and Backstage labels without replacing their views.
+- Let Core’s per-window `WorkspaceSelection` suspend the space on drop, re-enter after layout or timeout, and clear it on removal. Only refresh for the current wait. A local detach must not replace offline guidance; report a disowned Root on a connected machine.
+- Reuse machine groups by ID. Move a renamed group only when it crosses another surviving group so focus and expansion survive in-place updates. Renames update mounted Root and Backstage labels without replacing their views.
 - Mount one `ViewerHost` per visited Root on first selection and switch warm views synchronously in one XAML turn. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
 - Keep a removed displayed Root mounted for trailing output until `CLOSE`, kill handoff, space prune, or navigation; evict unplaced hidden Roots silently.
 - Watch only a ready, uncovered workspace Root in the active main window: pickers keep the watch, opening the Backstage card clears it immediately, and retiring a hidden Root leaves the displayed Root watched.

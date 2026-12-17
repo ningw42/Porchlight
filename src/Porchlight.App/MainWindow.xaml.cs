@@ -371,7 +371,7 @@ public sealed partial class MainWindow : Window
                     SelectTerminal(target, space.Id, handoff?.Focus ?? HandoffFocus.FromSelection);
                 else ClearSelection();
             }
-            else if (handoff != null) FollowExitedTab(handoff);
+            else if (handoff != null) FollowExitedTab(catalog, handoff);
             EvictRoots(catalog);
             ShowTerminalTabs(items);
             stripDirectory = catalog;
@@ -391,12 +391,19 @@ public sealed partial class MainWindow : Window
         var machines = catalog.Machines;
         var rows = MachineGroups.Children;
         var existing = rows.Cast<MachineSpaceGroup>().ToDictionary(g => g.Machine.Id);
-        // Remove departures and moving aliases first. Moving the rows they passed instead
-        // would tear focused controls out of the visual tree on unrelated machines.
+        // A rename only needs a move if it crosses another surviving group. Walk
+        // backwards so the old predecessors are still mounted when we compare them.
+        bool Moved(string id, int index)
+        {
+            var before = rows.Cast<MachineSpaceGroup>().Take(index).Select(g => g.Machine.Id)
+                .Where(key => catalog.FindMachine(key) != null).ToHashSet();
+            return !before.SetEquals(machines.TakeWhile(m => m.Id != id).Select(m => m.Id).Where(existing.ContainsKey));
+        }
         for (int i = rows.Count - 1; i >= 0; --i)
         {
             var old = ((MachineSpaceGroup)rows[i]).Machine;
-            if (catalog.FindMachine(old.Id)?.Name != old.Name) rows.RemoveAt(i);
+            var current = catalog.FindMachine(old.Id);
+            if (current == null || current.Name != old.Name && Moved(old.Id, i)) rows.RemoveAt(i);
         }
         for (int i = 0; i < machines.Count; ++i)
         {
@@ -473,8 +480,7 @@ public sealed partial class MainWindow : Window
     void ChooseTab(MachineDirectory catalog, Machine machine, TerminalSpace space, TerminalRef target)
     {
         ++selectionIntent;
-        selection.Navigate(catalog, machine, space);
-        selection.Remember(space, target);
+        selection.Enter(catalog, machine, space, target);
         if (requested == target)
         {
             if (selectedExit != null) selectedExit.CreatingShell = false;
@@ -516,7 +522,7 @@ public sealed partial class MainWindow : Window
         retiringSession = s.DisposeAsync().AsTask();
         ClearSelection();
         session = null;
-        selection.Navigate(s.Directory, null, null);
+        selection.Enter(s.Directory, null, null);
         notifications?.Clear();
         ShowScope(s.Directory);
         ShowStatus(end.Message, disconnected: true);

@@ -177,7 +177,7 @@ public sealed partial class MainWindow
         RequestViewer(null);
         EvictRoot(target);
         // The directory owns the notice when it detaches a dropped or removed route.
-        if (!end.IsLocalDetach) ClearTerminalSelection(end.Message);
+        if (!end.IsLocalDetach || gateway.Directory.IsAvailable(target.MachineId)) ClearTerminalSelection(end.Message);
         RefreshList(gateway);
     }
 
@@ -185,8 +185,11 @@ public sealed partial class MainWindow
     {
         var retiring = viewerHost?.Mounted;
         bool focused = mainActive && retiring != null && FocusedViewer() == retiring;
+        // Catalog refresh can win the race with ObserveRoot. Distinguish a detach already
+        // initiated by Core from our own silent detach when pruning a space.
+        var detachingMachine = retiring?.Retiring == true ? requested?.MachineId : null;
         RequestViewer(null);
-        if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused);
+        if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused, detachingMachine);
     }
 
     void EvictRoots(MachineDirectory directory)
@@ -217,12 +220,16 @@ public sealed partial class MainWindow
 
     // Pruning can force us to detach before either the stream end or the kill reply arrives.
     // Neither cancelling before Start nor an empty CLOSE acknowledgment can cancel a pending kill.
-    async Task FinishRetiredPane(PaneConnection retiring, long version, long intent, bool focused)
+    async Task FinishRetiredPane(PaneConnection retiring, long version, long intent, bool focused, string? detachingMachine)
     {
         await Task.Yield(); // Finish publishing the empty strip even if CLOSE already arrived.
         var end = await retiring.Completion;
         if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
-        if (end.IsLocalDetach) return;
+        if (end.IsLocalDetach)
+        {
+            if (detachingMachine != null && session.Directory.IsAvailable(detachingMachine)) ClearTerminalSelection(end.Message);
+            return;
+        }
         viewerNotice = end.Message;
         if (card == null) ShowStatus(viewerNotice);
         if (selectedExit == null) return;

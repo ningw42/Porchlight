@@ -74,12 +74,12 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 
-    void FollowExitedTab(TabHandoff handoff)
+    void FollowExitedTab(MachineDirectory catalog, TabHandoff handoff)
     {
         if (handoff.Neighbor is { } next && selection.Machine?.Id == next.MachineId && selection.Space is { } space)
         {
             viewerNotice = null;
-            selection.Remember(space, next);
+            selection.Enter(catalog, selection.Machine, space, next);
             SelectTerminal(next, space.Id, handoff.Focus);
         }
         else
@@ -142,11 +142,8 @@ public sealed partial class MainWindow
             if (closing || session != gateway || intent != selectionIntent) return;
             var catalog = gateway.Directory;
             if (catalog.LocateRoot(created.Target) is not ({ } machine, { } space) || space.Id != created.Space.Id) return;
-            viewerNotice = null;
-            selection.Navigate(catalog, machine, space);
-            selection.Remember(space, created.Target);
             if (spaceId == null) ExpandMachine(machine);
-            ShowScope(catalog, new(created.Target));
+            ShowScope(catalog, selection.Enter(catalog, machine, space, created.Target));
         }
         catch (CoreException ex)
         {

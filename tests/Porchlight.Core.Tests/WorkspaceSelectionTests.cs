@@ -18,14 +18,18 @@ public class WorkspaceSelectionTests
         var machine = s.Directory.FindMachine(Peer.Studio)!;
         var second = s.Directory.SpacesFor(machine).Last();
         var choice = new TerminalRef(Peer.Studio, "t3");
-        selection.Enter(s.Directory, machine, second);
-        selection.Remember(second, choice);
+        selection.Enter(s.Directory, machine, second, choice);
         var lease = await p.Attach(s, _ => { }, choice);
 
-        p.AdvancePoll(); await p.ListMachines(Peer.Machine(state: "unreachable"));
+        p.AdvancePoll(); await p.ListMachines(Peer.Machine(state: "connecting"));
         await p.Expect(4, 2); await p.Write(4, 2, []); await p.Fence();
         Assert.IsTrue((await lease.Completion).IsLocalDetach);
         Assert.IsNotNull(selection.Refresh(s.Directory, choice));
+        Assert.AreEqual("connecting", selection.Machine?.State);
+        Assert.IsNull(selection.Space);
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        await p.ListMachines(Peer.Machine(state: "unreachable")); await p.Fence();
+        Assert.IsNull(selection.Refresh(s.Directory));
         Assert.AreEqual("unreachable", selection.Machine?.State);
         Assert.IsNull(selection.Space);
 
@@ -43,7 +47,7 @@ public class WorkspaceSelectionTests
     public async Task LateReconnectUsesLiveLabelsAfterThreeSecondsAndFollowsTheRootWhenItsPlacementArrives()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t1")], docs: true, remote: true);
+        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t1"), Peer.Target("studio/t2")], docs: true, remote: true);
         await p.ReplyLayout(); await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout()); await p.Fence();
         var selection = new WorkspaceSelection(p.Clock);
         var machine = s.Directory.FindMachine(Peer.Studio)!;
@@ -59,7 +63,9 @@ public class WorkspaceSelectionTests
         var target = new TerminalRef(Peer.Studio, "t1");
         Assert.AreEqual(target, selection.Refresh(s.Directory)?.Root);
         Assert.AreEqual("work", selection.Space?.Id);
-        await p.Reply(read, Peer.Layout(Peer.Space("saved", "/Saved", "t1"))); await p.Fence();
+        Assert.IsNull(selection.LayoutTimeout);
+        await p.Reply(read, Peer.Layout(Peer.Space("first", "/First", "t2"), Peer.Space("saved", "/Saved", "t1")));
+        await p.Fence();
         Assert.IsNull(selection.Refresh(s.Directory, target));
         Assert.AreEqual("saved", selection.Space?.Id);
     }
@@ -97,9 +103,8 @@ public class WorkspaceSelectionTests
         var remote = s.Directory.FindMachine(Peer.Studio)!;
         var selection = new WorkspaceSelection(p.Clock);
         var work = s.Directory.SpacesFor(remote).Single();
-        selection.Enter(s.Directory, remote, work);
         var choice = new TerminalRef(Peer.Studio, "t2");
-        selection.Remember(work, choice);
+        selection.Enter(s.Directory, remote, work, choice);
         await p.PollRemote(Peer.Studio, "studio", "needs_login");
         selection.Refresh(s.Directory);
         var localEntry = selection.Enter(s.Directory, local, s.Directory.SpacesFor(local).Single());
@@ -153,7 +158,7 @@ public class WorkspaceSelectionTests
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
-    public async Task LateLayoutRestoresTheSavedRootEvenWhenALabelledSiblingWasShownAtTimeout(bool sibling)
+    public async Task LateLayoutRestoresTheSavedRootOnlyIfNoLiveFallbackWasShown(bool sibling)
     {
         using var p = new Peer();
         object[] terminals = sibling ? [Peer.Target("studio/t1"), Peer.Owned("studio/t2")] : [Peer.Target("studio/t1")];
@@ -173,7 +178,33 @@ public class WorkspaceSelectionTests
         var interim = selection.Refresh(s.Directory)?.Root;
         Assert.AreEqual(sibling ? new TerminalRef(Peer.Studio, "t2") : null, interim);
         await p.Reply(read, layout); await p.Fence();
-        Assert.AreEqual(root, selection.Refresh(s.Directory, interim)?.Root);
+        var entry = selection.Refresh(s.Directory, interim);
+        if (sibling)
+        {
+            Assert.IsNull(entry); // Don't redirect typing to the saved Root after the timeout.
+            Assert.AreEqual(interim, selection.Enter(s.Directory, selection.Machine, selection.Space).Root);
+        }
+        else Assert.AreEqual(root, entry?.Root);
+    }
+
+    [TestMethod]
+    public async Task ReconnectWhileBrowsingReentersTheSpaceWithoutSelectingARoot()
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned("studio/t1")], docs: false, remote: true);
+        var selection = new WorkspaceSelection(p.Clock);
+        selection.Start(s.Directory, "studio", null, browse: true);
+        selection.Refresh(s.Directory);
+        await p.PollRemote(Peer.Studio, "studio", "needs_login");
+        selection.Refresh(s.Directory);
+        Assert.IsNull(selection.Space);
+        await p.PollRemote(Peer.Studio, "studio");
+        var entry = selection.Refresh(s.Directory);
+        Assert.IsNotNull(entry);
+        Assert.IsNull(entry.Root);
+        Assert.IsNull(entry.Notice);
+        Assert.AreEqual("work", selection.Space?.Id);
+        Assert.IsNull(selection.Refresh(s.Directory));
     }
 
     [TestMethod]
@@ -228,11 +259,11 @@ public class WorkspaceSelectionTests
     static readonly Machine Local = new("core-a", "host", "connected", true);
     static readonly Machine Remote = new("core-b", "studio", "connected", false);
     static readonly TerminalSpace Work = new("sp1", "Work");
-    static TerminalRef? Enter(WorkspaceSelection selection, Machine machine, TerminalSpace space, params string[] ids)
-    {
-        var catalog = new MachineDirectory([machine], ids.Select(id => new LiveTerminal(machine, id, null, space)).ToArray());
-        return selection.Enter(catalog, machine, space).Root;
-    }
+    static MachineDirectory DirectoryFor(Machine machine, TerminalSpace space, params string[] ids) =>
+        new([machine], ids.Select(id => new LiveTerminal(machine, id, null, space)).ToArray());
+
+    static TerminalRef? Enter(WorkspaceSelection selection, Machine machine, TerminalSpace space, params string[] ids) =>
+        selection.Enter(DirectoryFor(machine, space, ids), machine, space).Root;
 
     [TestMethod]
     public void RestoreTheLastChoiceOrTheFirstLiveTabInStripOrder()
@@ -243,7 +274,7 @@ public class WorkspaceSelectionTests
         Assert.AreEqual(first, Visit("t3", "t2"));
         Assert.AreEqual(first, Visit("t1", "t2", "t3"));
         var choice = new TerminalRef(Local.Id, "t2");
-        memory.Remember(Work, choice);
+        memory.Enter(DirectoryFor(Local, Work, "t1", "t2"), Local, Work, choice);
         Assert.AreEqual(choice, Enter(memory, Local, Work with { DisplayName = "Renamed" }, "t1", "t2"));
         Assert.AreEqual(new TerminalRef(Local.Id, "t1"), Visit("t1", "t3"));
         Assert.IsNull(Visit());
@@ -255,10 +286,10 @@ public class WorkspaceSelectionTests
     {
         var memory = new WorkspaceSelection(TimeProvider.System);
         var choice = new TerminalRef(Remote.Id, "t2");
-        memory.Remember(Work, choice);
+        memory.Enter(DirectoryFor(Remote, Work, "t1", "t2"), Remote, Work, choice);
         var other = new TerminalSpace("sp2", "Work");
         var local = new TerminalRef(Local.Id, "t3");
-        memory.Remember(other, local);
+        memory.Enter(DirectoryFor(Local, other, "t1", "t3"), Local, other, local);
         Assert.AreEqual(new TerminalRef(Local.Id, "t1"), Enter(memory, Local, Work, "t1", "t2", "t3"));
         Assert.AreEqual(local, Enter(memory, Local, other, "t1", "t3"));
         Assert.AreEqual(new TerminalRef(Remote.Id, "t1"), Enter(memory, Remote, other, "t1", "t2"));

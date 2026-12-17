@@ -37,18 +37,12 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     // The window can coalesce several listings into one repaint. Carry just the last
     // membership and availability breaks for each current ID, not old directories.
     internal long RosterVersion { get; private set; }
-    Dictionary<string, (long Added, long Dropped)> transitions = [];
+    readonly Dictionary<string, (long Added, long Dropped)> transitions = [];
     internal (long Added, long Dropped) LastTransition(string id) => transitions.GetValueOrDefault(id);
 
     internal void ContinueRoster(MachineDirectory previous)
     {
-        RosterVersion = previous.RosterVersion;
-        if (Machines == previous.Machines)
-        {
-            transitions = previous.transitions;
-            return;
-        }
-        ++RosterVersion;
+        RosterVersion = previous.RosterVersion + 1;
         foreach (var machine in Machines)
         {
             var last = previous.LastTransition(machine.Id);
