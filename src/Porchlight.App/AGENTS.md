@@ -13,7 +13,8 @@
 - Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the Backstage terminal when the picker is closed (`"Closed Terminals"` groups survivors of closed Root tabs). Allow nested synchronous VT replies on hidden and covered views while dropping user input.
 - Reconcile exits against the directory snapshot rendered in the tab strip, treat our own local detach during space prune as non-disconnecting, and snapshot focus before async close/prune/attach awaits so XAML focus fallback is not mistaken for user navigation.
 - Revoke pending creation selection on navigation, and use 10-second launch/close waits for status feedback only without cancelling the RPC.
-- Render the machine tree and agent roster from the same `MachineDirectory` revision. On shutdown, retire connections in parallel and close each native `TermControl` on the UI thread after its own attachment and blink callbacks finish.
+- Render the machine tree and agent roster from the same `MachineDirectory` revision. On `GatewayEnded`, clear the workspace, Backstage and notifications and show the disconnect without awaiting renderers.
+- Retire views in parallel. Close each native `TermControl` on the UI thread only after its own attachment and blink callbacks finish. Window shutdown joins all retiring views and `CoreSession.DisposeAsync()` even after gateway loss.
 
 # Startup, windows, and WinUI chrome
 

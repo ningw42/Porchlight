@@ -14,7 +14,9 @@
 # Attachments, streams, and hyperlinks
 
 - Multiplex one `Workspace` attachment per visited Root plus at most one `Auxiliary` Backstage attachment, each pinned to its execution machine ID; preserve per-attachment write order and merge granted channels without blocking on pending grants.
-- Drain each attachment on its own credit-bounded worker off `ReadLoop`, credit original UTF-8 wire bytes after rendering (including hidden Roots), and join render callbacks before completing the attachment.
+- Drain each attachment on its own credit-bounded worker off `ReadLoop`, credit original UTF-8 wire bytes after rendering (including hidden Roots), and complete each attachment only after its own callbacks return.
+- On gateway loss, discard queued output, clear the live catalog and retract alerts before signaling `GatewayEnded`. Only `CoreSession.Completion` and `DisposeAsync()` join all renderers.
+- Drain trailing output and flush UTF-8 before completing a confirmed exit. Report an interrupted drain as disconnected. Preserve an earlier renderer retirement result across late `CLOSE` or session teardown.
 - Send `CLOSE` across granted channels on shutdown; while another viewer needs the pipe, retire a timed-out renderer but keep its channel slot reserved until refusal or `CLOSE` so late frames or grants cannot crash `ReadLoop` or replay input.
 - Reserve `EndKind.Exited` for confirmed `"exited"` or `"killed"` and require both `hello` and `terminal.attach` before sending `automatic_input`.
 - Keep cursor blink renderer-local at safe VT boundaries inside a single synchronous output buffer, with newer program cursor choices taking precedence.

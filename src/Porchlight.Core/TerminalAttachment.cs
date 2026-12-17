@@ -11,14 +11,16 @@ public enum AttachmentRole { Workspace, Auxiliary }
 public sealed class TerminalAttachment : IAsyncDisposable
 {
     readonly CoreSession session;
+    readonly object gate; // Shared with the session so callback admission and transport loss are atomic.
     readonly TaskCompletionSource<bool> accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly Decoder decoder = Encoding.UTF8.GetDecoder();
     Action<char[]>? consume;
 
-    internal TerminalAttachment(CoreSession session, int requestId, TerminalRef target, Action<char[]> consume, AttachmentRole role)
+    internal TerminalAttachment(CoreSession session, object gate, int requestId, TerminalRef target, Action<char[]> consume, AttachmentRole role)
     {
-        this.session = session; RequestId = requestId; Target = target; this.consume = consume; Role = role;
+        this.session = session; this.gate = gate;
+        RequestId = requestId; Target = target; this.consume = consume; Role = role;
     }
 
     // Mutated under the session gate. A timeout can retire the renderer, but its
@@ -34,7 +36,10 @@ public sealed class TerminalAttachment : IAsyncDisposable
     internal Queue<Frame> Output { get; } = new();
     internal int PendingBytes { get; set; }
     internal Task? Renderer { get; set; }
+    bool inCallback;
     internal SessionEnd? WireEnd { get; set; }
+    // Once delivery is revoked, a queued or decoding worker still needs joining but cannot start a callback.
+    internal SessionEnd? DrainedEnd => Renderer == null || (consume == null && !inCallback) ? WireEnd : null;
     bool closeIssued;
     internal CoreSession.Outbox Writes { get; } = new();
     bool automaticInput;
@@ -79,11 +84,35 @@ public sealed class TerminalAttachment : IAsyncDisposable
         return new(Channel, f.Kind == Kind.AutomaticInput && !automaticInput ? Kind.Data : f.Kind, f.Bytes);
     }
 
-    internal void Decode(byte[] bytes, bool flush)
+    internal void Render(byte[] bytes, bool flush)
     {
         var chars = new char[decoder.GetCharCount(bytes, flush)];
         decoder.GetChars(bytes, chars, flush);
-        if (chars.Length != 0) consume!(chars);
+        if (chars.Length == 0) return;
+
+        // Neither decoding nor native output holds the session gate.
+        Action<char[]> callback;
+        lock (gate)
+        {
+            if (consume == null) return;
+            callback = consume;
+            inCallback = true;
+        }
+        try { callback(chars); }
+        finally { lock (gate) inCallback = false; }
+    }
+
+    // Under the session gate, before joining either pipe loop. A confirmed exit is
+    // provisional until the worker drains its trailing DATA and decoder flush.
+    internal void SealTransport(SessionEnd end)
+    {
+        Detaching = true;
+        Writes.Clear();
+        WireEnd ??= end;
+        if (end.Kind != EndKind.Disconnected) return;
+        if (WireEnd.Kind == EndKind.Exited) WireEnd = end;
+        consume = null; // Revoke callback admission even for a frame already being decoded.
+        Output.Clear();
     }
 
     internal SessionEnd Closed(byte[] bytes)
@@ -108,6 +137,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     {
         consume = null;
         accepted.TrySetResult(false);
-        ended.TrySetResult(end);
+        // A late CLOSE or gateway shutdown releases the slot, not the earlier retirement result.
+        ended.TrySetResult(EarlyEnd ?? end);
     }
 }

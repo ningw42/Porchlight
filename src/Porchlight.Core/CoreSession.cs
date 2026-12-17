@@ -25,6 +25,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     readonly Channel<bool> writable = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { SingleReader = true });
     readonly Outbox control = new();
     long writeOrder;
+    readonly TaskCompletionSource<SessionEnd> gatewayEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly List<TerminalAttachment> attachments = [];
     uint events;
@@ -76,6 +77,9 @@ public sealed partial class CoreSession : IAsyncDisposable
     }
     public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
     public CoreIdentity Identity { get; private set; } = null!;
+    /// The pipe is closed and the live catalog is empty. Render callbacks may still be running.
+    public Task<SessionEnd> GatewayEnded => gatewayEnded.Task;
+    /// Full teardown, including all attachment render workers.
     public Task<SessionEnd> Completion => ended.Task;
     public event Action? CatalogChanged; // Reader or turn-settle timer; marshal to UI, then read the projections.
 
@@ -293,7 +297,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 throw new CoreException("Detach the current viewer before replacing it.");
             string route = RequireTerminalRoute(address, expectedMachineId, role);
             int id = NextActionId();
-            var lease = new TerminalAttachment(this, id, target, consume, role);
+            var lease = new TerminalAttachment(this, gate, id, target, consume, role);
             attachments.Add(lease);
             if (role == AttachmentRole.Auxiliary) ledger.Watch(null);
             ArmDeadline(lease, detach: false);
@@ -383,32 +387,41 @@ public sealed partial class CoreSession : IAsyncDisposable
             lock (gate) end = closing && fault == null ? new(EndKind.Detached, "Viewer closed; no program exit confirmed.") :
                 new(EndKind.Disconnected, fault ?? (ex is CoreException ? ex.Message : "Connection lost or invalid stream. Check the core and reconnect; no program exit confirmed."));
         }
+        List<Task> renderers = [];
         lock (gate)
         {
             finished = true;
             CancelMachinePoll();
             foreach (var call in mutations.Values) call.Reply.SetCanceled();
             mutations.Clear();
-            foreach (var lease in attachments) ClearDeadline(lease);
+            foreach (var lease in attachments)
+            {
+                ClearDeadline(lease);
+                lease.SealTransport(end);
+                if (lease.Renderer is { } renderer) renderers.Add(renderer);
+            }
             writable.Writer.TryComplete(); stop.Cancel();
         }
         // Async pipe operations observe stop. Join first; disposing a duplex BufferedStream
         // after closing its underlying PipeStream can throw while forwarding Flush.
         try { await Task.WhenAll(r, w).ConfigureAwait(false); } catch { /* end above is authoritative */ }
         DisposePipe();
-        Task[] renderers;
-        lock (gate) renderers = attachments.Select(a => a.Renderer).OfType<Task>().ToArray();
-        await Task.WhenAll(renderers).ConfigureAwait(false);
         lock (gate)
         {
             control.Clear();
-            foreach (var lease in attachments.ToArray()) FinishAttachment(lease, end);
+            foreach (var lease in attachments.ToArray())
+                if (lease.DrainedEnd is { } result) FinishAttachment(lease, result);
             directory = new([], []);
             ledger.Close();
-            stop.Dispose();
         }
         try { if (end.Kind == EndKind.Disconnected) CatalogChanged?.Invoke(); }
-        finally { ended.TrySetResult(end); }
+        finally
+        {
+            gatewayEnded.SetResult(end);
+            await Task.WhenAll(renderers).ConfigureAwait(false);
+            stop.Dispose();
+            ended.SetResult(end);
+        }
     }
 
     void DisposePipe()
@@ -505,7 +518,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                     return;
                 }
             }
-            try { lease.Decode(frame.Bytes, flush: frame.Kind == Kind.Close); }
+            try { lease.Render(frame.Bytes, frame.Kind == Kind.Close); }
             catch (Exception)
             {
                 lock (gate)

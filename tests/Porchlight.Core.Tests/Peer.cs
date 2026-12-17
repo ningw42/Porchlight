@@ -186,3 +186,23 @@ sealed class Peer : IDisposable
     }
     public void Dispose() { pipe.Dispose(); deadline.Dispose(); }
 }
+
+// Hold the first callback while the peer queues more frames. Read Text only after lease completion.
+sealed class BlockedRenderer : IDisposable
+{
+    readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    readonly ManualResetEventSlim release = new();
+    readonly System.Text.StringBuilder output = new();
+    internal Task Entered => entered.Task;
+    internal string Text => output.ToString();
+
+    internal void Render(char[] chars)
+    {
+        entered.TrySetResult();
+        if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+        output.Append(chars);
+    }
+
+    internal void Release() => release.Set();
+    public void Dispose() => release.Dispose();
+}

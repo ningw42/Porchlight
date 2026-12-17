@@ -146,7 +146,21 @@ foreach ($instant in $false,$true) {
             SendCatalogEdit grant-attach
             [void](WaitForTerminalText BackstageCard $root "Fixture $remote")
             if (!$button.Current.HasKeyboardFocus) { throw 'Late card grant stole Settings focus' }
-            # Leave both grants open for window shutdown.
+            # Keep all grants open for ordinary window shutdown in the animated run.
+            if ($instant) {
+                Drive hold-hidden armed
+                [void](StartCursorProbe t76 'held output' '')
+                $blocked = $reader.ReadLineAsync()
+                [void](WaitFor 'hidden Root callback held' { $blocked.IsCompletedSuccessfully -and $blocked.Result -ceq 'blocked' })
+                try {
+                    $state.catalogEdit.SetResult('disconnect')
+                    [void](WaitFor 'disconnect UI and only the blocked renderer retained' {
+                        (FindId Status).Current.Name -like 'Connection lost*' -and !(FindId BackstageCard) -and
+                            (PaneMatches $null '') -and [ViewerRendererThreads]::Count($viewer) -eq 1
+                    })
+                } finally { $writer.WriteLine('release') }
+                [void](WaitFor 'last renderer released after callback return' { [ViewerRendererThreads]::Count($viewer) -eq 0 })
+            }
         }
     } finally { $control.Dispose() }
 }

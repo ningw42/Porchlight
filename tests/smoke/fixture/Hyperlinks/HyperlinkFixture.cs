@@ -48,6 +48,25 @@ public sealed partial class MainWindow
             using var writer = new StreamWriter(pipe) { AutoFlush = true };
             while (await reader.ReadLineAsync(stop) is { } command)
             {
+                if (command == "hold-hidden")
+                {
+                    // Hold the real attachment callback after native delivery, without blocking the UI thread.
+                    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    roots.Values.Single(view => view != viewerHost).Mounted!.TerminalOutput += _ => {
+                        entered.TrySetResult();
+                        release.Task.GetAwaiter().GetResult();
+                    };
+                    try
+                    {
+                        await writer.WriteLineAsync("armed");
+                        await entered.Task.WaitAsync(stop);
+                        await writer.WriteLineAsync("blocked");
+                        if (await reader.ReadLineAsync(stop) != "release") return;
+                    }
+                    finally { release.TrySetResult(); }
+                    continue;
+                }
                 if (command == "fail-close")
                 {
                     BackstageHost.Tag = "fail-close";

@@ -334,17 +334,50 @@ public class AgentSessionTests
         await Send(p, Status(24, "blocked", terminal: "t2")); Assert.IsEmpty(s.DrainNotifications()); // orphan never notifies
     }
 
-    [TestMethod]
-    public async Task GatewayLossClearsLiveRosterRetractsAlertsAndCancelsTurnSettle()
+    [TestMethod, DataRow(AttachmentRole.Workspace), DataRow(AttachmentRole.Auxiliary)]
+    public async Task GatewayLossCompletesIdleSiblingBeforeBlockedRendererReturns(AttachmentRole role)
     {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
+        var limit = TimeSpan.FromSeconds(4);
+        using var p = new Peer();
+        using var renderer = new BlockedRenderer();
+        var clock = new FakeTimeProvider();
         await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")], clock);
-        await Send(p, Status(1, "blocked"), Status(2, "done", terminal: "t2"));
-        Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
-        p.Dispose(); await s.Completion.WaitAsync(TimeSpan.FromSeconds(4));
-        clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.Directory.Terminals);
-        Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
+        var busy = await p.Attach(s, renderer.Render, "t1");
+        var idle = s.Attach("t2", 24, 80, _ => { }, s.Identity.Id, role);
+        await p.Attached((await p.Request("terminal.attach")).Id, 5, "t2");
+        Assert.IsTrue(await idle.Accepted.WaitAsync(limit));
+        SessionEnd end;
+        Task shutdown;
+        try
+        {
+            await p.Write(4, 0, "first"u8.ToArray());
+            await renderer.Entered.WaitAsync(limit);
+            await p.Write(4, 0, "queued"u8.ToArray());
+            await p.Write(5, 0, [65]); await p.Credit(5, 1);
+            await Send(p, Status(1, "blocked"), Status(2, "done", terminal: "t2"));
+            Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
+            bool clearedBeforeEnd = false;
+            s.CatalogChanged += () => clearedBeforeEnd = s.Terminals.Count == 0 && !s.GatewayEnded.IsCompleted;
+
+            p.Dispose();
+            end = await s.GatewayEnded.WaitAsync(limit);
+            Assert.IsTrue(clearedBeforeEnd);
+            Assert.AreEqual(EndKind.Disconnected, end.Kind);
+            Assert.IsTrue(idle.Completion.IsCompleted);
+            Assert.AreEqual(end, await idle.Completion);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.Terminals);
+            Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
+            shutdown = s.DisposeAsync().AsTask();
+            Assert.IsFalse(busy.Completion.IsCompleted);
+            Assert.IsFalse(s.Completion.IsCompleted);
+            Assert.IsFalse(shutdown.IsCompleted);
+        }
+        finally { renderer.Release(); }
+        Assert.AreEqual(end, await busy.Completion.WaitAsync(limit));
+        Assert.AreEqual("first", renderer.Text);
+        Assert.AreEqual(end, await s.Completion.WaitAsync(limit));
+        await shutdown.WaitAsync(limit);
     }
 
     [TestMethod]
