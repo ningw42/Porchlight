@@ -7,7 +7,8 @@
 # Gateway startup and routing
 
 - Cold-start `herdr-core` only when a discovered same-user local pipe (`\\.\pipe\`, `CurrentUserOnly`) is confirmed absent. Explicit pipes, busy pipes (after a short retry), invalid `HC_SESSION` or consulted `config.toml` files (including duplicate keys), and any failure after connecting fail closed.
-- Probe only fully-qualified candidates (`--version` before unmodified-environment `connect` with immediate stdin EOF). On timeout or caller cancellation (which always surfaces as `OperationCanceledException`), kill the `--version` process tree but only the direct `connect` starter child so detached daemons survive, aborting redirected stdio without awaiting inherited handles.
+- Probe only fully-qualified candidates. Own the entire `--version` tree in a private kill-on-close job from process creation through completion, even if a shim exits first or the start is abandoned.
+- Start `connect` outside the probe job with the unmodified environment and immediate stdin EOF. On abort, stop only the direct starter so detached daemons survive. For both commands, inherit only their standard handles and never wait for inherited stdio on cancellation (`OperationCanceledException`).
 - Pin outbound `terminal.*`, `machine.exec`, and `doc.*` requests to stable machine IDs on remotes and omit `on` on Local (inbound `doc` events identify remotes by alias). Require `terminal.attach` replies to match the requested address.
 - Retain layouts and checkout names for unchanged routes while polling `connecting` routes. On alias reassignment, retire only records confirmed under the previous binding and break its cross-machine parent links; each `machine.list` reply confirms only records published before its request.
 

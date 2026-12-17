@@ -58,8 +58,10 @@ public class WindowsLaunchTests
         public static VerifiedProcess? TryOpen(string identityFile, string expectedExePath)
         {
             if (!File.Exists(identityFile)) return null;
-            var lines = File.ReadAllLines(identityFile);
-            if (lines.Length < 2 || !int.TryParse(lines[0], out int pid) || !long.TryParse(lines[1], out long expectedTicks))
+            // The atomic rename can be visible before Windows closes the publisher's delete handle.
+            using var identity = new StreamReader(new FileStream(identityFile, FileMode.Open, FileAccess.Read,
+                FileShare.Read | FileShare.Delete));
+            if (!int.TryParse(identity.ReadLine(), out int pid) || !long.TryParse(identity.ReadLine(), out long expectedTicks))
                 return null;
 
             Process proc;
@@ -100,14 +102,15 @@ public class WindowsLaunchTests
             Path.GetTempPath(),
             "porchlight-fakehc-" + Guid.NewGuid().ToString("N"));
 
-        public string ExePath => Path.Combine(DirectoryPath, "Porchlight.FakeHc.exe");
+        public string ExePath { get; }
 
-        public FakeHcSandbox(string mode)
+        public FakeHcSandbox(string mode, string exeName = "Porchlight.FakeHc.exe")
         {
+            ExePath = Path.Combine(DirectoryPath, exeName);
             Directory.CreateDirectory(DirectoryPath);
             var sourceDir = Path.Combine(AppContext.BaseDirectory, "FakeHc");
             foreach (var file in Directory.EnumerateFiles(sourceDir, "Porchlight.FakeHc.*"))
-                File.Copy(file, Path.Combine(DirectoryPath, Path.GetFileName(file)), overwrite: true);
+                File.Copy(file, Path.GetExtension(file) == ".exe" ? ExePath : Path.Combine(DirectoryPath, Path.GetFileName(file)));
             File.WriteAllText(Path.Combine(DirectoryPath, "mode.txt"), mode);
         }
 
@@ -133,27 +136,14 @@ public class WindowsLaunchTests
             throw new TimeoutException($"FakeHc did not publish {identityFileName} within {timeout}.");
         }
 
-        public async Task WaitUntilIdentityFileAppearsAsync(string identityFileName, TimeSpan timeout)
+        // Each launcher publishes its identity before starting the next process. By the
+        // time we pin the worker, a short-lived launcher may have exited already.
+        public async Task WaitForLauncherExitAsync(string identityFileName)
         {
-            var path = Path.Combine(DirectoryPath, identityFileName);
-            var sw = Stopwatch.StartNew();
-            while (!File.Exists(path))
-            {
-                if (sw.Elapsed >= timeout)
-                    throw new TimeoutException($"FakeHc did not publish {identityFileName} within {timeout}.");
-                await Task.Delay(15);
-            }
-        }
-
-        public VerifiedProcess? TryOpenTracked(string identityFileName)
-        {
-            var verified = VerifiedProcess.TryOpen(Path.Combine(DirectoryPath, identityFileName), ExePath);
-            if (verified != null)
-            {
-                tracked.Add(verified);
-                trackedFiles.Add(identityFileName);
-            }
-            return verified;
+            string path = Path.Combine(DirectoryPath, identityFileName);
+            Assert.IsTrue(File.Exists(path));
+            using var launcher = VerifiedProcess.TryOpen(path, ExePath);
+            if (launcher is not null) await launcher.WaitForExitAsync(Limit);
         }
 
         public void Dispose()
@@ -165,7 +155,7 @@ public class WindowsLaunchTests
                 proc.Dispose();
             }
             tracked.Clear();
-            foreach (var name in new[] { "child.pid", "parent.pid" })
+            foreach (var name in new[] { "child.pid", "intermediate.pid", "parent.pid" })
             {
                 if (trackedFiles.Contains(name)) continue;
                 using var extra = VerifiedProcess.TryOpen(Path.Combine(DirectoryPath, name), ExePath);
@@ -259,6 +249,16 @@ public class WindowsLaunchTests
     }
 
     [TestMethod]
+    public async Task RunHcReportsInvalidExecutableAsWin32Failure()
+    {
+        using var sandbox = new FakeHcSandbox("sentinel");
+        var invalid = Path.Combine(sandbox.DirectoryPath, "invalid.exe");
+        File.WriteAllText(invalid, "not an executable");
+        await Assert.ThrowsExactlyAsync<Win32Exception>(() =>
+            WindowsLaunch.RunHcAsync(invalid, HcCommand.Version, CancellationToken.None).WaitAsync(Limit));
+    }
+
+    [TestMethod]
     public async Task RunHcThrowsUnauthorizedAccessForPermissionDeniedCandidateAndConnectorDoesNotReportNotFound()
     {
         string restrictedDir = Path.Combine(Path.GetTempPath(), "porchlight-acl-" + Guid.NewGuid().ToString("N"));
@@ -282,7 +282,7 @@ public class WindowsLaunchTests
             fileAcl.AddAccessRule(fileDeny);
             fileInfo.SetAccessControl(fileAcl);
 
-            // 1. File-level execute denial (GetFileAttributesW sees file, Process.Start hits ERROR_ACCESS_DENIED).
+            // 1. File-level execute denial (GetFileAttributesW sees file, CreateProcess hits ERROR_ACCESS_DENIED).
             await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() =>
                 WindowsLaunch.RunHcAsync(blockedCandidate, HcCommand.Version, CancellationToken.None).WaitAsync(Limit));
 
@@ -331,7 +331,7 @@ public class WindowsLaunchTests
         Assert.IsNotNull(exited);
         Assert.AreEqual(0, exited.ExitCode);
         StringAssert.StartsWith(exited.StdoutPrefix, "hc 0.1.23-fake");
-        Assert.IsTrue(exited.StdoutPrefix.Length <= 64);
+        Assert.AreEqual(64, exited.StdoutPrefix.Length);
     }
 
     [TestMethod]
@@ -350,15 +350,59 @@ public class WindowsLaunchTests
     }
 
     [TestMethod]
-    public async Task RunHcPreCanceledTokenThrowsWithoutSpawning()
+    public async Task ConcurrentLaunchesDoNotInheritUnrelatedPipeHandles()
     {
-        using var sandbox = new FakeHcSandbox("connect-eof-exit");
+        using var probe = new FakeHcSandbox("version-hang-tree");
+        using var starter = new FakeHcSandbox("connect-shim-cancel");
+        using var pipe = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+        using var cts = new CancellationTokenSource();
+        var version = WindowsLaunch.RunHcAsync(probe.ExePath, HcCommand.Version, cts.Token);
+        var connect = WindowsLaunch.RunHcAsync(starter.ExePath, HcCommand.Connect, cts.Token);
+        try
+        {
+            var probeChild = await probe.WaitForProcessAsync("child.pid", Limit);
+            var starterChild = await starter.WaitForProcessAsync("child.pid", Limit);
+            // No process should have inherited our extra writer. EOF must arrive while
+            // both process trees are still alive, not just when the commands are canceled.
+            pipe.DisposeLocalCopyOfClientHandle();
+            Assert.AreEqual(-1, await Task.Run(pipe.ReadByte).WaitAsync(Limit));
+            Assert.IsTrue(probeChild.IsAlive && starterChild.IsAlive);
+        }
+        finally
+        {
+            cts.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => version.WaitAsync(Limit));
+            await Assert.ThrowsAsync<OperationCanceledException>(() => connect.WaitAsync(Limit));
+        }
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task NormalExitStopsOnlyVersionDescendants(bool version)
+    {
+        using var sandbox = new FakeHcSandbox("exit-with-worker", "herdr-core.exe");
+        using var cts = new CancellationTokenSource(Limit);
+        var command = version ? HcCommand.Version : HcCommand.Connect;
+        var run = WindowsLaunch.RunHcAsync(sandbox.ExePath, command, cts.Token);
+        var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
+        Assert.IsTrue(child.IsAlive);
+        File.WriteAllText(Path.Combine(sandbox.DirectoryPath, "release"), "");
+
+        var result = await run.WaitAsync(Limit);
+        Assert.AreEqual(new HcRunResult.Exited(0, version ? "hc 0.1.23-fake" : ""), result);
+        if (version) await child.WaitForExitAsync(TimeSpan.FromSeconds(2));
+        else Assert.IsTrue(child.IsAlive, "A successful connect must leave the daemon running.");
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task RunHcPreCanceledTokenThrowsWithoutSpawning(bool version)
+    {
+        using var sandbox = new FakeHcSandbox("sentinel");
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Connect, cts.Token));
-        Assert.IsFalse(File.Exists(Path.Combine(sandbox.DirectoryPath, "result.txt")));
+            WindowsLaunch.RunHcAsync(sandbox.ExePath, version ? HcCommand.Version : HcCommand.Connect, cts.Token));
+        Assert.IsFalse(File.Exists(Path.Combine(sandbox.DirectoryPath, "invoked.txt")));
     }
 
     [TestMethod]
@@ -378,18 +422,16 @@ public class WindowsLaunchTests
         await child.WaitForExitAsync(Limit);
     }
 
-    [TestMethod]
-    public async Task RunHcVersionWrapperExitsFirstStillReturnsPromptlyWhenWorkerHoldsStdout()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task RunHcVersionWrapperExitsFirstCancelsPromptlyAndKillsWorkerHoldingStdout(bool multiHop)
     {
-        using var sandbox = new FakeHcSandbox("version-wrapper-exits-worker-hangs");
+        using var sandbox = new FakeHcSandbox(multiHop ? "version-multi-hop" : "version-wrapper-exits-worker-hangs");
         using var cts = new CancellationTokenSource();
         var runTask = WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Version, cts.Token);
 
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
-        await sandbox.WaitUntilIdentityFileAppearsAsync("parent.pid", Limit);
-        // Wait until the top-level wrapper has exited while its worker still holds stdout open.
-        if (sandbox.TryOpenTracked("parent.pid") is { } wrapper)
-            await wrapper.WaitForExitAsync(Limit);
+        await sandbox.WaitForLauncherExitAsync("parent.pid");
+        if (multiHop) await sandbox.WaitForLauncherExitAsync("intermediate.pid");
         Assert.IsTrue(child.IsAlive);
         Assert.IsFalse(runTask.IsCompleted);
 
@@ -398,10 +440,48 @@ public class WindowsLaunchTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(TimeSpan.FromSeconds(3)));
         sw.Stop();
         Assert.IsTrue(sw.Elapsed < TimeSpan.FromSeconds(2), $"Cancellation took {sw.Elapsed}, likely blocked on inherited stdout.");
+        await child.WaitForExitAsync(TimeSpan.FromSeconds(2));
     }
 
     [TestMethod]
-    public async Task RunHcStalledPreflightCancelsPromptlyWithoutEverSpawningProcess()
+    [DataRow("version-hang-tree", false)]
+    [DataRow("version-wrapper-exits-worker-hangs", false)]
+    [DataRow("version-wrapper-exits-worker-hangs", true)]
+    public async Task DiscoveryBudgetStopsPathProbeWorkerBeforeSandboxCleanup(string mode, bool aggregate)
+    {
+        using var sandbox = new FakeHcSandbox(mode, "hc.exe");
+        var clock = new FakeTimeProvider();
+        var io = WindowsLaunch.Io with
+        {
+            ReadEnvironment = key =>
+            {
+                if (key == "HC_SOCKET") return @"\\.\pipe\absent-probe";
+                if (key != "PATH") return null;
+                // Consume lookup time before the candidate timer starts so only the
+                // aggregate budget expires when we advance the final half second.
+                if (aggregate) clock.Advance(TimeSpan.FromMilliseconds(4500));
+                return sandbox.DirectoryPath;
+            },
+            ReadConfig = _ => null,
+            OpenPipe = (_, _, _) => Task.FromResult<Stream?>(null)
+        };
+        var connecting = new CoreConnector(io, clock).ConnectAsync();
+        var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
+        if (mode == "version-hang-tree")
+            await sandbox.WaitForProcessAsync("parent.pid", Limit);
+        else
+            await sandbox.WaitForLauncherExitAsync("parent.pid");
+        Assert.IsTrue(child.IsAlive);
+        Assert.IsFalse(connecting.IsCompleted);
+
+        clock.Advance(aggregate ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(1));
+        var error = await Assert.ThrowsExactlyAsync<CoreException>(() => connecting.WaitAsync(Limit));
+        StringAssert.Contains(error.Message, aggregate ? "Timed out searching" : "Could not verify");
+        await child.WaitForExitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task RunHcStalledPreflightCancelsPromptlyWithoutEverSpawningProcess(bool version)
     {
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
@@ -411,7 +491,7 @@ public class WindowsLaunchTests
 
         var runTask = WindowsLaunch.RunHcAsync(
             @"\\slow-unc\share\hc.exe",
-            HcCommand.Connect,
+            version ? HcCommand.Version : HcCommand.Connect,
             cts.Token,
             preflightPath: _ =>
             {
@@ -447,54 +527,49 @@ public class WindowsLaunchTests
     [TestMethod]
     public async Task RunHcStalledAcquisitionCancelsPromptlyAndCleansUpLateStartedProcess()
     {
-        using var sandbox = new FakeHcSandbox("late-spawn-hold");
+        using var sandbox = new FakeHcSandbox("version-hang-tree");
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
         var acquireCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cts = new CancellationTokenSource();
-        var watchedLate = new TaskCompletionSource<Process>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handoff = new ManualResetEventSlim(false);
 
         var runTask = WindowsLaunch.RunHcAsync(
             sandbox.ExePath,
             HcCommand.Version,
             cts.Token,
             preflightPath: _ => true,
-            startProcess: (path, _) =>
+            startProcess: (path, command) =>
             {
                 entered.Set();
                 release.Wait(TimeSpan.FromSeconds(10));
-                var psi = new ProcessStartInfo
-                {
-                    FileName = path,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                psi.ArgumentList.Add("--version");
-                var proc = Process.Start(psi)!;
-                // Pin an independent handle before handing ownership of proc to WindowsLaunch.
-                var watcher = Process.GetProcessById(proc.Id);
-                var pinned = watcher.SafeHandle;
-                Assert.IsFalse(pinned.IsInvalid);
-                watchedLate.TrySetResult(watcher);
-                return proc;
+                var process = HcProcess.Start(path, command);
+                handoff.Wait(TimeSpan.FromSeconds(10));
+                return process;
             },
             acquireCompleted: acquireCompleted);
 
-        Assert.IsTrue(entered.Wait(Limit));
-        cts.Cancel();
-        await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
+        try
+        {
+            Assert.IsTrue(entered.Wait(Limit));
+            cts.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
 
-        // Release the stalled spawn after RunHcAsync already canceled: wait for the acquire worker to finish
-        // CleanupAbandoned and verify the late-started process exited immediately.
-        release.Set();
-        await acquireCompleted.Task.WaitAsync(Limit);
-        using var watch = await watchedLate.Task.WaitAsync(Limit);
-        using var waitExitCts = new CancellationTokenSource(Limit);
-        await watch.WaitForExitAsync(waitExitCts.Token);
-        Assert.IsTrue(watch.HasExited, "Late-started process must be terminated immediately when abandoned.");
+            // A start already in progress returns after cancellation. Pin both processes
+            // before releasing the result to the abandoned acquisition worker.
+            release.Set();
+            var parent = await sandbox.WaitForProcessAsync("parent.pid", Limit);
+            var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
+            handoff.Set();
+            await acquireCompleted.Task.WaitAsync(Limit);
+            await parent.WaitForExitAsync(Limit);
+            await child.WaitForExitAsync(Limit);
+        }
+        finally
+        {
+            release.Set();
+            handoff.Set();
+        }
     }
 
     [TestMethod]
