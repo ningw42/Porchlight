@@ -69,26 +69,32 @@ function Suggestion($settings, $tag) {
     if ($row -and !$row.Current.IsOffscreen) { $row }
 }
 
-function ComparisonMatches($row) {
+function ComparisonName($row) {
     # HelpText describes the candidate before Draw runs. Only a successful draw puts the
     # specimen in the content view; a failed draw leaves the unavailable label instead.
     $comparison = @($row.FindAll('Descendants', [Automation]::ContentViewCondition) | Where-Object {
         $_.Current.Name -ceq 'Feature comparison unavailable' -or $_.Current.Name -cmatch ' off then on: '
     })
-    if ($comparison.Count -ne 1 -or $comparison[0].Current.IsOffscreen) { return $false }
-    $name = $comparison[0].Current.Name
-    if ($row.Current.HelpText -ceq 'No matching sample found') { return $name -ceq 'Feature comparison unavailable' }
-    if ($row.Current.HelpText -cnotmatch '^Off and on: (.+)$') { return $false }
-    $expected = "$($row.Current.Name) off then on: $($Matches[1])"
-    $name -cin $expected,"$expected (italic)"
+    if ($comparison.Count -eq 1 -and !$comparison[0].Current.IsOffscreen) { $comparison[0].Current.Name }
 }
 
-function CheckFeatureComparisons($settings, $picker) {
+function RenderedSample($row) {
+    if (!$row -or $row.Current.HelpText -cnotmatch '^Off and on: (.+)$') { return }
+    $sample = $Matches[1]
+    $expected = "$($row.Current.Name) off then on: $sample"
+    if ((ComparisonName $row) -cin $expected,"$expected (italic)") { $sample }
+}
+
+function CheckComparisonsAndFindSs01($settings, $picker) {
     QueryFeatures $picker 'm'
     [void](WaitFor 'rendered examples before sampleless tags with the unavailable label, each group alphabetical' {
         $rows = @(foreach ($tag in 'mark','medi','mkmk') { Suggestion $settings $tag })
         if ($rows.Count -ne 3 -or $rows.Current.HelpText -cnotcontains 'No matching sample found') { return }
-        foreach ($row in $rows) { if (!(ComparisonMatches $row)) { return } }
+        foreach ($row in $rows) {
+            if ($row.Current.HelpText -ceq 'No matching sample found') {
+                if ((ComparisonName $row) -cne 'Feature comparison unavailable') { return }
+            } elseif (!(RenderedSample $row)) { return }
+        }
         $displayed = $rows | Sort-Object { $_.Current.BoundingRectangle.Top }
         $expected = $rows | Sort-Object { [int]($_.Current.HelpText -eq 'No matching sample found') }, { $_.Current.Name }
         ($displayed.Current.Name -join ',') -ceq ($expected.Current.Name -join ',')
@@ -96,14 +102,14 @@ function CheckFeatureComparisons($settings, $picker) {
     QueryFeatures $picker 'ss0'
     WaitFor 'ss01 renders a one-grapheme off/on example rather than a whole word' {
         $r = Suggestion $settings ss01
-        if ($r -and $r.Current.Name -ceq 'ss01' -and $r.Current.HelpText -cmatch '^Off and on: (.+)$' -and
-            [Globalization.StringInfo]::ParseCombiningCharacters($Matches[1]).Length -eq 1 -and (ComparisonMatches $r)) { $r }
+        $sample = RenderedSample $r
+        if ($sample -and $r.Current.Name -ceq 'ss01' -and [Globalization.StringInfo]::ParseCombiningCharacters($sample).Length -eq 1) { $r }
     }
 }
 
 function CheckThemedComparisons($settings) {
     $picker = FindId FeaturePicker $settings
-    [void](CheckFeatureComparisons $settings $picker)
+    [void](CheckComparisonsAndFindSs01 $settings $picker)
     $picker.GetCurrentPattern([ValuePattern]::Pattern).SetValue('')
     (FindId TerminalCategory $settings).SetFocus()
 }
@@ -148,7 +154,7 @@ function CheckOpenTypePicker($settings) {
     })
 
     # Keep the popup open through reflow, then recycle its rows at the narrow width.
-    $row = CheckFeatureComparisons $settings $picker
+    $row = CheckComparisonsAndFindSs01 $settings $picker
     $wide = $row.Current.BoundingRectangle
     $handle = [IntPtr]$settings.Current.NativeWindowHandle
     $original = SaveWindowRect $handle
@@ -157,15 +163,15 @@ function CheckOpenTypePicker($settings) {
         [void](SetRestoredWindowBounds $handle (NewScreenRect $original.X $original.Y $width $original.Height))
         [void](WaitFor 'ss01 comparison wraps in narrow Settings' {
             $r = Suggestion $settings ss01
-            $r -and $r.Current.BoundingRectangle.Height -gt $wide.Height -and (ComparisonMatches $r)
+            $r -and $r.Current.BoundingRectangle.Height -gt $wide.Height -and (RenderedSample $r)
         })
-        [void](CheckFeatureComparisons $settings $picker)
+        [void](CheckComparisonsAndFindSs01 $settings $picker)
     } finally {
         [void](SetRestoredWindowBounds $handle $original)
     }
     $row = WaitFor 'ss01 comparison at the restored width' {
         $r = Suggestion $settings ss01
-        if ($r -and $r.Current.BoundingRectangle.Width -eq $wide.Width -and (ComparisonMatches $r)) { $r }
+        if ($r -and $r.Current.BoundingRectangle.Width -eq $wide.Width -and (RenderedSample $r)) { $r }
     }
     $walker = [TreeWalker]::new([AndCondition]::new($fixturePid, $listItem))
     $item = $walker.GetParent($row)
@@ -199,10 +205,7 @@ function CheckOpenTypePicker($settings) {
     $fontReset.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'launch font list restored' { !$fontReset.Current.IsEnabled -and (ChipsAre ss01) })
     QueryFeatures $picker 'ze'
-    [void](WaitFor 'launch font renders zero again' {
-        $r = Suggestion $settings zero
-        $r -and $r.Current.HelpText -clike 'Off and on: *' -and (ComparisonMatches $r)
-    })
+    [void](WaitFor 'launch font renders zero again' { RenderedSample (Suggestion $settings zero) })
     $value.SetValue('')
     [void](WaitFor 'edited chips survive restoring the launch font' { (ChipsAre ss01) -and $reset.Current.IsEnabled })
     # Close with both feature controls different from the explicit launch map. Reset them only after a reopen.
