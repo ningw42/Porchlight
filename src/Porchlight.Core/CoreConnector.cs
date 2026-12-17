@@ -19,6 +19,7 @@ public sealed class CoreConnector
     const string PostStartNoAnswerMessage = "herdr-core started but did not answer at the configured pipe. Check the core logs and reopen Porchlight.";
     const string ConfigTimeoutMessage = "Timed out reading the herdr-core configuration. Check your configuration location or select the exact core pipe.";
     const string OverallTimeoutMessage = "Timed out connecting to herdr-core. Check its status and reopen Porchlight.";
+    const string StartTimeoutMessage = "herdr-core did not finish starting in time. Check the core logs and reopen Porchlight.";
 
     static readonly TimeSpan OverallAttemptBudget = TimeSpan.FromSeconds(45);
     static readonly TimeSpan VersionProbeBudget = TimeSpan.FromSeconds(1);
@@ -266,7 +267,7 @@ public sealed class CoreConnector
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
         {
             ct.ThrowIfCancellationRequested();
-            throw new CoreException("herdr-core did not finish starting in time. Check the core logs and reopen Porchlight.");
+            throw new CoreException(StartTimeoutMessage);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -276,7 +277,7 @@ public sealed class CoreConnector
 
         ct.ThrowIfCancellationRequested();
         if (starterBudget.IsCancellationRequested)
-            throw new CoreException("herdr-core did not finish starting in time. Check the core logs and reopen Porchlight.");
+            throw new CoreException(StartTimeoutMessage);
 
         if (result is not HcRunResult.Exited(0, _))
             throw new CoreException("herdr-core failed to start. Check the core logs and reopen Porchlight.");

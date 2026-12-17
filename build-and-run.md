@@ -52,7 +52,7 @@ if (!$env:HC_TERMINAL_SOCKET) { throw 'Supply the exact local core pipe instead.
 & $app "--pipe=$env:HC_TERMINAL_SOCKET" --browse
 ```
 
-Switching tabs reuses a live workspace view; it does not reconnect. If a remote route drops, keystrokes may be lost. Check the route with `hc machine ls` on the same gateway and select the terminal again once it’s available. If the gateway disconnected, reopen Porchlight. Prefer one interactive viewer per terminal: another viewer can change the program’s grid size.
+Switching tabs reuses a live workspace view; it does not reconnect. If a remote route drops, keystrokes may be lost. Check the route with `hc machine ls` from the shell that launched Porchlight. If you used `--pipe`, run the command in a separate PowerShell window after setting `$env:HC_SOCKET` to that exact pipe path. Select the terminal again once the route is available. If the gateway disconnected, reopen Porchlight. Prefer one interactive viewer per terminal: another viewer can change the program’s grid size.
 
 Cold-attaching requests the program’s current screen and up to 2,000 history lines rather than a full transcript; warm tab switches keep the local viewport intact.
 

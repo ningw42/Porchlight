@@ -533,7 +533,7 @@ public sealed partial class MainWindow : Window
     {
         if (requested != null || card != null || session == null || closing) return;
         ShowStatus(startupPending ? "" : viewerNotice ?? (selectedMachine is { Available: false } m
-            ? $"{m.DisplayName}: {m.State.Replace('_', ' ')}. Check the herdr-core connection, then reopen Porchlight." : ""));
+            ? $"{m.DisplayName}: {m.State.Replace('_', ' ')}. Check this machine's route with hc machine ls, then reopen Porchlight." : ""));
     }
     void Controls()
     {
