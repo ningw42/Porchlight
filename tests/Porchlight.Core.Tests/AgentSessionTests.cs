@@ -33,79 +33,23 @@ public class AgentSessionTests
         await p.Write(9, 0, frame); await p.Credit(9, frame.Length);
     }
 
-    static Action QueueCatalogChanges(CoreSession session, Action refresh)
-    {
-        var ui = new Queue<Action>();
-        var refreshes = new CatalogRefreshQueue(drain => { ui.Enqueue(drain); return true; }, refresh);
-        session.CatalogChanged += refreshes.Post;
-        return () =>
-        {
-            Assert.HasCount(1, ui);
-            ui.Dequeue()();
-        };
-    }
-
-    [TestMethod, DataRow(true), DataRow(false)]
-    public async Task TurnSettlementRefreshesTheRosterAfterABurstWithoutReplacingTheDirectory(bool timeout)
-    {
-        using var p = new Peer(); var clock = new FakeTimeProvider();
-        await using var s = await Connect(p, [Terminal("t1", "idle")], clock);
-        var shown = new List<AgentStatus>();
-        var drain = QueueCatalogChanges(s, () => shown.Add(s.Agents.Single().Status));
-        await Send(p, Status(1, "working"));
-        await Send(p, Status(2, "idle"));
-        drain();
-        var directory = s.Directory;
-
-        if (timeout) clock.Advance(TimeSpan.FromMilliseconds(250));
-        else await Send(p, Event(3, "title", new { title = "✳ Public tab" }));
-        Assert.AreSame(directory, s.Directory);
-        drain();
-        CollectionAssert.AreEqual(new[] { AgentStatus.Working, AgentStatus.Done }, shown);
-    }
-
     [TestMethod]
     public async Task RefusedSeenWriteRefreshesTheRosterWithoutReplacingTheDirectory()
     {
         using var p = new Peer();
-        await using var s = await Connect(p, [Terminal("t1", "idle", labels: Seen("0"))], new FakeTimeProvider(), actions: true);
+        await using var s = await Connect(p, [Terminal("t1", "idle", turn: 1, labels: Seen("0"))], actions: true);
         var pane = await p.Attach(s, _ => { }, "t1");
-        var shown = new List<AgentStatus>();
-        var drain = QueueCatalogChanges(s, () => shown.Add(s.Agents.Single().Status));
-        await Send(p, Status(1, "working"));
-        await Send(p, Status(2, "idle"), Turn(3, 1));
         s.Watch(new("peer", "t1"));
         int id = await Label(p, "t1", "1");
-        drain();
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
         var directory = s.Directory;
+        int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
 
         await p.Refuse(id); await p.Fence();
+        Assert.AreEqual(1, changes);
         Assert.AreSame(directory, s.Directory);
-        drain();
-        CollectionAssert.AreEqual(new[] { AgentStatus.Idle, AgentStatus.Done }, shown);
+        Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
         await p.Detach(pane, 4);
-    }
-
-    [TestMethod]
-    public async Task PaneExitRefreshesNoticesWithoutReplacingTheDirectory()
-    {
-        using var p = new Peer();
-        await using var s = await Connect(p, [Terminal("t1", "idle")], new FakeTimeProvider());
-        var pane = await p.Attach(s, _ => { }, "t1");
-        var changes = new List<NotificationChange>();
-        var drain = QueueCatalogChanges(s, () => changes.AddRange(s.DrainNotifications()));
-        await Send(p, Status(1, "working"));
-        await Send(p, Status(2, "blocked"));
-        drain();
-        Assert.AreEqual(NotificationKind.NeedsInput, changes.Single().Notification!.Kind);
-        var directory = s.Directory;
-
-        await p.Write(4, 2, "{\"reason\":\"exited\",\"exit_code\":0}"u8.ToArray());
-        await p.Fence();
-        Assert.AreSame(directory, s.Directory);
-        drain();
-        Assert.AreEqual(new NotificationChange(changes[0].Target, null), changes[1]);
-        Assert.AreEqual(EndKind.Exited, (await pane.Completion.WaitAsync(TimeSpan.FromSeconds(5))).Kind);
     }
 
     [TestMethod]
@@ -149,10 +93,15 @@ public class AgentSessionTests
         await Send(p, Status(1, "blocked"));
         var alert = s.DrainNotifications().Single();
         Assert.AreEqual(NotificationKind.NeedsInput, alert.Notification!.Kind);
+        var directory = s.Directory;
+        int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
 
         await p.Write(4, 2, "{\"reason\":\"exited\",\"exit_code\":0}"u8.ToArray());
         Assert.AreEqual(EndKind.Exited, (await pane.Completion.WaitAsync(TimeSpan.FromSeconds(5))).Kind);
         Assert.AreEqual(new NotificationChange(alert.Target, null), s.DrainNotifications().Single());
+        await p.Fence();
+        Assert.AreEqual(1, changes);
+        Assert.AreSame(directory, s.Directory);
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Event(2, "removed", null));
@@ -727,11 +676,13 @@ public class AgentSessionTests
             clock.Advance(TimeSpan.FromMilliseconds(249));
             Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status);
             Assert.IsEmpty(s.DrainNotifications());
+            var directory = s.Directory;
             var changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
             if (settle == "next frame") await Send(peer, Turn(2, 1));
             else if (settle == "timeout") clock.Advance(TimeSpan.FromMilliseconds(1));
             else await Send(peer, Event(2, "title", new { title = "✳ Public tab" })); // unchanged metadata
             Assert.AreEqual(1, changes);
+            if (settle != "next frame") Assert.AreSame(directory, s.Directory);
         }
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
