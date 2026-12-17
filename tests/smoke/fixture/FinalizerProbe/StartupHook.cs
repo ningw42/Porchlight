@@ -35,15 +35,29 @@ internal sealed class SettingsProbe
 
     public string Execute(string command)
     {
-        if (command == "reset")
+        switch (command.Split(' '))
         {
-            windows.Clear(); pages.Clear(); navigatedAway.Clear();
-            return "ok";
+            case ["reset"]:
+                windows.Clear(); pages.Clear(); navigatedAway.Clear();
+                break;
+            case ["closed"]:
+                InspectSettings(AssertClosed);
+                break;
+            case ["collect"]:
+                InspectSettings(AssertClosed);
+                return Collect();
+            case [var action, var category] when action is "current" or "leaving":
+                InspectSettings((window, page) => Record(window, page, category, action == "leaving"));
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown probe command: {command}");
         }
+        return "ok";
+    }
 
+    string Collect()
+    {
         // Drain queued UI work before each sweep, but never wait for finalizers on the UI thread.
-        InspectSettings((window, page) => Record(command, window, page));
-        if (command != "collect") return "ok";
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
         return JsonSerializer.Serialize(new
         {
@@ -77,19 +91,17 @@ internal sealed class SettingsProbe
         done.Task.GetAwaiter().GetResult();
     }
 
-    void Record(string command, Window? settings, object? page)
+    static void AssertClosed(Window? settings, object? page)
     {
-        if (command is "closed" or "collect")
-        {
-            if (settings != null) throw new InvalidOperationException("MainWindow still holds Settings");
-            return;
-        }
-        if (command.Split(' ') is not [var action, var category] || action is not ("current" or "leaving"))
-            throw new InvalidOperationException($"Unknown probe command: {command}");
+        if (settings != null) throw new InvalidOperationException("MainWindow still holds Settings");
+    }
+
+    void Record(Window? settings, object? page, string category, bool leaving)
+    {
         if (settings == null || page == null) throw new InvalidOperationException("No open Settings page");
         if (page.GetType().Name != category + "SettingsPage")
             throw new InvalidOperationException($"Expected {category}, found {page.GetType().Name}");
-        if (action == "leaving") navigatedAway.Add(new(page));
+        if (leaving) navigatedAway.Add(new(page));
         else
         {
             windows.Add(new(settings));

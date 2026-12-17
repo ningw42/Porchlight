@@ -3,10 +3,9 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
 # A successful Close is not enough: provoke finalizers while the UI dispatcher is still alive.
-$project = Join-Path $PSScriptRoot '../fixture/FinalizerProbe'
-$hook = Join-Path $project 'bin/Debug/net10.0-windows10.0.26100.0/FinalizerProbe.dll'
-& dotnet build (Join-Path $project 'FinalizerProbe.csproj') --nologo -v:q
-if ($LASTEXITCODE) { throw 'Could not build fixture GC hook.' }
+$project = Join-Path $PSScriptRoot '../fixture/FinalizerProbe/FinalizerProbe.csproj'
+$hook = dotnet msbuild $project -nologo -v:q -restore -t:Build -getProperty:TargetPath
+if ($LASTEXITCODE) { throw "Could not build fixture GC hook: $hook" }
 
 function Probe($command) {
     $writer.WriteLine($command)
@@ -64,7 +63,7 @@ $cycleModes = 'System','Light','Dark'
 $cycleBackdrops = 'Mica Alt','Mica','Acrylic','None'
 try {
     $ready = $control.WaitForConnectionAsync()
-    Invoke-SmokeFixture -ChildEnvironment @{ DOTNET_STARTUP_HOOKS=(Resolve-Path $hook).Path; PORCHLIGHT_TEST_GC_PIPE=$name } -Test {
+    Invoke-SmokeFixture -ChildEnvironment @{ DOTNET_STARTUP_HOOKS=$hook; PORCHLIGHT_TEST_GC_PIPE=$name } -Test {
         if (!$ready.Wait(5000)) { throw 'Fixture GC hook did not connect' }
         $reader = [IO.StreamReader]::new($control)
         $writer = [IO.StreamWriter]::new($control); $writer.AutoFlush = $true
