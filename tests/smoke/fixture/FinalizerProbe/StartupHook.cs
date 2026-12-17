@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Reflection;
+using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -40,50 +41,59 @@ internal sealed class SettingsProbe
             return "ok";
         }
 
-        var main = (Window)Field(Application.Current, "window")!;
         // Drain queued UI work before each sweep, but never wait for finalizers on the UI thread.
-        OnUI(main, () => Inspect(main, command));
+        InspectSettings((window, page) => Record(command, window, page));
         if (command != "collect") return "ok";
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
-        return $"{Survivors(windows)} windows, {Survivors(pages)} current pages, {Survivors(navigatedAway)} navigated away";
+        return JsonSerializer.Serialize(new
+        {
+            windows = Counts(windows), pages = Counts(pages), navigatedAway = Counts(navigatedAway)
+        });
     }
+
+    static object Counts(List<WeakReference> refs) => new { total = refs.Count, alive = refs.Count(r => r.IsAlive) };
 
     static object? Field(object owner, string name) =>
         (owner.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
             ?? throw new MissingFieldException(owner.GetType().Name, name)).GetValue(owner);
 
-    static void OnUI(Window main, Action action)
+    // Keep the app's ownership path here and let only weak references escape the UI callback.
+    static void InspectSettings(Action<Window?, object?> inspect)
     {
+        var main = (Window)Field(Application.Current, "window")!;
         var done = new TaskCompletionSource();
         if (!main.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            try { action(); done.SetResult(); }
+            try
+            {
+                var settings = (Window?)Field(main, "settingsWindow");
+                var root = (FrameworkElement?)settings?.Content;
+                var frame = (Frame?)root?.FindName("CategoryPage");
+                inspect(settings, frame?.Content);
+                done.SetResult();
+            }
             catch (Exception ex) { done.SetException(ex); }
         })) throw new InvalidOperationException("Main dispatcher stopped");
         done.Task.GetAwaiter().GetResult();
     }
 
-    void Inspect(Window main, string command)
+    void Record(string command, Window? settings, object? page)
     {
-        var settings = (Window?)Field(main, "settingsWindow");
         if (command is "closed" or "collect")
         {
             if (settings != null) throw new InvalidOperationException("MainWindow still holds Settings");
             return;
         }
-        if (settings == null) throw new InvalidOperationException("No open Settings window");
-        var frame = (Frame)((FrameworkElement)settings.Content).FindName("CategoryPage");
-        var page = frame.Content;
-        var expected = command == "leaving" ? "Terminal" : command;
-        if (page.GetType().Name != expected + "SettingsPage")
-            throw new InvalidOperationException($"Expected {expected}, found {page.GetType().Name}");
-        if (command == "leaving") navigatedAway.Add(new(page));
+        if (command.Split(' ') is not [var action, var category] || action is not ("current" or "leaving"))
+            throw new InvalidOperationException($"Unknown probe command: {command}");
+        if (settings == null || page == null) throw new InvalidOperationException("No open Settings page");
+        if (page.GetType().Name != category + "SettingsPage")
+            throw new InvalidOperationException($"Expected {category}, found {page.GetType().Name}");
+        if (action == "leaving") navigatedAway.Add(new(page));
         else
         {
             windows.Add(new(settings));
             pages.Add(new(page));
         }
     }
-
-    static string Survivors(List<WeakReference> refs) => $"{refs.Count(r => r.IsAlive)}/{refs.Count}";
 }

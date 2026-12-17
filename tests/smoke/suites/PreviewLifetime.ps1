@@ -12,7 +12,14 @@ function Probe($command) {
     $writer.WriteLine($command)
     $response = $reader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
     if (!$response -or $response -like 'error:*') { throw "Settings probe ($command): $response" }
-    if ($command -eq 'collect') { $response }
+    if ($command -eq 'collect') { return $response | ConvertFrom-Json }
+    if ($response -cne 'ok') { throw "Unexpected reply to ${command}: $response" }
+}
+
+function Sweep {
+    # Release UIA client ranges before collecting in the viewer.
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    Probe collect
 }
 
 function SelectPreview($settings) {
@@ -21,31 +28,33 @@ function SelectPreview($settings) {
 }
 
 function CheckSettingsLifetime($category, [switch]$viaTerminal) {
+    $cycles = 5
     Probe reset
-    foreach ($cycle in 1..5) {
+    foreach ($cycle in 1..$cycles) {
         $settings = OpenSettings
         if ($viaTerminal) {
             SelectPreview $settings
-            Probe leaving
-            SelectSettingsPage $settings Appearance
+            Probe 'leaving Terminal'
+            SelectSettingsPage $settings $category
         } elseif ($category -eq 'Terminal') { SelectPreview $settings }
         elseif ($category -eq 'Notifications') { SelectSettingsPage $settings Notifications }
-        Probe $category
+        Probe "current $category"
         CloseSettings $settings
         Probe closed
     }
     $settings = $null
-    [GC]::Collect(); [GC]::WaitForPendingFinalizers() # Release UIA client ranges before checking the viewer.
-    $away = if ($viaTerminal) { 5 } else { 0 }
-    $expected = "0/5 windows, 0/5 current pages, 0/$away navigated away"
-    $scenario = if ($viaTerminal) { 'Terminal -> Appearance' } else { $category }
+    $expectedAway = if ($viaTerminal) { $cycles } else { 0 }
+    $scenario = if ($viaTerminal) { "Terminal -> $category" } else { $category }
     # A low-priority dispatcher turn can still precede the last XAML transition's completion.
-    [void](WaitForWithDetail "$scenario survivors: $expected" {
+    $result = WaitForWithDetail "collection of $cycles closed $scenario windows and pages" {
         param($capture)
-        $capture.Last = Probe collect
-        $capture.Last -ceq $expected
-    })
-    Write-Host "$scenario survivors: $expected"
+        $counts = Sweep
+        $windows = $counts.windows; $pages = $counts.pages; $away = $counts.navigatedAway
+        $capture.Last = "$($windows.alive)/$($windows.total) windows, $($pages.alive)/$($pages.total) current pages, $($away.alive)/$($away.total) navigated away"
+        if ($windows.total -eq $cycles -and $pages.total -eq $cycles -and $away.total -eq $expectedAway -and
+            $windows.alive -eq 0 -and $pages.alive -eq 0 -and $away.alive -eq 0) { $capture.Last }
+    }
+    Write-Host "$scenario survivors: $result"
 }
 
 $name = 'porchlight-gc-' + [guid]::NewGuid().ToString('N')
@@ -80,8 +89,7 @@ try {
             if ($cycle % 2 -eq 0) { SelectSettingsPage $settings Appearance }
             CloseSettings $settings
             $settings = $null
-            [GC]::Collect(); [GC]::WaitForPendingFinalizers() # release the UIA client's ranges
-            [void](Probe collect)
+            [void](Sweep)
         }
         CommitTerminal $localWork t74 # The original gateway must still attach and repaint after the stress.
         Write-Host "16 preview teardown/finalizer cycles completed."
