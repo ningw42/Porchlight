@@ -18,8 +18,8 @@ public sealed partial class MainWindow
 
     void ShowSpaceBackstage(object sender, RoutedEventArgs args)
     {
-        if (selectedMachineId != null && selectedSpace != null)
-            ShowPicker(SpaceBackstage, new(selectedMachineId, selectedSpace.Id), FlyoutPlacementMode.BottomEdgeAlignedRight);
+        if (selection.Machine != null && selection.Space != null)
+            ShowPicker(SpaceBackstage, new(selection.Machine.Id, selection.Space.Id), FlyoutPlacementMode.BottomEdgeAlignedRight);
     }
 
     void SwitchBackstage(object sender, RoutedEventArgs args)
@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         if (closing || session is not { } gateway) return;
         var directory = gateway.Directory;
         if (directory.Backstage.FirstOrDefault(t => t.Target == target) is not { } item) return;
-        startupPending = false;
+        selection.CancelPending();
         if (createIntent == selectionIntent) ++selectionIntent;
         bool same = card?.Target == target && ExitBanner.Visibility != Visibility.Visible;
         card = item;
@@ -131,7 +131,7 @@ public sealed partial class MainWindow
         ExecutionHost.Text = execution.DisplayName;
         AutomationProperties.SetName(CardSwitcher, remote ? $"{execution.DisplayName} · {item.Title}" : item.Title);
         Breadcrumbs.Children.Clear();
-        if (space == null || item.Origin.Id != selectedMachineId || space.Id != selectedSpace?.Id)
+        if (space == null || item.Origin.Id != selection.Machine?.Id || space.Id != selection.Space?.Id)
         {
             Crumb(origin.DisplayName);
             if (space != null) Crumb(space.DisplayName);

@@ -76,10 +76,10 @@ public sealed partial class MainWindow
 
     void FollowExitedTab(TabHandoff handoff)
     {
-        if (handoff.Neighbor is { } next && selectedMachineId == next.MachineId && selectedSpace is { } space)
+        if (handoff.Neighbor is { } next && selection.Machine?.Id == next.MachineId && selection.Space is { } space)
         {
             viewerNotice = null;
-            spaceTabs.Remember(space, next);
+            selection.Remember(space, next);
             SelectTerminal(next, space.Id, handoff.Focus);
         }
         else
@@ -114,7 +114,7 @@ public sealed partial class MainWindow
 
     void AddTabClicked(TabView sender, object args)
     {
-        if (selectedMachineId != null && selectedSpace != null) _ = CreateShell(selectedMachineId, selectedSpace.Id);
+        if (selection.Machine != null && selection.Space != null) _ = CreateShell(selection.Machine.Id, selection.Space.Id);
     }
 
     async Task CreateShell(string machineId, string? spaceId)
@@ -125,7 +125,7 @@ public sealed partial class MainWindow
         createIntent = intent;
         var origin = selectedExit;
         if (origin != null) origin.CreatingShell = true;
-        startupPending = false;
+        selection.CancelPending();
         Controls();
         try
         {
@@ -143,9 +143,9 @@ public sealed partial class MainWindow
             var catalog = gateway.Directory;
             if (catalog.LocateRoot(created.Target) is not ({ } machine, { } space) || space.Id != created.Space.Id) return;
             viewerNotice = null;
-            spaceTabs.Remember(space, created.Target);
+            selection.Remember(space, created.Target);
             if (spaceId == null) ExpandMachine(machine);
-            ShowScope(catalog, machine, space, enterSpace: true);
+            ShowScope(catalog, selection.Enter(catalog, machine, space));
         }
         catch (CoreException ex)
         {
@@ -164,7 +164,7 @@ public sealed partial class MainWindow
         // The close glyph may belong to an unselected tab. Do not select it or detach a viewer.
         var tab = e.Tab;
         if (updatingSelection || closing || !tab.IsClosable || !shownTabs.Contains(tab) || tab.Tag is not TerminalRef target ||
-            session is not { SupportsKill: true } gateway || selectedMachineId != target.MachineId || selectedSpace == null) return;
+            session is not { SupportsKill: true } gateway || selection.Machine?.Id != target.MachineId || selection.Space == null) return;
         tab.IsClosable = false;
         var close = requested == target ? selectedExit : null;
         if (close != null)

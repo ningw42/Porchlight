@@ -80,7 +80,7 @@ public sealed partial class MainWindow
                 if (retiringViews.TryGetValue(target, out var closingView)) await closingView;
                 if (!Current()) return;
                 var (machine, space) = gateway.Directory.LocateRoot(target);
-                if (machine == null || selectedMachineId != machine.Id || space == null || space.Id != selectedSpace?.Id)
+                if (machine == null || selection.Machine?.Id != machine.Id || space == null || space.Id != selection.Space?.Id)
                     throw new CoreException("That terminal or space is no longer available. Choose a live terminal.");
                 host = new(new Border());
                 roots.Add(target, host);
