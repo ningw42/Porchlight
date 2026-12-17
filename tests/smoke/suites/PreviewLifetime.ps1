@@ -4,8 +4,12 @@ using namespace System.Windows.Automation
 
 # A successful Close is not enough: provoke finalizers while the UI dispatcher is still alive.
 $project = Join-Path $PSScriptRoot '../fixture/FinalizerProbe/FinalizerProbe.csproj'
-$hook = dotnet msbuild $project -nologo -v:q -restore -t:Build -getProperty:TargetPath
-if ($LASTEXITCODE) { throw "Could not build fixture GC hook: $hook" }
+dotnet build $project -nologo -v:q
+if ($LASTEXITCODE) { throw 'Could not build fixture GC hook.' }
+$hook = dotnet msbuild $project -nologo -getProperty:TargetPath
+if ($LASTEXITCODE -or $hook -isnot [string] -or $hook -notlike '*.dll' -or !(Test-Path -LiteralPath $hook -PathType Leaf)) {
+    throw "Invalid fixture GC hook path: $hook"
+}
 
 function Probe($command) {
     $writer.WriteLine($command)
@@ -31,12 +35,8 @@ function CheckSettingsLifetime($category, [switch]$viaTerminal) {
     Probe reset
     foreach ($cycle in 1..$cycles) {
         $settings = OpenSettings
-        if ($viaTerminal) {
-            SelectPreview $settings
-            Probe 'leaving Terminal'
-            SelectSettingsPage $settings $category
-        } elseif ($category -eq 'Terminal') { SelectPreview $settings }
-        elseif ($category -eq 'Notifications') { SelectSettingsPage $settings Notifications }
+        if ($viaTerminal) { SelectPreview $settings; Probe 'leaving Terminal' }
+        if ($category -eq 'Terminal') { SelectPreview $settings } else { SelectSettingsPage $settings $category }
         Probe "current $category"
         CloseSettings $settings
         Probe closed

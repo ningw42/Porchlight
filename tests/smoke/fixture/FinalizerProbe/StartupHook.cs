@@ -10,7 +10,7 @@ internal static class StartupHook
 {
     public static void Initialize()
     {
-        if (Environment.GetEnvironmentVariable("PORCHLIGHT_TEST_GC_PIPE") is not { } name) return;
+        if (Environment.GetEnvironmentVariable("PORCHLIGHT_TEST_GC_PIPE") is not { Length: > 0 } name) return;
         new Thread(() => Run(name)) { IsBackground = true, Name = "Fixture GC requests" }.Start();
     }
 
@@ -44,7 +44,6 @@ internal sealed class SettingsProbe
                 InspectSettings(AssertClosed);
                 break;
             case ["collect"]:
-                InspectSettings(AssertClosed);
                 return Collect();
             case [var action, var category] when action is "current" or "leaving":
                 InspectSettings((window, page) => Record(window, page, category, action == "leaving"));
@@ -58,6 +57,7 @@ internal sealed class SettingsProbe
     string Collect()
     {
         // Drain queued UI work before each sweep, but never wait for finalizers on the UI thread.
+        InspectSettings(AssertClosed);
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
         return JsonSerializer.Serialize(new
         {

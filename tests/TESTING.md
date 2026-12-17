@@ -36,7 +36,7 @@ Omit `-Suite` when changing startup, window lifecycle, or shared fixture code. S
 | Viewer or preview renderer lifetime | `-Suite ViewerLifetime,ViewerRecovery,PreviewLifetime` | Opt-in. Add `-ViewerLifetimeBatches 6` (default `2`, up to `30`) for a longer soak. |
 | Backstage pickers, overlay card, or `--select` | `-Suite Backstage` | Standard. |
 | Agent roster, seen state, cards, or toasts | `-Suite Agents,AgentNotices,BackgroundNotifications,SettingsNotifications` | Standard. |
-| Settings window, themes, fonts, cursor, or TOML persistence | `-Suite Settings` | Standard umbrella for `SettingsPlacement`, `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, `SettingsPersistence`, and `SettingsNotifications` (plus `SettingsFocus` with `-CheckFocus`). |
+| Settings window, themes, fonts, cursor, or TOML persistence | `-Suite Settings` | Standard umbrella for `SettingsPlacement`, `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, `SettingsPersistence`, and `SettingsNotifications` (plus `SettingsFocus` with `-CheckFocus`). For Settings window or page lifetime changes, also run the opt-in `-Suite PreviewLifetime` to verify closed windows and pages are collectible. |
 | Font shaping, ligatures, or variable axes | `-Suite FontRendering` | Opt-in. Requires variable `Cascadia Code` installed and an unobscured specimen. |
 | Space-switch tab layout latency | `-MeasureSwitchTabs 12` | Opt-in benchmark (`1..96`); run separately from `-Suite` and `-CheckSidebarPixels`. |
 
