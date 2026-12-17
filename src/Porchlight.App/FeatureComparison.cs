@@ -69,8 +69,8 @@ public sealed class FeatureComparison : Grid
 
     void Compare(CanvasTextLayout layout)
     {
-        var off = new CanvasTypography();
-        var on = new CanvasTypography();
+        using var off = new CanvasTypography();
+        using var on = new CanvasTypography();
         off.AddFeature(feature, 0);
         on.AddFeature(feature, 1);
         layout.SetFontFamily(0, text.Text.Length, text.FontFamily.Source);
