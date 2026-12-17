@@ -1,6 +1,6 @@
 # Porchlight
 
-Porchlight is a Windows desktop client for persistent HerdR terminals. These terms separate what keeps running on a machine from how a viewer organizes, connects, and draws it.
+Porchlight is a Windows desktop client for `herdr-core` (`hc`), the persistent terminal runtime also used by `herdr-app`. The original `herdr` TUI uses a separate server.
 
 ## Language
 

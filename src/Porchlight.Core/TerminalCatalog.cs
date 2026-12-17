@@ -23,7 +23,7 @@ public sealed record LiveTerminal(string Address, string? Name, TerminalSpace Sp
         int slash = address?.IndexOf('/') ?? -1;
         return slash > 0 && MachineDirectory.ValidAlias(address![..slash]) && IsLocal(address[(slash + 1)..]);
     }
-    // HerdR Core's id_shaped: t1..t9, then t10..t1z, etc. No vowels or lowercase L.
+    // Match id_shaped in herdr-core: t1..t9, then t10..t1z, etc. No vowels or lowercase L.
     const string IdAlphabet = "0123456789bcdfghjkmnpqrstvwxyz";
     internal static bool IsLocal(string? id) => id is { Length: >= 2 } && id[0] == 't' && id[1] is >= '1' and <= '9' &&
         id.AsSpan(2).IndexOfAnyExcept(IdAlphabet) < 0;

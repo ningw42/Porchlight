@@ -120,7 +120,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             token.ThrowIfCancellationRequested();
             throw e switch {
                 CoreException safe => safe,
-                TimeoutException or OperationCanceledException => new CoreException("Core did not answer. Check that HerdR is running at the selected pipe, then reconnect."),
+                TimeoutException or OperationCanceledException => new CoreException("herdr-core did not answer. Check that it is running at the selected pipe, then reconnect."),
                 UnauthorizedAccessException => new CoreException("Access denied. Run as the core's desktop user and verify its pipe."),
                 _ => new CoreException("Cannot negotiate with this pipe. Verify the endpoint and that the running core supports generation 1 framed events and attach.")
             };
@@ -277,7 +277,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         try
         {
             if ((await reply.ConfigureAwait(false)).TryGetProperty("error", out _))
-                throw new CoreException("Core refused terminal.kill. Check the program's state in HerdR.");
+                throw new CoreException("herdr-core refused terminal.kill. Check the program's state.");
         }
         catch (OperationCanceledException) { throw new CoreException("Connection closed before terminal.kill was confirmed."); }
     }

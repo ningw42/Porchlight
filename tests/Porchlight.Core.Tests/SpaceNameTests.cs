@@ -13,7 +13,7 @@ public class SpaceNameTests
     [DataRow(@"C:\", @"C:\Users\me", "C:")]
     [DataRow(@"\\?\C:\repos\worktree\", @"C:\Users\me", "worktree")]
     [DataRow(@"C:/repos\mixed/path/", @"C:\Users\me", "path")]
-    public void FormatsFoldersLikeHerdR(string folder, string home, string expected) =>
+    public void FormatsFoldersLikeHerdrApp(string folder, string home, string expected) =>
         Assert.AreEqual(expected, SpaceLayout.FolderName(folder, home));
 
     [TestMethod]

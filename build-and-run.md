@@ -39,20 +39,20 @@ By default Porchlight opens the first live tab in the first space with live term
 
 ```powershell
 & $app --browse          # Show the catalog without attaching
-& $app --machine=yuki    # Start on a configured HerdR machine
+& $app --machine=yuki    # Start on a machine configured in herdr-core
 & $app --select=yuki/t6  # Open this exact tab or Backstage card (use t6 locally)
 ```
 
 A missing exact target leaves the pane empty (for a Backstage target, `--select` enters its origin space or machine underneath unless `--browse` is set). The gateway must be owned by your Windows user and is chosen once at launch: explicit `--pipe`, then `HC_SOCKET`, then the top-level `socket` in `herdr-core/config.toml` (under `XDG_CONFIG_HOME` or, by default, `%APPDATA%`), then the default pipe for your Windows user and `HC_SESSION`. When no core is listening on a discovered gateway, Porchlight automatically locates `herdr-core` (`herdr-core.exe` or `hc.exe`) and starts the local daemon using Porchlight’s environment; an explicit `--pipe` never auto-starts a core. An invalid endpoint or unreadable configuration is an error, not a reason to try another core. To add a standalone tab from the command line, run `hc run --no-parent --label porchlight.space=<id>` (without `--no-parent`, a child stays in Backstage).
 
-From inside a HerdR terminal, you can explicitly browse **its hosting core**, which may differ from your configured gateway:
+From inside a `herdr-core` terminal, you can explicitly browse **its hosting core**, which may differ from your configured gateway:
 
 ```powershell
 if (!$env:HC_TERMINAL_SOCKET) { throw 'Supply the exact local core pipe instead.' }
 & $app "--pipe=$env:HC_TERMINAL_SOCKET" --browse
 ```
 
-Switching tabs reuses a live workspace view; it does not reconnect. If a remote route drops, keystrokes may be lost. Check the route in HerdR and select the terminal again once it’s available. If the gateway disconnected, reopen Porchlight. Prefer one interactive viewer per terminal: another viewer can change the program’s grid size.
+Switching tabs reuses a live workspace view; it does not reconnect. If a remote route drops, keystrokes may be lost. Check the route with `hc machine ls` on the same gateway and select the terminal again once it’s available. If the gateway disconnected, reopen Porchlight. Prefer one interactive viewer per terminal: another viewer can change the program’s grid size.
 
 Cold-attaching requests the program’s current screen and up to 2,000 history lines rather than a full transcript; warm tab switches keep the local viewport intact.
 

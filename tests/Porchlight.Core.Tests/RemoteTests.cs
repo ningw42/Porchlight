@@ -130,7 +130,7 @@ public class RemoteTests
     }
 
     [TestMethod]
-    public void OnlyHerdRIdShapesAreReservedAsTerminalAddresses()
+    public void OnlyHerdrCoreIdShapesAreReservedAsTerminalAddresses()
     {
         foreach (var id in new[] { "t1", "t19", "t1b", "t1z", "t65jk" })
         {

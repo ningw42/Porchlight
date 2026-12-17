@@ -18,8 +18,8 @@ try {
     # 0. Absent explicit --pipe shows a visible, non-empty gateway Status without ever invoking
     # herdr-core/hc (not even --version), while Settings stays independently usable and unchanged clicks never write settings.toml.
     $noopFile = Join-Path $scratch 'noop\settings.toml'
-    $isolatedState = Join-Path $scratch 'isolated-herdr-state'
-    $isolatedConfig = Join-Path $scratch 'isolated-herdr-config'
+    $isolatedState = Join-Path $scratch 'isolated-herdr-core-state'
+    $isolatedConfig = Join-Path $scratch 'isolated-herdr-core-config'
     $isolatedSession = 'pl-offline-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
     $sentinelBin = Join-Path $scratch 'sentinel-bin'
     $fakeHcProj = (Resolve-Path "$PSScriptRoot/../../Porchlight.FakeHc/Porchlight.FakeHc.csproj").Path
@@ -73,8 +73,8 @@ try {
                 $status.Current.Name
             }
         }
-        if ($gatewayStatus.Contains('Starting HerdR')) {
-            throw "Explicit --pipe must never auto-start HerdR, but Status showed: $gatewayStatus"
+        if ($gatewayStatus.Contains('Starting herdr-core')) {
+            throw "Explicit --pipe must never auto-start herdr-core, but Status showed: $gatewayStatus"
         }
         if (!$gatewayStatus.Contains('selected pipe')) {
             throw "Expected explicit --pipe Status mentioning selected pipe, got: $gatewayStatus"

@@ -180,7 +180,7 @@ public sealed partial class MainWindow
             try { await kill.WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (TimeoutException)
             {
-                var waiting = $"Still waiting to close {target.Address}. Check the machine in HerdR.";
+                var waiting = $"Still waiting to close {target.Address}. Check herdr-core on that machine.";
                 if (CanShowFeedback()) ShowStatus(viewerNotice = waiting);
                 try { await kill; }
                 finally

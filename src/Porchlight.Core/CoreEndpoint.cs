@@ -9,10 +9,10 @@ internal sealed record CoreEndpoint
     public const string Prefix = @"\\.\pipe\";
     internal const string InvalidPipeMessage = @"Select a local Windows core pipe, for example \\.\pipe\herdr-core-user-default.sock.";
     internal const string InvalidSessionMessage = "Invalid HC_SESSION. Correct it or select the exact core pipe.";
-    internal const string UnreadableConfigMessage = "Cannot read HerdR config.toml. Check permissions or select the exact core pipe.";
-    internal const string InvalidConfigMessage = "Invalid HerdR config.toml. Correct it or select the exact core pipe.";
-    internal const string InvalidConfigSocketTypeMessage = "HerdR config.socket must be a pipe path string.";
-    internal const string UnreadableEnvironmentMessage = "Cannot read HerdR configuration. Check your environment and config.toml, or select the exact core pipe.";
+    internal const string UnreadableConfigMessage = "Cannot read herdr-core config.toml. Check permissions or select the exact core pipe.";
+    internal const string InvalidConfigMessage = "Invalid herdr-core config.toml. Correct it or select the exact core pipe.";
+    internal const string InvalidConfigSocketTypeMessage = "herdr-core config.socket must be a pipe path string.";
+    internal const string UnreadableEnvironmentMessage = "Cannot read herdr-core configuration. Check your environment and config.toml, or select the exact core pipe.";
 
     public string Path { get; }
     public bool IsExplicit { get; }

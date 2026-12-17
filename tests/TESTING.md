@@ -4,7 +4,7 @@ Run commands from the repository root with PowerShell 7.4+ and the .NET 10 SDK f
 
 ## Unit and transport tests
 
-`Porchlight.Core.Tests` uses private fake pipes and needs no running HerdR core:
+`Porchlight.Core.Tests` uses private fake pipes and runs without `herdr-core`:
 
 ```powershell
 dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
@@ -84,14 +84,14 @@ Expand enough machines or shorten the window until the sidebar scrolls. Hover th
 
 Build the target (`Debug` by default; pass `-Platform ARM64|x64` or `-Configuration Release` to override) before running either opt-in script.
 
-**Attach, resize, and survival ([RealAttach.ps1](smoke/RealAttach.ps1)):** Requires Python 3.7+ (`python.exe` on `PATH`) and a disposable local HerdR core with no unrelated live Porchlight tabs (Porchlight saves the fixture’s space in the `porchlight` document, exiting the tab can otherwise hand off to a neighboring space, and the run uses your live `settings.toml` plus optional `-WindowsTerminalSettings`). Leave both successive windows alone; if interrupted, the `pl-smoke-*` process expires after three minutes—verify the printed name, label, and original core before removing a leftover finished record:
+**Attach, resize, and survival ([RealAttach.ps1](smoke/RealAttach.ps1)):** Requires Python 3.7+ (`python.exe` on `PATH`) and a disposable local `herdr-core` instance with no unrelated live Porchlight tabs (Porchlight saves the fixture’s space in the `porchlight` document, exiting the tab can otherwise hand off to a neighboring space, and the run uses your live `settings.toml` plus optional `-WindowsTerminalSettings`). Leave both successive windows alone; if interrupted, the `pl-smoke-*` process expires after three minutes—verify the printed name, label, and original core before removing a leftover finished record:
 
 ```powershell
 if (!$env:HC_TERMINAL_SOCKET) { throw 'Pass the exact local Windows core pipe to -Pipe.' }
 pwsh -NoProfile -File .\tests\smoke\RealAttach.ps1 -Pipe $env:HC_TERMINAL_SOCKET
 ```
 
-**Cold start ([RealColdStart.ps1](smoke/RealColdStart.ps1)):** Starts an installed local `herdr-core` inside an isolated scratch `HC_SESSION` / `XDG_*` environment, verifies Porchlight transitions through `"Starting HerdR…"` to a connected Local machine, confirms the daemon survives window close, and stops only that verified scratch daemon on cleanup (retaining `%TEMP%\porchlight-coldstart-*` if teardown is uncertain):
+**Cold start ([RealColdStart.ps1](smoke/RealColdStart.ps1)):** Starts an installed local `herdr-core` inside an isolated scratch `HC_SESSION` / `XDG_*` environment, verifies Porchlight transitions through `"Starting herdr-core…"` to a connected Local machine, confirms the daemon survives window close, and stops only that verified scratch daemon on cleanup (retaining `%TEMP%\porchlight-coldstart-*` if teardown is uncertain):
 
 ```powershell
 pwsh -NoProfile -File .\tests\smoke\RealColdStart.ps1

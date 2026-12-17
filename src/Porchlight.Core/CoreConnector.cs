@@ -13,12 +13,12 @@ public sealed class CoreConnector
     const int PostStartOpenTimeoutMs = 2000;
 
     const string AccessDeniedMessage = "Access denied. Run as the core's desktop user and verify its pipe.";
-    const string ExplicitNoAnswerMessage = "No HerdR core answered at the selected pipe. Check that HerdR is running at that pipe, then reopen Porchlight.";
-    const string BusyTimeoutMessage = "HerdR is busy and did not answer in time. Check HerdR and reopen Porchlight.";
-    const string PipeIoErrorMessage = "Cannot connect to the HerdR pipe. Check that HerdR is running and verify the pipe configuration.";
-    const string PostStartNoAnswerMessage = "HerdR started, but no core answered at the configured pipe. Check HerdR's logs and reopen Porchlight.";
-    const string ConfigTimeoutMessage = "Timed out reading HerdR configuration. Check your configuration location or select the exact core pipe.";
-    const string OverallTimeoutMessage = "Timed out connecting to HerdR. Check HerdR and reopen Porchlight.";
+    const string ExplicitNoAnswerMessage = "No response from herdr-core at the selected pipe. Check that the core is running there, then reopen Porchlight.";
+    const string BusyTimeoutMessage = "herdr-core is busy and did not answer in time. Check its status and reopen Porchlight.";
+    const string PipeIoErrorMessage = "Cannot connect to the herdr-core pipe. Check that the core is running and verify the pipe configuration.";
+    const string PostStartNoAnswerMessage = "herdr-core started but did not answer at the configured pipe. Check the core logs and reopen Porchlight.";
+    const string ConfigTimeoutMessage = "Timed out reading the herdr-core configuration. Check your configuration location or select the exact core pipe.";
+    const string OverallTimeoutMessage = "Timed out connecting to herdr-core. Check its status and reopen Porchlight.";
 
     static readonly TimeSpan OverallAttemptBudget = TimeSpan.FromSeconds(45);
     static readonly TimeSpan VersionProbeBudget = TimeSpan.FromSeconds(1);
@@ -241,10 +241,10 @@ public sealed class CoreConnector
 
         ct.ThrowIfCancellationRequested();
         if (lookupBudget.IsCancellationRequested)
-            throw new CoreException("Timed out searching for HerdR. Check PATH and your herdr-core installation, then reopen Porchlight.");
+            throw new CoreException("Timed out searching for herdr-core. Check PATH and your installation, then reopen Porchlight.");
         if (hadInconclusiveError)
-            throw new CoreException("Could not verify an installed HerdR executable. Check permissions and PATH, then reopen Porchlight.");
-        throw new CoreException("HerdR (herdr-core) was not found. Install herdr-core or add it to PATH, then reopen Porchlight.");
+            throw new CoreException("Could not verify an installed herdr-core executable. Check permissions and PATH, then reopen Porchlight.");
+        throw new CoreException("herdr-core was not found. Install it or add it to PATH, then reopen Porchlight.");
     }
 
     async Task StartCoreAsync(string executable, CancellationToken ct)
@@ -266,20 +266,20 @@ public sealed class CoreConnector
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
         {
             ct.ThrowIfCancellationRequested();
-            throw new CoreException("HerdR did not finish starting in time. Check HerdR's logs and reopen Porchlight.");
+            throw new CoreException("herdr-core did not finish starting in time. Check the core logs and reopen Porchlight.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
             ct.ThrowIfCancellationRequested();
-            throw new CoreException("Could not start HerdR. Check HerdR's logs and reopen Porchlight.");
+            throw new CoreException("Could not start herdr-core. Check the core logs and reopen Porchlight.");
         }
 
         ct.ThrowIfCancellationRequested();
         if (starterBudget.IsCancellationRequested)
-            throw new CoreException("HerdR did not finish starting in time. Check HerdR's logs and reopen Porchlight.");
+            throw new CoreException("herdr-core did not finish starting in time. Check the core logs and reopen Porchlight.");
 
         if (result is not HcRunResult.Exited(0, _))
-            throw new CoreException("HerdR failed to start. Check HerdR's logs and reopen Porchlight.");
+            throw new CoreException("herdr-core failed to start. Check the core logs and reopen Porchlight.");
     }
 
     static void ObserveInBackground(Task task) =>

@@ -1,10 +1,10 @@
 # Terminal Surface Migration
 
-Replace Windows Terminal’s `TermControl` in [Porchlight](../../README.md#architecture) with the `libghostty-vt`-based [terminal surface and WinUI view](../../GLOSSARY.md#language) defined in [ADR-0001](../adr/0001-terminal-surface.md), giving programs under HerdR matching keyboard, protocol, and inline-image behavior.
+Replace Windows Terminal’s `TermControl` in [Porchlight](../../README.md#architecture) with the `libghostty-vt`-based [terminal surface and WinUI view](../../GLOSSARY.md#language) defined in [ADR-0001](../adr/0001-terminal-surface.md), giving programs running in `herdr-core` matching keyboard, protocol, and inline-image behavior.
 
 ## Strategy
 
-- **Build in a standalone tool host:** Develop and qualify the new surface and WinUI view inside a separate in-repo WinUI 3 tool app with no direct or transitive dependency on `Porchlight.App`, `Porchlight.Core`, or HerdR.
+- **Build in a standalone tool host:** Develop and qualify the new surface and WinUI view inside a separate in-repo WinUI 3 tool app with no direct or transitive dependency on `Porchlight.App`, `Porchlight.Core`, or `herdr-core`.
 - **Drive with fixtures and ConPTY:** Feed deterministic VT streams to the view for repeatable rendering and protocol checks, and use a tool-owned Windows ConPTY session for interactive shell and TUI work.
 - **Leave the daily app alone until cutover:** Keep `Porchlight.App` on `TermControl` through milestone 7. Switch terminal views and the Settings preview together in milestone 8, then delete the old backend without shipping the tool app, a backend toggle, or a fallback path.
 - **Defer concrete design to milestone specs:** Project names, native/managed APIs, rendering internals, and detailed acceptance tests belong in per-milestone specifications and GitHub issues.
@@ -26,4 +26,4 @@ Replace Windows Terminal’s `TermControl` in [Porchlight](../../README.md#archi
 - **Tab-switch presentation (implemented for [#30](https://github.com/ningw42/Porchlight/issues/30)):** Retain the attachment and local terminal state for each visited Root. Switch views without another attach or replay. Backstage gets one transient instance, replaced on switch and released on dismissal.
 - **GPU lifetime:** Today each of the `V` visited Roots and the optional Backstage card (`B = 0 or 1`) holds a `TermControl` renderer. Preserve that per-Root state with `libghostty-vt`, but share one Windows renderer across views and allocate presentation buffers only for visible views. Dedicated GPU memory should scale as `O(1 + B)` rather than `O(V + B)`.
 - **SIXEL support:** `TermControl` renders native SIXEL today; decide before cutover whether to support SIXEL alongside Kitty graphics or drop it explicitly.
-- **Image replay on reattach ([#72](https://github.com/ningw42/Porchlight/issues/72)):** Keep live image placements on warm Root switches. Restoring images on a cold attach, including a reopened Backstage terminal, still depends on HerdR Core replaying them.
+- **Image replay on reattach ([#72](https://github.com/ningw42/Porchlight/issues/72)):** Keep live image placements on warm Root switches. Restoring images on a cold attach, including a reopened Backstage terminal, still depends on `herdr-core` replaying them.
