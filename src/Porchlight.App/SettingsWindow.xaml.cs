@@ -19,6 +19,9 @@ public sealed partial class SettingsWindow : Window
     {
         this.owner = owner;
         InitializeComponent();
+        // WinUI retains Window handlers after close (microsoft/microsoft-ui-xaml#11734).
+        // Avoid x:Bind's Activated subscription and revoke our own Closed handler below.
+        SettingsTitleBar.Title = Title;
         if (AppWindowTitleBar.IsCustomizationSupported())
         {
             ExtendsContentIntoTitleBar = true;
@@ -38,8 +41,7 @@ public sealed partial class SettingsWindow : Window
                 ReferenceEquals(e.OriginalSource, FocusManager.FindLastFocusableElement(CategoryPage)))
                 e.Handled = category.Focus(FocusState.Keyboard);
         };
-        // Stop the renderer while the Settings HWND and its XAML island are still valid.
-        Closed += (_, _) => (CategoryPage.Content as TerminalSettingsPage)?.ClosePreview();
+        Closed += OnClosed;
 
         // Size in DIPs on the viewer's monitor; AppWindow coordinates are physical pixels.
         var parent = owner.AppWindow;
@@ -55,6 +57,13 @@ public sealed partial class SettingsWindow : Window
         if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).DisplayId != display.DisplayId)
             AppWindow.MoveAndResize(new RectInt32(area.X, area.Y, 1, 1));
         AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+    }
+
+    void OnClosed(object sender, WindowEventArgs args)
+    {
+        Closed -= OnClosed;
+        // Stop the renderer while the Settings HWND and its XAML island are still valid.
+        (CategoryPage.Content as TerminalSettingsPage)?.ClosePreview();
     }
 
     void CategorySelected(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
