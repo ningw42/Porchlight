@@ -33,7 +33,7 @@ Omit `-Suite` when changing startup, window lifecycle, or shared fixture code. S
 | Window chrome, title bar, or sidebar layout | `-Suite Sidebar,SpaceRows` | Standard. Add `-Suite SidebarPixels` (or `-CheckSidebarPixels`) when changing sidebar animation or resize-repaint staging; requires Windows animations on, a VSync display (`VREFRESH > 1`), and keeping both successive windows visible on the same monitor. |
 | Spaces, tabs, creation, or exit handoffs | `-Suite Spaces,TabClose,ShellExit` | Standard. Add `-CheckFocus` for focus handoff checks. |
 | Warm tab switching or terminal grid/resize | `-Suite WarmSwitch,TerminalResize` | Standard (`-Verbose` logs physical bounds and DPI). |
-| Viewer or preview renderer lifetime | `-Suite ViewerLifetime,ViewerRecovery,PreviewLifetime` | Opt-in. Add `-ViewerLifetimeBatches 6` (default `2`, up to `30`) for a longer soak. |
+| Viewer or preview renderer lifetime | `-Suite ViewerLifetime,ViewerRecovery,PreviewLifetime` | Opt-in. `ViewerLifetime` requires per-process GPU memory counters and foreground focus even without `-CheckFocus`. Each batch adds 30 warm switches and 8 hidden Root evictions with reattachment. Use `-ViewerLifetimeBatches 8` (default `2`, up to `30`) for a 64-eviction soak. |
 | Backstage pickers, overlay card, or `--select` | `-Suite Backstage` | Standard. |
 | Agent roster, seen state, cards, or toasts | `-Suite Agents,AgentNotices,BackgroundNotifications,SettingsNotifications` | Standard. |
 | Settings window, themes, fonts, cursor, or TOML persistence | `-Suite Settings` | Standard umbrella for `SettingsPlacement`, `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, `SettingsPersistence`, and `SettingsNotifications` (plus `SettingsFocus` with `-CheckFocus`). |

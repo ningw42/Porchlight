@@ -1,46 +1,62 @@
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
 
+function WaitForViewers($expected) {
+    [void](WaitFor "$expected Root attachments and renderer threads" {
+        $state.roots.Count -eq $expected -and [ViewerRendererThreads]::Count($viewer) -eq $expected
+    })
+}
+
+function GpuMiB($gpu, $counter) {
+    [math]::Round(($gpu | Measure-Object $counter -Sum).Sum / 1MB, 1)
+}
+
 function CheckViewerResources($switches, $expected) {
     # Release UIA text ranges in this test runner; do not make a client-held COM reference
     # look like a leak in the viewer. Never request a collection in the measured process.
     [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-    # The fixture has one visible pane, no Settings preview. Allow async native cleanup to settle.
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $renderers = [ViewerRendererThreads]::Count($viewer)
-        if ($renderers -eq $expected) { break }
-        Start-Sleep -Milliseconds 100
-    } while ($clock.Elapsed.TotalSeconds -lt 3 -and !$viewer.HasExited)
+    WaitForViewers $expected
     $proc = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess = $($viewer.Id)"
-    $gpu = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction SilentlyContinue |
-        Where-Object Name -like "pid_$($viewer.Id)_*"
-    $sample = [pscustomobject]@{ Switches=$switches; Renderers=$renderers; PrivateWorkingMiB=[math]::Round($proc.WorkingSetPrivate / 1MB, 1)
-        DedicatedGpuMiB=if ($gpu) { [math]::Round(($gpu | Measure-Object DedicatedUsage -Sum).Sum / 1MB, 1) } }
-    Write-Host ('switches={0} renderers={1} private-MiB={2} dedicated-GPU-MiB={3}' -f
-        $sample.Switches,$sample.Renderers,$sample.PrivateWorkingMiB,$sample.DedicatedGpuMiB)
-    if ($renderers -ne $expected -or $state.roots.Count -ne $expected) { throw "Expected $expected live terminal renderers after $switches switches; found $renderers." }
+    # These counters are byte gauges; read them directly rather than waiting for a formatted refresh.
+    $gpu = Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUProcessMemory -Filter "Name LIKE 'pid[_]$($viewer.Id)[_]%'"
+    if ($expected -and !$gpu) { throw "No GPU memory counters for viewer $($viewer.Id)" }
+    $sample = [pscustomobject]@{ Switches=$switches; Renderers=$expected; PrivateWorkingMiB=[math]::Round($proc.WorkingSetPrivate / 1MB, 1)
+        DedicatedGpuMiB=GpuMiB $gpu DedicatedUsage
+        SharedGpuMiB=GpuMiB $gpu SharedUsage
+        CommittedGpuMiB=GpuMiB $gpu TotalCommitted }
+    Write-Host ('switches={0} renderers={1} private-MiB={2} GPU-MiB: dedicated={3} shared={4} committed={5}' -f
+        $sample.Switches,$sample.Renderers,$sample.PrivateWorkingMiB,$sample.DedicatedGpuMiB,$sample.SharedGpuMiB,$sample.CommittedGpuMiB)
     return $sample
 }
 
-function CheckRendererReleased($single, $pair) {
-    $after = CheckViewerResources $pair.Switches 1
-    # Integrated adapters can report zero dedicated bytes throughout. On discrete
-    # adapters allow for delayed driver cleanup and caches, but not a retained swap chain.
-    $increment = $pair.DedicatedGpuMiB - $single.DedicatedGpuMiB
-    if ($null -eq $single.DedicatedGpuMiB -or $increment -le 0) {
-        Write-Host 'No measurable dedicated GPU increment; verified renderer and channel release only.'
-        return
+function CheckRendererReleased($single, $pair, $switches = $pair.Switches) {
+    # Always check a dedicated allocation, even if shared usage grew more. Integrated
+    # adapters can report zero dedicated bytes throughout, so check shared usage there.
+    $usage = if ($pair.DedicatedGpuMiB -gt $single.DedicatedGpuMiB) { 'DedicatedGpuMiB' } else { 'SharedGpuMiB' }
+    # Allow driver caches, but require at least half the second viewer's allocation back.
+    $limits = @{}
+    foreach ($metric in 'CommittedGpuMiB',$usage) {
+        $increment = $pair.$metric - $single.$metric
+        if ($increment -gt 0) { $limits[$metric] = $single.$metric + $increment / 2 }
     }
-    $limit = $pair.DedicatedGpuMiB - $increment / 2
+    if (!$limits.Count) { throw 'No measurable GPU memory increment for the second viewer' }
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($null -eq $after.DedicatedGpuMiB -or $after.DedicatedGpuMiB -gt $limit) {
-        if ($clock.Elapsed.TotalSeconds -ge 5) { throw "Expected dedicated GPU usage to drop below $limit MiB after eviction" }
+    do {
+        $after = CheckViewerResources $switches 1
+        $high = $limits.Keys | Where-Object { $after.$_ -gt $limits[$_] }
+        if (!$high) { return }
         Start-Sleep -Milliseconds 300
-        $after = CheckViewerResources $pair.Switches 1
-    }
+    } while ($clock.Elapsed.TotalSeconds -lt 5)
+    throw "GPU memory did not recover after eviction: $($high -join ', ') (limits: $($limits | ConvertTo-Json -Compress))"
 }
 
-Invoke-SmokeFixture -Test {
+function ExitWorkSibling {
+    SendCatalogEdit stream-end,finish-terminal t76 @{reason='exited'; exit_code=0}
+    $localWork.Remove('t76')
+    CheckScope core-local Work $localWork t74
+    CheckTerminalFocus t74
+}
+
+Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
     if (!$state.activeAddress) {
         [void](CheckViewerResources 0 0)
         CommitTerminal $localWork t74
@@ -53,6 +69,7 @@ Invoke-SmokeFixture -Test {
             $timer = [Diagnostics.Stopwatch]::StartNew()
             CommitTerminal $localWork $next # Wait for the correct terminal's output, not just its selected header.
             $timer.Elapsed.TotalMilliseconds
+            if ($batch -eq 2) { CheckTerminalFocus $next }
             $switches++
         }
         if ($batch -eq 30) {
@@ -63,9 +80,8 @@ Invoke-SmokeFixture -Test {
     }
     # Stopping threads alone can leave graphics devices alive. Flag sustained growth in BOTH
     # equal batches; a single high sample is normal before the driver/runtime releases resources.
-    foreach ($metric in @{ PrivateWorkingMiB = 128; DedicatedGpuMiB = 256 }.GetEnumerator()) {
+    foreach ($metric in @{ PrivateWorkingMiB = 128; DedicatedGpuMiB = 256; SharedGpuMiB = 256; CommittedGpuMiB = 256 }.GetEnumerator()) {
         $v = @($samples | ForEach-Object { $_.($metric.Key) })
-        if ($v -contains $null) { continue } # This adapter doesn't report the GPU counter.
         if ($v[1] - $v[0] -gt $metric.Value -and $v[2] - $v[1] -gt $metric.Value) {
             throw "$($metric.Key) grew in both initial 30-switch batches: $($v[0..2] -join ' -> ')"
         }
@@ -74,11 +90,11 @@ Invoke-SmokeFixture -Test {
             throw "$($metric.Key) did not settle in the long soak: $($v -join ' -> ')"
         }
     }
-    $hidden = if ($state.activeAddress -ceq 't74') { 't76' } else { 't74' }
-    SendCatalogEdit stream-end,finish-terminal $hidden @{reason='exited'; exit_code=0}
-    $localWork.Remove($hidden)
-    CheckScope core-local Work $localWork $state.activeAddress
-    CheckRendererReleased $single $samples[-1]
+    # Keep t74 (whose cwd names the Work space) even when -Startup Select began on t76.
+    if ($state.activeAddress -ceq 't76') { CommitTerminal $localWork t74; $switches++ }
+    CheckTerminalFocus t74
+    ExitWorkSibling
+    CheckRendererReleased $single $samples[-1] $switches
 }
 
 $Startup = 'Browse'
@@ -89,11 +105,24 @@ Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
     CommitTerminal $localWork t76
     CheckTerminalFocus t76
     $pair = CheckViewerResources 1 2
-    SendCatalogEdit stream-end,finish-terminal t76 @{reason='exited'; exit_code=0}
-    $localWork.Remove('t76')
-    CheckScope core-local Work $localWork t74
-    CheckTerminalFocus t74
-    CheckRendererReleased $single $pair
+    # Keep the original one/two-view calibration: a growing baseline would mask retained controls.
+    $switches = 1
+    foreach ($batch in 1..$ViewerLifetimeBatches) {
+        foreach ($cycle in 1..8) {
+            CommitTerminal $localWork t74
+            CheckTerminalFocus t74
+            [void](WaitFor 'hidden t76 focus-out' { !$state.roots.t76.focusedAddress })
+            SendCatalogEdit stream-end t76 @{reason='holder_lost'}
+            WaitForViewers 1
+            $switches++
+            if ($cycle -eq 8) { CheckRendererReleased $single $pair $switches }
+            CommitTerminal $localWork t76
+            CheckTerminalFocus t76
+            $switches++
+        }
+    }
+    ExitWorkSibling
+    CheckRendererReleased $single $pair $switches
 }
 
 $Startup = 'Default'

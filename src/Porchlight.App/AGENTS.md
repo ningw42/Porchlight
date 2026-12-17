@@ -3,6 +3,7 @@
 - Isolate MSBuild assets per platform (`obj\$(Platform)\`) before SDK evaluation, and select host vs. target MSVC toolsets separately when cross-compiling.
 - Confine `Microsoft.Terminal.Control`/`Core` types and renderer properties to `ControlSettings` and `Native/` (managed connections implement only `ITerminalConnection`), and allocate native WinRT font-feature maps in C++.
 - Keep `TermControl` and `ControlCore` strictly inside C++/WinRT—never project them as managed RCWs, even via event senders or focus queries—so final COM release never runs on the .NET GC finalizer thread off the UI thread.
+- Handle terminal host routed events in C++/WinRT whenever `RoutedEventArgs.OriginalSource` can retain `TermControl`. Forward only the needed values (such as focus residency) to managed code.
 
 # Terminal views, selection, and focus
 
