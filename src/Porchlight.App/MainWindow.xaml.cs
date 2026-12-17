@@ -30,7 +30,7 @@ public sealed partial class MainWindow : Window
     MachineDirectory stripDirectory = new([], []);
     Task<SettingsStore>? loadingSettings;
     Task? connecting, retiringSession;
-    bool closing, mayClose, updatingSelection, startupPending;
+    bool closing, mayClose, updatingSelection, startupPending, showingDisconnect;
     long selectionIntent;
     long? createIntent;
     string? viewerNotice;
@@ -197,17 +197,16 @@ public sealed partial class MainWindow : Window
         SettingsStatus.Visibility = Visibility.Visible;
     }
 
-    bool showStatusWhenCollapsed;
-    void ShowStatus(string message = "", bool showWhenCollapsed = false)
+    void ShowStatus(string message = "", bool disconnected = false)
     {
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        showStatusWhenCollapsed = showWhenCollapsed;
+        showingDisconnect = disconnected;
         UpdateWorkspaceStatus();
     }
 
     void UpdateWorkspaceStatus() => WorkspaceStatusHost.Visibility =
-        showStatusWhenCollapsed && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
+        showingDisconnect && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
 
     void ShowLayoutWarning(string? warning)
     {
@@ -554,6 +553,6 @@ public sealed partial class MainWindow : Window
         session = null; startupPending = false;
         notifications?.Clear();
         ShowScope(s.Directory, null, null);
-        ShowStatus(end.Message, showWhenCollapsed: true);
+        ShowStatus(end.Message, disconnected: true);
     }
 }

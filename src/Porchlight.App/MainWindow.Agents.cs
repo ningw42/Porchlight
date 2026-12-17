@@ -51,7 +51,8 @@ public sealed partial class MainWindow
         if (session?.Directory is not { } catalog ||
             catalog.LocateRoot(target) is not ({ } machine, { } space))
         {
-            ShowStatus(viewerNotice = StaleAgentNotice, showWhenCollapsed: true);
+            ShowStatus(viewerNotice = StaleAgentNotice);
+            if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
             return;
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();

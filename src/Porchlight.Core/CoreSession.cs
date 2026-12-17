@@ -297,7 +297,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 throw new CoreException("Detach the current viewer before replacing it.");
             string route = RequireTerminalRoute(address, expectedMachineId, role);
             int id = NextActionId();
-            var lease = new TerminalAttachment(this, id, target, consume, role);
+            var lease = new TerminalAttachment(this, gate, id, target, consume, role);
             attachments.Add(lease);
             if (role == AttachmentRole.Auxiliary) ledger.Watch(null);
             ArmDeadline(lease, detach: false);
@@ -387,6 +387,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             lock (gate) end = closing && fault == null ? new(EndKind.Detached, "Viewer closed; no program exit confirmed.") :
                 new(EndKind.Disconnected, fault ?? (ex is CoreException ? ex.Message : "Connection lost or invalid stream. Check the core and reconnect; no program exit confirmed."));
         }
+        List<Task> renderers = [];
         lock (gate)
         {
             finished = true;
@@ -396,9 +397,8 @@ public sealed partial class CoreSession : IAsyncDisposable
             foreach (var lease in attachments)
             {
                 ClearDeadline(lease);
-                // Seal the queue under the same gate as dequeue, even if the writer failed first.
-                lease.Detaching = true;
-                if (end.Kind == EndKind.Disconnected) lease.DiscardOutput();
+                lease.SealTransport(end);
+                if (lease.Renderer is { } renderer) renderers.Add(renderer);
             }
             writable.Writer.TryComplete(); stop.Cancel();
         }
@@ -406,23 +406,11 @@ public sealed partial class CoreSession : IAsyncDisposable
         // after closing its underlying PipeStream can throw while forwarding Flush.
         try { await Task.WhenAll(r, w).ConfigureAwait(false); } catch { /* end above is authoritative */ }
         DisposePipe();
-        List<Task> renderers = [];
         lock (gate)
         {
             control.Clear();
             foreach (var lease in attachments.ToArray())
-            {
-                if (lease.Renderer is not { } renderer) FinishAttachment(lease, end);
-                else
-                {
-                    // A scheduled or decoding worker still needs joining, but only an admitted
-                    // callback can keep the lease alive once output has been discarded.
-                    lease.WireEnd ??= end;
-                    lease.Writes.Clear();
-                    if (end.Kind == EndKind.Disconnected && !lease.InCallback) lease.Finish(lease.WireEnd);
-                    renderers.Add(renderer);
-                }
-            }
+                if (lease.DrainedEnd is { } result) FinishAttachment(lease, result);
             directory = new([], []);
             ledger.Close();
         }
@@ -530,7 +518,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                     return;
                 }
             }
-            try { lease.Render(frame.Bytes, frame.Kind == Kind.Close, gate); }
+            try { lease.Render(frame.Bytes, frame.Kind == Kind.Close); }
             catch (Exception)
             {
                 lock (gate)

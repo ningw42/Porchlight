@@ -356,15 +356,15 @@ public class AgentSessionTests
             await p.Write(5, 0, [65]); await p.Credit(5, 1);
             await Send(p, Status(1, "blocked"), Status(2, "done", terminal: "t2"));
             Assert.AreEqual(NotificationKind.NeedsInput, s.DrainNotifications().Single().Notification!.Kind);
-            var cleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            s.CatalogChanged += () => { if (s.Terminals.Count == 0) cleared.TrySetResult(); };
+            bool clearedBeforeEnd = false;
+            s.CatalogChanged += () => clearedBeforeEnd = s.Terminals.Count == 0 && !s.GatewayEnded.IsCompleted;
 
             p.Dispose();
             end = await s.GatewayEnded.WaitAsync(limit);
+            Assert.IsTrue(clearedBeforeEnd);
             Assert.AreEqual(EndKind.Disconnected, end.Kind);
             Assert.IsTrue(idle.Completion.IsCompleted);
             Assert.AreEqual(end, await idle.Completion);
-            await cleared.Task.WaitAsync(limit);
             clock.Advance(TimeSpan.FromSeconds(1));
             Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.Terminals);
             Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());

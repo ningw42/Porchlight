@@ -86,6 +86,31 @@ public class AttachmentTests
         await p.Detach(sibling, 5);
     }
 
+    [TestMethod, DataRow("exited", true), DataRow("killed", false)]
+    public async Task GatewayLossDuringExitDrainCannotReportATruncatedExit(string reason, bool queuedData)
+    {
+        using var p = new Peer();
+        using var renderer = new BlockedRenderer();
+        await using var s = await p.Connect();
+        var lease = await p.Attach(s, renderer.Render);
+        SessionEnd loss;
+        try
+        {
+            await p.Write(4, 0, [.. "first"u8, 0xe2]);
+            await renderer.Entered.WaitAsync(Limit);
+            if (queuedData) await p.Write(4, 0, "queued"u8.ToArray());
+            await p.Write(4, 2, JsonSerializer.SerializeToUtf8Bytes(new { reason }));
+            await p.Fence(); // CLOSE was processed, but even the decoder flush is still queued.
+            p.Dispose();
+            loss = await s.GatewayEnded.WaitAsync(Limit);
+            Assert.AreEqual(EndKind.Disconnected, loss.Kind);
+            Assert.IsFalse(lease.Completion.IsCompleted);
+        }
+        finally { renderer.Release(); }
+        Assert.AreEqual(loss, await lease.Completion.WaitAsync(Limit));
+        Assert.AreEqual("first", renderer.Text);
+    }
+
     [TestMethod]
     public async Task TwoViewsOfLocalAndRemoteTwinsKeepIndependentStreamsOnOnePipe()
     {
@@ -167,6 +192,50 @@ public class AttachmentTests
         var next = s.Attach("t8", 30, 90, _ => { }, s.Identity.Id, role);
         await p.Attached((await p.Request("terminal.attach")).Id, 7, "t8"); Assert.IsTrue(await next.Accepted);
         await p.Detach(next, 7); await p.Detach(workspace, 4); await s.DisposeAsync();
+    }
+
+    [TestMethod, DataRow("close"), DataRow("shutdown"), DataRow("disconnect")]
+    public async Task BlockedRendererKeepsItsDetachTimeoutAcrossLaterEnds(string next)
+    {
+        var clock = new FakeTimeProvider();
+        using var renderer = new BlockedRenderer();
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false, time: clock);
+        var expiring = await p.Attach(s, renderer.Render);
+        var sibling = s.Attach("t8", 24, 80, _ => { }, s.Identity.Id);
+        try
+        {
+            await p.Attached((await p.Request("terminal.attach")).Id, 5, "t8");
+            Assert.IsTrue(await sibling.Accepted.WaitAsync(Limit));
+            await p.Write(4, 0, "paint"u8.ToArray());
+            await renderer.Entered.WaitAsync(Limit);
+            _ = expiring.DisposeAsync();
+            Assert.IsEmpty(await p.Expect(4, 2));
+            clock.Advance(TimeSpan.FromSeconds(2)); // The sibling keeps the pipe alive after timeout.
+            if (next == "close")
+            {
+                await p.Write(4, 2, []);
+                await p.Fence();
+            }
+            else if (next == "shutdown")
+            {
+                _ = s.DisposeAsync();
+                Assert.IsEmpty(await p.Expect(5, 2));
+                await p.Write(5, 2, []);
+                Assert.AreEqual(EndKind.Detached, (await s.GatewayEnded.WaitAsync(Limit)).Kind);
+            }
+            else
+            {
+                p.Dispose();
+                Assert.AreEqual(EndKind.Disconnected, (await s.GatewayEnded.WaitAsync(Limit)).Kind);
+            }
+            Assert.IsFalse(expiring.Completion.IsCompleted);
+            renderer.Release();
+            var result = await expiring.Completion.WaitAsync(Limit);
+            Assert.AreEqual(EndKind.Disconnected, result.Kind);
+            StringAssert.Contains(result.Message, "Detach was not confirmed");
+        }
+        finally { renderer.Release(); p.Dispose(); }
     }
 
     public enum Loss { Offline, Reassigned, Unplaced }

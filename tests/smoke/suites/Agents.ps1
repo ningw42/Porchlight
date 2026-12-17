@@ -194,6 +194,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'stale-target notice without replacing the pane' {
         (FindId Status).Current.Name -ceq 'That terminal is no longer available.' -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76'])
     })
+    $toggle.Toggle()
+    [void](WaitFor 'sidebar hidden after stale-target feedback' { !(FindId AgentRoster) })
+    if (FindId WorkspaceStatus) { throw 'Collapsing the sidebar replayed stale-target feedback' }
+    $toggle.Toggle()
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'refocusing the live root clears the stale-target notice' { StatusHidden })
     SelectMode SpacesMode
