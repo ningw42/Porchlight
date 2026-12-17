@@ -52,11 +52,11 @@ public sealed class FeatureComparison : Grid
 
     public void SetSample(string family, string tag, string? sample, bool italic)
     {
+        Invalidate();
         this.sample = sample ?? "";
         if (sample == null)
         {
             text.Text = "";
-            Invalidate(); // No demonstrated change: show the dash, including for a recycled row.
             return;
         }
         feature = OpenTypeFeatureTags.ToFeatureName(tag);
@@ -64,13 +64,12 @@ public sealed class FeatureComparison : Grid
         text.FontStyle = italic ? FontStyle.Italic : FontStyle.Normal;
         text.Text = sample + Arrow + sample;
         AutomationProperties.SetName(text, $"{tag} off then on: {sample}{(italic ? " (italic)" : "")}");
-        Invalidate();
     }
 
     void Compare(CanvasTextLayout layout)
     {
-        var off = new CanvasTypography();
-        var on = new CanvasTypography();
+        using var off = new CanvasTypography();
+        using var on = new CanvasTypography();
         off.AddFeature(feature, 0);
         on.AddFeature(feature, 1);
         layout.SetFontFamily(0, text.Text.Length, text.FontFamily.Source);
@@ -108,7 +107,11 @@ public sealed class FeatureComparison : Grid
 
     void Invalidate()
     {
-        if (!queued && root != null) queued = dispatcher.TryEnqueue(Draw);
+        if (queued || root == null) return;
+        // Keep the last bitmap during reflow, but don't announce a recycled or resized
+        // specimen until Show publishes the new drawing.
+        AutomationProperties.SetAccessibilityView(text, AccessibilityView.Raw);
+        queued = dispatcher.TryEnqueue(Draw);
     }
 
     void Draw()

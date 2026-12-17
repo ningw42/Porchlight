@@ -57,6 +57,64 @@ function CheckFontSize($settings, $text, $live) {
     [void](WaitFor 'clearing restores the last valid size in the editor' { $range.Current.Value -eq 13.5 -and $inputValue.Current.Value })
 }
 
+function QueryFeatures($picker, $prefix) {
+    $edit = FindId TextBox $picker
+    # Focus opens the popup. Filter first so the unfiltered list can't satisfy the query.
+    $edit.GetCurrentPattern([ValuePattern]::Pattern).SetValue($prefix)
+    $edit.SetFocus()
+}
+
+function Suggestion($settings, $tag) {
+    # The popup is a descendant of this Settings window, not necessarily of its picker.
+    $row = FindId "FeatureSuggestion-$tag" $settings
+    if ($row -and !$row.Current.IsOffscreen) { $row }
+}
+
+function ComparisonName($row) {
+    # Invalidation removes the old specimen from the content view before the new draw.
+    # The row's HelpText alone can already describe the new candidate.
+    $comparison = @($row.FindAll('Descendants', [Automation]::ContentViewCondition) | Where-Object {
+        $_.Current.Name -ceq 'Feature comparison unavailable' -or $_.Current.Name -cmatch ' off then on: '
+    })
+    if ($comparison.Count -eq 1 -and !$comparison[0].Current.IsOffscreen) { $comparison[0].Current.Name }
+}
+
+function RenderedSample($row) {
+    if (!$row -or $row.Current.HelpText -cnotmatch '^Off and on: (.+)$') { return }
+    $sample = $Matches[1]
+    $expected = "$($row.Current.Name) off then on: $sample"
+    if ((ComparisonName $row) -cin $expected,"$expected (italic)") { $sample }
+}
+
+function CheckComparisonsAndFindSs01($settings, $picker) {
+    QueryFeatures $picker 'm'
+    [void](WaitFor 'rendered examples before sampleless tags with the unavailable label, each group alphabetical' {
+        $rows = @(foreach ($tag in 'mark','medi','mkmk') { Suggestion $settings $tag })
+        if ($rows.Count -ne 3 -or $rows.Current.HelpText -cnotcontains 'No matching sample found') { return }
+        foreach ($row in $rows) {
+            if ($row.Current.HelpText -ceq 'No matching sample found') {
+                if ((ComparisonName $row) -cne 'Feature comparison unavailable') { return }
+            } elseif (!(RenderedSample $row)) { return }
+        }
+        $displayed = $rows | Sort-Object { $_.Current.BoundingRectangle.Top }
+        $expected = $rows | Sort-Object { [int]($_.Current.HelpText -eq 'No matching sample found') }, { $_.Current.Name }
+        ($displayed.Current.Name -join ',') -ceq ($expected.Current.Name -join ',')
+    })
+    QueryFeatures $picker 'ss0'
+    WaitFor 'ss01 renders a one-grapheme off/on example rather than a whole word' {
+        $r = Suggestion $settings ss01
+        $sample = RenderedSample $r
+        if ($sample -and $r.Current.Name -ceq 'ss01' -and [Globalization.StringInfo]::ParseCombiningCharacters($sample).Length -eq 1) { $r }
+    }
+}
+
+function CheckThemedComparisons($settings) {
+    $picker = FindId FeaturePicker $settings
+    [void](CheckComparisonsAndFindSs01 $settings $picker)
+    $picker.GetCurrentPattern([ValuePattern]::Pattern).SetValue('')
+    (FindId TerminalCategory $settings).SetFocus()
+}
+
 function CheckOpenTypePicker($settings) {
     $picker = WaitFor 'visible OpenType feature picker' {
         $p = FindId FeaturePicker $settings; if ($p -and $p.Current.IsEnabled -and !$p.Current.IsOffscreen) { $p }
@@ -70,16 +128,6 @@ function CheckOpenTypePicker($settings) {
     $fixturePid = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $viewer.Id)
 
     function ChipsAre([string[]]$expected) { TokensAre $picker $expected }
-    function QueryFeatures($prefix) {
-        $edit = FindId TextBox $picker
-        $edit.SetFocus()
-        $edit.GetCurrentPattern([ValuePattern]::Pattern).SetValue($prefix)
-    }
-    function Suggestion($tag) {
-        # The popup is a descendant of this Settings window, not necessarily of its picker.
-        $row = FindId "FeatureSuggestion-$tag" $settings
-        if ($row -and !$row.Current.IsOffscreen) { $row }
-    }
 
     [void](WaitFor 'launch ss01 override and ligatures on' { (ChipsAre ss01) -and $switch.Current.ToggleState -eq 'On' -and !$reset.Current.IsEnabled })
     RemoveChip $picker ss01
@@ -95,27 +143,35 @@ function CheckOpenTypePicker($settings) {
             $edit.Current.HasKeyboardFocus -and !(VisibleSuggestions $settings) -and (ChipsAre @())
         })
         SendFixtureKey $settings C
-        [void](WaitFor 'typed c in feature editor' { $value.Current.Value -ceq 'c' -and (Suggestion case) })
+        [void](WaitFor 'typed c in feature editor' { $value.Current.Value -ceq 'c' -and (Suggestion $settings case) })
         SendFixtureKey $settings Escape
         [void](WaitFor 'one Escape closes suggestions without leaving the editor or changing its text' {
             $edit.Current.HasKeyboardFocus -and $value.Current.Value -ceq 'c' -and !(VisibleSuggestions $settings)
         })
         SendFixtureKey $settings A # Without refocusing the editor
-    } else { QueryFeatures 'ca' }
-    [void](WaitFor 'ca offers case, not the grouped calt tag' { $value.Current.Value -ceq 'ca' -and (Suggestion case) -and !(Suggestion calt) })
-    QueryFeatures 'm'
-    [void](WaitFor 'previewed matches first; the other tags remain alphabetical and selectable' {
-        $rows = @(foreach ($tag in 'mark','medi','mkmk') { Suggestion $tag })
-        if ($rows.Count -ne 3) { return }
-        $displayed = $rows | Sort-Object { $_.Current.BoundingRectangle.Top }
-        $expected = $rows | Sort-Object { [int]($_.Current.HelpText -eq 'No matching sample found') }, { $_.Current.Name }
-        ($displayed.Current.Name -join ',') -ceq ($expected.Current.Name -join ',')
+    } else { QueryFeatures $picker 'ca' }
+    [void](WaitFor 'ca offers case, not the grouped calt tag' {
+        $value.Current.Value -ceq 'ca' -and (Suggestion $settings case) -and !(Suggestion $settings calt)
     })
-    QueryFeatures 'ss0'
-    $row = WaitFor 'ss01 has a one-grapheme off/on example rather than a whole word' {
-        $r = Suggestion ss01
-        if ($r -and $r.Current.Name -ceq 'ss01' -and $r.Current.HelpText -cmatch '^Off and on: (.+)$' -and
-            [Globalization.StringInfo]::ParseCombiningCharacters($Matches[1]).Length -eq 1) { $r }
+
+    # Keep the popup open through reflow, then recycle its rows at the narrow width.
+    $row = CheckComparisonsAndFindSs01 $settings $picker
+    $wide = $row.Current.BoundingRectangle
+    $handle = [IntPtr]$settings.Current.NativeWindowHandle
+    $original = SaveWindowRect $handle
+    $width = [int](460 * [PorchlightChrome]::GetDpiForWindow($handle) / 96)
+    [void](SetRestoredWindowBounds $handle (NewScreenRect $original.X $original.Y $width $original.Height))
+    [void](WaitFor 'ss01 comparison wraps in narrow Settings' {
+        $r = Suggestion $settings ss01
+        if (!$r) { return }
+        $bounds = $r.Current.BoundingRectangle
+        $bounds.Width -lt $wide.Width -and $bounds.Height -gt $wide.Height -and (RenderedSample $r)
+    })
+    [void](CheckComparisonsAndFindSs01 $settings $picker)
+    [void](SetRestoredWindowBounds $handle $original)
+    $row = WaitFor 'ss01 comparison at the restored width' {
+        $r = Suggestion $settings ss01
+        if ($r -and $r.Current.BoundingRectangle.Width -eq $wide.Width -and (RenderedSample $r)) { $r }
     }
     $walker = [TreeWalker]::new([AndCondition]::new($fixturePid, $listItem))
     $item = $walker.GetParent($row)
@@ -148,8 +204,8 @@ function CheckOpenTypePicker($settings) {
     $fontReset = FindId ResetFontsButton $settings
     $fontReset.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'launch font list restored' { !$fontReset.Current.IsEnabled -and (ChipsAre ss01) })
-    QueryFeatures 'ze'
-    [void](WaitFor 'launch font offers zero again' { Suggestion zero })
+    QueryFeatures $picker 'ze'
+    [void](WaitFor 'launch font renders zero again' { RenderedSample (Suggestion $settings zero) })
     $value.SetValue('')
     [void](WaitFor 'edited chips survive restoring the launch font' { (ChipsAre ss01) -and $reset.Current.IsEnabled })
     # Close with both feature controls different from the explicit launch map. Reset them only after a reopen.
@@ -296,6 +352,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     SetSteadyCursor $settings Underscore
     CheckLiveCursor t75 Steady Underscore
     CheckIntenseTextStyle $settings $text t75 $originalPane
+    CheckThemedComparisons $settings
 
     # Leave a non-default dark scheme active for the remaining font and persistence checks.
     SelectSettingsPage $settings Appearance
@@ -303,6 +360,7 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
     ChooseScheme $settings Dark $darkSchemes 'Catppuccin Mocha' 'Catppuccin Macchiato'
     SelectSettingsPage $settings Terminal
     $text = WaitForTerminalText TerminalPreviewSample $settings $previewLines
+    CheckThemedComparisons $settings
     [void](WaitFor 'Macchiato normal white on preview diff under Bold after returning to Dark' {
         (TextSpanColor $text 'diff') -ceq '#A5ADCB' -and (TextSpanColor $text 'git') -ceq '#EED49F'
     })
