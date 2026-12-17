@@ -1,3 +1,4 @@
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -231,7 +232,11 @@ public sealed partial class MainWindow : Window
             if (closing) { await s.DisposeAsync(); return; }
             session = s;
             ShowStatus();
-            s.CatalogChanged += () => DispatcherQueue.TryEnqueue(() => RefreshList(s));
+            var dispatcher = DispatcherQueue;
+            DispatcherQueueHandler? handler = null;
+            var refreshes = new CatalogRefreshQueue(
+                drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), () => RefreshList(s));
+            s.CatalogChanged += refreshes.Post;
             RefreshList(s, initial: true);
             _ = WatchGateway(s);
         }
