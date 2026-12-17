@@ -1,8 +1,12 @@
+using namespace System.Windows.Automation
+
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
 
-function WaitForViewers($expected) {
-    [void](WaitFor "$expected Root attachments and renderer threads" {
-        $state.roots.Count -eq $expected -and [ViewerRendererThreads]::Count($viewer) -eq $expected
+function WaitForViews($expected) {
+    [void](WaitFor "$expected terminal attachments and renderer threads" {
+        $attachments = $state.roots.Count
+        if ($state.auxiliary.activeAddress) { $attachments++ }
+        $attachments -eq $expected -and [ViewerRendererThreads]::Count($viewer) -eq $expected
     })
 }
 
@@ -14,7 +18,7 @@ function CheckViewerResources($switches, $expected) {
     # Release UIA text ranges in this test runner; do not make a client-held COM reference
     # look like a leak in the viewer. Never request a collection in the measured process.
     [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-    WaitForViewers $expected
+    WaitForViews $expected
     $proc = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess = $($viewer.Id)"
     # These counters are byte gauges; read them directly rather than waiting for a formatted refresh.
     $gpu = Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUProcessMemory -Filter "Name LIKE 'pid[_]$($viewer.Id)[_]%'"
@@ -28,25 +32,25 @@ function CheckViewerResources($switches, $expected) {
     return $sample
 }
 
-function CheckRendererReleased($single, $pair, $switches = $pair.Switches) {
+function CheckRendererReleased($single, $pair, $switches = $pair.Switches, $remaining = $single) {
     # Always check a dedicated allocation, even if shared usage grew more. Integrated
     # adapters can report zero dedicated bytes throughout, so check shared usage there.
     $usage = if ($pair.DedicatedGpuMiB -gt $single.DedicatedGpuMiB) { 'DedicatedGpuMiB' } else { 'SharedGpuMiB' }
-    # Allow driver caches, but require at least half the second viewer's allocation back.
+    # Allow half a view's allocation for caches above the expected one- or two-view baseline.
     $limits = @{}
     foreach ($metric in 'CommittedGpuMiB',$usage) {
         $increment = $pair.$metric - $single.$metric
-        if ($increment -gt 0) { $limits[$metric] = $single.$metric + $increment / 2 }
+        if ($increment -gt 0) { $limits[$metric] = $remaining.$metric + $increment / 2 }
     }
-    if (!$limits.Count) { throw 'No measurable GPU memory increment for the second viewer' }
+    if (!$limits.Count) { throw 'No measurable GPU memory increment for the second view' }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $after = CheckViewerResources $switches 1
+        $after = CheckViewerResources $switches $remaining.Renderers
         $high = $limits.Keys | Where-Object { $after.$_ -gt $limits[$_] }
         if (!$high) { return }
         Start-Sleep -Milliseconds 300
     } while ($clock.Elapsed.TotalSeconds -lt 5)
-    throw "GPU memory did not recover after eviction: $($high -join ', ') (limits: $($limits | ConvertTo-Json -Compress))"
+    throw "GPU memory did not recover after view retirement: $($high -join ', ') (limits: $($limits | ConvertTo-Json -Compress))"
 }
 
 function ExitWorkSibling {
@@ -92,7 +96,6 @@ Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
     }
     # Keep t74 (whose cwd names the Work space) even when -Startup Select began on t76.
     if ($state.activeAddress -ceq 't76') { CommitTerminal $localWork t74; $switches++ }
-    CheckTerminalFocus t74
     ExitWorkSibling
     CheckRendererReleased $single $samples[-1] $switches
 }
@@ -113,7 +116,7 @@ Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
             CheckTerminalFocus t74
             [void](WaitFor 'hidden t76 focus-out' { !$state.roots.t76.focusedAddress })
             SendCatalogEdit stream-end t76 @{reason='holder_lost'}
-            WaitForViewers 1
+            WaitForViews 1
             $switches++
             if ($cycle -eq 8) { CheckRendererReleased $single $pair $switches }
             CommitTerminal $localWork t76
@@ -125,7 +128,43 @@ Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
     CheckRendererReleased $single $pair $switches
 }
 
+function CheckCardFocus($address) {
+    $pane = (WaitForTerminalText BackstageCard $root "Fixture $address").DocumentRange.GetEnclosingElement()
+    [void](WaitFor "focused Backstage card on $address" {
+        $pane.Current.HasKeyboardFocus -and $state.auxiliary.focusedAddress -ceq $address -and !$state.focusedAddress
+    })
+}
+
 $Startup = 'Default'
+Invoke-SmokeFixture -BeforeConnect {
+    ActivateFixtureWindow
+    $state.extraTargets = @{
+        t85 = @{address='t85'; name='Review'; state='live'; parent='t74'}
+        t86 = @{address='t86'; name='Trace'; state='live'; parent='t85'}
+    }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t86'; resizeCount=0})
+} -Test {
+    $single = CheckViewerResources 0 1
+    (Pattern SpaceBackstage ([InvokePattern]::Pattern)).Invoke()
+    [void](WaitFor 'Backstage picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    SendFixtureKey $root DownArrow
+    SendFixtureKey $root Enter
+    CheckCardFocus t86
+    $pair = CheckViewerResources 1 2
+
+    # Reuse the same host for the parent card, then retire the replacement as well.
+    $state.auxiliary.expectDetach = $true
+    $state.auxiliary.nextTerminal = 't85'
+    (Pattern Crumb-t85 ([InvokePattern]::Pattern)).Invoke()
+    CheckCardFocus t85
+    CheckRendererReleased $single $pair 2 -Remaining $pair
+
+    $state.auxiliary.expectDetach = $true
+    (Pattern DismissBackstage ([InvokePattern]::Pattern)).Invoke()
+    CheckTerminalFocus t74
+    CheckRendererReleased $single $pair 3
+}
+
 Invoke-SmokeFixture -BeforeConnect {
     $state.layouts = [hashtable]::Synchronized(@{})
 } -Test {

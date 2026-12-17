@@ -212,9 +212,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         finally
         {
             using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-            int hr = CloseViewer(parent.ThisPtr, focusSubscriptions);
-            focusSubscriptions = 0;
-            Marshal.ThrowExceptionForHR(hr);
+            Marshal.ThrowExceptionForHR(CloseViewer(parent.ThisPtr, focusSubscriptions));
         }
     }
 }
