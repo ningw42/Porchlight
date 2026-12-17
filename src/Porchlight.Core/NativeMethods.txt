@@ -1,11 +1,9 @@
 CancelIoEx
 CloseHandle
-CreateFileW
 CreateJobObjectW
 CreateProcessW
 DeleteProcThreadAttributeList
 FILE_FLAGS_AND_ATTRIBUTES
-GENERIC_ACCESS_RIGHTS
 GetExitCodeProcess
 GetFileAttributesW
 InitializeProcThreadAttributeList

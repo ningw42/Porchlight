@@ -6,4 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Porchlight.Core/Porchlight.Core.csproj" />
+  </ItemGroup>
 </Project>

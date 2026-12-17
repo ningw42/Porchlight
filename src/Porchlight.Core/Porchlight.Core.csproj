@@ -9,6 +9,7 @@
     <PackageReference Include="Microsoft.Windows.CsWin32" PrivateAssets="all" />
     <PackageReference Include="Tomlyn" />
     <InternalsVisibleTo Include="Porchlight.Core.Tests" />
+    <InternalsVisibleTo Include="Porchlight.FakeHc" />
     <EmbeddedResource Include="ProgramNames.json" LogicalName="Porchlight.Core.ProgramNames.json" />
     <EmbeddedResource Include="Configuration/Catppuccin/*.json" />
     <None Update="Configuration/Catppuccin/LICENSE.txt" CopyToOutputDirectory="PreserveNewest" TargetPath="Catppuccin-LICENSE.txt" />

@@ -113,6 +113,7 @@ public class WindowsLaunchTests
             var sourceDir = Path.Combine(AppContext.BaseDirectory, "FakeHc");
             foreach (var file in Directory.EnumerateFiles(sourceDir, "Porchlight.FakeHc.*"))
                 File.Copy(file, Path.GetExtension(file) == ".exe" ? ExePath : Path.Combine(DirectoryPath, Path.GetFileName(file)));
+            File.Copy(typeof(WindowsLaunch).Assembly.Location, Path.Combine(DirectoryPath, "Porchlight.Core.dll"));
             File.WriteAllText(Path.Combine(DirectoryPath, "mode.txt"), mode);
         }
 
@@ -335,6 +336,19 @@ public class WindowsLaunchTests
         Assert.AreEqual(64, exited.StdoutPrefix.Length);
     }
 
+    [TestMethod, DataRow("hc.exe"), DataRow("herdr-core.exe")]
+    public async Task VersionProbeInsideOuterJobReadsNestedShimOutput(string shimName)
+    {
+        // Run the inner WindowsLaunch caller in a disposable probe job, never assign the test host.
+        using var caller = new FakeHcSandbox("nested-caller");
+        using var shim = new FakeHcSandbox("version-shim", shimName);
+        File.WriteAllText(Path.Combine(caller.DirectoryPath, "candidate.txt"), shim.ExePath);
+        // Allow three cold apphost starts; timing is covered by the cancellation tests.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var result = await WindowsLaunch.RunHcAsync(caller.ExePath, HcCommand.Version, cts.Token).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.AreEqual(new HcRunResult.Exited(0, "hc 0.1.23-shim"), result);
+    }
+
     [TestMethod]
     public async Task RunHcConnectClosesStdinImmediatelyAndDiscardsOutput()
     {
@@ -380,7 +394,7 @@ public class WindowsLaunchTests
     [TestMethod, DataRow(true), DataRow(false)]
     public async Task NormalExitStopsOnlyVersionDescendants(bool version)
     {
-        using var sandbox = new FakeHcSandbox("exit-with-worker", "herdr-core.exe");
+        using var sandbox = new FakeHcSandbox("exit-with-worker");
         using var cts = new CancellationTokenSource(Limit);
         var run = WindowsLaunch.RunHcAsync(sandbox.ExePath, CommandFor(version), cts.Token);
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
@@ -422,10 +436,13 @@ public class WindowsLaunchTests
         await child.WaitForExitAsync(Limit);
     }
 
-    [TestMethod, DataRow(false), DataRow(true)]
-    public async Task RunHcVersionWrapperExitsFirstCancelsPromptlyAndKillsWorkerHoldingStdout(bool multiHop)
+    [TestMethod]
+    [DataRow("version-wrapper-exits-worker-hangs", false)]
+    [DataRow("version-multi-hop", true)]
+    [DataRow("version-shim-worker", true)]
+    public async Task RunHcVersionWrapperExitsFirstCancelsPromptlyAndKillsWorkerHoldingStdout(string mode, bool multiHop)
     {
-        using var sandbox = new FakeHcSandbox(multiHop ? "version-multi-hop" : "version-wrapper-exits-worker-hangs");
+        using var sandbox = new FakeHcSandbox(mode);
         using var cts = new CancellationTokenSource();
         var runTask = WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Version, cts.Token);
 
@@ -442,14 +459,8 @@ public class WindowsLaunchTests
         await child.WaitForExitAsync(TimeSpan.FromSeconds(2));
     }
 
-    [TestMethod]
-    [DataRow("version-hang-tree", false)]
-    [DataRow("version-wrapper-exits-worker-hangs", false)]
-    [DataRow("version-wrapper-exits-worker-hangs", true)]
-    public async Task DiscoveryBudgetStopsPathProbeWorkerBeforeSandboxCleanup(string mode, bool aggregate)
+    static Task<CoreSession> StartDiscovery(string path, FakeTimeProvider clock, CancellationToken token, bool exhaustLookupBudget = false)
     {
-        using var sandbox = new FakeHcSandbox(mode, "hc.exe");
-        var clock = new FakeTimeProvider();
         var io = WindowsLaunch.Io with
         {
             ReadEnvironment = key =>
@@ -458,13 +469,24 @@ public class WindowsLaunchTests
                 if (key != "PATH") return null;
                 // Consume lookup time before the candidate timer starts so only the
                 // aggregate budget expires when we advance the final half second.
-                if (aggregate) clock.Advance(TimeSpan.FromMilliseconds(4500));
-                return sandbox.DirectoryPath;
+                if (exhaustLookupBudget) clock.Advance(TimeSpan.FromMilliseconds(4500));
+                return path;
             },
             ReadConfig = _ => null,
             OpenPipe = (_, _, _) => Task.FromResult<Stream?>(null)
         };
-        var connecting = new CoreConnector(io, clock).ConnectAsync();
+        return new CoreConnector(io, clock).ConnectAsync(cancellationToken: token);
+    }
+
+    [TestMethod]
+    [DataRow("version-hang-tree", false)]
+    [DataRow("version-wrapper-exits-worker-hangs", false)]
+    [DataRow("version-wrapper-exits-worker-hangs", true)]
+    public async Task DiscoveryBudgetStopsPathProbeWorkerBeforeSandboxCleanup(string mode, bool exhaustLookupBudget)
+    {
+        using var sandbox = new FakeHcSandbox(mode, "hc.exe");
+        var clock = new FakeTimeProvider();
+        var connecting = StartDiscovery(sandbox.DirectoryPath, clock, CancellationToken.None, exhaustLookupBudget);
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
         if (mode == "version-hang-tree")
             await sandbox.WaitForProcessAsync("parent.pid", Limit);
@@ -473,10 +495,33 @@ public class WindowsLaunchTests
         Assert.IsTrue(child.IsAlive);
         Assert.IsFalse(connecting.IsCompleted);
 
-        clock.Advance(aggregate ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(1));
+        clock.Advance(exhaustLookupBudget ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(1));
         var error = await Assert.ThrowsExactlyAsync<CoreException>(() => connecting.WaitAsync(Limit));
-        StringAssert.Contains(error.Message, aggregate ? "Timed out searching" : "Could not verify");
-        Assert.IsFalse(child.IsAlive, "The worker outlived executable discovery.");
+        StringAssert.Contains(error.Message, exhaustLookupBudget ? "Timed out searching" : "Could not verify");
+        await child.WaitForExitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [TestMethod]
+    public async Task DiscoveryStopsTimedOutWorkerWhileProbingNextPathDirectory()
+    {
+        using var first = new FakeHcSandbox("version-wrapper-exits-worker-hangs", "hc.exe");
+        using var next = new FakeHcSandbox("version-hang-tree", "herdr-core.exe");
+        using var cts = new CancellationTokenSource();
+        var clock = new FakeTimeProvider();
+        var connecting = StartDiscovery($"{first.DirectoryPath};{next.DirectoryPath}", clock, cts.Token);
+        var worker = await first.WaitForProcessAsync("child.pid", Limit);
+        await first.ReleaseLaunchersAsync();
+        Assert.IsTrue(worker.IsAlive);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var nextWorker = await next.WaitForProcessAsync("child.pid", Limit);
+        await worker.WaitForExitAsync(TimeSpan.FromSeconds(2));
+        Assert.IsTrue(nextWorker.IsAlive);
+        Assert.IsFalse(connecting.IsCompleted);
+
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => connecting.WaitAsync(Limit));
+        await nextWorker.WaitForExitAsync(TimeSpan.FromSeconds(2));
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
@@ -498,10 +543,10 @@ public class WindowsLaunchTests
                 release.Wait(TimeSpan.FromSeconds(10));
                 return true;
             },
-            startProcess: (_, _) =>
+            startProcess: (_, _, _) =>
             {
                 spawnCalled = true;
-                return null;
+                throw new AssertFailedException("Spawn after preflight cancellation.");
             },
             acquireCompleted: acquireCompleted);
 
@@ -523,8 +568,8 @@ public class WindowsLaunchTests
         }
     }
 
-    [TestMethod]
-    public async Task RunHcStalledAcquisitionCancelsPromptlyAndCleansUpLateStartedProcess()
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task RunHcCancellationStopsProbeBeforeOrDuringHandoff(bool cancelBeforeStart)
     {
         using var sandbox = new FakeHcSandbox("version-hang-tree");
         using var entered = new ManualResetEventSlim(false);
@@ -538,11 +583,13 @@ public class WindowsLaunchTests
             HcCommand.Version,
             cts.Token,
             preflightPath: _ => true,
-            startProcess: (path, command) =>
+            startProcess: (path, command, token) =>
             {
                 entered.Set();
                 release.Wait(TimeSpan.FromSeconds(10));
-                var process = HcProcess.Start(path, command);
+                // Simulate a non-cooperative late start in the first case. In the second,
+                // the real cancellation registration must work before we return the process.
+                var process = HcProcess.Start(path, command, cancelBeforeStart ? CancellationToken.None : token);
                 handoff.Wait(TimeSpan.FromSeconds(10));
                 return process;
             },
@@ -551,23 +598,36 @@ public class WindowsLaunchTests
         try
         {
             Assert.IsTrue(entered.Wait(Limit));
-            cts.Cancel();
-            await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
+            if (cancelBeforeStart)
+            {
+                cts.Cancel();
+                await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
+            }
 
-            // A start already in progress returns after cancellation. Pin both processes
-            // before releasing the result to the abandoned acquisition worker.
             release.Set();
             var parent = await sandbox.WaitForProcessAsync("parent.pid", Limit);
             var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
-            handoff.Set();
-            await acquireCompleted.Task.WaitAsync(Limit);
-            await parent.WaitForExitAsync(Limit);
-            await child.WaitForExitAsync(Limit);
+            if (cancelBeforeStart)
+            {
+                // The abandoned acquisition worker must dispose a late start itself.
+                handoff.Set();
+                await acquireCompleted.Task.WaitAsync(Limit);
+            }
+            else
+            {
+                // Neither WaitForResultAsync nor disposal can run while handoff is blocked.
+                cts.Cancel();
+                await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WaitAsync(Limit));
+            }
+            await parent.WaitForExitAsync(TimeSpan.FromSeconds(2));
+            await child.WaitForExitAsync(TimeSpan.FromSeconds(2));
+            if (!cancelBeforeStart) Assert.IsFalse(acquireCompleted.Task.IsCompleted, "Handoff was released too early.");
         }
         finally
         {
             release.Set();
             handoff.Set();
+            await acquireCompleted.Task.WaitAsync(Limit);
         }
     }
 

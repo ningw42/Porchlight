@@ -73,20 +73,19 @@ internal static class WindowsLaunch
     }
 
     internal static Task<HcRunResult> RunHcAsync(string executablePath, HcCommand command, CancellationToken cancellationToken) =>
-        RunHcAsync(executablePath, command, cancellationToken, preflightPath: null, startProcess: null, acquireCompleted: null);
+        RunHcAsync(executablePath, command, cancellationToken, CheckExecutableExists, HcProcess.Start);
 
     internal static async Task<HcRunResult> RunHcAsync(
         string executablePath,
         HcCommand command,
         CancellationToken cancellationToken,
-        Func<string, bool>? preflightPath,
-        Func<string, HcCommand, HcProcess?>? startProcess,
+        Func<string, bool> preflightPath,
+        Func<string, HcCommand, CancellationToken, HcProcess> startProcess,
         TaskCompletionSource? acquireCompleted = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var process = await AcquireProcessAsync(
-            executablePath, command, cancellationToken, preflightPath ?? CheckExecutableExists,
-            startProcess ?? HcProcess.Start, acquireCompleted).ConfigureAwait(false);
+            executablePath, command, cancellationToken, preflightPath, startProcess, acquireCompleted).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (process is null) return HcRunResult.NotFound.Value;
         return await process.WaitForResultAsync(cancellationToken).ConfigureAwait(false);
@@ -97,7 +96,7 @@ internal static class WindowsLaunch
         HcCommand command,
         CancellationToken cancellationToken,
         Func<string, bool> preflightPath,
-        Func<string, HcCommand, HcProcess?> startProcess,
+        Func<string, HcCommand, CancellationToken, HcProcess> startProcess,
         TaskCompletionSource? acquireCompleted)
     {
         // Both the path check and CreateProcess can block. Cancellation and the worker race
@@ -115,8 +114,8 @@ internal static class WindowsLaunch
                 }
                 if (cancellationToken.IsCancellationRequested) return;
 
-                var process = startProcess(executablePath, command);
-                if (!acquired.TrySetResult(process)) process?.Dispose();
+                var process = startProcess(executablePath, command, cancellationToken);
+                if (!acquired.TrySetResult(process)) process.Dispose();
             }
             catch (Win32Exception ex) when (IsMissingWin32Error((WIN32_ERROR)ex.NativeErrorCode))
             {
@@ -141,13 +140,7 @@ internal static class WindowsLaunch
     static bool CheckExecutableExists(string executablePath)
     {
         uint attrs = PInvoke.GetFileAttributes(executablePath);
-        if (attrs == PInvoke.INVALID_FILE_ATTRIBUTES)
-        {
-            var error = (WIN32_ERROR)Marshal.GetLastPInvokeError();
-            if (IsMissingWin32Error(error)) return false;
-            if (error == ERROR_ACCESS_DENIED) throw new UnauthorizedAccessException();
-            throw new Win32Exception((int)error);
-        }
+        if (attrs == PInvoke.INVALID_FILE_ATTRIBUTES) throw new Win32Exception();
         return (attrs & (uint)FILE_FLAGS_AND_ATTRIBUTES.FILE_ATTRIBUTE_DIRECTORY) == 0;
     }
 }
