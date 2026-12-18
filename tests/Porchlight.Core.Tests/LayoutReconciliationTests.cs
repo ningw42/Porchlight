@@ -303,6 +303,51 @@ public class LayoutReconciliationTests
         Assert.AreEqual("work", s.Directory.SpacesFor(s.Directory.Machines.Single()).Single().Id);
     }
 
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task SettledRemoteActivityRechecksOtherRetainedTabsOnThatMachine(bool replacement)
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Target("studio/t1")], docs: true, remote: true, save: true, terminalGet: true);
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(Peer.Space("work", "", "t1", "t2")));
+        await p.Reply(await Probe(p, Peer.Studio + "/t2"), new { reason = "holder_lost" }); await p.Fence();
+
+        await p.TerminalEvent(81, "studio/t1", "removed", null);
+        await p.Call("machine.list");
+        if (replacement) await p.TerminalEvent(82, "studio/t1", "restarted", Peer.Target("studio/t1"));
+        await p.Fence();
+        await p.ReplyMachines(Peer.Machine());
+        if (!replacement) await Probe(p, Peer.Studio + "/t1");
+        await Probe(p, Peer.Studio + "/t2"); await p.Fence();
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task OnlyAConfirmedRemovalInvalidatesAnOutstandingProbeAcrossRename(bool pollFirst)
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Peer.Target("studio/t1")], docs: true, remote: true, save: true, terminalGet: true);
+        await p.ReplyLayout();
+        await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(Peer.Space("work", "", "t1"))); await p.Fence();
+        int lost = await p.WriteTerminalEvent(81, "studio/t1", "lost", null);
+        int old = await Probe(p, Peer.Studio + "/t1"); await p.Credit(9, lost);
+        if (pollFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
+        await p.TerminalEvent(82, "studio/t1", "removed", null);
+        if (pollFirst)
+        {
+            await p.ReplyMachines(Peer.Machine("office"));
+            await p.Call("machine.list");
+            await p.Reply(old, new { reason = "holder_lost" }); await p.Fence();
+            await p.ReplyMachines(Peer.Machine("office"));
+        }
+        else
+        {
+            await p.ListMachines(Peer.Machine("office")); await p.Fence();
+            await p.Refuse(old, "not_found");
+        }
+        await p.Reply(await Probe(p, Peer.Studio + "/t1"), new { reason = "holder_lost" }); await p.Fence();
+        Assert.AreEqual("work", s.Directory.SpacesFor(s.Directory.FindMachine(Peer.Studio)!).Single().Id);
+    }
+
     [TestMethod]
     public async Task OnlyConfirmedRemoteRemovalRechecksARetainedTab()
     {

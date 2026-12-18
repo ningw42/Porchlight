@@ -24,7 +24,11 @@ public sealed partial class CoreSession
     readonly Dictionary<string, LayoutSlot> slots = [];
     readonly Dictionary<int, (LayoutSlot Slot, bool Write)> documentRequests = [];
     // An obsolete probe still owns its wire slot until the reply arrives.
-    sealed record TerminalProbe(LayoutSlot Slot, string LocalId) { public bool Stale; }
+    sealed record TerminalProbe(LayoutSlot Slot, string LocalId)
+    {
+        public TerminalRef Target { get; } = new(Slot.Machine.Id, LocalId);
+        public bool Stale;
+    }
     readonly Dictionary<int, TerminalProbe> terminalRequests = [];
     (TerminalRef Target, Task<LiveTerminal> Completion)? pendingPlacement;
     bool supportsLayoutWrites, supportsTerminalGet;
@@ -145,15 +149,6 @@ public sealed partial class CoreSession
     bool NeedsProbe(LayoutSlot slot, string localId) =>
         !slot.Retained.Contains(localId) && !IsLiveOrLaunching(slot.Machine, localId);
 
-    // A confirmed removal can follow holder_lost long after the mirror disappeared.
-    bool RecheckRemovedTab(TerminalRef target)
-    {
-        if (!slots.TryGetValue(target.MachineId, out var slot)) return false;
-        foreach (var probe in terminalRequests.Values)
-            if (probe.Slot == slot && probe.LocalId == target.LocalId) probe.Stale = true;
-        return slot.Retained.Remove(target.LocalId);
-    }
-
     void ProbeMissing(LayoutSlot slot)
     {
         lock (gate) if (Stopping) return;
@@ -205,12 +200,15 @@ public sealed partial class CoreSession
         CatalogChanged?.Invoke();
     }
 
-    void UpdateCatalog(CatalogEventKind change = default, TerminalRef? changedTarget = null)
+    void UpdateCatalog(CatalogChanges change = default)
     {
-        foreach (var probe in terminalRequests.Values)
+        if (supportsTerminalGet)
         {
-            if (change == CatalogEventKind.Resync || change is CatalogEventKind.Replacement or CatalogEventKind.Removal &&
-                changedTarget?.MachineId == probe.Slot.Machine.Id && changedTarget.LocalId == probe.LocalId) probe.Stale = true;
+            foreach (var probe in terminalRequests.Values)
+                if (change.IsSnapshot || change.For(probe.Target) is CatalogEventKind.Replacement or CatalogEventKind.Removal)
+                    probe.Stale = true;
+            // A confirmed removal can follow holder_lost long after the mirror disappeared.
+            foreach (var target in change.Activity()) slots.GetValueOrDefault(target.MachineId)?.Retained.Clear();
         }
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warnings = supportsLayoutWrites ? string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>()) : "";
@@ -228,8 +226,7 @@ public sealed partial class CoreSession
                 bool edited = doc.AppendUnplaced(next.On(slot.Machine), slot.Machine.IsLocal);
                 if (supportsTerminalGet)
                 {
-                    if (change == CatalogEventKind.Resync || changedTarget?.MachineId == slot.Machine.Id)
-                        slot.Retained.Clear();
+                    if (change.IsSnapshot) slot.Retained.Clear();
                     slot.ConfirmedDead.RemoveWhere(id => IsLiveOrLaunching(slot.Machine, id));
                 }
                 // Known descendants are never tabs, even without terminal.get.
@@ -265,7 +262,7 @@ public sealed partial class CoreSession
             }
             foreach (var lease in attachments)
                 if (Disowned(lease.Target, lease.Role)) BeginDetach(lease);
-            ledger.Publish(next, change, changedTarget);
+            ledger.Publish(next, change);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
     }

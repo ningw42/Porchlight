@@ -123,7 +123,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         projected = null; agents = [];
     }
 
-    public void Publish(MachineDirectory directory, CatalogEventKind change, TerminalRef? changedTarget)
+    public void Publish(MachineDirectory directory, CatalogChanges change)
     {
         var remaining = entries.Keys.ToHashSet();
         foreach (var machine in directory.Machines)
@@ -131,12 +131,8 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             {
                 var target = terminal.Target;
                 remaining.Remove(target);
-                var kind = change == CatalogEventKind.Resync || changedTarget == target ? change : CatalogEventKind.Other;
+                var kind = change.For(target);
                 entries.TryGetValue(target, out var entry);
-                // A buffered mirror or rename echo can carry a newer report without a live edge.
-                // A name change alone must not cancel a pending turn or withdraw an alert.
-                if (entry != null && kind == CatalogEventKind.Other && !entry.Report.SameSupervision(terminal.Report))
-                    kind = CatalogEventKind.Resync;
                 if (entry == null || kind == CatalogEventKind.Replacement || kind == CatalogEventKind.Resync && terminal.Report.Turn < entry.Report.Turn)
                 {
                     if (entry != null) Baseline(entry);
@@ -149,9 +145,13 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                     entry.Machine = machine;
                     entry.Terminal = terminal;
                     if (previous.Seen != entry.Report.Seen) entry.ObserveSeen(previous.Seen);
-                    if (kind == CatalogEventKind.Resync || entry.Report.State == null)
-                        Baseline(entry, kind == CatalogEventKind.Resync ? previous : null);
-                    else if (changedTarget == target) Observe(entry, previous, kind);
+                    if (kind == CatalogEventKind.Resync) Baseline(entry, previous);
+                    else if (kind is CatalogEventKind.Status or CatalogEventKind.Turn or CatalogEventKind.Labels or
+                        CatalogEventKind.Foreground or CatalogEventKind.Title)
+                    {
+                        if (entry.Report.State == null) Baseline(entry);
+                        else Observe(entry, previous, kind);
+                    }
                 }
                 if (target == watched && terminal.Report.State != null) MarkSeen(entry);
             }

@@ -470,19 +470,16 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
     }
 
-    bool ObserveCatalog(CatalogEvent change, bool changed)
+    bool ObserveCatalog(CatalogChanges change, bool changed)
     {
-        if (change.Kind == CatalogEventKind.Rename)
-        {
-            if (changed) UpdateCatalog(); // Not terminal activity: preserve probes and pending turns.
-            return changed;
-        }
-        var target = catalog.Routes.Resolve(change.Address)?.Target;
-        if (supportsCheckout && changed && target != null) checkoutNames.MarkExpiredForRefresh(target.MachineId);
+        if (change.Kind == CatalogEventKind.Rename && !changed) return false;
+        var target = change.Target;
+        if (supportsCheckout && changed && target != null && change.Kind is not (CatalogEventKind.Rename or CatalogEventKind.Resync))
+            checkoutNames.MarkExpiredForRefresh(target.MachineId);
         // A later removal can settle a lost terminal that was already absent from the live list.
-        if (changed || change.Kind == CatalogEventKind.Replacement || supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
+        if (changed || change.Kind is CatalogEventKind.Replacement or CatalogEventKind.Resync || supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
         {
-            UpdateCatalog(change.Kind, target);
+            UpdateCatalog(change);
             return true;
         }
         lock (gate) return ledger.ObserveUnchanged(target);
@@ -498,21 +495,18 @@ public sealed partial class CoreSession : IAsyncDisposable
             catalog.Routes = MachineDirectory.ReadRoutes(Identity, Wire.Result(reply, MachineListId, "machine.list"));
         }
         if (machineWatch.PassivePoll) catalog.ExpireUnpairedRemovals(requestedAt);
+        var settled = new Dictionary<TerminalRef, CatalogEventKind>();
         bool changed = !previous.Machines.SequenceEqual(catalog.Routes.Machines);
         if (changed)
         {
             var current = catalog.Routes.Machines.ToDictionary(m => m.Id);
-            catalog.Rebind(previous, current, machinesConfirmedThrough, requestedAt);
+            catalog.Rebind(previous, current, machinesConfirmedThrough, requestedAt, settled);
             if (supportsDocuments) ReconcileLayouts(current);
         }
         machinesConfirmedThrough = requestedAt;
-        foreach (var (address, liveChanged) in catalog.SettleRemovals(machinesConfirmedThrough))
-        {
-            if (catalog.Routes.Resolve(address) is not { } route) continue;
-            changed |= liveChanged;
-            if (supportsTerminalGet) changed |= RecheckRemovedTab(route.Target);
-        }
-        if (changed) UpdateCatalog();
+        catalog.SettleRemovals(machinesConfirmedThrough, settled);
+        changed |= settled.Count != 0;
+        if (changed) UpdateCatalog(new(settled));
         lock (gate)
         {
             if (!Stopping) machineWatch.Confirmed(directory, catalog.HasHolds);
