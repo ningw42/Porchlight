@@ -19,7 +19,7 @@ internal sealed partial class TerminalCatalog
     {
         if (held.Count == 0 || held.ContainsKey(address)) return;
         string id = LiveTerminal.LocalIdOf(address);
-        if (!held.Keys.Any(old => LiveTerminal.LocalIdOf(old) == id || LiveTerminal.AliasOf(old) == alias)) return;
+        if (!held.Keys.Any(old => LiveTerminal.LocalIdOf(old) == id || Routes.Resolve(old)?.Machine.RouteAlias == alias)) return;
         held.Add(address, new(Sequence));
         if (live.ContainsKey(address)) removedEchoes.Add(address);
     }
@@ -60,12 +60,12 @@ internal sealed partial class TerminalCatalog
             }
     }
 
-    public void Rebind(IReadOnlyList<Machine> previous, IReadOnlyDictionary<string, Machine> current,
+    public void Rebind(MachineDirectory.GatewayRoutes previous, IReadOnlyDictionary<string, Machine> current,
         ulong confirmedThrough, ulong requestedAt)
     {
         var aliases = current.Values.Select(m => m.RouteAlias).ToHashSet();
         var moves = new Dictionary<string, (Machine To, ulong Through)>();
-        foreach (var old in previous.Where(m => !m.IsLocal).OrderBy(m => m.Id, StringComparer.Ordinal))
+        foreach (var old in previous.Machines.Where(m => !m.IsLocal).OrderBy(m => m.Id, StringComparer.Ordinal))
         {
             if (!current.TryGetValue(old.Id, out var machine)) RetireRoute(old, confirmedThrough);
             else if (old.Name != machine.Name)
@@ -73,22 +73,23 @@ internal sealed partial class TerminalCatalog
         }
         if (moves.Count == 0) return;
 
-        string? Move(string address, ulong sequence)
+        (string Source, string Destination)? Move(string address, ulong sequence)
         {
-            if (LiveTerminal.AliasOf(address) is not { } alias || !moves.TryGetValue(alias, out var move)) return null;
+            if (previous.Resolve(address) is not { Machine.RouteAlias: { } alias } route ||
+                !moves.TryGetValue(alias, out var move)) return null;
             // Events first: the removal separates this owner's original record and parent
             // links from the arrival, even when both postdate the prior confirmation.
             if (sequence > move.Through && (!held.TryGetValue(address, out var hold) || sequence > hold.Sequence)) return null;
-            return move.To.AddressOf(LiveTerminal.LocalIdOf(address));
+            return (route.Machine.AddressOf(route.Target.LocalId), move.To.AddressOf(route.Target.LocalId));
         }
 
         // Lift *all* sources first: two machines can swap names and have the same local IDs.
         var lifted = new List<(string Address, Edge Edge, Entry? Entry, Hold? Hold, EchoOrder Order)>();
         foreach (var (address, edge) in lineage)
         {
-            var updated = edge.Parent is { } parent && Move(parent, edge.ParentSince) is { } next
-                ? edge with { Parent = next } : edge;
-            if (Move(address, edge.Sequence) is not { } destination)
+            var updated = edge.Parent is { } parent && Move(parent, edge.ParentSince) is { } next && parent == next.Source
+                ? edge with { Parent = next.Destination } : edge;
+            if (Move(address, edge.Sequence) is not { } move)
             {
                 lineage[address] = updated;
                 continue;
@@ -97,11 +98,13 @@ internal sealed partial class TerminalCatalog
             live.Remove(address, out var entry);
             createdEchoes.Remove(address, out var order);
             var hold = held.GetValueOrDefault(address);
-            if (entry != null && hold == null) removedEchoes.Add(address);
-            lifted.Add((destination, updated, entry, hold, order));
+            // Only the old alias becomes obsolete; the ID remains a valid spelling after a rename.
+            if (entry != null && hold == null) removedEchoes.Add(move.Source);
+            lifted.Add((move.Destination, updated, entry, hold, order));
         }
         foreach (var address in held.Keys)
-            if (!live.ContainsKey(address) && LiveTerminal.AliasOf(address) is { } alias && moves.ContainsKey(alias)) Release(address);
+            if (!live.ContainsKey(address) && previous.Resolve(address)?.Machine.RouteAlias is { } alias && moves.ContainsKey(alias))
+                Release(address);
         foreach (var (address, edge, entry, hold, order) in lifted)
         {
             if (lineage.TryGetValue(address, out var buffered)) buffered.SavedSpace = edge.SavedSpace;

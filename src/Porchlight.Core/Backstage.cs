@@ -28,20 +28,24 @@ internal sealed partial class TerminalCatalog
     readonly Dictionary<string, Edge> lineage = [];
 
     // Rebuild on projection: buffered wire addresses acquire an owner only from the current roster.
-    readonly Dictionary<TerminalRef, (Machine Machine, Edge Edge, Entry? Live)> confirmed = [];
-    public bool IsChild(TerminalRef target) => confirmed.TryGetValue(target, out var t) && t.Edge.Parent != null;
-    public bool IsLive(TerminalRef target) => confirmed.GetValueOrDefault(target).Live != null;
+    readonly record struct ResolvedTerminal(Machine Machine, Edge Edge, Entry? Live);
+    readonly Dictionary<TerminalRef, ResolvedTerminal> resolvedLineage = [];
+    public bool IsChild(TerminalRef target) => resolvedLineage.TryGetValue(target, out var t) && t.Edge.Parent != null;
+    public bool IsLive(TerminalRef target) => resolvedLineage.GetValueOrDefault(target).Live != null;
+
+    ResolvedTerminal? Projected(string address) => Routes.Resolve(address) is { } route &&
+        resolvedLineage.TryGetValue(route.Target, out var terminal) ? terminal : null;
 
     void ResolveLineage()
     {
-        confirmed.Clear();
+        resolvedLineage.Clear();
         foreach (var (address, edge) in lineage)
         {
             if (Routes.Resolve(address) is not { } route) continue;
             // Prefer the latest full record. A conflicting snapshot must never promote a child to a tab.
-            if (confirmed.TryGetValue(route.Target, out var prior) && (prior.Edge.Sequence > edge.Sequence ||
+            if (resolvedLineage.TryGetValue(route.Target, out var prior) && (prior.Edge.Sequence > edge.Sequence ||
                 prior.Edge.Sequence == edge.Sequence && prior.Edge.Parent != null && edge.Parent == null)) continue;
-            confirmed[route.Target] = (route.Machine, edge, live.GetValueOrDefault(address));
+            resolvedLineage[route.Target] = new(route.Machine, edge, live.GetValueOrDefault(address));
         }
     }
 
@@ -51,13 +55,13 @@ internal sealed partial class TerminalCatalog
         foreach (var machine in directory.Machines)
             foreach (var space in directory.SpacesFor(machine)) spaces[(machine.Id, space.Id)] = space;
 
-        var children = confirmed.Where(t => t.Value.Edge.Parent != null)
+        var children = resolvedLineage.Where(t => t.Value.Edge.Parent != null)
             .ToLookup(t => Routes.Resolve(t.Value.Edge.Parent)?.Target, t => t.Key);
         var visited = new HashSet<TerminalRef>();
         var tabs = directory.Terminals.ToDictionary(t => t.Target);
         var nodes = new List<BackstageTerminal>();
         var pending = new Stack<(TerminalRef Target, BackstageTerminal? Parent)>();
-        foreach (var (root, (origin, edge, rootEntry)) in confirmed)
+        foreach (var (root, (origin, edge, rootEntry)) in resolvedLineage)
         {
             if (edge.Parent != null || !origin.Available) continue;
             var tab = tabs.GetValueOrDefault(root);
@@ -74,7 +78,7 @@ internal sealed partial class TerminalCatalog
                 foreach (var target in children[current.Target])
                 {
                     if (!visited.Add(target)) continue;
-                    var (machine, _, entry) = confirmed[target];
+                    var (machine, _, entry) = resolvedLineage[target];
                     var parent = current.Parent;
                     if (entry != null && machine.Available)
                     {

@@ -80,6 +80,9 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
             }
         }
 
+        public bool SameTerminal(string? left, string? right) => left == right ||
+            Resolve(left) is { } route && route.Target == Resolve(right)?.Target;
+
         public (Machine Machine, TerminalRef Target)? Resolve(string? address)
         {
             if (address == null || address.StartsWith('/')) return null;

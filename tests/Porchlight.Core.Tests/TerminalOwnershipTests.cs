@@ -165,6 +165,24 @@ public class TerminalOwnershipTests
         Assert.AreEqual("studio/t3", child.Address);
     }
 
+    static async Task<CoreSession> OpenRoster(Peer p, object[] machines, params object[] terminals)
+    {
+        var opening = p.Open();
+        await p.Hello(machines: true);
+        await p.ListMachines(machines);
+        await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
+        return await opening;
+    }
+
+    static void AssertCollapsed(MachineDirectory directory)
+    {
+        var leaf = directory.Backstage.Single();
+        Assert.AreEqual("t4", leaf.Address);
+        Assert.IsNull(leaf.Parent);
+        Assert.AreSame(directory.Terminals.Single(), leaf.Root);
+        Assert.IsTrue(leaf.Origin.IsLocal);
+    }
+
     [TestMethod]
     [DataRow(Peer.Studio, true)]
     [DataRow(Peer.Studio, false)]
@@ -172,63 +190,85 @@ public class TerminalOwnershipTests
     public async Task FinishedOrOfflineIdQualifiedHopCollapsesAcrossRename(string id, bool finished)
     {
         using var p = new Peer();
-        var opening = p.Open();
-        await p.Hello(machines: true);
-        await p.ListMachines(Peer.Machine(id: id));
         var middle = id + "/t3";
-        object[] terminals = [Peer.Owned(), Agent(middle, Peer.Address), Agent("t4", middle)];
-        await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
-        await using var s = await opening;
+        await using var s = await OpenRoster(p, [Peer.Machine(id: id)], Peer.Owned(), Agent(middle, Peer.Address), Agent("t4", middle));
         Assert.AreEqual("studio/t3", s.Directory.Backstage.Last().Parent?.Address);
 
-        void CheckCollapsed()
-        {
-            var leaf = s.Directory.Backstage.Single();
-            Assert.AreEqual("t4", leaf.Address);
-            Assert.IsNull(leaf.Parent);
-            Assert.AreSame(s.Directory.Terminals.Single(), leaf.Root);
-            Assert.IsTrue(leaf.Origin.IsLocal);
-        }
         if (finished) await p.TerminalEvent(81, middle, "finished", new { reason = "exited" });
         else await p.PollRemote(id, "studio", "unreachable");
-        CheckCollapsed();
+        AssertCollapsed(s.Directory);
         await p.PollRemote(id, "office", finished ? "connected" : "unreachable");
-        CheckCollapsed();
+        AssertCollapsed(s.Directory);
         if (!finished)
         {
             await p.PollRemote(id, "office");
             Assert.AreEqual("office/t3", s.Directory.Backstage.Last().Parent?.Address);
+            await p.TerminalEvent(81, middle, "removed", null);
+            await p.PollRemote(id, "office");
+            AssertCollapsed(s.Directory);
         }
     }
 
-    [TestMethod]
-    public async Task AnAliasEchoCannotReorderAnIdQualifiedHopOrKeepItAliveAfterExit()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task AnAliasEchoCannotReorderAnIdQualifiedHopOrKeepItAliveAfterExit(bool eventsFirst)
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([
             Peer.Owned(), Agent("core-studio/t3", Peer.Address), Agent("t4", "studio/t3"), Agent("t5", Peer.Address)
         ], docs: false, remote: true);
-        await p.PollRemote(Peer.Studio, "office");
-        await p.TerminalEvent(81, "office/t3", "created", Agent("office/t3", Peer.Address));
+        await p.TerminalEvent(81, "studio/t3", "title", new { title = "Editing" });
+        Assert.AreEqual("Editing", s.Directory.Backstage.First().Title);
+        if (!eventsFirst) await p.PollRemote(Peer.Studio, "office");
+        await p.TerminalEvent(82, "office/t3", "created", Agent("office/t3", Peer.Address));
+        if (eventsFirst)
+        {
+            Assert.AreEqual("studio/t3", s.Directory.Backstage.First().Address);
+            await p.ListMachines(Peer.Machine("office")); await p.Fence();
+        }
         CollectionAssert.AreEqual(new[] { "office/t3", "t4", "t5" }, s.Directory.Backstage.Select(t => t.Address).ToArray());
-        await p.TerminalEvent(82, "core-studio/t3", "finished", new { reason = "exited" });
+        await p.TerminalEvent(83, "core-studio/t3", "finished", new { reason = "exited" });
         CollectionAssert.AreEqual(new[] { "t4", "t5" }, s.Directory.Backstage.Select(t => t.Address).ToArray());
         Assert.IsNull(s.Directory.Backstage.First().Parent);
     }
 
     [TestMethod]
-    public async Task ConfirmedAliasRemovalCollapsesAnIdQualifiedHop()
+    [DataRow("studio/t3", false)]
+    [DataRow("core-studio/t3", false)]
+    [DataRow(null, false)]
+    [DataRow("studio/t3", true)]
+    [DataRow("core-studio/t3", true)]
+    [DataRow(null, true)]
+    public async Task MissingMirrorsCollapseOnlyAfterConfirmationAndAnyRenameGracePeriod(string? removal, bool rename)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([
-            Peer.Owned(), Agent("core-studio/t3", Peer.Address), Agent("t4", "studio/t3")
-        ], docs: false, remote: true);
-        await p.TerminalEvent(81, "studio/t3", "removed", null);
+        var root = Peer.Owned();
+        var child = Agent("t4", "studio/t3");
+        await using var s = await p.OpenSnapshot([root, Agent("core-studio/t3", Peer.Address), child], docs: false, remote: true);
+        if (removal == null) await p.Missed(81, root, child);
+        else await p.TerminalEvent(81, removal, "removed", null);
         Assert.AreEqual("studio/t3", s.Directory.Backstage.Last().Parent?.Address);
-        await p.ListMachines(Peer.Machine()); await p.Fence();
-        var leaf = s.Directory.Backstage.Single();
-        Assert.AreEqual("t4", leaf.Address);
-        Assert.IsNull(leaf.Parent);
+        await p.ListMachines(Peer.Machine(rename ? "office" : "studio")); await p.Fence();
+        if (rename && removal != null)
+        {
+            Assert.AreEqual("office/t3", s.Directory.Backstage.Last().Parent?.Address);
+            await p.PollRemote(Peer.Studio, "office");
+        }
+        AssertCollapsed(s.Directory);
+    }
+
+    [TestMethod]
+    public async Task AnIdQualifiedRemovalKeepsASwapBufferedUntilConfirmation()
+    {
+        using var p = new Peer();
+        await using var s = await OpenRoster(p, [Peer.Machine("a", "left"), Peer.Machine("b", "right")],
+            Peer.Owned(), Agent("left/t1", Peer.Address), Agent("t2", "a/t1"));
+        await p.TerminalEvent(81, "left/t1", "removed", null);
+        await p.Call("machine.list");
+        await p.TerminalEvent(82, "b/t1", "created", Agent("b/t1", Peer.Address));
+        CollectionAssert.AreEqual(new[] { "a/t1", "t2" }, s.Directory.Backstage.Select(t => t.Address).ToArray());
+        await p.ReplyMachines(Peer.Machine("b", "left"), Peer.Machine("a", "right")); await p.Fence();
+        CollectionAssert.AreEqual(new[] { "b/t1", "t2" }, s.Directory.Backstage.Select(t => t.Address).ToArray());
+        Assert.AreEqual(new TerminalRef("left", "t1"), s.Directory.Backstage.Last().Parent?.Target);
     }
 
     [TestMethod]
@@ -405,6 +445,26 @@ public class TerminalOwnershipTests
         await p.ListMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
         Assert.AreEqual("replacement", s.Terminals.Single().Target.MachineId);
+        Assert.IsEmpty(s.Directory.Backstage);
+    }
+
+    [TestMethod]
+    [DataRow(false, "studio/t1")]
+    [DataRow(true, "studio/t1")]
+    [DataRow(false, "core-studio/t1")]
+    public async Task AResyncChangingSpellingsCannotRestoreARetiredLink(bool removeFirst, string originalParent)
+    {
+        using var p = new Peer();
+        var root = Peer.Owned("studio/t1");
+        await using var s = await p.OpenSnapshot([root, Agent("t2", originalParent)], docs: false, remote: true);
+        Assert.AreEqual("t2", s.Directory.Backstage.Single().Address);
+        if (removeFirst)
+        {
+            p.AdvancePoll(); await p.ListMachines(); await p.Fence();
+        }
+        await p.Missed(81, root, Agent("peer/t2", "studio/t1"));
+        await p.ListMachines(Peer.Machine(id: "replacement")); await p.Fence();
+        Assert.AreEqual("replacement", s.Directory.Terminals.Single().Target.MachineId);
         Assert.IsEmpty(s.Directory.Backstage);
     }
 

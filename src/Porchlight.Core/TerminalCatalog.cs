@@ -70,9 +70,8 @@ internal sealed partial class TerminalCatalog
     {
         public string? Folder => ForegroundFolder ?? LaunchFolder;
         public ProgramName Program => Agent ?? Foreground ?? Launch;
-        public string LocalId => LiveTerminal.LocalIdOf(Address);
         public string Title => TabTitles.Format(Address, Name, Program, Agent != null, TitleCandidate);
-        public LiveTerminal Describe(Machine machine, TerminalSpace space) => new(machine, LocalId, Name, space) {
+        public LiveTerminal Describe(Machine machine, string localId, TerminalSpace space) => new(machine, localId, Name, space) {
             Report = Report, Folder = Folder, Program = Program.Name, Title = Title
         };
     }
@@ -95,8 +94,8 @@ internal sealed partial class TerminalCatalog
         var visible = new List<LiveTerminal>();
         var layoutSpaces = new Dictionary<string, TerminalSpace[]>();
         ResolveLineage();
-        var roots = confirmed.Where(t => t.Value.Edge.Parent == null && t.Value.Live != null)
-            .ToLookup(t => t.Key.MachineId, t => t.Value.Live!);
+        var roots = resolvedLineage.Where(t => t.Value.Edge.Parent == null && t.Value.Live != null)
+            .ToLookup(t => t.Key.MachineId, t => (t.Key.LocalId, Entry: t.Value.Live!));
         foreach (var machine in Routes.Machines.Where(m => m.Available))
         {
             var saved = layouts?.GetValueOrDefault(machine.Id);
@@ -104,15 +103,15 @@ internal sealed partial class TerminalCatalog
             string? CheckoutFolder(string? cwd) => cwd == null || machine.IsLocal && cwd == home ? cwd : checkoutTop?.Invoke(machine, cwd) ?? cwd;
             var names = new Dictionary<string, TerminalSpace>(StringComparer.Ordinal);
 
-            var tabs = roots[machine.Id].Select(entry => (Entry: entry, Place: layout.Locate(entry.LocalId, entry.SpaceLabel)))
+            var tabs = roots[machine.Id].Select(t => (t.LocalId, t.Entry, Place: layout.Locate(t.LocalId, t.Entry.SpaceLabel)))
                 .OrderBy(t => t.Place.Order).ThenBy(t => t.Entry.FirstSeen)
-                .ThenBy(t => t.Entry.LocalId.Length).ThenBy(t => t.Entry.LocalId, StringComparer.Ordinal);
-            foreach (var (entry, place) in tabs)
+                .ThenBy(t => t.LocalId.Length).ThenBy(t => t.LocalId, StringComparer.Ordinal);
+            foreach (var (localId, entry, place) in tabs)
             {
                 if (place.SpaceId is not { } id) continue;
                 if (!names.TryGetValue(id, out var space))
                     names[id] = space = layout.DescribeSpace(id, CheckoutFolder(entry.Folder), home);
-                visible.Add(entry.Describe(machine, space));
+                visible.Add(entry.Describe(machine, localId, space));
             }
             if (saved != null) layoutSpaces[machine.Id] = layout.OrderedIds
                 .Select(id => names.GetValueOrDefault(id) ?? layout.DescribeSpace(id, null, home)).ToArray();
@@ -125,7 +124,7 @@ internal sealed partial class TerminalCatalog
         return directory;
     }
 
-    public void Snapshot(JsonElement p, MachineDirectory? directory = null)
+    public void Snapshot(JsonElement p)
     {
         wireSequence = p.GetProperty("seq").GetUInt64();
         Sequence++;
@@ -137,21 +136,18 @@ internal sealed partial class TerminalCatalog
             Update(t, snapshot: true);
         }
         foreach (var address in absent)
-            if (LiveTerminal.AliasOf(address) is { } alias && directory?.FindAlias(alias) != null) held[address] = new(Sequence, missing: true);
+            if (Routes.Resolve(address) is { Machine.IsLocal: false }) held[address] = new(Sequence, missing: true);
             else live.Remove(address);
     }
 
     // Unbound aliases may arrive before machine.list. A core ID need not be a valid alias.
     bool Accepts(string? address) => LiveTerminal.IsAddress(address) || Routes.Resolve(address) != null;
 
-    Entry? ProjectedLive(string address) => Routes.Resolve(address) is { } route
-        ? confirmed.GetValueOrDefault(route.Target).Live : null;
-
     // An exit can name the original ID even after a rename echo supplied an alias.
     bool EndLive(string address, ulong through)
     {
         bool removed = live.Remove(address);
-        if (ProjectedLive(address) is { } entry && lineage.TryGetValue(entry.Address, out var edge) && edge.Sequence <= through)
+        if (Projected(address)?.Live is { } entry && lineage.TryGetValue(entry.Address, out var edge) && edge.Sequence <= through)
             removed |= live.Remove(entry.Address);
         return removed;
     }
@@ -167,11 +163,12 @@ internal sealed partial class TerminalCatalog
             ? Wire.Text(t, "parent") ?? "" : null;
         var state = t.GetProperty("state").GetString();
         if (state is not ("live" or "finished")) return live.Remove(id!);
-        var prior = lineage.GetValueOrDefault(id!);
-        // A resync repeats wire addresses even after we severed a retired parent's link.
+        var projected = Projected(id!);
+        var prior = projected?.Edge ?? lineage.GetValueOrDefault(id!);
+        // A resync can repeat a retired parent even when the child's spelling changed.
         if (snapshot && prior?.Parent == "" && parent != null) parent = "";
         var edge = new Edge(parent, label, Sequence) {
-            ParentSince = snapshot && prior != null && prior.Parent == parent ? prior.ParentSince : Sequence
+            ParentSince = snapshot && prior != null && Routes.SameTerminal(prior.Parent, parent) ? prior.ParentSince : Sequence
         };
         if (state != "live" || t.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String)
         {
@@ -181,7 +178,7 @@ internal sealed partial class TerminalCatalog
         }
         var report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Seen: Seen(labels)));
         t.TryGetProperty("foreground", out var fg);
-        var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? ProjectedLive(id!)?.FirstSeen ?? Sequence;
+        var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? projected?.Live?.FirstSeen ?? Sequence;
         var entry = new Entry(id!, Wire.Text(t, "name"), label, report, firstSeen,
             Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg), Agent(t), TabTitles.Candidate(Wire.Text(t, "title")));
         if (held.TryGetValue(id!, out var hold))
@@ -285,7 +282,7 @@ internal sealed partial class TerminalCatalog
         {
             case "missed":
                 if (p.GetProperty("seq").GetUInt64() < wireSequence) return false;
-                Snapshot(p, directory);
+                Snapshot(p);
                 Resynced?.Invoke();
                 return observed(new(CatalogEventKind.Resync, null), true);
             case "event":
@@ -307,10 +304,11 @@ internal sealed partial class TerminalCatalog
                 if (type == "removed" && removedEchoes.Remove(address)) return false;
                 var remote = LiveTerminal.AliasOf(address);
                 var owner = remote == null ? null : directory.FindAlias(remote);
-                if (type == "removed" && owner != null)
+                if (type == "removed" && Routes.Resolve(address) is { Machine.IsLocal: false })
                 {
-                    createdEchoes.Remove(address);
-                    held[address] = new(Sequence);
+                    var source = Projected(address)?.Live?.Address ?? address;
+                    createdEchoes.Remove(source);
+                    held[source] = new(Sequence);
                     return false;
                 }
                 if (remote != null && owner is not { Available: true }) UnavailableAlias?.Invoke(remote);
@@ -331,6 +329,8 @@ internal sealed partial class TerminalCatalog
                     if (type == "created" && owner != null) BufferPossibleReassignment(owner.Name, address);
                 }
                 if (kind == CatalogEventKind.Removal) { held.Remove(address); createdEchoes.Remove(address); }
+                else if (kind is not (CatalogEventKind.Replacement or CatalogEventKind.Rename) && !held.ContainsKey(address))
+                    address = Projected(address)?.Live?.Address ?? address;
                 if (kind != CatalogEventKind.Replacement && held.GetValueOrDefault(address) is { Arrival: null }) return false;
                 bool changed = kind switch {
                     CatalogEventKind.Replacement or CatalogEventKind.Rename => Update(data),

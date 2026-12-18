@@ -534,7 +534,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     void AcceptMachines(JsonElement reply)
     {
-        var previous = Machines;
+        var previous = catalog.Routes;
         ulong requestedAt;
         lock (gate)
         {
@@ -542,7 +542,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             catalog.Routes = MachineDirectory.ReadMachines(Identity, Wire.Result(reply, MachineListId, "machine.list"));
         }
         if (machineWatch.PassivePoll) catalog.ExpireUnpairedRemovals(requestedAt);
-        bool changed = !previous.SequenceEqual(Machines);
+        bool changed = !previous.Machines.SequenceEqual(Machines);
         if (changed)
         {
             var current = Machines.ToDictionary(m => m.Id);
