@@ -26,54 +26,58 @@ internal sealed partial class TerminalCatalog
         public ulong ParentSince { get; init; } = Sequence;
     }
     readonly Dictionary<string, Edge> lineage = [];
-    public bool IsChild(string address) => lineage.GetValueOrDefault(address)?.Parent != null;
+
+    // Rebuild on projection: buffered wire addresses acquire an owner only from the current roster.
+    readonly Dictionary<TerminalRef, (Machine Machine, Edge Edge, Entry? Live)> confirmed = [];
+    public bool IsChild(TerminalRef target) => confirmed.TryGetValue(target, out var t) && t.Edge.Parent != null;
+    public bool IsLive(TerminalRef target) => confirmed.GetValueOrDefault(target).Live != null;
+
+    void ResolveLineage()
+    {
+        confirmed.Clear();
+        foreach (var (address, edge) in lineage)
+        {
+            if (Routes.Resolve(address) is not { } route) continue;
+            // Prefer the latest full record. A conflicting snapshot must never promote a child to a tab.
+            if (confirmed.TryGetValue(route.Target, out var prior) && (prior.Edge.Sequence > edge.Sequence ||
+                prior.Edge.Sequence == edge.Sequence && prior.Edge.Parent != null && edge.Parent == null)) continue;
+            confirmed[route.Target] = (route.Machine, edge, live.GetValueOrDefault(address));
+        }
+    }
 
     IReadOnlyList<BackstageTerminal> ProjectBackstage(MachineDirectory directory, IReadOnlyDictionary<string, SpaceLayout>? layouts)
     {
-        var routes = new Dictionary<string, Machine>();
         var spaces = new Dictionary<(string, string), TerminalSpace>();
         foreach (var machine in directory.Machines)
-        {
-            routes[machine.Id] = routes[machine.Name] = machine;
-            if (machine.IsLocal) routes[""] = machine;
             foreach (var space in directory.SpacesFor(machine)) spaces[(machine.Id, space.Id)] = space;
-        }
-        Machine? Execution(string address) => routes.GetValueOrDefault(LiveTerminal.AliasOf(address) ?? "");
-        // The gateway localizes mirrored parents too: a bare tN always names Local.
-        string? Resolve(string? parent)
-        {
-            if (parent == null || parent.StartsWith('/')) return null;
-            var id = LiveTerminal.LocalIdOf(parent);
-            return LiveTerminal.IsLocal(id) ? Execution(parent)?.AddressOf(id) : null;
-        }
 
-        // Walk outwards from available origins. With one immutable parent per address,
-        // no cycle or missing-parent component can ever be reached from a root.
-        var children = lineage.Where(e => e.Value.Parent != null).ToLookup(e => Resolve(e.Value.Parent), e => e.Key);
+        var children = confirmed.Where(t => t.Value.Edge.Parent != null)
+            .ToLookup(t => Routes.Resolve(t.Value.Edge.Parent)?.Target, t => t.Key);
+        var visited = new HashSet<TerminalRef>();
         var tabs = directory.Terminals.ToDictionary(t => t.Target);
         var nodes = new List<BackstageTerminal>();
-        var pending = new Stack<(string Address, BackstageTerminal? Parent)>();
-        foreach (var (address, edge) in lineage)
+        var pending = new Stack<(TerminalRef Target, BackstageTerminal? Parent)>();
+        foreach (var (root, (origin, edge, rootEntry)) in confirmed)
         {
-            if (edge.Parent != null || Execution(address) is not { Available: true } origin) continue;
-            var root = new TerminalRef(origin.Id, LiveTerminal.LocalIdOf(address));
+            if (edge.Parent != null || !origin.Available) continue;
             var tab = tabs.GetValueOrDefault(root);
             var saved = layouts?.GetValueOrDefault(origin.Id)?.Locate(root.LocalId, null).SpaceId;
-            if (saved != null || live.ContainsKey(address)) edge.SavedSpace = saved;
+            if (saved != null || rootEntry != null) edge.SavedSpace = saved;
             var id = tab?.Space.Id ?? edge.SavedSpace ?? edge.Label;
             bool awaiting = directory.AwaitingLayout(origin);
-            if (id == null && !awaiting) continue;
-            if (awaiting && live.ContainsKey(address)) directory.PendingPlacements.Add(root);
+            if (id == null && !awaiting || !visited.Add(root)) continue;
+            if (awaiting && rootEntry != null) directory.PendingPlacements.Add(root);
             var space = id == null ? null : spaces.GetValueOrDefault((origin.Id, id));
-            pending.Push((address, null));
+            pending.Push((root, null));
             while (pending.TryPop(out var current))
             {
-                foreach (var child in children[current.Address])
+                foreach (var target in children[current.Target])
                 {
+                    if (!visited.Add(target)) continue;
+                    var (machine, _, entry) = confirmed[target];
                     var parent = current.Parent;
-                    if (live.TryGetValue(child, out var entry) && Execution(child) is { Available: true } machine)
+                    if (entry != null && machine.Available)
                     {
-                        var target = new TerminalRef(machine.Id, LiveTerminal.LocalIdOf(child));
                         if (awaiting) directory.PendingPlacements.Add(target);
                         if (id != null)
                         {
@@ -83,7 +87,7 @@ internal sealed partial class TerminalCatalog
                             nodes.Add(parent);
                         }
                     }
-                    pending.Push((child, parent));
+                    pending.Push((target, parent));
                 }
             }
         }

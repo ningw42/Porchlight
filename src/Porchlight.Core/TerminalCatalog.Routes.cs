@@ -31,15 +31,16 @@ internal sealed partial class TerminalCatalog
         lineage[address] = arrival.Edge;
     }
 
-    public IEnumerable<(string Address, bool WasLive)> SettleRemovals(ulong confirmedThrough)
+    public IEnumerable<(string Address, bool Changed)> SettleRemovals(ulong confirmedThrough)
     {
         foreach (var (address, hold) in held)
             if (hold.Sequence <= confirmedThrough)
             {
                 removedEchoes.Remove(address);
-                bool wasLive = live.Remove(address);
+                // A snapshot omission is spelling-specific: the same snapshot may contain the ID.
+                bool wasLive = hold.Missing ? live.Remove(address) : EndLive(address, hold.Sequence);
                 Release(address);
-                yield return (address, wasLive);
+                yield return (address, wasLive || live.ContainsKey(address));
             }
     }
 
@@ -118,10 +119,13 @@ internal sealed partial class TerminalCatalog
 
     void RetireRoute(Machine retired, ulong confirmedThrough)
     {
+        bool Retired(string address) => LiveTerminal.AliasOf(address) is { } prefix &&
+            (prefix == retired.Name || prefix == retired.Id);
+
         // A replacement's full records can beat machine.list, even at the same addresses.
         foreach (var (address, edge) in lineage)
         {
-            if (LiveTerminal.AliasOf(address) == retired.Name)
+            if (Retired(address))
             {
                 // Even a newer full record may have been projected through the old layout.
                 edge.SavedSpace = null;
@@ -132,14 +136,13 @@ internal sealed partial class TerminalCatalog
                     createdEchoes.Remove(address);
                 }
             }
-            else if (edge.ParentSince <= confirmedThrough && edge.Parent is { } parent &&
-                LiveTerminal.AliasOf(parent) is { } prefix && (prefix == retired.Name || prefix == retired.Id))
+            else if (edge.ParentSince <= confirmedThrough && edge.Parent is { } parent && Retired(parent))
             {
                 // A local descendant must not silently acquire a different machine's parent.
                 lineage[address] = edge with { Parent = "" };
             }
         }
         foreach (var address in held.Keys)
-            if (LiveTerminal.AliasOf(address) == retired.Name && !live.ContainsKey(address)) Release(address);
+            if (Retired(address) && !live.ContainsKey(address)) Release(address);
     }
 }
