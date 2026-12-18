@@ -359,7 +359,8 @@ internal sealed partial class TerminalCatalog
                 {
                     var source = LiveAddress(address);
                     createdEchoes.Remove(source);
-                    HoldForConfirmation(source, remote.Target);
+                    held[source] = new(Sequence);
+                    TerminalHeld?.Invoke(remote.Target);
                     return false;
                 }
                 var prefix = LiveTerminal.AliasOf(address);
@@ -391,7 +392,10 @@ internal sealed partial class TerminalCatalog
                     CatalogEventKind.Other => false, _ => Observe(kind, address, data)
                 };
                 if (previous != null && live.TryGetValue(address, out var mirror)) kind = MirrorKind(previous, mirror);
-                return !held.ContainsKey(address) && observed(new(kind, route?.Target), changed);
+                if (!held.ContainsKey(address)) return observed(new(kind, route?.Target), changed);
+                // A missing spelling can predate a pending turn started under the other spelling.
+                if (route is { } buffered) TerminalHeld?.Invoke(buffered.Target);
+                return false;
             default: return false; // heartbeat or additive protocol extension
         }
     }

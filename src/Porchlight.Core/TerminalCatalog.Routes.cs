@@ -15,12 +15,6 @@ internal sealed partial class TerminalCatalog
     readonly Dictionary<TerminalRef, ulong> pendingExits = [];
     public bool HasHolds => held.Count != 0;
 
-    void HoldForConfirmation(string address, TerminalRef target)
-    {
-        held[address] = new(Sequence);
-        TerminalHeld?.Invoke(target);
-    }
-
     // A swap or chain can create a mirror on an alias that still names a different
     // owner. Even a previously empty address must stay out of that owner's layout.
     void BufferPossibleReassignment(string address, TerminalRef target, bool created)
@@ -29,7 +23,7 @@ internal sealed partial class TerminalCatalog
         // A restart is ambiguous only if another machine could be moving this ID here.
         if (!held.Keys.Any(old => Routes.Resolve(old)?.Target is { } prior &&
             (prior.MachineId == target.MachineId ? created : prior.LocalId == target.LocalId))) return;
-        HoldForConfirmation(address, target);
+        held.Add(address, new(Sequence));
         if (live.ContainsKey(address)) removedEchoes.Add(address);
     }
 

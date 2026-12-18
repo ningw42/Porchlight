@@ -531,6 +531,23 @@ public class AgentSessionTests
         else Assert.IsEmpty(s.DrainNotifications());
     }
 
+    [TestMethod, DataRow("restarted"), DataRow("created")]
+    public async Task ArrivalIntoAMissingSpellingHoldDefersThePendingTurn(string arrival)
+    {
+        using var p = new Peer();
+        const string alias = "studio/t1", id = "core-studio/t1";
+        await using var s = await Connect(p, [Terminal(alias, "working"), Terminal(id, "working")], [Peer.Machine()]);
+        await p.Missed(2, Terminal(id, "working")); await p.Call("machine.list");
+        await Send(p, Status(3, "idle", terminal: id), Event(4, arrival, Terminal(alias, "idle"), alias));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.IsEmpty(s.DrainNotifications());
+        Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status);
+
+        await p.ReplyMachines(Peer.Machine()); await p.Fence();
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
     [TestMethod, DataRow("studio/t1"), DataRow("core-studio/t1")]
     public async Task MissingSpellingCannotMaskTheOtherSpellingsRestart(string address)
     {
