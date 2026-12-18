@@ -35,7 +35,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     internal ITimer? Deadline { get; set; }
     internal SessionEnd? Retirement { get; private set; }
     internal bool WireClosed => wireEnd != null;
-    internal bool NeedsPipe => !WireClosed && Retirement == null;
+    bool OutputRevoked => consume == null;
     internal int RequestId { get; }
     internal TerminalRef Target { get; }
     internal string RequestAddress { get; }
@@ -111,7 +111,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
                 if (!output.TryDequeue(out frame))
                 {
                     worker = null;
-                    CompleteIfIdle();
+                    CompleteAndReleaseIfReady();
                     return;
                 }
             }
@@ -121,14 +121,14 @@ public sealed class TerminalAttachment : IAsyncDisposable
             lock (gate)
             {
                 inCallback = false;
-                if (consume == null) continue; // Revoked while decoding or inside the callback.
+                if (OutputRevoked) continue;
                 if (!delivered)
                 {
                     RenderFailed();
                     continue;
                 }
                 pendingBytes -= frame.Bytes.Length;
-                if (!Detaching) session.Credit(this, frame);
+                session.Credit(this, frame);
             }
         }
     }
@@ -153,12 +153,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     void RenderFailed()
     {
         var failure = new SessionEnd(EndKind.Disconnected, "Could not render terminal output. Reselect it to reconnect.");
-        if (!Detaching && !session.Stopping)
-        {
-            session.BeginDetach(this);
-            Retire(failure);
-        }
-        else InterruptDrain(failure);
+        if (!session.BeginDetach(this, failure)) InterruptDrain(failure);
     }
 
     void InterruptDrain(SessionEnd failure)
@@ -168,10 +163,11 @@ public sealed class TerminalAttachment : IAsyncDisposable
         RevokeOutput();
     }
 
-    internal bool TryBeginDetach()
+    internal bool TryBeginDetach(SessionEnd? retirement)
     {
-        if (Detaching) return false; // Don't interrupt an exit drain.
-        RevokeOutput();
+        if (WireClosed || OutputRevoked) return false;
+        if (retirement == null) RevokeOutput();
+        else Retire(retirement);
         return true;
     }
 
@@ -186,17 +182,17 @@ public sealed class TerminalAttachment : IAsyncDisposable
     internal void Retire(SessionEnd end)
     {
         Retirement ??= end;
-        if (consume != null) RevokeOutput();
-        if (worker == null) CompleteIfIdle();
+        RevokeOutput();
+        if (worker == null) CompleteAndReleaseIfReady();
     }
 
     internal void EndWire(SessionEnd end)
     {
         wireEnd = end;
         Writes.Clear();
-        if (!Detaching && end.Kind == EndKind.Exited) Enqueue(new(Channel, Kind.Close, []));
+        if (!OutputRevoked && end.Kind == EndKind.Exited) Enqueue(new(Channel, Kind.Close, []));
         detaching = true;
-        if (worker == null) CompleteIfIdle();
+        if (worker == null) CompleteAndReleaseIfReady();
     }
 
     // Seal under the session gate before joining the pipe loops. Graceful shutdown
@@ -228,11 +224,11 @@ public sealed class TerminalAttachment : IAsyncDisposable
         return new(EndKind.Exited, "Program " + reason + code + ".");
     }
 
-    internal void CompleteIfIdle()
+    internal void CompleteAndReleaseIfReady()
     {
         // On transport loss a revoked decoder cannot start a callback. Its worker
         // still belongs to the session teardown barrier, not to the idle viewer.
-        if (worker != null && (consume != null || inCallback)) return;
+        if (worker != null && (!OutputRevoked || inCallback)) return;
         if (wireEnd != null && worker == null) session.Release(this);
         if ((Retirement ?? wireEnd) is not { } end) return;
         consume = null;

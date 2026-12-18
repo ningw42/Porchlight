@@ -5,22 +5,19 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Porchlight.Core.Tests;
 
 [TestClass]
-public class RenderFailureTests
+public class AttachmentDrainTests
 {
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
     static readonly SessionEnd RenderFailure = new(EndKind.Disconnected, "Could not render terminal output. Reselect it to reconnect.");
 
-    static async Task<TerminalAttachment> AttachRenderer(Peer p, CoreSession s, BlockedRenderer renderer,
-        AttachmentRole role = AttachmentRole.Workspace, string? failOn = "first")
+    static Task<TerminalAttachment> AttachRenderer(Peer p, CoreSession s, BlockedRenderer renderer,
+        string? failOn, AttachmentRole role = AttachmentRole.Workspace)
     {
         var address = role == AttachmentRole.Workspace ? "t8" : "t6";
-        var lease = s.Attach(new(s.Identity.Id, address), 24, 80, chars => {
+        return p.Attach(s, chars => {
             renderer.Render(chars);
             if (failOn != null && chars.AsSpan().SequenceEqual(failOn)) throw new InvalidOperationException();
-        }, role);
-        await p.Attached((await p.Request("terminal.attach")).Id, 5, address);
-        Assert.IsTrue(await lease.Accepted.WaitAsync(Limit));
-        return lease;
+        }, new(s.Identity.Id, address), channel: 5, role: role);
     }
 
     static async Task QueueOutput(Peer p, BlockedRenderer renderer)
@@ -42,6 +39,7 @@ public class RenderFailureTests
         await p.Write(4, 0, "live"u8.ToArray());
         await p.Credit(4, 4); // No redundant CLOSE or late CREDIT on channel 5.
         Assert.AreEqual("live", text.ToString());
+        text.Clear();
         sibling.Input("key"u8);
         CollectionAssert.AreEqual("key"u8.ToArray(), await p.Expect(4, 0));
     }
@@ -59,7 +57,7 @@ public class RenderFailureTests
         var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8"), child], docs: false);
         var text = new StringBuilder();
         var sibling = await p.Attach(s, chars => text.Append(chars));
-        var lease = await AttachRenderer(p, s, renderer, role, failOn);
+        var lease = await AttachRenderer(p, s, renderer, failOn, role);
         try
         {
             await StartExitDrain(p, renderer, reason);
@@ -82,7 +80,7 @@ public class RenderFailureTests
         var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
         var text = new StringBuilder();
         var sibling = await p.Attach(s, chars => text.Append(chars));
-        var lease = await AttachRenderer(p, s, renderer);
+        var lease = await AttachRenderer(p, s, renderer, failOn: "first");
         try
         {
             await QueueOutput(p, renderer);
@@ -101,9 +99,8 @@ public class RenderFailureTests
         await p.Fence();
         Assert.AreEqual("first", renderer.Text);
         Assert.AreEqual(RenderFailure, await lease.Completion);
-        var next = s.Attach(target, 24, 80, _ => { });
-        await p.Attached((await p.Request("terminal.attach")).Id, 5, "t8");
-        Assert.IsTrue(await next.Accepted.WaitAsync(Limit));
+        await CheckSibling(p, sibling, text);
+        var next = await p.Attach(s, _ => { }, target, channel: 5);
         await p.Detach(next, 5);
         await p.Detach(sibling, 4);
         await s.DisposeAsync();
@@ -116,7 +113,7 @@ public class RenderFailureTests
         using var renderer = new BlockedRenderer();
         var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
         var sibling = await p.Attach(s, _ => { });
-        var lease = await AttachRenderer(p, s, renderer);
+        var lease = await AttachRenderer(p, s, renderer, failOn: "first");
         try
         {
             await QueueOutput(p, renderer);
@@ -144,7 +141,7 @@ public class RenderFailureTests
         using var p = new Peer();
         using var renderer = new BlockedRenderer();
         await using var s = await p.OpenSnapshot([Peer.Owned("t8")], docs: false);
-        var lease = await AttachRenderer(p, s, renderer);
+        var lease = await AttachRenderer(p, s, renderer, failOn: "first");
         SessionEnd loss;
         try
         {
@@ -188,7 +185,7 @@ public class RenderFailureTests
         using var p = new Peer();
         using var renderer = new BlockedRenderer();
         await using var s = await p.OpenSnapshot([Peer.Owned("t8")], docs: false);
-        var lease = await AttachRenderer(p, s, renderer);
+        var lease = await AttachRenderer(p, s, renderer, failOn: "first");
         try
         {
             await QueueOutput(p, renderer);
@@ -212,7 +209,7 @@ public class RenderFailureTests
         using var p = new Peer();
         using var renderer = new BlockedRenderer();
         var s = await p.OpenSnapshot([Peer.Owned("t8")], docs: false);
-        var lease = await AttachRenderer(p, s, renderer);
+        var lease = await AttachRenderer(p, s, renderer, failOn: null);
         SessionEnd loss;
         try
         {

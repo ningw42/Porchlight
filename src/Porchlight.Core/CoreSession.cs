@@ -31,7 +31,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     uint events;
     string? fault;
     bool helloAuto, closing, finished;
-    internal bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
+    bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
     const int MachineListId = 4;
     IReadOnlyList<Machine> machines = [];
     MachineDirectory directory = new([], []);
@@ -299,18 +299,17 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
     }
 
-    // Called under gate after the attachment delivers DATA, never for a decoder flush.
+    // Under gate: only live DATA earns credit. The exit flush runs after wire CLOSE.
     internal void Credit(TerminalAttachment lease, Frame frame)
     {
-        if (!Stopping && FitsOrRetire(lease, sizeof(uint))) Queue(lease.Writes, Wire.Credit(frame));
+        if (!lease.Detaching && !Stopping && FitsOrRetire(lease, sizeof(uint))) Queue(lease.Writes, Wire.Credit(frame));
     }
 
     bool FitsOrRetire(TerminalAttachment lease, int size)
     {
         if (lease.Writes.Fits(size)) return true;
         lease.Writes.Clear();
-        BeginDetach(lease);
-        lease.Retire(new(EndKind.Disconnected, "Output to the terminal backed up. Reselect it to reconnect."));
+        BeginDetach(lease, new(EndKind.Disconnected, "Output to the terminal backed up. Reselect it to reconnect."));
         return false;
     }
 
@@ -343,7 +342,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                     {
                         f = next.TakeWrite();
                         // Keep pre-detach input ordered, but don't grant more output after detach.
-                        if (f.Kind == Kind.Credit && (next.Detaching || Stopping)) continue;
+                        if (f.Kind == Kind.Credit && next.Detaching) continue;
                     }
                     else if (control.NextOrder != long.MaxValue) f = control.Take();
                     else break;
@@ -391,7 +390,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         lock (gate)
         {
             control.Clear();
-            foreach (var lease in attachments.ToArray()) lease.CompleteIfIdle();
+            foreach (var lease in attachments.ToArray()) lease.CompleteAndReleaseIfReady();
             directory = new([], []);
             ledger.Close();
         }
@@ -625,24 +624,25 @@ public sealed partial class CoreSession : IAsyncDisposable
         }, null, TimeSpan.FromSeconds(detach ? 2 : 10), Timeout.InfiniteTimeSpan);
     }
 
-    internal void BeginDetach(TerminalAttachment lease)
+    internal bool BeginDetach(TerminalAttachment lease, SessionEnd? retirement = null)
     {
-        if (!lease.TryBeginDetach()) return;
+        if (finished || stop.IsCancellationRequested || !lease.TryBeginDetach(retirement)) return false;
         ledger.Unwatch(lease.Target);
         ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));
+        return true;
     }
 
     internal ValueTask Detach(TerminalAttachment lease)
     {
-        lock (gate) if (attachments.Contains(lease) && !finished && !stop.IsCancellationRequested) BeginDetach(lease);
+        lock (gate) if (attachments.Contains(lease)) BeginDetach(lease);
         return new(lease.Completion);
     }
 
     // Pending grants need the pipe during normal operation, but never delay shutdown.
     bool PipeNeeded() =>
-        attachments.Exists(a => a.NeedsPipe && (!closing || a.Channel != 0));
+        attachments.Exists(a => !a.WireClosed && a.Retirement == null && (!closing || a.Channel != 0));
 
     public ValueTask DisposeAsync()
     {

@@ -190,12 +190,13 @@ sealed class Peer : IDisposable
         var task = Open(); await Hello(auto);
         await Call("events.subscribe"); await Subscribe(); return await task;
     }
-    internal async Task<TerminalAttachment> Attach(CoreSession s, Action<char[]> consume, TerminalRef? target = null)
+    internal async Task<TerminalAttachment> Attach(CoreSession s, Action<char[]> consume, TerminalRef? target = null,
+        uint channel = 4, AttachmentRole role = AttachmentRole.Workspace)
     {
         target ??= new(s.Identity.Id, Address);
-        var address = s.Terminals.Single(t => t.Target == target).Address;
-        var lease = s.Attach(target, 24, 80, consume);
-        await Attached((await Request("terminal.attach")).Id, address: address);
+        var address = s.Directory.AddressOf(target);
+        var lease = s.Attach(target, 24, 80, consume, role);
+        await Attached((await Request("terminal.attach")).Id, channel, address);
         Assert.IsTrue(await lease.Accepted.WaitAsync(deadline.Token)); return lease;
     }
     internal async Task Detach(TerminalAttachment lease, uint channel)
