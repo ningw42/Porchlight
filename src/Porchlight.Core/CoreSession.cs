@@ -62,6 +62,57 @@ public sealed partial class CoreSession : IAsyncDisposable
     public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
     readonly AgentLedger ledger;
     public IReadOnlyList<Agent> Agents { get { lock (gate) return ledger.Agents(directory); } }
+
+    // Capture under gate, including the first read. Only immutable inputs cross to the publisher;
+    // projection and observer callbacks run outside the gate.
+    internal sealed record CatalogState(MachineDirectory Directory, IReadOnlyList<Agent> Agents, bool CanCreate, bool CanKill);
+    Func<CatalogState, Action>? catalogSubscriber;
+
+    internal void SubscribeCatalog(Func<CatalogState, Action> capture)
+    {
+        Action? publish;
+        lock (gate)
+        {
+            if (catalogSubscriber != null) throw new InvalidOperationException("This session already has a catalog subscriber.");
+            catalogSubscriber = capture;
+            publish = CaptureCatalog();
+        }
+        publish?.Invoke();
+    }
+
+    // Under gate. The returned action belongs to this capture, including the final empty catalog.
+    Action? CaptureCatalog()
+    {
+        if (catalogSubscriber is not { } capture) return null;
+        if (directory.Machines.Count == 0) catalogSubscriber = null;
+        return capture(new(directory, ledger.Agents(directory), SupportsCreate, SupportsKill));
+    }
+
+    // Unlike a general catalog invalidation, an unwatch can reverse a watch before the caller
+    // releases the thread. Capture each changed row set before another writer can enter.
+    void WatchChanged()
+    {
+        if (CaptureCatalog() is { } publish)
+            ThreadPool.QueueUserWorkItem(static notify => notify(), publish, preferLocal: false);
+    }
+
+    internal void FailCatalog(string diagnostic)
+    {
+        lock (gate)
+        {
+            fault = diagnostic;
+            if (!finished) stop.Cancel();
+        }
+    }
+
+    void NotifyCatalogChanged()
+    {
+        Action? publish;
+        lock (gate) publish = CaptureCatalog();
+        publish?.Invoke();
+        CatalogChanged?.Invoke();
+    }
+
     public void Watch(TerminalRef? watched)
     {
         lock (gate)
@@ -70,7 +121,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             // A queued activation can outlive both CLOSE and the lease it was watching.
             bool eligible = watched != null && !attachments.Exists(a => a.Role == AttachmentRole.Auxiliary && !a.Detaching) &&
                 attachments.Exists(a => a.Role == AttachmentRole.Workspace && a.Channel != 0 && !a.Detaching && a.Target == watched);
-            ledger.Watch(eligible ? watched : null);
+            if (ledger.Watch(eligible ? watched : null)) WatchChanged();
         }
     }
     public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
@@ -89,7 +140,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         checkoutNames = new(time);
         ledger = new(settle => time.CreateTimer(_ => {
             lock (gate) if (closing || finished || !settle()) return;
-            CatalogChanged?.Invoke();
+            NotifyCatalogChanged();
         }, null, TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan), SendSeen);
     }
 
@@ -269,7 +320,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             int id = NextActionId();
             var lease = new TerminalAttachment(this, gate, id, target, machine.AddressOf(target.LocalId), consume, role);
             attachments.Add(lease);
-            if (role == AttachmentRole.Auxiliary) ledger.Watch(null);
+            if (role == AttachmentRole.Auxiliary && ledger.Watch(null)) WatchChanged();
             ArmDeadline(lease, detach: false);
             Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.attach", new { terminal = route, rows, cols, history = 2000, observe = false })));
             return lease;
@@ -387,14 +438,21 @@ public sealed partial class CoreSession : IAsyncDisposable
         // after closing its underlying PipeStream can throw while forwarding Flush.
         try { await Task.WhenAll(r, w).ConfigureAwait(false); } catch { /* end above is authoritative */ }
         DisposePipe();
+        Action? flush;
         lock (gate)
         {
             control.Clear();
             foreach (var lease in attachments.ToArray()) lease.CompleteAndReleaseIfReady();
             directory = new([], []);
             ledger.Close();
+            flush = CaptureCatalog();
         }
-        try { if (end.Kind == EndKind.Disconnected) CatalogChanged?.Invoke(); }
+        try
+        {
+            flush?.Invoke(); // Includes any last unwatch queued by shutdown.
+            if (fault != null) end = new(EndKind.Disconnected, fault);
+            if (end.Kind == EndKind.Disconnected) CatalogChanged?.Invoke();
+        }
         finally
         {
             gatewayEnded.SetResult(end);
@@ -428,7 +486,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 {
                     case >= 3 when (id & 1) != 0:
                         bool catalogChanged = AcceptAction(id, reply);
-                        if (catalogChanged) CatalogChanged?.Invoke();
+                        if (catalogChanged) NotifyCatalogChanged();
                         break;
                     case MachineListId: AcceptMachines(reply); break;
                     case >= 6 when id < nextMetadataId:
@@ -441,7 +499,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes, ObserveCatalog)) CatalogChanged?.Invoke();
+                if (catalog.Consume(f.Bytes, ObserveCatalog)) NotifyCatalogChanged();
                 lock (gate) if (!Stopping && f.Bytes.Length != 0)
                 {
                     Enqueue(Wire.Credit(f));
@@ -451,6 +509,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
 
             SessionEnd end;
+            Action? publish;
             lock (gate)
             {
                 var lease = OnChannel(f.Channel) ?? throw new InvalidDataException("Unexpected stream channel.");
@@ -463,10 +522,12 @@ public sealed partial class CoreSession : IAsyncDisposable
                 ClearDeadline(lease);
                 end = lease.ParseClose(f.Bytes);
                 if (end.Kind == EndKind.Exited) ledger.PaneExited(lease.Target);
-                if (!lease.Detaching) ledger.Unwatch(lease.Target);
+                bool unwatch = !lease.Detaching && ledger.Unwatch(lease.Target);
+                publish = unwatch || end.Kind == EndKind.Exited ? CaptureCatalog() : null;
                 lease.EndWire(end);
                 if (closing && !PipeNeeded()) return new(EndKind.Detached, "Detached.");
             }
+            publish?.Invoke();
             if (end.Kind == EndKind.Exited) CatalogChanged?.Invoke();
         }
     }
@@ -506,7 +567,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             if (!Stopping) machineWatch.Confirmed(directory, catalog.HasHolds);
         }
-        if (changed) CatalogChanged?.Invoke();
+        if (changed) NotifyCatalogChanged();
     }
 
     // Null means an ordinary JSON-RPC refusal; malformed responses still fail closed.
@@ -612,10 +673,10 @@ public sealed partial class CoreSession : IAsyncDisposable
         }, null, TimeSpan.FromSeconds(detach ? 2 : 10), Timeout.InfiniteTimeSpan);
     }
 
-    internal bool BeginDetach(TerminalAttachment lease, SessionEnd? retirement = null)
+    internal bool BeginDetach(TerminalAttachment lease, SessionEnd? retirement = null, bool publishingCatalog = false)
     {
         if (finished || stop.IsCancellationRequested || !lease.TryBeginDetach(retirement)) return false;
-        ledger.Unwatch(lease.Target);
+        if (ledger.Unwatch(lease.Target) && !publishingCatalog) WatchChanged();
         ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));

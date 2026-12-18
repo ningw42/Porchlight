@@ -197,7 +197,7 @@ public sealed partial class CoreSession
     void PublishCatalog()
     {
         UpdateCatalog();
-        CatalogChanged?.Invoke();
+        NotifyCatalogChanged();
     }
 
     void UpdateCatalog(CatalogChanges change = default)
@@ -257,7 +257,7 @@ public sealed partial class CoreSession
                 else selectedExit.ObservePlacement(directory);
             }
             foreach (var lease in attachments)
-                if (Disowned(lease.Target, lease.Role)) BeginDetach(lease);
+                if (Disowned(lease.Target, lease.Role)) BeginDetach(lease, publishingCatalog: true);
             ledger.Publish(next, change);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
