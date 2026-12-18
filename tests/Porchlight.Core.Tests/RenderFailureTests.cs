@@ -30,6 +30,13 @@ public class RenderFailureTests
         await p.Write(5, 0, [.. "second"u8, 0xe2]);
     }
 
+    static async Task StartExitDrain(Peer p, BlockedRenderer renderer, string reason = "exited")
+    {
+        await QueueOutput(p, renderer);
+        await p.Write(5, 2, JsonSerializer.SerializeToUtf8Bytes(new { reason }));
+        await p.Fence();
+    }
+
     static async Task CheckSibling(Peer p, TerminalAttachment sibling, StringBuilder text)
     {
         await p.Write(4, 0, "live"u8.ToArray());
@@ -44,7 +51,7 @@ public class RenderFailureTests
     [DataRow(AttachmentRole.Auxiliary, "killed", "first", "first")]
     [DataRow(AttachmentRole.Workspace, "killed", "second", "firstsecond")]
     [DataRow(AttachmentRole.Auxiliary, "exited", "\uFFFD", "firstsecond\uFFFD")]
-    public async Task FailedExitDrainDisconnectsOnlyTheFailingView(AttachmentRole role, string reason, string failOn, string expected)
+    public async Task FailedExitDrainDisconnectsOnlyTheFailingAttachment(AttachmentRole role, string reason, string failOn, string expected)
     {
         using var p = new Peer();
         using var renderer = new BlockedRenderer();
@@ -55,9 +62,7 @@ public class RenderFailureTests
         var lease = await AttachRenderer(p, s, renderer, role, failOn);
         try
         {
-            await QueueOutput(p, renderer);
-            await p.Write(5, 2, JsonSerializer.SerializeToUtf8Bytes(new { reason }));
-            await p.Fence();
+            await StartExitDrain(p, renderer, reason);
             Assert.IsTrue(lease.Detaching);
             Assert.IsFalse(lease.Completion.IsCompleted);
         }
@@ -143,9 +148,7 @@ public class RenderFailureTests
         SessionEnd loss;
         try
         {
-            await QueueOutput(p, renderer);
-            await p.Write(5, 2, "{\"reason\":\"exited\"}"u8.ToArray());
-            await p.Fence();
+            await StartExitDrain(p, renderer);
             p.Dispose();
             loss = await s.GatewayEnded.WaitAsync(Limit);
             Assert.AreEqual(EndKind.Disconnected, loss.Kind);
@@ -167,9 +170,7 @@ public class RenderFailureTests
         Task shutdown;
         try
         {
-            await QueueOutput(p, renderer);
-            await p.Write(5, 2, "{\"reason\":\"exited\"}"u8.ToArray());
-            await p.Fence();
+            await StartExitDrain(p, renderer);
             shutdown = s.DisposeAsync().AsTask();
             Assert.AreEqual(EndKind.Detached, (await s.GatewayEnded.WaitAsync(Limit)).Kind);
             Assert.IsFalse(lease.Completion.IsCompleted);
@@ -228,5 +229,52 @@ public class RenderFailureTests
         Assert.AreEqual(loss, await lease.Completion.WaitAsync(Limit));
         Assert.AreEqual("first", renderer.Text);
         await s.DisposeAsync();
+    }
+
+    [TestMethod]
+    public async Task LiveFailureDropsCreditQueuedBehindBlockedInput()
+    {
+        using var p = new Peer();
+        await using var s = await p.Connect();
+        var lease = await p.Attach(s, chars => {
+            if (chars.AsSpan().SequenceEqual("fail")) throw new InvalidOperationException();
+        });
+        byte[] bulk = new byte[1 << 20];
+        lease.Input(bulk);
+        Assert.AreEqual((4u, (byte)0, bulk.Length), await p.ReadHeader()); // Hold the writer in the payload.
+        await p.Write(4, 0, "ok"u8.ToArray());
+        await p.Write(4, 0, "fail"u8.ToArray());
+        Assert.AreEqual(RenderFailure, await lease.Completion.WaitAsync(Limit));
+        await p.ReadPayload(bulk.Length);
+        Assert.IsEmpty(await p.Expect(4, 2)); // No stale CREDIT for "ok" before CLOSE.
+        await p.Write(4, 2, []);
+        await p.Fence();
+    }
+
+    [TestMethod]
+    public async Task PeerLossWhileShutdownAwaitsASiblingAckInterruptsExitDrain()
+    {
+        using var p = new Peer();
+        using var renderer = new BlockedRenderer();
+        await using var s = await p.OpenSnapshot([Peer.Owned(), Peer.Owned("t8")], docs: false);
+        var sibling = await p.Attach(s, _ => { });
+        var lease = await AttachRenderer(p, s, renderer, failOn: null);
+        SessionEnd loss;
+        try
+        {
+            await StartExitDrain(p, renderer);
+            _ = s.DisposeAsync();
+            Assert.IsEmpty(await p.Expect(4, 2));
+            p.Dispose(); // Drop the gateway instead of acknowledging the sibling's CLOSE.
+            loss = await s.GatewayEnded.WaitAsync(Limit);
+            Assert.AreEqual(EndKind.Disconnected, loss.Kind);
+            Assert.IsTrue(sibling.Completion.IsCompleted);
+            Assert.AreEqual(loss, await sibling.Completion);
+            Assert.IsFalse(lease.Completion.IsCompleted);
+            Assert.IsFalse(s.Completion.IsCompleted);
+        }
+        finally { renderer.Release(); }
+        Assert.AreEqual(loss, await lease.Completion.WaitAsync(Limit));
+        Assert.AreEqual("first", renderer.Text);
     }
 }

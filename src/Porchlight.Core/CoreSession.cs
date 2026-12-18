@@ -339,7 +339,12 @@ public sealed partial class CoreSession : IAsyncDisposable
                     TerminalAttachment? next = null;
                     foreach (var a in attachments)
                         if (a.Channel != 0 && a.Writes.NextOrder < (next?.Writes.NextOrder ?? control.NextOrder)) next = a;
-                    if (next != null) f = next.TakeWrite();
+                    if (next != null)
+                    {
+                        f = next.TakeWrite();
+                        // Keep pre-detach input ordered, but don't grant more output after detach.
+                        if (f.Kind == Kind.Credit && (next.Detaching || Stopping)) continue;
+                    }
                     else if (control.NextOrder != long.MaxValue) f = control.Take();
                     else break;
                 }
@@ -360,7 +365,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            lock (gate) end = closing && fault == null ? new(EndKind.Detached, "Viewer closed; no program exit confirmed.") :
+            // Closing can still need the pipe for other channels' acknowledgements.
+            // Only our own cancellation is graceful; peer loss interrupts exit drains.
+            lock (gate) end = closing && stop.IsCancellationRequested && fault == null ? new(EndKind.Detached, "Viewer closed; no program exit confirmed.") :
                 new(EndKind.Disconnected, fault ?? (ex is CoreException ? ex.Message : "Connection lost or invalid stream. Check the core and reconnect; no program exit confirmed."));
         }
         List<Task> renderers = [];
@@ -585,7 +592,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         ClearDeadline(lease);
         attachments.Remove(lease);
         // A timed-out slot was reserved only to protect a surviving viewer.
-        if (!Stopping && !PipeNeeded() && attachments.Find(a => a.Deadline == null && !a.WireClosed && a.Retirement != null)?.Retirement is { } stranded)
+        if (Stopping || PipeNeeded()) return;
+        if (attachments.Find(a => a.Deadline == null && !a.WireClosed)?.Retirement is { } stranded)
         {
             fault ??= stranded.Message;
             stop.Cancel();
@@ -634,7 +642,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     // Pending grants need the pipe during normal operation, but never delay shutdown.
     bool PipeNeeded() =>
-        attachments.Exists(a => !a.WireClosed && a.Retirement == null && (!closing || a.Channel != 0));
+        attachments.Exists(a => a.NeedsPipe && (!closing || a.Channel != 0));
 
     public ValueTask DisposeAsync()
     {

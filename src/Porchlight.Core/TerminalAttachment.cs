@@ -35,6 +35,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
     internal ITimer? Deadline { get; set; }
     internal SessionEnd? Retirement { get; private set; }
     internal bool WireClosed => wireEnd != null;
+    internal bool NeedsPipe => !WireClosed && Retirement == null;
     internal int RequestId { get; }
     internal TerminalRef Target { get; }
     internal string RequestAddress { get; }
@@ -157,12 +158,14 @@ public sealed class TerminalAttachment : IAsyncDisposable
             session.BeginDetach(this);
             Retire(failure);
         }
-        else
-        {
-            // An exit that still admits callbacks is provisional, even during graceful shutdown.
-            if (wireEnd?.Kind == EndKind.Exited) wireEnd = failure;
-            RevokeOutput();
-        }
+        else InterruptDrain(failure);
+    }
+
+    void InterruptDrain(SessionEnd failure)
+    {
+        // Even during graceful shutdown, an exit is provisional until delivery succeeds.
+        if (wireEnd?.Kind == EndKind.Exited) wireEnd = failure;
+        RevokeOutput();
     }
 
     internal bool TryBeginDetach()
@@ -203,11 +206,7 @@ public sealed class TerminalAttachment : IAsyncDisposable
         detaching = true;
         Writes.Clear();
         wireEnd ??= end;
-        if (end.Kind == EndKind.Disconnected)
-        {
-            if (wireEnd.Kind == EndKind.Exited) wireEnd = end;
-            RevokeOutput();
-        }
+        if (end.Kind == EndKind.Disconnected) InterruptDrain(end);
         return worker;
     }
 
