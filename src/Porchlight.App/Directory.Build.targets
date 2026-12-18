@@ -1,0 +1,6 @@
+<Project>
+  <!-- XamlToolkit.WinUI.Terminal adds this AppX dependency even for unpackaged apps. -->
+  <ItemGroup Condition="'$(WindowsPackageType)' == 'None'">
+    <SDKReference Remove="Microsoft.VCLibs.Desktop, Version=14.0" />
+  </ItemGroup>
+</Project>
