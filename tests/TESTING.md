@@ -10,10 +10,6 @@ Run commands from the repository root with PowerShell 7.4+ and the .NET 10 SDK f
 dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 ```
 
-## Installer regression test
-
-Run `pwsh -NoProfile -File ./tests/Test-InstallPorchlight.ps1` to check updates with a locked working directory, a locked file, and a retry with `-Restart`. The test uses a temporary install tree and substitutes the build, shortcut, and process commands. It leaves the installed app and Start menu untouched.
-
 ## Desktop smoke tests
 
 [Build Debug](../build-and-run.md#run-a-development-build) and set `$app` to the target `Porchlight.exe` under `bin\ARM64\Debug` or `bin\x64\Debug`. Run [MachineSpaces.ps1](smoke/MachineSpaces.ps1) on an unlocked, unobscured interactive Windows 11 desktop (with title-bar customization support, the target [.NET and Windows App runtimes](../build-and-run.md), and installed `Cascadia Code`, `Consolas`, and `Segoe MDL2 Assets` fonts; the native-caption fallback is not covered) while leaving the mouse and keyboard idle:
