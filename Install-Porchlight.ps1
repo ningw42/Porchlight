@@ -16,6 +16,11 @@ if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $output 'Porchli
     throw 'Could not locate the Release build.'
 }
 
+$directory = New-Item -ItemType Directory -Force -Path $install
+if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "Refusing to clear a linked install directory: $install"
+}
+
 $running = @(Get-Process -Name Porchlight -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)
 if ($running.Count -gt 0) {
     if (!$Restart) {
@@ -40,19 +45,17 @@ if ($running.Count -gt 0) {
         }
     }
 }
+# A terminal can keep this directory as its working directory after Porchlight exits.
 $deadline = [DateTime]::UtcNow.AddSeconds(5)
-while (Test-Path -LiteralPath $install) {
+while ($true) {
     try {
-        Get-ChildItem -LiteralPath $install -Recurse -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Attributes -band [IO.FileAttributes]::ReadOnly } |
-            ForEach-Object { $_.Attributes = $_.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) }
-        Remove-Item -LiteralPath $install -Recurse -Force
+        Get-ChildItem -LiteralPath $install -Force | Remove-Item -Recurse -Force
+        break
     } catch {
         if ([DateTime]::UtcNow -ge $deadline) { throw }
         Start-Sleep -Milliseconds 300
     }
 }
-New-Item -ItemType Directory -Force -Path $install | Out-Null
 Get-ChildItem -LiteralPath $output -Force | Copy-Item -Destination $install -Recurse -Force
 
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Porchlight.lnk'
@@ -61,7 +64,8 @@ $shortcut.TargetPath = $exe
 $shortcut.WorkingDirectory = $install
 $shortcut.Save()
 
-if ($Restart -and $running.Count -gt 0) {
+# A previous install attempt may already have closed the app.
+if ($Restart) {
     $waitStarted = {
         $deadline = [DateTime]::UtcNow.AddSeconds(5)
         while ([DateTime]::UtcNow -lt $deadline) {
@@ -71,15 +75,12 @@ if ($Restart -and $running.Count -gt 0) {
         return $false
     }
     Start-Process -FilePath explorer.exe -ArgumentList "`"$link`""
-    if (& $waitStarted) {
-        Write-Host "Installed $exe and restarted Porchlight."
-        return
+    if (!(& $waitStarted)) {
+        Start-Process -FilePath $exe -WorkingDirectory $install
+        if (!(& $waitStarted)) { throw "Installed $exe, but could not verify startup. Open Porchlight from Start." }
     }
-    Start-Process -FilePath $exe -WorkingDirectory $install
-    if (& $waitStarted) {
-        Write-Host "Installed $exe and restarted Porchlight."
-        return
-    }
-    throw "Installed $exe, but could not verify restart. Open Porchlight from Start."
+    $action = if ($running.Count) { 'restarted' } else { 'started' }
+    Write-Host "Installed $exe and $action Porchlight."
+    return
 }
 Write-Host "Installed $exe. Open Porchlight from Start."
