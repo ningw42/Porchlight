@@ -68,7 +68,7 @@ public sealed partial class MachineSpaceGroup : UserControl
                 "needs_login" or "needs_update" => nameof(NeedsAttention),
                 _ => nameof(Offline)
             }, false);
-            ToolTipService.SetToolTip(Indicator, machine.Available ? "Connected" : StateLabel.Text);
+            ToolTipService.SetToolTip(Indicator, machine.OfflineGuidance ?? "Connected");
             AutomationProperties.SetName(Group, $"{machine.DisplayName}, {StateLabel.Text}");
             AutomationProperties.SetAutomationId(Group, $"MachineGroup-{machine.Id}");
             AutomationProperties.SetName(Spaces, $"Spaces on {machine.DisplayName}");

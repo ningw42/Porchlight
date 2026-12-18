@@ -16,7 +16,7 @@ public sealed partial class MainWindow : Window
     readonly CoreConnector connector = new();
     readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
-    readonly SpaceTabMemory spaceTabs = new();
+    readonly WorkspaceSelection selection = new(TimeProvider.System);
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
@@ -26,14 +26,10 @@ public sealed partial class MainWindow : Window
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     PaneConnection? paneBeforeSettingsFocus;
-    string? selectedMachineId;
-    Machine? SelectedMachine => selectedMachineId == null ? null : stripDirectory.FindMachine(selectedMachineId);
-    TerminalRef? startupTarget;
-    TerminalSpace? selectedSpace;
     MachineDirectory stripDirectory = new([], []);
     Task<SettingsStore>? loadingSettings;
     Task? connecting, retiringSession;
-    bool closing, mayClose, updatingSelection, startupPending, showingDisconnect;
+    bool closing, mayClose, updatingSelection, showingDisconnect;
     long selectionIntent;
     long? createIntent;
     string? viewerNotice;
@@ -336,63 +332,25 @@ public sealed partial class MainWindow : Window
         if (sender is Storyboard finished && finished == sidebarAnimation) UpdateSidebar();
     }
 
-    void RefreshList(CoreSession s, bool initial = false, bool useAvailableLayout = false)
+    void RefreshList(CoreSession s, bool initial = false)
     {
         if (session != s || closing) return;
         var catalog = s.Directory;
-        var machine = selectedMachineId == null ? null : catalog.FindMachine(selectedMachineId);
-        if (initial)
-        {
-            var address = options.Select;
-            var alias = options.Machine ?? (address?.Contains('/') == true ? address.Split('/')[0] : null);
-            machine = catalog.Machines.FirstOrDefault(m => alias == null ? m.IsLocal : m.Name == alias);
-            startupTarget = catalog.ResolveAddress(address);
-            startupPending = true;
-        }
-        if (startupPending)
-        {
-            bool missing = options.Select != null && (startupTarget == null || startupTarget.MachineId != machine?.Id);
-            if (!missing && !useAvailableLayout && machine != null && catalog.AwaitingLayout(machine, startupTarget))
-            {
-                if (initial) _ = FinishStartupIfLayoutIsLate(s);
-                ShowScope(catalog, machine, null);
-                return;
-            }
-            startupPending = false;
-            if (!missing && catalog.Backstage.FirstOrDefault(t => t.Target == startupTarget) is { } child)
-            {
-                viewerNotice = null;
-                ShowScope(catalog, child.Origin, child.Space, enterSpace: !options.Browse);
-                if (!options.Browse) OpenCard(child.Target, new(child.Origin.Id, child.Space?.Id));
-                return;
-            }
-            var start = machine == null || missing ? null : catalog.StartupSpace(machine, startupTarget);
-            viewerNotice = machine == null ? "The requested machine is not available." :
-                machine.Available && options.Select != null && start == null ? "The requested terminal is not live on this machine." : null;
-            if (!options.Browse && start != null && startupTarget != null) spaceTabs.Remember(start, startupTarget);
-            ShowScope(catalog, machine, start, enterSpace: !options.Browse);
-            return;
-        }
-        var spaces = machine == null ? [] : catalog.SpacesFor(machine);
-        var space = spaces.FirstOrDefault(x => selectedSpace != null && x.Id == selectedSpace.Id);
-        if (requested is { } locate && machine != null && locate.MachineId == machine.Id)
-        {
-            // Never let a reused alias, or a late metadata reply, select a different viewer.
-            var t = catalog.Terminals.FirstOrDefault(t => t.Target == locate);
-            if (t != null) space = t.Space;
-        }
-        ShowScope(catalog, machine, space);
+        if (initial) selection.Start(catalog, options.Machine, options.Select, options.Browse);
+        var previous = selection.LayoutTimeout;
+        var entry = selection.Refresh(catalog, requested);
+        if (selection.LayoutTimeout is { } timeout && timeout != previous) _ = FinishLateLayout(s, timeout);
+        ShowScope(catalog, entry);
+        if (entry?.Card is { } child) OpenCard(child.Target, new(child.Origin.Id, child.Space?.Id));
     }
 
-    async Task FinishStartupIfLayoutIsLate(CoreSession s)
+    async Task FinishLateLayout(CoreSession s, Task timeout)
     {
-        // doc.get is optional. An unresponsive peer must not hide a live tab indefinitely.
-        try { await Task.Delay(TimeSpan.FromSeconds(options.Select == null ? 3 : 5), lifetime.Token); }
-        catch (OperationCanceledException) { return; }
-        if (session == s && startupPending) RefreshList(s, useAvailableLayout: true);
+        await timeout;
+        if (selection.LayoutTimeout == timeout) RefreshList(s);
     }
 
-    void ShowScope(MachineDirectory catalog, Machine? machine, TerminalSpace? space, bool enterSpace = false)
+    void ShowScope(MachineDirectory catalog, WorkspaceEntry? entry = null)
     {
         // Removing the tab, then hiding the add button, can move focus twice in one repaint.
         // Carry only automatic changes across the repaint, not user focus changes between updates.
@@ -400,23 +358,20 @@ public sealed partial class MainWindow : Window
         updatingSelection = true;
         try
         {
-            var handoff = enterSpace ? null : ReconcileExit(catalog);
-            if (handoff?.EnterSpace is { } neighbor)
-            {
-                space = neighbor;
-                viewerNotice = null;
-                enterSpace = true;
-            }
-            selectedMachineId = machine?.Id; selectedSpace = space;
+            var machine = selection.Machine;
+            var handoff = entry == null ? ReconcileExit(catalog) : null;
+            if (handoff?.EnterSpace is { } neighbor) entry = selection.Enter(catalog, machine, neighbor);
+            var space = selection.Space;
             ShowLayoutWarning(catalog.LayoutWarning);
             var items = machine != null && space != null ? catalog.TerminalsIn(machine, space) : [];
-            if (enterSpace)
+            if (entry != null)
             {
-                if (machine != null && space != null && spaceTabs.Enter(machine, space, items) is { } target)
+                viewerNotice = entry.Notice;
+                if (space != null && entry.Root is { } target)
                     SelectTerminal(target, space.Id, handoff?.Focus ?? HandoffFocus.FromSelection);
                 else ClearSelection();
             }
-            else if (handoff != null) FollowExitedTab(handoff);
+            else if (handoff != null) FollowExitedTab(catalog, handoff);
             EvictRoots(catalog);
             ShowTerminalTabs(items);
             stripDirectory = catalog;
@@ -436,6 +391,20 @@ public sealed partial class MainWindow : Window
         var machines = catalog.Machines;
         var rows = MachineGroups.Children;
         var existing = rows.Cast<MachineSpaceGroup>().ToDictionary(g => g.Machine.Id);
+        // A rename only needs a move if it crosses another surviving group. Walk
+        // backwards so the old predecessors are still mounted when we compare them.
+        bool Moved(string id, int index)
+        {
+            var before = rows.Cast<MachineSpaceGroup>().Take(index).Select(g => g.Machine.Id)
+                .Where(key => catalog.FindMachine(key) != null).ToHashSet();
+            return !before.SetEquals(machines.TakeWhile(m => m.Id != id).Select(m => m.Id).Where(existing.ContainsKey));
+        }
+        for (int i = rows.Count - 1; i >= 0; --i)
+        {
+            var old = ((MachineSpaceGroup)rows[i]).Machine;
+            var current = catalog.FindMachine(old.Id);
+            if (current == null || current.Name != old.Name && Moved(old.Id, i)) rows.RemoveAt(i);
+        }
         for (int i = 0; i < machines.Count; ++i)
         {
             var m = machines[i];
@@ -446,17 +415,11 @@ public sealed partial class MainWindow : Window
                 group.SpaceInvoked += () => DismissCard();
                 group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
-                rows.Insert(i, group);
             }
-            else if (rows[i] != group)
-            {
-                rows.Remove(group);
-                rows.Insert(i, group);
-            }
+            if (i == rows.Count || rows[i] != group) rows.Insert(i, group);
             group.Stack.Display("Machine", catalog.Backstage.Count(new BackstageScope(m.Id).Contains));
-            group.Display(m, catalog.SpacesFor(m), m.Id == selectedMachineId ? selectedSpace : null);
+            group.Display(m, catalog.SpacesFor(m), m.Id == selection.Machine?.Id ? selection.Space : null);
         }
-        while (rows.Count > machines.Count) rows.RemoveAt(rows.Count - 1);
     }
 
     void ExpandMachine(Machine machine) =>
@@ -468,8 +431,8 @@ public sealed partial class MainWindow : Window
         var catalog = session.Directory;
         var machine = catalog.FindMachine(group.Machine.Id);
         var space = machine != null && group.SelectedSpaceId is { } id ? catalog.SpacesFor(machine).FirstOrDefault(s => s.Id == id) : null;
-        ++selectionIntent; startupPending = false; viewerNotice = null;
-        ShowScope(catalog, machine, space, enterSpace: true);
+        ++selectionIntent;
+        ShowScope(catalog, selection.Enter(catalog, machine, space));
         DismissCard();
     }
 
@@ -509,15 +472,15 @@ public sealed partial class MainWindow : Window
 
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingSelection || closing || session == null || SelectedMachine is not { Available: true } machine ||
-            selectedSpace is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: TerminalRef target } || target.MachineId != machine.Id) return;
-        ChooseTab(space, target);
+        if (updatingSelection || closing || session == null || selection.Machine is not { Available: true } machine ||
+            selection.Space is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: TerminalRef target } || target.MachineId != machine.Id) return;
+        ChooseTab(stripDirectory, machine, space, target);
     }
 
-    void ChooseTab(TerminalSpace space, TerminalRef target)
+    void ChooseTab(MachineDirectory catalog, Machine machine, TerminalSpace space, TerminalRef target)
     {
-        ++selectionIntent; startupPending = false;
-        spaceTabs.Remember(space, target);
+        ++selectionIntent;
+        selection.Enter(catalog, machine, space, target);
         if (requested == target)
         {
             if (selectedExit != null) selectedExit.CreatingShell = false;
@@ -535,8 +498,8 @@ public sealed partial class MainWindow : Window
     void SelectionStatus()
     {
         if (requested != null || card != null || session == null || closing) return;
-        ShowStatus(startupPending ? "" : viewerNotice ?? (SelectedMachine is { Available: false } m
-            ? $"{m.DisplayName}: {m.State.Replace('_', ' ')}. Check this machine's route with hc machine ls, then reopen Porchlight." : ""));
+        var offline = selection.Machine?.OfflineGuidance;
+        ShowStatus(offline ?? viewerNotice ?? "", disconnected: offline != null);
     }
     void Controls()
     {
@@ -544,11 +507,11 @@ public sealed partial class MainWindow : Window
         SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
         SidebarMode.IsEnabled = !closing;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && session != null;
-        TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine is { Available: true };
+        TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selection.Machine is { Available: true };
         bool canCreate = !closing && !createIntent.HasValue && session?.SupportsCreate == true;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
             group.CanCreateSpace = canCreate && group.Machine.Available;
-        TerminalTabs.IsAddTabButtonVisible = canCreate && SelectedMachine is { Available: true } && selectedSpace != null;
+        TerminalTabs.IsAddTabButtonVisible = canCreate && selection.Machine is { Available: true } && selection.Space != null;
     }
 
     async Task WatchGateway(CoreSession s)
@@ -558,9 +521,10 @@ public sealed partial class MainWindow : Window
         // Clear the UI now, but keep the full teardown barrier for AppWindow.Closing.
         retiringSession = s.DisposeAsync().AsTask();
         ClearSelection();
-        session = null; startupPending = false;
+        session = null;
+        selection.Enter(s.Directory, null, null);
         notifications?.Clear();
-        ShowScope(s.Directory, null, null);
+        ShowScope(s.Directory);
         ShowStatus(end.Message, disconnected: true);
     }
 }

@@ -136,6 +136,25 @@ public class RemoteTests
     }
 
     [TestMethod]
+    public async Task OfflineGuidanceUsesTheCurrentAliasAndOnlyKnownStates()
+    {
+        using var p = new Peer();
+        await using var s = await OpenRoster(p);
+        string? Guidance() => s.Directory.FindMachine(Id)!.OfflineGuidance;
+        StringAssert.Contains(Guidance(), "Connecting to studio");
+        await p.PollRemote(Id, "office", "needs_login");
+        StringAssert.Contains(Guidance(), "hc machine login office");
+        await p.PollRemote(Id, "office", "needs_update");
+        StringAssert.Contains(Guidance(), "Update herdr-core on office");
+        await p.PollRemote(Id, "office", "unreachable");
+        StringAssert.Contains(Guidance(), "hc machine ls");
+        await p.PollRemote(Id, "office", "raw gateway detail");
+        Assert.AreEqual("office is unavailable. Check its status with hc machine ls.", Guidance());
+        await p.PollRemote(Id, "office");
+        Assert.IsNull(Guidance());
+    }
+
+    [TestMethod]
     public async Task AResyncAtThePolledSequenceNeedsANewerListingToSettleMissingMirrors()
     {
         using var p = new Peer();

@@ -9,6 +9,14 @@ public sealed record Machine(string Id, string Name, string State, bool IsLocal)
 {
     internal static bool ValidId([NotNullWhen(true)] string? id) => !string.IsNullOrEmpty(id) && !id.Contains('/') && !id.Any(char.IsControl);
     public bool Available => State == "connected";
+    public string? OfflineGuidance => State switch {
+        "connected" => null,
+        "connecting" => $"Connecting to {DisplayName}… Check progress with hc machine ls.",
+        "needs_login" => $"{DisplayName} needs login. Run hc machine login {Name}.",
+        "needs_update" => $"{DisplayName} needs an update. Update herdr-core on {DisplayName}.",
+        "unreachable" => $"{DisplayName} is unreachable. Check your connection and run hc machine ls.",
+        _ => $"{DisplayName} is unavailable. Check its status with hc machine ls."
+    };
     internal string AddressOf(string localId) => IsLocal ? localId : $"{Name}/{localId}";
     internal string RouteOf(string localId) => IsLocal ? localId : $"{Id}/{localId}";
     internal string? RouteAlias => IsLocal ? null : Name;
@@ -26,6 +34,25 @@ public sealed record TerminalSpace(string Id, string DisplayName)
 
 public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyList<LiveTerminal> terminals)
 {
+    // The window can coalesce several listings into one repaint. Carry just the last
+    // membership and availability breaks for each current ID, not old directories.
+    internal long RosterVersion { get; private set; }
+    readonly Dictionary<string, (long Added, long Dropped)> transitions = [];
+    internal (long Added, long Dropped) LastTransition(string id) => transitions.GetValueOrDefault(id);
+
+    internal void ContinueRoster(MachineDirectory previous)
+    {
+        RosterVersion = previous.RosterVersion + 1;
+        foreach (var machine in Machines)
+        {
+            var last = previous.LastTransition(machine.Id);
+            var old = previous.FindMachine(machine.Id);
+            if (old == null) last.Added = RosterVersion;
+            else if (old.Available && !machine.Available) last.Dropped = RosterVersion;
+            transitions[machine.Id] = last;
+        }
+    }
+
     public IReadOnlyList<Machine> Machines { get; } = machines;
     public IReadOnlyList<LiveTerminal> Terminals { get; } = terminals;
     public IReadOnlyList<BackstageTerminal> Backstage { get; internal set; } = [];

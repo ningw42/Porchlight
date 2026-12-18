@@ -57,9 +57,9 @@ public sealed partial class MainWindow
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();
         if (viewerNotice == StaleAgentNotice) viewerNotice = null;
-        ChooseTab(space, target);
+        ChooseTab(catalog, machine, space, target);
         ExpandMachine(machine);
-        ShowScope(catalog, machine, space);
+        ShowScope(catalog);
         if (viewed == target && mainActive) RestorePaneFocus(viewerHost?.Mounted);
     }
 
