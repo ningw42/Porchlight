@@ -66,31 +66,34 @@ public sealed partial class CoreSession : IAsyncDisposable
     // Capture under gate, including the first read. Only immutable inputs cross to the publisher;
     // projection and observer callbacks run outside the gate.
     internal sealed record CatalogState(MachineDirectory Directory, IReadOnlyList<Agent> Agents, bool CanCreate, bool CanKill);
-    event Action<CatalogState>? captureCatalog;
-    event Action? publishCatalog;
+    Func<CatalogState, Action>? catalogSubscriber;
 
-    internal void SubscribeCatalog(Action<CatalogState> capture, Action publish)
+    internal void SubscribeCatalog(Func<CatalogState, Action> capture)
     {
+        Action? publish;
         lock (gate)
         {
-            if (directory.Machines.Count != 0)
-            {
-                captureCatalog += capture;
-                publishCatalog += publish;
-            }
-            capture(ReadCatalog());
+            if (catalogSubscriber != null) throw new InvalidOperationException("This session already has a catalog subscriber.");
+            catalogSubscriber = capture;
+            publish = CaptureCatalog();
         }
+        publish?.Invoke();
     }
 
-    CatalogState ReadCatalog() => new(directory, ledger.Agents(directory), SupportsCreate, SupportsKill);
+    // Under gate. The returned action belongs to this capture, including the final empty catalog.
+    Action? CaptureCatalog()
+    {
+        if (catalogSubscriber is not { } capture) return null;
+        if (directory.Machines.Count == 0) catalogSubscriber = null;
+        return capture(new(directory, ledger.Agents(directory), SupportsCreate, SupportsKill));
+    }
 
     // Unlike a general catalog invalidation, an unwatch can reverse a watch before the caller
     // releases the thread. Capture each changed row set before another writer can enter.
     void WatchChanged()
     {
-        if (captureCatalog == null) return;
-        captureCatalog(ReadCatalog());
-        ThreadPool.QueueUserWorkItem(static publish => publish(), publishCatalog!, preferLocal: false);
+        if (CaptureCatalog() is { } publish)
+            ThreadPool.QueueUserWorkItem(static notify => notify(), publish, preferLocal: false);
     }
 
     internal void FailCatalog(string diagnostic)
@@ -104,8 +107,9 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     void NotifyCatalogChanged()
     {
-        lock (gate) captureCatalog?.Invoke(ReadCatalog());
-        publishCatalog?.Invoke();
+        Action? publish;
+        lock (gate) publish = CaptureCatalog();
+        publish?.Invoke();
         CatalogChanged?.Invoke();
     }
 
@@ -441,10 +445,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             foreach (var lease in attachments.ToArray()) lease.CompleteAndReleaseIfReady();
             directory = new([], []);
             ledger.Close();
-            captureCatalog?.Invoke(ReadCatalog());
-            flush = publishCatalog;
-            captureCatalog = null;
-            publishCatalog = null;
+            flush = CaptureCatalog();
         }
         try
         {
@@ -508,7 +509,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
 
             SessionEnd end;
-            bool unwatch;
+            Action? publish;
             lock (gate)
             {
                 var lease = OnChannel(f.Channel) ?? throw new InvalidDataException("Unexpected stream channel.");
@@ -521,12 +522,12 @@ public sealed partial class CoreSession : IAsyncDisposable
                 ClearDeadline(lease);
                 end = lease.ParseClose(f.Bytes);
                 if (end.Kind == EndKind.Exited) ledger.PaneExited(lease.Target);
-                unwatch = !lease.Detaching && ledger.Unwatch(lease.Target);
-                if (unwatch || end.Kind == EndKind.Exited) captureCatalog?.Invoke(ReadCatalog());
+                bool unwatch = !lease.Detaching && ledger.Unwatch(lease.Target);
+                publish = unwatch || end.Kind == EndKind.Exited ? CaptureCatalog() : null;
                 lease.EndWire(end);
                 if (closing && !PipeNeeded()) return new(EndKind.Detached, "Detached.");
             }
-            if (unwatch || end.Kind == EndKind.Exited) publishCatalog?.Invoke();
+            publish?.Invoke();
             if (end.Kind == EndKind.Exited) CatalogChanged?.Invoke();
         }
     }

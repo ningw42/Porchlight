@@ -6,7 +6,7 @@
 # Publication
 
 - Bind one adapter to one Core session. Subscribe before the initial pull. Capture directory, agents and capabilities under the Core gate, including each watch reversal. Drain in capture order on workers and signal outside both gates.
-- Fail closed with a client-authored diagnostic on invalid projection. Publish the empty snapshot before gateway completion, not after renderer teardown.
+- Fail closed with a client-authored diagnostic on invalid projection. Only teardown publishes and signals the empty snapshot, after draining live captures and before gateway completion.
 
 # Temporary bridge
 

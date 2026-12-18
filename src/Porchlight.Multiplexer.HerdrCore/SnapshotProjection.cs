@@ -25,13 +25,13 @@ internal static class SnapshotProjection
                 return new SpaceSnapshot(spaceId, id, space.DisplayName, [.. tabs[space.Id].Select(t =>
                     new TabSnapshot(TabIdOf(t.Target), spaceId, t.Title, t.Label, new PaneNode(SessionIdOf(t.Target))))]);
             });
-            var state = machine.State switch {
+            var machineState = machine.State switch {
                 "connected" => MachineState.Connected,
                 "connecting" => MachineState.Connecting,
                 "needs_login" or "needs_update" => MachineState.NeedsAttention,
                 _ => MachineState.Unavailable
             };
-            return new(id, machine.DisplayName, machine.IsLocal, state, machine.State.Replace('_', ' '),
+            return new(id, machine.DisplayName, machine.IsLocal, machineState, machine.State.Replace('_', ' '),
                 machine.OfflineGuidance, [.. spaces]);
         }
     }

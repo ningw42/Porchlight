@@ -19,8 +19,23 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
     public HerdrCoreMultiplexer(CoreSession session)
     {
         this.session = session;
-        session.SubscribeCatalog(pending.Enqueue, Publish);
+        session.SubscribeCatalog(Capture);
+    }
+
+    Action Capture(CoreSession.CatalogState state)
+    {
+        if (state.Directory.Machines.Count == 0) return () => Disconnect(state.Directory);
+        pending.Enqueue(state);
+        return Publish;
+    }
+
+    void Disconnect(MachineDirectory directory)
+    {
+        // The subscription is closed. Drain every live capture, but never let a watch worker
+        // take the final swap and signal: Core must finish both before completing GatewayEnded.
         Publish();
+        published = new(MultiplexerSnapshot.Empty, directory);
+        SnapshotChanged?.Invoke();
     }
 
     void Publish()
@@ -32,12 +47,10 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
             lock (gate)
             {
                 if (!pending.TryDequeue(out var state)) return;
-                bool disconnected = state.Directory.Machines.Count == 0;
-                if (failed && !disconnected) continue;
+                if (failed) continue;
                 try
                 {
-                    var snapshot = disconnected ? MultiplexerSnapshot.Empty : SnapshotProjection.Project(++revision, state);
-                    published = new(snapshot, state.Directory);
+                    published = new(SnapshotProjection.Project(++revision, state), state.Directory);
                 }
                 catch (Exception)
                 {

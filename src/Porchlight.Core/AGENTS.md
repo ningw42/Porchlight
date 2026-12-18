@@ -32,6 +32,12 @@
 - Coalesce program clipboard writes per pane and let an explicit user copy supersede queued text.
 - Resolve hyperlinks without filesystem I/O: validate `http(s)://` with `Uri` on any machine, lexically normalize strict-UTF-8 `file://` paths within the original Local Windows drive (rejecting DOS devices) or named `wsl.localhost` / `wsl$` share root, and ignore missing paths or `Win32Exception` shell-launch failures.
 
+# Catalog subscription
+
+- Bind at most one adapter per live session. Capture directory, agents and capabilities together under `gate`, including every watch reversal. Publish outside the gate.
+- During catalog replacement, suppress detach-driven captures until the ledger matches the new directory. Never pair new placements with old agents.
+- Clear the subscriber under `gate` at teardown. Flush pending captures and finish the empty-catalog signal before `GatewayEnded`. A projection fault during the flush overrides a graceful detach.
+
 # Catalog, layouts, and handoff
 
 - Project one record per `TerminalRef` and apply the same rule when merging rename sources: newest full record wins; a tie never promotes a child to a Root.

@@ -421,4 +421,44 @@ public class HerdrCoreMultiplexerTests
         Assert.AreEqual(Status.Done, agent.Status);
         Assert.AreEqual("After watches", final.Sessions[agent.SessionId].Title);
     }
+
+    [TestMethod]
+    public async Task TeardownWaitsForEmptySignalWhileWatchWorkersAreDraining()
+    {
+        using var peer = new Peer();
+        // Keep live projections in flight when the pipe closes.
+        object[] roots = [Unread(), .. Enumerable.Range(2, 2000).Select(n => Peer.Owned($"t{n}"))];
+        await using var session = await peer.OpenSnapshot(roots, docs: false);
+        var mux = new HerdrCoreMultiplexer(session);
+        var target = new TerminalRef("peer", "t1");
+        await peer.Attach(session, _ => { }, target);
+        bool emptySignalFinished = false;
+        mux.SnapshotChanged += () => {
+            if (mux.CurrentSnapshot != MultiplexerSnapshot.Empty) return;
+            // Widen the gap between the empty swap and completion of its notification.
+            if (!session.GatewayEnded.Wait(TimeSpan.FromMilliseconds(100)))
+                Volatile.Write(ref emptySignalFinished, true);
+        };
+        for (int i = 0; i < 2; i++)
+        {
+            session.Watch(target);
+            session.Watch(null);
+        }
+        session.Watch(target);
+        peer.Dispose();
+        await session.GatewayEnded.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.AreSame(MultiplexerSnapshot.Empty, mux.CurrentSnapshot);
+        Assert.IsTrue(Volatile.Read(ref emptySignalFinished), "GatewayEnded overtook the empty snapshot notification.");
+    }
+
+    [TestMethod]
+    public async Task ASecondAdapterCannotReplaceTheLiveCatalogSubscriber()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.Connect();
+        var mux = new HerdrCoreMultiplexer(session);
+        Assert.Throws<InvalidOperationException>(() => new HerdrCoreMultiplexer(session));
+        await peer.TerminalEvent(81, Peer.Address, "finished", null);
+        Assert.IsEmpty(mux.CurrentSnapshot.Sessions);
+    }
 }
