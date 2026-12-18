@@ -2,7 +2,7 @@
 
 Porchlight is a Windows desktop client for persistent terminal workspaces, currently backed by `herdr-core` (`hc`).
 
-These terms separate what keeps running on a machine from how a viewer organizes, connects, and draws it.
+These terms separate what keeps running on a machine from how a client organizes, connects, and draws it.
 
 ## Language
 
@@ -27,19 +27,19 @@ A leaf position in a tab’s tiled layout occupied by one terminal session.
 _Avoid_: Terminal, session, block, view
 
 **Terminal session**:
-A running program and its persistent terminal state on its execution machine. It exists whether zero, one, or several viewers are attached, and whether or not it occupies a pane.
+A running program and its persistent terminal state on its execution machine. It exists whether zero, one, or several clients are attached, and whether or not it occupies a pane.
 _Avoid_: Tab, pane, surface, terminal block
 
 **Backstage**:
 Live terminal sessions running outside any tiled pane—and the overlay picker and card that view them (retaining final output on exit)—with optional parent/child lineage.
 _Avoid_: Unassigned, temporary tabs, sub-agent rows
 
-**Viewer**:
-A client application connected to a workspace backend.
-_Avoid_: Client, attachment
+**Client**:
+An application connected to a workspace backend.
+_Avoid_: Viewer, attachment
 
 **Attachment**:
-A viewer’s temporary stream connection to a terminal session. An attachment can stay open while its terminal view is hidden; ending it does not end the session.
+A client’s temporary stream connection to a terminal session. An attachment can stay open while its terminal view is hidden; ending it does not end the session.
 _Avoid_: Session
 
 **Terminal surface**:
