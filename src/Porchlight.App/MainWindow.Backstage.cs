@@ -43,14 +43,14 @@ public sealed partial class MainWindow
         {
             picker = null;
             if (closing) return;
-            if (target is { } id) OpenCard(id, scope);
+            if (target is { } id) OpenCard(id, scope.AgentTarget);
             else RestorePaneFocus((cardView ?? viewerHost)?.Mounted);
         });
         picker.Update(snapshot, RequestedSession);
         picker.Show(anchor, placement);
     }
 
-    async void OpenCard(TerminalSessionId id, BackstageScope scope)
+    async void OpenCard(TerminalSessionId id, TerminalSessionId? agent = null)
     {
         if (closing || session is not { } gateway) return;
         var snapshot = shown.Snapshot;
@@ -59,7 +59,7 @@ public sealed partial class MainWindow
         if (createIntent == selectionIntent) ++selectionIntent;
         bool same = card?.Session.Id == id && ExitBanner.Visibility != Visibility.Visible;
         card = CardState.From(snapshot, item);
-        cardScope = scope;
+        cardScope = new(item.OriginMachineId, item.OriginSpaceId, agent);
         ExitBanner.Visibility = Visibility.Collapsed;
         BackstageLayer.Visibility = Visibility.Visible;
         RefreshBackstage(snapshot);
@@ -163,7 +163,7 @@ public sealed partial class MainWindow
             button.Click += (_, _) =>
             {
                 if (root) JumpTo(id);
-                else if (cardScope != null) OpenCard(id, cardScope);
+                else if (cardScope != null) OpenCard(id, cardScope.AgentTarget);
             };
             Breadcrumbs.Children.Add(button);
         }

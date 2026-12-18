@@ -49,10 +49,7 @@ public sealed partial class MainWindow
     void JumpTo(TerminalSessionId id)
     {
         if (closing) return;
-        var catalog = shown.Directory;
-        if (session == null || shown.Snapshot.FindPlacement(id) is not { } placement ||
-            HerdrCoreMultiplexer.FindMachine(catalog, placement.Machine.Id) is not { } machine ||
-            HerdrCoreMultiplexer.FindSpace(catalog, placement.Space.Id) is not { } space)
+        if (session == null || shown.Snapshot.FindPlacement(id) is not { } placement)
         {
             ShowStatus(viewerNotice = StaleAgentNotice);
             if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
@@ -60,6 +57,9 @@ public sealed partial class MainWindow
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();
         if (viewerNotice == StaleAgentNotice) viewerNotice = null;
+        var catalog = shown.Directory;
+        var machine = HerdrCoreMultiplexer.FindMachine(catalog, placement.Machine.Id)!;
+        var space = HerdrCoreMultiplexer.FindSpace(catalog, placement.Space.Id)!;
         var target = HerdrCoreMultiplexer.TargetOf(id);
         ChooseTab(catalog, machine, space, target);
         ExpandMachine(placement.Machine.Id);

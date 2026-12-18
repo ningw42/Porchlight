@@ -30,7 +30,11 @@ public sealed partial class MachineSpaceGroup : UserControl
     {
         InitializeComponent();
         Spaces.IsItemClickEnabled = true;
-        Spaces.ItemClick += (_, e) => { if (e.ClickedItem == Spaces.SelectedItem) SpaceInvoked?.Invoke(); };
+        // For an explicit ListViewItem, ItemClick reports its content, not the container.
+        Spaces.ItemClick += (_, e) =>
+        {
+            if (Spaces.SelectedItem is ListViewItem row && e.ClickedItem == row.Content) SpaceInvoked?.Invoke();
+        };
     }
 
     void HeaderLoaded(object sender, RoutedEventArgs e)

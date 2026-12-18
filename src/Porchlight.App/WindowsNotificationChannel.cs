@@ -1,10 +1,9 @@
 using System.Security.Cryptography;
-using System.Text;
+using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 using Porchlight.Core;
-using Porchlight.Multiplexer.HerdrCore;
 using Windows.Win32;
 using Windows.Win32.Media.Audio;
 
@@ -42,8 +41,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
         manager = candidate;
     }
 
-    static string Tag(TerminalRef target) => Convert.ToHexString(SHA256.HashData(
-        Encoding.UTF8.GetBytes(HerdrCoreMultiplexer.SessionIdOf(target).Value)));
+    static string Tag(TerminalRef target) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(target)));
 
     static (string Alias, AppNotificationSoundEvent Event) Sound(NotificationSound sound) => sound switch
     {

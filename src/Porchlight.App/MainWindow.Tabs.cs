@@ -123,10 +123,9 @@ public sealed partial class MainWindow
         var capabilities = shown.Snapshot.Capabilities;
         if (closing || createIntent.HasValue || session is not { } gateway ||
             !(spaceId == null ? capabilities.CanCreateSpace : capabilities.CanCreateTab) ||
-            shown.Snapshot.FindMachine(machineId)?.State != MachineState.Connected ||
-            HerdrCoreMultiplexer.FindMachine(shown.Directory, machineId) is not { } route) return;
-        var destination = spaceId is { } id ? HerdrCoreMultiplexer.FindSpace(shown.Directory, id) : null;
-        if (spaceId != null && destination == null) return;
+            shown.Snapshot.FindMachine(machineId)?.State != MachineState.Connected) return;
+        var route = HerdrCoreMultiplexer.FindMachine(shown.Directory, machineId)!;
+        var destination = spaceId is { } id ? HerdrCoreMultiplexer.FindSpace(shown.Directory, id)!.Id : null;
         DismissCard();
         var intent = ++selectionIntent;
         createIntent = intent;
@@ -136,7 +135,7 @@ public sealed partial class MainWindow
         Controls();
         try
         {
-            var launch = gateway.CreateShellAsync(route.Id, destination?.Id, requested);
+            var launch = gateway.CreateShellAsync(route.Id, destination, requested);
             // The deadline is for feedback, not cancellation: either half of the confirmation can be late.
             LiveTerminal created;
             try { created = await launch.WaitAsync(TimeSpan.FromSeconds(10)); }
@@ -168,13 +167,12 @@ public sealed partial class MainWindow
     {
         // The close glyph may belong to an unselected tab. Do not select it or detach a viewer.
         var tab = e.Tab;
-        if (updatingSelection || closing || !tab.IsClosable || !shownTabs.Contains(tab) || tab.Tag is not TabId id ||
-            session is not { } gateway || !shown.Snapshot.Capabilities.CanCloseTab || SelectedSpace is not { } space ||
-            shown.Snapshot.FindTab(id)?.SpaceId != space.Id || !closingTabs.Add(id)) return;
+        if (updatingSelection || closing || session is not { } gateway || !shown.Snapshot.Capabilities.CanCloseTab ||
+            !shownTabs.Contains(tab) || tab.Tag is not TabId id || !closingTabs.Add(id)) return;
         var target = HerdrCoreMultiplexer.TargetOf(id);
-        var sessionId = HerdrCoreMultiplexer.SessionIdOf(target);
-        var locator = shown.Snapshot.FindSession(sessionId)?.DisplayLocator;
-        string? DisplayLocator() => shown.Snapshot.FindSession(sessionId)?.DisplayLocator ?? locator;
+        var sessionId = (shown.Snapshot.FindTab(id)!.Layout as PaneNode)?.SessionId;
+        string? CurrentLocator() => sessionId is { } pane ? shown.Snapshot.FindSession(pane)?.DisplayLocator : null;
+        var locator = CurrentLocator() ?? "this tab";
         tab.IsClosable = false;
         var close = requested == target ? selectedExit : null;
         if (close != null)
@@ -192,7 +190,7 @@ public sealed partial class MainWindow
             try { await kill.WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (TimeoutException)
             {
-                var waiting = $"Still waiting to close {DisplayLocator()}. Check herdr-core on that machine.";
+                var waiting = $"Still waiting to close {CurrentLocator() ?? locator}. Check herdr-core on that machine.";
                 if (CanShowFeedback()) ShowStatus(viewerNotice = waiting);
                 try { await kill; }
                 finally
@@ -219,7 +217,7 @@ public sealed partial class MainWindow
             }
             if (CanShowFeedback())
             {
-                viewerNotice = $"Could not confirm closing {DisplayLocator()}. {ex.Message}";
+                viewerNotice = $"Could not confirm closing {CurrentLocator() ?? locator}. {ex.Message}";
                 ShowStatus(viewerNotice);
             }
         }

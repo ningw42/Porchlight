@@ -20,12 +20,12 @@ internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<B
 }
 
 internal sealed record BackstageChoice(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane, string? RootTitle,
-    string Path, string? ExecutionHost, bool Current)
+    string Path, string? ExecutionMachine, bool Current)
 {
     public string Title => Session.Title;
     public string Caption => string.Join(" · ", new[] { Session.DisplayLocator, Session.Folder }.Where(s => !string.IsNullOrEmpty(s)));
     public bool HasPath => Path.Length > 0;
-    public bool CrossMachine => ExecutionHost != null;
+    public bool CrossMachine => ExecutionMachine != null;
     public override string ToString() => Caption.Length == 0 ? Title : $"{Title}, {Caption}";
 }
 
@@ -73,8 +73,8 @@ public sealed partial class BackstagePicker : Grid
             var root = entry.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Title : null;
             var path = string.Join(" › ", Ancestors(snapshot, entry).Select(parent => snapshot.Sessions[parent].Title));
             var session = snapshot.Sessions[entry.SessionId];
-            var host = session.ExecutionMachineId == entry.OriginMachineId ? null : snapshot.FindMachine(session.ExecutionMachineId)!.DisplayName;
-            return new BackstageChoice(session, entry.OriginPaneSessionId, root, path, host, entry.SessionId == current);
+            var machine = session.ExecutionMachineId == entry.OriginMachineId ? null : snapshot.FindMachine(session.ExecutionMachineId)!.DisplayName;
+            return new BackstageChoice(session, entry.OriginPaneSessionId, root, path, machine, entry.SessionId == current);
         }).ToArray();
         Filter();
     }
@@ -106,7 +106,11 @@ public sealed partial class BackstagePicker : Grid
         }
         else Results.ItemsSource = rows;
         Empty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (rows.Count != 0) Select(Math.Max(0, rows.FindIndex(r => r.Session.Id == previous)));
+        if (rows.Count == 0) return;
+        // A split tab's panes can be interleaved before grouping. Select the actual
+        // row rather than applying an ungrouped index to the flattened view.
+        Results.SelectedItem = rows.FirstOrDefault(r => r.Session.Id == previous) ?? rows[0];
+        Results.ScrollIntoView(Results.SelectedItem);
     }
 
     void Select(int index)

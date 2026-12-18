@@ -105,6 +105,33 @@ Invoke-SmokeFixture -BeforeConnect {
 }
 
 $Startup = 'Default'
+# Invoking the active space raises ItemClick without changing the selection.
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t74'} }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t85'; resizeCount=0})
+    ActivateFixtureWindow
+} -Test {
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'picker ready' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    SendFixtureKey $root Enter
+    CheckCard t85
+    $state.auxiliary.expectDetach = $true
+    $work = SpaceItem core-local Work
+    if (!(SpacePattern core-local Work).Current.IsSelected) { throw 'Work was not selected before invocation' }
+    if ($CheckFocus) {
+        $work.SetFocus()
+        [void](WaitFor 'focus on active space' { $work.Current.HasKeyboardFocus })
+        SendFixtureKey $root Enter # Must not type into the pane being uncovered.
+    } else {
+        $work.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    }
+    [void](WaitFor 'invoking Work dismisses the card without replacing the pane' {
+        !(FindId BackstageCard) -and !$state.auxiliary.activeAddress -and $original.Current.IsEnabled -and $original.Current.HasKeyboardFocus
+    })
+    CheckScope core-local Work $localWork t74
+}
+
 Invoke-SmokeFixture -BeforeConnect {
     $state.extraTargets = @{
         'core-studio/t85' = @{ address='studio/t85'; name='worker'; state='live'; parent='t74'; cwd='/build'; status=@{app='codex'; state='blocked'} }
@@ -358,6 +385,12 @@ Invoke-SmokeFixture -SelectAddress 'studio/t85' -BeforeConnect {
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('studio/t85')
     [void](WaitFor 'filtered closed group only' { @(Results).Count -eq 1 -and @(Results)[0].Current.Name -like 'helper,*' })
     CheckGroupHeader 'Closed Terminals'
+    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('')
+    [void](WaitFor 'clearing the filter keeps the selected child in its group' {
+        $matches = @(Results)
+        $matches.Count -eq 2 -and $matches[1].Current.Name -like 'helper,*' -and
+            $matches[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected
+    })
     SendFixtureKey $root Escape
     CheckCard core-studio/t85
     $state.holdAttach = $true

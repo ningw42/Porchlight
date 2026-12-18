@@ -354,11 +354,7 @@ public sealed partial class MainWindow : Window
         var entry = selection.Refresh(next.Directory, requested);
         if (selection.LayoutTimeout is { } timeout && timeout != previous) _ = FinishLateLayout(s, timeout);
         ShowScope(next, entry);
-        if (entry?.Card is { } child)
-        {
-            var id = HerdrCoreMultiplexer.SessionIdOf(child.Target);
-            if (next.Snapshot.FindBackstage(id) is { } item) OpenCard(id, new(item.OriginMachineId, item.OriginSpaceId));
-        }
+        if (entry?.Card is { } child) OpenCard(HerdrCoreMultiplexer.SessionIdOf(child.Target));
     }
 
     async Task FinishLateLayout(CoreSession s, Task timeout)
@@ -431,7 +427,15 @@ public sealed partial class MainWindow : Window
             {
                 group = new MachineSpaceGroup();
                 group.SpaceChanged += SpaceChanged;
-                group.SpaceInvoked += () => DismissCard();
+                group.SpaceInvoked += () =>
+                {
+                    if (cardView is not { } coveredBy) return;
+                    // Finish dispatching Enter before restoring focus to a terminal that could consume it.
+                    DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+                    {
+                        if (!closing && cardView == coveredBy) DismissCard();
+                    });
+                };
                 group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
             }
@@ -495,8 +499,8 @@ public sealed partial class MainWindow : Window
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
         if (updatingSelection || closing || session == null || selection.Machine is not { } machine ||
-            selection.Space is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } ||
-            shown.Snapshot.FindTab(id)?.SpaceId != SelectedSpace?.Id) return;
+            selection.Space is not { } space || SelectedSpace is not { } selectedSpace ||
+            TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.Snapshot.FindTab(id)?.SpaceId != selectedSpace.Id) return;
         ChooseTab(shown.Directory, machine, space, HerdrCoreMultiplexer.TargetOf(id));
     }
 
