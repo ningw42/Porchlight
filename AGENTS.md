@@ -21,9 +21,9 @@
 
 # Architecture
 
-- For workspace, terminal session, attachment, surface, view, and Backstage terminology, see [GLOSSARY.md](GLOSSARY.md).
+- For multiplexer, terminal session, attachment, surface, view, and Backstage terminology, see [GLOSSARY.md](GLOSSARY.md).
 - For replacement terminal boundaries, module responsibilities, or Ghostty and renderer work, see [ADR-0001](docs/adr/0001-terminal-surface.md).
-- For GUI-shell to workspace-backend seams, backend adapters (`herdr-core`, `rex`), or workspace domain invariants, see [ADR-0002](docs/adr/0002-workspace-backend.md).
+- For GUI-shell to multiplexer-backend seams, backend adapters (`herdr-core`, `rex`), or multiplexer domain invariants, see [ADR-0002](docs/adr/0002-multiplexer.md).
 - For migration stages, the standalone development host, or `TermControl` retirement, see the [Terminal Surface roadmap](docs/roadmaps/terminal-surface.md).
 
 # UI Design Principles

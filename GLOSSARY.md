@@ -1,10 +1,14 @@
 # Porchlight
 
-Porchlight is a Windows desktop client for persistent terminal workspaces, currently backed by `herdr-core` (`hc`).
+Porchlight is a Windows desktop client for persistent terminal multiplexers, currently backed by `herdr-core` (`hc`).
 
 These terms separate what keeps running on a machine from how a client organizes, connects, and draws it.
 
 ## Language
+
+**Multiplexer**:
+The persistent layer behind a client that manages machines, spaces, tabs, pane layouts, terminal sessions, Backstage, and attachments.
+_Avoid_: Workspace, hub, gateway
 
 **Machine**:
 A computer where a space lives or a terminal session runs. A terminal session’s execution machine can differ from its space’s owning machine.
@@ -35,7 +39,7 @@ Live terminal sessions running outside any tiled pane—and the overlay picker a
 _Avoid_: Unassigned, temporary tabs, sub-agent rows
 
 **Client**:
-An application connected to a workspace backend.
+An application connected to a multiplexer.
 _Avoid_: Viewer, attachment
 
 **Attachment**:
