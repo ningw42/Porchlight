@@ -3,6 +3,8 @@ namespace Porchlight.Core;
 // All access under the session gate. Project the exact terminal and machine objects in the published directory.
 internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<TerminalRef, ulong, int?> sendSeen)
 {
+    enum Settlement { Unheld, Held, ElapsedWhileHeld }
+
     sealed class Entry(TerminalRef target, Machine machine, LiveTerminal terminal)
     {
         public readonly TerminalRef Target = target;
@@ -12,6 +14,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         public NotificationKind? Alert;
         public bool LocalSeen = true, WatchedAtEnd, LocalOnly, UnnumberedEnd;
         public ITimer? Pending;
+        public Settlement SettleState;
         public ulong? LastViewedTurn, OptimisticSeen, QueuedSeen;
         // Until Core numbers a finish, a watermark equal to the old turn covers the old turn only.
         public bool Unread => UnnumberedEnd
@@ -30,7 +33,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             if (Report.Seen == null || Report.Seen < previous || Report.Seen >= OptimisticSeen)
                 OptimisticSeen = QueuedSeen = null;
         }
-        public void CancelPending() { Pending?.Dispose(); Pending = null; }
+        public void CancelPending() { Pending?.Dispose(); Pending = null; SettleState = Settlement.Unheld; }
     }
     readonly Dictionary<TerminalRef, Entry> entries = [];
     readonly OrderedDictionary<TerminalRef, NotificationChange> changes = [];
@@ -123,6 +126,14 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         projected = null; agents = [];
     }
 
+    // Keep the original deadline. If it passes before ownership is known, only a
+    // continuing session can still deliver the turn when its hold is confirmed.
+    public void Hold(TerminalRef? target)
+    {
+        if (target != null && entries.GetValueOrDefault(target) is { Pending: not null, SettleState: Settlement.Unheld } entry)
+            entry.SettleState = Settlement.Held;
+    }
+
     public void Publish(MachineDirectory directory, CatalogChanges change)
     {
         var remaining = entries.Keys.ToHashSet();
@@ -137,7 +148,8 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                 {
                     if (entry != null) Baseline(entry);
                     entries[target] = entry = new(target, machine, terminal);
-                    if (offlineViewed.Remove(target, out var viewed) && viewed <= terminal.Report.Turn) entry.LastViewedTurn = viewed;
+                    if (kind != CatalogEventKind.Replacement && offlineViewed.Remove(target, out var viewed) && viewed <= terminal.Report.Turn)
+                        entry.LastViewedTurn = viewed;
                 }
                 else
                 {
@@ -146,6 +158,11 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                     entry.Terminal = terminal;
                     if (previous.Seen != entry.Report.Seen) entry.ObserveSeen(previous.Seen);
                     if (kind == CatalogEventKind.Resync) Baseline(entry, previous);
+                    else if (kind == CatalogEventKind.Rename)
+                    {
+                        if (entry.SettleState == Settlement.ElapsedWhileHeld) SettleTurn(entry, entry.Report.State, entry.Report.Turn);
+                        else entry.SettleState = Settlement.Unheld;
+                    }
                     else if (kind is CatalogEventKind.Status or CatalogEventKind.Turn or CatalogEventKind.Labels or
                         CatalogEventKind.Foreground or CatalogEventKind.Title)
                     {
@@ -163,7 +180,9 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             if (offline.Contains(lost.MachineId) && entry.LastViewedTurn is { } viewed) offlineViewed[lost] = viewed;
             Baseline(entry); entries.Remove(lost);
         }
-        foreach (var target in offlineViewed.Keys.Where(t => !offline.Contains(t.MachineId)).ToArray()) offlineViewed.Remove(target);
+        foreach (var target in offlineViewed.Keys)
+            if (!offline.Contains(target.MachineId) || change.For(target) is CatalogEventKind.Replacement or CatalogEventKind.Removal)
+                offlineViewed.Remove(target);
     }
 
     void Observe(Entry entry, AgentReport previous, CatalogEventKind kind)
@@ -227,6 +246,11 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         ITimer? timer = null;
         entry.Pending = timer = scheduleSettle(() => {
             if (entry.Pending != timer) return false;
+            if (entry.SettleState == Settlement.Held)
+            {
+                entry.SettleState = Settlement.ElapsedWhileHeld;
+                return false;
+            }
             return SettleTurn(entry, entry.Report.State, entry.Report.Turn);
         });
     }

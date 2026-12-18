@@ -351,19 +351,26 @@ public class AgentSessionTests
         Assert.IsEmpty(s.DrainNotifications());
     }
 
-    [TestMethod, DataRow(false), DataRow(true)]
-    public async Task RestartDuringRenameStillCancelsThePendingTurn(bool eventsFirst)
+    static async Task Rename(Peer p, bool eventsFirst, Func<Task> before, params byte[][] echoes)
+    {
+        // Dispatch a passive poll before starting any 250ms timers.
+        if (!eventsFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
+        await before();
+        if (eventsFirst) { await Send(p, echoes); await p.Call("machine.list"); }
+        await p.ReplyMachines(Peer.Machine("office"));
+        if (!eventsFirst) await Send(p, echoes);
+        await p.Fence();
+    }
+
+    [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(true, true)]
+    public async Task RestartDuringRenameStillCancelsThePendingTurn(bool eventsFirst, bool followedByCreation)
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("studio/t1", "working")], [Peer.Machine()]);
-        if (!eventsFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
-        await Send(p, Status(1, "idle", terminal: "studio/t1"));
-        async Task Restart() => await Send(p, Event(2, "removed", null, "studio/t1"),
-            Event(3, "restarted", Terminal("office/t1", "idle"), "office/t1"));
-        if (eventsFirst) { await Restart(); await p.Call("machine.list"); }
-        await p.ReplyMachines(Peer.Machine("office"));
-        if (!eventsFirst) await Restart();
-        await p.Fence();
+        var mirror = Terminal("office/t1", "idle");
+        await Rename(p, eventsFirst, () => Send(p, Status(1, "idle", terminal: "studio/t1")),
+            Event(2, "removed", null, "studio/t1"), Event(3, "restarted", mirror, "office/t1"),
+            followedByCreation ? Event(4, "created", mirror, "office/t1") : []);
 
         p.Clock.Advance(TimeSpan.FromSeconds(1));
         Assert.AreEqual("office/t1", s.Agents.Single().Terminal.Address);
@@ -371,19 +378,31 @@ public class AgentSessionTests
         Assert.IsEmpty(s.DrainNotifications());
     }
 
-    [TestMethod, DataRow("studio/t1"), DataRow("core-studio/t1")]
-    public async Task HeldRestartFollowsItsOwnerThroughAListingThatAlsoRenamesIt(string address)
+    [TestMethod, DataRow("studio/t1", false), DataRow("core-studio/t1", false), DataRow("studio/t1", true)]
+    public async Task HeldRestartFollowsItsOwnerThroughAListingThatAlsoRenamesIt(string address, bool pollFirst)
     {
         using var p = new Peer();
-        await using var s = await Connect(p, [Terminal(address, "working")], [Peer.Machine()]);
+        var child = Terminal("studio/t2", "working", parent: "studio/t1");
+        await using var s = await Connect(p, [Terminal(address, "working"), child], [Peer.Machine()]);
+        if (pollFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
         await Send(p, Status(1, "idle", terminal: address), Event(2, "removed", null, address),
-            Event(3, "restarted", Terminal(address, "idle", ms: 3), address));
-        await p.ListMachines(Peer.Machine("office")); await p.Fence();
-        p.AdvancePoll(); await p.ListMachines(Peer.Machine("office")); await p.Fence();
+            Event(3, "restarted", Terminal(address, "idle", ms: 3), address),
+            Event(4, "removed", null, "studio/t2"), Event(5, "restarted", child, "studio/t2"));
+        if (pollFirst)
+        {
+            await p.ReplyMachines(Peer.Machine("office")); await p.Call("machine.list");
+            p.Clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.IsEmpty(s.DrainNotifications());
+            await p.ReplyMachines(Peer.Machine("office"));
+        }
+        else await p.ListMachines(Peer.Machine("office"));
+        await p.Fence();
+        await p.PollRemote(Peer.Studio, "office");
 
         var agent = s.Agents.Single();
         Assert.AreEqual("office/t1", agent.Terminal.Address);
         Assert.AreEqual(3UL, agent.StatusMs);
+        Assert.AreEqual("office/t2", agent.Backstage.Single().Address);
         Assert.AreEqual(AgentStatus.Idle, agent.Status);
         Assert.IsEmpty(s.DrainNotifications());
     }
@@ -398,7 +417,7 @@ public class AgentSessionTests
         var pane = await p.Attach(s, _ => { }, target);
         s.Watch(target);
         await p.Reply(await Label(p, Peer.Studio + "/t1", "8"), new { });
-        s.Watch(null);
+        await p.Detach(pane, 4);
         await Send(p, Status(1, "idle", terminal: address));
         p.Clock.Advance(TimeSpan.FromSeconds(1));
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
@@ -407,6 +426,7 @@ public class AgentSessionTests
         await p.ListMachines(Peer.Machine()); await p.Fence();
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
         Assert.AreEqual(new NotificationChange(target, null), s.DrainNotifications().Single());
+        pane = await p.Attach(s, _ => { }, target);
         s.Watch(target);
         await p.Reply(await Label(p, Peer.Studio + "/t1", "8"), new { });
         await p.Detach(pane, 4);
@@ -458,39 +478,93 @@ public class AgentSessionTests
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("studio/t1", "idle"), Terminal("studio/t2", "idle"),
             Terminal("t3", "working")], [Peer.Machine()]);
-        if (!eventsFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
-        await Send(p, Status(1, "blocked", terminal: "studio/t1"), Status(2, "blocked", terminal: "studio/t2"),
-            Status(3, "idle", terminal: "t3"));
-        Assert.AreEqual(2, s.DrainNotifications().Count);
-
-        async Task Mirrors() => await Send(p, Event(4, "removed", null, "studio/t1"), Event(5, "removed", null, "studio/t2"),
+        await Rename(p, eventsFirst, async () => {
+            await Send(p, Status(1, "blocked", terminal: "studio/t1"), Status(2, "blocked", terminal: "studio/t2"),
+                Status(3, "idle", terminal: "t3"));
+            Assert.AreEqual(2, s.DrainNotifications().Count);
+        }, Event(4, "removed", null, "studio/t1"), Event(5, "removed", null, "studio/t2"),
             Event(6, "created", Terminal("office/t1", "working"), "office/t1"),
             Event(7, "created", Terminal("office/t2", "blocked", turn: 1), "office/t2"));
-        if (eventsFirst) { await Mirrors(); await p.Call("machine.list"); }
-        await p.ReplyMachines(Peer.Machine("office"));
-        if (!eventsFirst) await Mirrors();
-        await p.Fence();
         Assert.AreEqual(new NotificationChange(new(Peer.Studio, "t1"), null), s.DrainNotifications().Single());
         Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single(a => a.Terminal.Address == "office/t2").Status);
         p.Clock.Advance(TimeSpan.FromSeconds(1));
         Assert.AreEqual(new TerminalRef("peer", "t3"), s.DrainNotifications().Single().Notification!.Target);
     }
 
-    [TestMethod]
-    public async Task SwappedAliasesApplyTheBufferedRestartOnlyToItsConfirmedOwner()
+    [TestMethod, DataRow("paired"), DataRow("split"), DataRow("interleaved")]
+    public async Task SwappedAliasesApplyTheBufferedRestartOnlyToItsConfirmedOwner(string order)
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("a/t1", "working"), Terminal("b/t1", "working")],
             [Peer.Machine("a", "left"), Peer.Machine("b", "right")]);
-        await Send(p, Status(1, "idle", terminal: "a/t1"), Status(2, "idle", terminal: "b/t1"),
-            Event(3, "removed", null, "a/t1"), Event(4, "removed", null, "b/t1"),
-            Event(5, "created", Terminal("a/t1", "idle"), "a/t1"),
-            Event(6, "restarted", Terminal("b/t1", "working"), "b/t1"), Status(7, "idle", terminal: "b/t1"));
-        await p.ListMachines(Peer.Machine("b", "left"), Peer.Machine("a", "right")); await p.Fence();
+        await Send(p, Status(1, "idle", terminal: "a/t1"), Status(2, "idle", terminal: "b/t1"), Event(3, "removed", null, "a/t1"));
+        await p.Call("machine.list");
+        if (order != "interleaved") await Send(p, Event(4, "removed", null, "b/t1"));
+        await Send(p, Event(5, "restarted", Terminal("b/t1", "working"), "b/t1"), Status(6, "idle", terminal: "b/t1"));
+        if (order == "interleaved") await Send(p, Event(7, "removed", null, "b/t1"));
+        var echo = Event(8, "created", Terminal("a/t1", "idle"), "a/t1");
+        if (order != "split") await Send(p, echo);
+        await p.ReplyMachines(Peer.Machine("b", "left"), Peer.Machine("a", "right"));
+        if (order == "split") await Send(p, echo);
+        await p.Fence();
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target.MachineId == "left").Status);
         Assert.AreEqual(AgentStatus.Working, s.Agents.Single(a => a.Target.MachineId == "right").Status);
         p.Clock.Advance(TimeSpan.FromSeconds(1));
         Assert.AreEqual(new TerminalRef("right", "t1"), s.DrainNotifications().Single().Notification!.Target);
+    }
+
+    [TestMethod, DataRow("restarted", false), DataRow("created", false), DataRow("created", true)]
+    public async Task ASlowListingSettlesOnlyTheTurnsThatSurviveConfirmation(string arrival, bool rename)
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "working"), Terminal("t2", "working")], [Peer.Machine()]);
+        string address = rename ? "office/t1" : "studio/t1";
+        await Send(p, Status(1, "idle", terminal: "studio/t1"), Status(2, "idle", terminal: "t2"),
+            Event(3, "removed", null, "studio/t1"), Event(4, arrival, Terminal(address, "idle"), address));
+        await p.Call("machine.list");
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(new TerminalRef("peer", "t2"), s.DrainNotifications().Single().Target);
+        await p.ReplyMachines(Peer.Machine(rename ? "office" : "studio")); await p.Fence();
+        var remote = s.Agents.Single(a => !a.Machine.IsLocal);
+        Assert.AreEqual(rename ? AgentStatus.Done : AgentStatus.Idle, remote.Status);
+        if (rename) Assert.AreEqual(remote.Target, s.DrainNotifications().Single().Notification!.Target);
+        else Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod, DataRow("studio/t1"), DataRow("core-studio/t1")]
+    public async Task MissingSpellingCannotMaskTheOtherSpellingsRestart(string address)
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "idle"), Terminal("core-studio/t1", "idle")], [Peer.Machine()]);
+        await Send(p, Status(1, "blocked", terminal: address));
+        var prompt = s.DrainNotifications().Single();
+        await p.Missed(2); await p.Call("machine.list");
+        await Send(p, Event(3, "restarted", Terminal(address, "blocked"), address));
+        await p.ReplyMachines(Peer.Machine()); await p.Fence();
+        Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status);
+        Assert.AreEqual(new NotificationChange(prompt.Target, null), s.DrainNotifications().Single());
+    }
+
+    [TestMethod]
+    public async Task RestartWhileOfflineDoesNotRestoreThePreviousSessionsViewedTurn()
+    {
+        using var p = new Peer();
+        const string address = "studio/t1";
+        var target = new TerminalRef(Peer.Studio, "t1");
+        var report = Terminal(address, "idle", turn: 8, labels: Seen("7"));
+        await using var s = await Connect(p, [report], [Peer.Machine()]);
+        var pane = await p.Attach(s, _ => { }, target);
+        s.Watch(target);
+        await p.Detach(pane, 4);
+        await p.PollRemote(Peer.Studio, "studio", "unreachable");
+        await Send(p, Event(1, "removed", null, address), Event(2, "restarted", report, address));
+        await p.ListMachines(Peer.Machine(state: "unreachable")); await p.Fence();
+        await p.PollRemote(Peer.Studio, "studio");
+        pane = await p.Attach(s, _ => { }, target);
+        s.Watch(target);
+        var status = s.Agents.Single().Status;
+        await p.Detach(pane, 4);
+        Assert.AreEqual(AgentStatus.Idle, status);
     }
 
     [TestMethod, DataRow(false), DataRow(true)]

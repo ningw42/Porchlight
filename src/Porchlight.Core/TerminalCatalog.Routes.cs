@@ -39,6 +39,7 @@ internal sealed partial class TerminalCatalog
     void Release(string address, Dictionary<TerminalRef, CatalogEventKind> settled)
     {
         if (!held.Remove(address, out var hold) || hold.Arrival is not { } arrival) return;
+        hold.Arrival = null; // A swap can still need the outgoing owner's creation echo.
         if (Routes.Resolve(address) is { } route) settled[route.Target] = CatalogEventKind.Replacement;
         // A moved hold can meet a newer mirror or exit at its destination.
         if (lineage.GetValueOrDefault(address)?.Sequence > arrival.Edge.Sequence) return;
@@ -54,7 +55,8 @@ internal sealed partial class TerminalCatalog
                 removedEchoes.Remove(address);
                 // A snapshot omission is spelling-specific: the same snapshot may contain the ID.
                 if (hold.Missing) live.Remove(address); else EndLive(address, hold.Sequence);
-                if (hold.Arrival == null && Routes.Resolve(address) is { } route) settled[route.Target] = CatalogEventKind.Removal;
+                if (hold.Arrival == null && Routes.Resolve(address) is { } route && !IsLive(route.Target))
+                    settled[route.Target] = CatalogEventKind.Removal;
                 Release(address, settled);
             }
 
@@ -107,13 +109,23 @@ internal sealed partial class TerminalCatalog
             return (route.Machine.AddressOf(route.Target.LocalId), move.To.AddressOf(route.Target.LocalId));
         }
 
+        Edge RebindParent(Edge edge, bool buffered = false)
+        {
+            if (edge.Parent is not { } parent) return edge;
+            // Even a late held arrival follows the move if nobody reused the old alias.
+            var since = buffered && Routes.Resolve(parent) == null ? requestedAt : edge.ParentSince;
+            return Move(parent, since) is { } next && parent == next.Source ? edge with { Parent = next.Destination } : edge;
+        }
+
+        foreach (var hold in held.Values)
+            if (hold.Arrival is { } arrival) hold.Arrival = (arrival.Entry, RebindParent(arrival.Edge, buffered: true));
+
         // Lift *all* sources first: two machines can swap names and have the same local IDs.
         // A resync can supersede a missing spelling with another key for the same destination.
         var lifted = new Dictionary<string, (WireRecord Record, Hold? Hold, EchoOrder Order, bool WasAlias)>();
         foreach (var (address, edge) in lineage)
         {
-            var updated = edge.Parent is { } parent && Move(parent, edge.ParentSince) is { } next && parent == next.Source
-                ? edge with { Parent = next.Destination } : edge;
+            var updated = RebindParent(edge);
             if (Move(address, edge.Sequence) is not { } move)
             {
                 lineage[address] = updated;
@@ -164,7 +176,11 @@ internal sealed partial class TerminalCatalog
                 else if (hold?.Arrival == null) createdEchoes[address] = hold == null ? order : EchoOrder.RemovalFirst;
             }
         }
-        foreach (var (address, hold) in movedHolds) held[address] = hold;
+        foreach (var (address, hold) in movedHolds)
+        {
+            held[address] = hold;
+            if (Routes.Resolve(address) is { } route) settled[route.Target] = CatalogEventKind.Held;
+        }
     }
 
     void RetireRoute(Machine retired, ulong confirmedThrough, Dictionary<TerminalRef, CatalogEventKind> settled)

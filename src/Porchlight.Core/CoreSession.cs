@@ -472,12 +472,18 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     bool ObserveCatalog(CatalogChanges change, bool changed)
     {
+        if (change.Kind == CatalogEventKind.Held)
+        {
+            lock (gate) ledger.Hold(change.Target);
+            return false;
+        }
         if (change.Kind == CatalogEventKind.Rename && !changed) return false;
         var target = change.Target;
         if (supportsCheckout && changed && target != null && change.Kind is not (CatalogEventKind.Rename or CatalogEventKind.Resync))
             checkoutNames.MarkExpiredForRefresh(target.MachineId);
         // A later removal can settle a lost terminal that was already absent from the live list.
-        if (changed || change.Kind is CatalogEventKind.Replacement or CatalogEventKind.Resync || supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
+        if (changed || change.Kind is CatalogEventKind.Replacement or CatalogEventKind.Resync ||
+            supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
         {
             UpdateCatalog(change);
             return true;

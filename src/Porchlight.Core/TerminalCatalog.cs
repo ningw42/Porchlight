@@ -49,7 +49,7 @@ public sealed record LiveTerminal
 }
 
 // Single reader. Derive names and allowlist structured status at ingestion, never retain command lines or report text.
-internal enum CatalogEventKind { Other, Resync, Rename, Replacement, Status, Labels, Turn, Foreground, Title, Removal }
+internal enum CatalogEventKind { Other, Held, Resync, Rename, Replacement, Status, Labels, Turn, Foreground, Title, Removal }
 internal readonly record struct CatalogChanges(CatalogEventKind Kind, TerminalRef? Target)
 {
     readonly IReadOnlyDictionary<TerminalRef, CatalogEventKind>? settled;
@@ -210,18 +210,23 @@ internal sealed partial class TerminalCatalog
         }
         var report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Seen: Seen(labels)));
         t.TryGetProperty("foreground", out var fg);
-        var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? current?.Live?.FirstSeen ?? Sequence;
+        var existing = live.GetValueOrDefault(id!);
+        var firstSeen = existing?.FirstSeen ?? current?.Live?.FirstSeen ?? Sequence;
+        // A later creation can refresh an unconfirmed arrival, not undo its restart.
+        var hold = held.GetValueOrDefault(id!);
+        if (!snapshot && (hold?.Arrival?.Entry.Restarted == true || current == null && existing?.Restarted == true))
+            restarted = true;
         var entry = new Entry(id!, Wire.Text(t, "name"), label, report, firstSeen,
             Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg), Agent(t),
             TabTitles.Candidate(Wire.Text(t, "title"))) { Restarted = restarted };
-        if (held.TryGetValue(id!, out var hold))
+        if (hold != null)
         {
             hold.Arrival = (entry with { FirstSeen = Sequence }, edge);
             return false;
         }
         edge.SavedSpace = prior?.SavedSpace;
         lineage[id!] = edge;
-        if (live.GetValueOrDefault(id!) == entry && prior?.Parent == parent) return false;
+        if (existing == entry && prior?.Parent == parent) return false;
         live[id!] = entry;
         return true;
     }
@@ -342,7 +347,7 @@ internal sealed partial class TerminalCatalog
                     var source = LiveAddress(address);
                     createdEchoes.Remove(source);
                     held[source] = new(Sequence);
-                    return false;
+                    return observed(new(CatalogEventKind.Held, route?.Target), false);
                 }
                 var prefix = LiveTerminal.AliasOf(address);
                 if (prefix != null && owner is not { Available: true }) UnavailableAlias?.Invoke(owner?.RouteAlias ?? prefix);
@@ -360,7 +365,7 @@ internal sealed partial class TerminalCatalog
                 if (kind == CatalogEventKind.Replacement)
                 {
                     removedEchoes.Remove(address); // A new owner can reuse an unacknowledged old address.
-                    if (type == "created" && prefix != null && Routes.FindAlias(prefix) != null) BufferPossibleReassignment(prefix, address);
+                    if (prefix != null && Routes.FindAlias(prefix) != null) BufferPossibleReassignment(prefix, address);
                 }
                 if (kind == CatalogEventKind.Removal) return observed(new(kind, route?.Target), EndLive(address));
                 if (kind is not (CatalogEventKind.Replacement or CatalogEventKind.Rename) && !held.ContainsKey(address))
@@ -372,7 +377,8 @@ internal sealed partial class TerminalCatalog
                     CatalogEventKind.Other => false, _ => Observe(kind, address, data)
                 };
                 if (previous != null && live.TryGetValue(address, out var mirror)) kind = MirrorKind(previous, mirror);
-                return !held.ContainsKey(address) && observed(new(kind, route?.Target), changed);
+                if (held.ContainsKey(address)) return observed(new(CatalogEventKind.Held, route?.Target), false);
+                return observed(new(kind, route?.Target), changed);
             default: return false; // heartbeat or additive protocol extension
         }
     }
