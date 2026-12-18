@@ -205,10 +205,10 @@ public sealed partial class CoreSession
         if (supportsTerminalGet)
         {
             foreach (var probe in terminalRequests.Values)
-                if (change.IsSnapshot || change.For(probe.Target) is CatalogEventKind.Replacement or CatalogEventKind.Removal)
-                    probe.Stale = true;
+                if (change.IsSnapshot || change.BreaksContinuity(probe.Target)) probe.Stale = true;
             // A confirmed removal can follow holder_lost long after the mirror disappeared.
-            foreach (var target in change.Activity()) slots.GetValueOrDefault(target.MachineId)?.Retained.Clear();
+            foreach (var machineId in change.IsSnapshot ? slots.Keys : change.ActiveMachines())
+                slots.GetValueOrDefault(machineId)?.Retained.Clear();
         }
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warnings = supportsLayoutWrites ? string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>()) : "";
@@ -224,11 +224,7 @@ public sealed partial class CoreSession
             if (slot.Writable is { } doc)
             {
                 bool edited = doc.AppendUnplaced(next.On(slot.Machine), slot.Machine.IsLocal);
-                if (supportsTerminalGet)
-                {
-                    if (change.IsSnapshot) slot.Retained.Clear();
-                    slot.ConfirmedDead.RemoveWhere(id => IsLiveOrLaunching(slot.Machine, id));
-                }
+                if (supportsTerminalGet) slot.ConfirmedDead.RemoveWhere(id => IsLiveOrLaunching(slot.Machine, id));
                 // Known descendants are never tabs, even without terminal.get.
                 edited |= doc.Prune(id => slot.ConfirmedDead.Contains(id) || IsChild(id), supportsTerminalGet);
                 if (supportsTerminalGet) ProbeMissing(slot);

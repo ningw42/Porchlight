@@ -172,6 +172,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         if (SupportsMachineList)
         {
             machineWatch = new(time, gate, () => { if (!Stopping) Enqueue(MachineListRequest()); });
+            catalog.TerminalHeld += target => { lock (gate) ledger.Hold(target); };
             catalog.UnavailableAlias += machineWatch.ObserveAlias;
             catalog.Resynced += machineWatch.Missed;
         }
@@ -472,15 +473,9 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     bool ObserveCatalog(CatalogChanges change, bool changed)
     {
-        if (change.Kind == CatalogEventKind.Held)
-        {
-            lock (gate) ledger.Hold(change.Target);
-            return false;
-        }
         if (change.Kind == CatalogEventKind.Rename && !changed) return false;
-        var target = change.Target;
-        if (supportsCheckout && changed && target != null && change.Kind is not (CatalogEventKind.Rename or CatalogEventKind.Resync))
-            checkoutNames.MarkExpiredForRefresh(target.MachineId);
+        if (supportsCheckout && changed)
+            foreach (var machineId in change.ActiveMachines()) checkoutNames.MarkExpiredForRefresh(machineId);
         // A later removal can settle a lost terminal that was already absent from the live list.
         if (changed || change.Kind is CatalogEventKind.Replacement or CatalogEventKind.Resync ||
             supportsTerminalGet && change.Kind == CatalogEventKind.Removal)
@@ -488,7 +483,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             UpdateCatalog(change);
             return true;
         }
-        lock (gate) return ledger.ObserveUnchanged(target);
+        lock (gate) return ledger.ObserveUnchanged(change.Target);
     }
 
     void AcceptMachines(JsonElement reply)
@@ -501,18 +496,12 @@ public sealed partial class CoreSession : IAsyncDisposable
             catalog.Routes = MachineDirectory.ReadRoutes(Identity, Wire.Result(reply, MachineListId, "machine.list"));
         }
         if (machineWatch.PassivePoll) catalog.ExpireUnpairedRemovals(requestedAt);
-        var settled = new Dictionary<TerminalRef, CatalogEventKind>();
-        bool changed = !previous.Machines.SequenceEqual(catalog.Routes.Machines);
-        if (changed)
-        {
-            var current = catalog.Routes.Machines.ToDictionary(m => m.Id);
-            catalog.Rebind(previous, current, machinesConfirmedThrough, requestedAt, settled);
-            if (supportsDocuments) ReconcileLayouts(current);
-        }
+        var current = previous.Machines.SequenceEqual(catalog.Routes.Machines) ? null : catalog.Routes.Machines.ToDictionary(m => m.Id);
+        var changes = catalog.ConfirmMachines(previous, current, machinesConfirmedThrough, requestedAt);
         machinesConfirmedThrough = requestedAt;
-        catalog.SettleRemovals(machinesConfirmedThrough, settled);
-        changed |= settled.Count != 0;
-        if (changed) UpdateCatalog(new(settled));
+        if (supportsDocuments && current != null) ReconcileLayouts(current);
+        bool changed = current != null || changes.HasSettled;
+        if (changed) UpdateCatalog(changes);
         lock (gate)
         {
             if (!Stopping) machineWatch.Confirmed(directory, catalog.HasHolds);

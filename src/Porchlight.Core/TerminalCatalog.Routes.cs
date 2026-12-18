@@ -15,14 +15,21 @@ internal sealed partial class TerminalCatalog
     readonly Dictionary<TerminalRef, ulong> pendingExits = [];
     public bool HasHolds => held.Count != 0;
 
+    void HoldForConfirmation(string address, TerminalRef target)
+    {
+        held[address] = new(Sequence);
+        TerminalHeld?.Invoke(target);
+    }
+
     // A swap or chain can create a mirror on an alias that still names a different
     // owner. Even a previously empty address must stay out of that owner's layout.
-    void BufferPossibleReassignment(string alias, string address)
+    void BufferPossibleReassignment(string address, TerminalRef target, bool created)
     {
         if (held.Count == 0 || held.ContainsKey(address)) return;
-        string id = LiveTerminal.LocalIdOf(address);
-        if (!held.Keys.Any(old => LiveTerminal.LocalIdOf(old) == id || Routes.Resolve(old)?.Machine.RouteAlias == alias)) return;
-        held.Add(address, new(Sequence));
+        // A restart is ambiguous only if another machine could be moving this ID here.
+        if (!held.Keys.Any(old => Routes.Resolve(old)?.Target is { } prior &&
+            (prior.MachineId == target.MachineId ? created : prior.LocalId == target.LocalId))) return;
+        HoldForConfirmation(address, target);
         if (live.ContainsKey(address)) removedEchoes.Add(address);
     }
 
@@ -39,15 +46,23 @@ internal sealed partial class TerminalCatalog
     void Release(string address, Dictionary<TerminalRef, CatalogEventKind> settled)
     {
         if (!held.Remove(address, out var hold) || hold.Arrival is not { } arrival) return;
-        hold.Arrival = null; // A swap can still need the outgoing owner's creation echo.
         if (Routes.Resolve(address) is { } route) settled[route.Target] = CatalogEventKind.Replacement;
-        // A moved hold can meet a newer mirror or exit at its destination.
+        // Never restore a pre-exit arrival over a later full record.
         if (lineage.GetValueOrDefault(address)?.Sequence > arrival.Edge.Sequence) return;
-        live[address] = arrival.Entry.Address == address ? arrival.Entry : arrival.Entry with { Address = address };
+        live[address] = arrival.Entry with { Address = address };
         lineage[address] = arrival.Edge;
     }
 
-    public void SettleRemovals(ulong confirmedThrough, Dictionary<TerminalRef, CatalogEventKind> settled)
+    public CatalogChanges ConfirmMachines(GatewayRoutes previous, IReadOnlyDictionary<string, Machine>? current,
+        ulong confirmedThrough, ulong requestedAt)
+    {
+        var settled = new Dictionary<TerminalRef, CatalogEventKind>();
+        if (current != null) Rebind(previous, current, confirmedThrough, requestedAt, settled);
+        SettleRemovals(requestedAt, settled);
+        return new(settled);
+    }
+
+    void SettleRemovals(ulong confirmedThrough, Dictionary<TerminalRef, CatalogEventKind> settled)
     {
         foreach (var (address, hold) in held)
             if (hold.Sequence <= confirmedThrough)
@@ -55,9 +70,13 @@ internal sealed partial class TerminalCatalog
                 removedEchoes.Remove(address);
                 // A snapshot omission is spelling-specific: the same snapshot may contain the ID.
                 if (hold.Missing) live.Remove(address); else EndLive(address, hold.Sequence);
-                if (hold.Arrival == null && Routes.Resolve(address) is { } route && !IsLive(route.Target))
-                    settled[route.Target] = CatalogEventKind.Removal;
-                Release(address, settled);
+                // Without a swap, a removal after the arrival ends that same session.
+                if (hold.Arrival is { } arrival && arrival.Edge.Sequence >= hold.Sequence) Release(address, settled);
+                else
+                {
+                    held.Remove(address);
+                    if (Routes.Resolve(address) is { } route && !IsLive(route.Target)) settled[route.Target] = CatalogEventKind.Removal;
+                }
             }
 
         // Rebind and Release have established ownership. Before publishing, end any
@@ -86,7 +105,7 @@ internal sealed partial class TerminalCatalog
             }
     }
 
-    public void Rebind(GatewayRoutes previous, IReadOnlyDictionary<string, Machine> current,
+    void Rebind(GatewayRoutes previous, IReadOnlyDictionary<string, Machine> current,
         ulong confirmedThrough, ulong requestedAt, Dictionary<TerminalRef, CatalogEventKind> settled)
     {
         var aliases = current.Values.Select(m => m.RouteAlias).ToHashSet();
@@ -99,14 +118,14 @@ internal sealed partial class TerminalCatalog
         }
         if (moves.Count == 0) return;
 
-        (string Source, string Destination)? Move(string address, ulong sequence)
+        (string Source, string Destination, TerminalRef Target)? Move(string address, ulong sequence)
         {
             if (previous.Resolve(address) is not { Machine.RouteAlias: { } alias } route ||
                 !moves.TryGetValue(alias, out var move)) return null;
             // Events first: the removal separates this owner's original record and parent
             // links from the arrival, even when both postdate the prior confirmation.
             if (sequence > move.Through && (!held.TryGetValue(address, out var hold) || sequence > hold.Sequence)) return null;
-            return (route.Machine.AddressOf(route.Target.LocalId), move.To.AddressOf(route.Target.LocalId));
+            return (route.Machine.AddressOf(route.Target.LocalId), move.To.AddressOf(route.Target.LocalId), route.Target);
         }
 
         Edge RebindParent(Edge edge, bool buffered = false)
@@ -122,7 +141,7 @@ internal sealed partial class TerminalCatalog
 
         // Lift *all* sources first: two machines can swap names and have the same local IDs.
         // A resync can supersede a missing spelling with another key for the same destination.
-        var lifted = new Dictionary<string, (WireRecord Record, Hold? Hold, EchoOrder Order, bool WasAlias)>();
+        var lifted = new Dictionary<string, (TerminalRef Target, WireRecord Record, Hold? Hold, EchoOrder Order, bool WasAlias)>();
         foreach (var (address, edge) in lineage)
         {
             var updated = RebindParent(edge);
@@ -136,13 +155,13 @@ internal sealed partial class TerminalCatalog
             createdEchoes.Remove(address, out var order);
             var record = new WireRecord(address, updated, entry);
             if (!lifted.TryGetValue(move.Destination, out var prior) || record.Supersedes(prior.Record))
-                lifted[move.Destination] = (record, held.GetValueOrDefault(address), order, address == move.Source);
+                lifted[move.Destination] = (move.Target, record, held.GetValueOrDefault(address), order, address == move.Source);
         }
         var movedHolds = new List<(string Address, Hold Hold)>();
         foreach (var (address, hold) in held)
         {
             if (live.ContainsKey(address) || Move(address, hold.Sequence) is not { } move) continue;
-            if (hold.Arrival != null && Routes.Resolve(address) is { } owner && owner.Target != Routes.Resolve(move.Destination)?.Target)
+            if (hold.Arrival != null && Routes.Resolve(address) is { } owner && owner.Target != move.Target)
             {
                 // A reused alias holds the incoming owner's mirror. Pair it below.
                 Release(address, settled);
@@ -150,36 +169,48 @@ internal sealed partial class TerminalCatalog
             }
             held.Remove(address);
             // Only a live mirror without an arrival can be a split rename echo. A
-            // replacement or an already lost tab still needs its original confirmation.
+            // replacement or an already lost mirror still needs its original confirmation.
             if (hold.Arrival != null || !lifted.TryGetValue(move.Destination, out var prior) || prior.Record.Live == null)
                 movedHolds.Add((move.Destination, hold));
         }
-        foreach (var (address, (record, hold, order, wasAlias)) in lifted)
+        foreach (var (address, hold) in movedHolds)
+        {
+            // Apply subsequent partial updates to the newest full record, without
+            // publishing it or losing the restart while confirmation is outstanding.
+            if (hold.Arrival is { } arrival && lineage.TryGetValue(address, out var newer) && newer.Sequence > arrival.Edge.Sequence)
+            {
+                if (!live.TryGetValue(address, out var mirror)) continue; // The newer mirror already exited.
+                hold.Arrival = (mirror with { Restarted = mirror.Restarted || arrival.Entry.Restarted }, newer);
+            }
+            held[address] = hold;
+        }
+        foreach (var (address, (target, record, hold, order, wasAlias)) in lifted)
         {
             var (source, edge, entry) = record;
             // Only an actual, obsolete alias can produce a late removal echo.
             if (wasAlias && entry != null && hold == null) removedEchoes.Add(source);
             if (lineage.TryGetValue(address, out var buffered)) buffered.SavedSpace = edge.SavedSpace;
             else lineage.Add(address, edge);
-            if (entry == null || Routes.Resolve(address) is not { } route) continue;
+            if (entry == null) continue;
+            if (held.ContainsKey(address))
+            {
+                lineage[address] = edge;
+                live[address] = entry with { Address = address };
+                continue;
+            }
             if (live.TryGetValue(address, out var mirror))
             {
-                settled[route.Target] = MirrorKind(entry, mirror);
+                settled[target] = MirrorKind(entry, mirror);
                 live[address] = mirror with { FirstSeen = entry.FirstSeen };
             }
-            else if (buffered != null) settled[route.Target] = CatalogEventKind.Removal; // The mirror already exited.
+            else if (buffered != null) settled[target] = CatalogEventKind.Removal; // The mirror already exited.
             else
             {
-                settled[route.Target] = CatalogEventKind.Rename;
+                settled[target] = CatalogEventKind.Rename;
                 live[address] = entry with { Address = address };
                 if (hold is { Missing: true }) held[address] = new(hold.Sequence, missing: true);
-                else if (hold?.Arrival == null) createdEchoes[address] = hold == null ? order : EchoOrder.RemovalFirst;
+                else createdEchoes[address] = hold == null ? order : EchoOrder.RemovalFirst;
             }
-        }
-        foreach (var (address, hold) in movedHolds)
-        {
-            held[address] = hold;
-            if (Routes.Resolve(address) is { } route) settled[route.Target] = CatalogEventKind.Held;
         }
     }
 

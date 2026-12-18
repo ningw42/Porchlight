@@ -128,9 +128,9 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
 
     // Keep the original deadline. If it passes before ownership is known, only a
     // continuing session can still deliver the turn when its hold is confirmed.
-    public void Hold(TerminalRef? target)
+    public void Hold(TerminalRef target)
     {
-        if (target != null && entries.GetValueOrDefault(target) is { Pending: not null, SettleState: Settlement.Unheld } entry)
+        if (entries.GetValueOrDefault(target) is { Pending: not null, SettleState: Settlement.Unheld } entry)
             entry.SettleState = Settlement.Held;
     }
 
@@ -181,7 +181,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             Baseline(entry); entries.Remove(lost);
         }
         foreach (var target in offlineViewed.Keys)
-            if (!offline.Contains(target.MachineId) || change.For(target) is CatalogEventKind.Replacement or CatalogEventKind.Removal)
+            if (!offline.Contains(target.MachineId) || change.BreaksContinuity(target))
                 offlineViewed.Remove(target);
     }
 
