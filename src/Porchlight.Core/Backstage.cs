@@ -27,29 +27,49 @@ internal sealed partial class TerminalCatalog
     }
     readonly Dictionary<string, Edge> lineage = [];
 
-    // Rebuild on projection: buffered wire addresses acquire an owner only from the current roster.
-    readonly record struct ResolvedTerminal(Machine Machine, Edge Edge, Entry? Live);
-    readonly Dictionary<TerminalRef, ResolvedTerminal> resolvedLineage = [];
-    public bool IsChild(TerminalRef target) => resolvedLineage.TryGetValue(target, out var t) && t.Edge.Parent != null;
-    public bool IsLive(TerminalRef target) => resolvedLineage.GetValueOrDefault(target).Live != null;
-
-    ResolvedTerminal? Projected(string address) => Routes.Resolve(address) is { } route &&
-        resolvedLineage.TryGetValue(route.Target, out var terminal) ? terminal : null;
-
-    void ResolveLineage()
+    readonly record struct WireRecord(string Address, Edge Edge, Entry? Live)
     {
-        resolvedLineage.Clear();
-        foreach (var (address, edge) in lineage)
+        // Full records win by sequence. A conflicting snapshot must never promote a child to a tab.
+        public bool Supersedes(WireRecord other)
         {
-            if (Routes.Resolve(address) is not { } route) continue;
-            // Prefer the latest full record. A conflicting snapshot must never promote a child to a tab.
-            if (resolvedLineage.TryGetValue(route.Target, out var prior) && (prior.Edge.Sequence > edge.Sequence ||
-                prior.Edge.Sequence == edge.Sequence && prior.Edge.Parent != null && edge.Parent == null)) continue;
-            resolvedLineage[route.Target] = new(route.Machine, edge, live.GetValueOrDefault(address));
+            if (Edge.Sequence != other.Edge.Sequence) return Edge.Sequence > other.Edge.Sequence;
+            if ((Edge.Parent == null) != (other.Edge.Parent == null)) return Edge.Parent != null;
+            return string.CompareOrdinal(Address, other.Address) < 0;
         }
     }
 
-    IReadOnlyList<BackstageTerminal> ProjectBackstage(MachineDirectory directory, IReadOnlyDictionary<string, SpaceLayout>? layouts)
+    // Intake and layout checks can run between mutations and publication. Read the current wire maps.
+    WireRecord? Current(TerminalRef target)
+    {
+        WireRecord? result = null;
+        foreach (var address in Routes.Spellings(target))
+        {
+            if (!lineage.TryGetValue(address, out var edge)) continue;
+            var record = new WireRecord(address, edge, live.GetValueOrDefault(address));
+            if (result == null || record.Supersedes(result.Value)) result = record;
+        }
+        return result;
+    }
+
+    public bool IsChild(TerminalRef target) => Current(target)?.Edge.Parent != null;
+    public bool IsLive(TerminalRef target) => Current(target)?.Live != null;
+    WireRecord? Current(string address) => Routes.Resolve(address) is { } route ? Current(route.Target) : null;
+    string LiveAddress(string address) => Current(address)?.Live?.Address ?? address;
+
+    Dictionary<TerminalRef, WireRecord> ResolveLineage()
+    {
+        var records = new Dictionary<TerminalRef, WireRecord>();
+        foreach (var (address, edge) in lineage)
+        {
+            if (Routes.Resolve(address) is not { } route) continue;
+            var record = new WireRecord(address, edge, live.GetValueOrDefault(address));
+            if (!records.TryGetValue(route.Target, out var prior) || record.Supersedes(prior)) records[route.Target] = record;
+        }
+        return records;
+    }
+
+    IReadOnlyList<BackstageTerminal> ProjectBackstage(MachineDirectory directory, IReadOnlyDictionary<string, SpaceLayout>? layouts,
+        IReadOnlyDictionary<TerminalRef, WireRecord> resolvedLineage)
     {
         var spaces = new Dictionary<(string, string), TerminalSpace>();
         foreach (var machine in directory.Machines)
@@ -61,9 +81,9 @@ internal sealed partial class TerminalCatalog
         var tabs = directory.Terminals.ToDictionary(t => t.Target);
         var nodes = new List<BackstageTerminal>();
         var pending = new Stack<(TerminalRef Target, BackstageTerminal? Parent)>();
-        foreach (var (root, (origin, edge, rootEntry)) in resolvedLineage)
+        foreach (var (root, (_, edge, rootEntry)) in resolvedLineage)
         {
-            if (edge.Parent != null || !origin.Available) continue;
+            if (edge.Parent != null || directory.FindMachine(root.MachineId) is not { Available: true } origin) continue;
             var tab = tabs.GetValueOrDefault(root);
             var saved = layouts?.GetValueOrDefault(origin.Id)?.Locate(root.LocalId, null).SpaceId;
             if (saved != null || rootEntry != null) edge.SavedSpace = saved;
@@ -78,9 +98,8 @@ internal sealed partial class TerminalCatalog
                 foreach (var target in children[current.Target])
                 {
                     if (!visited.Add(target)) continue;
-                    var (machine, _, entry) = resolvedLineage[target];
                     var parent = current.Parent;
-                    if (entry != null && machine.Available)
+                    if (resolvedLineage[target].Live is { } entry && directory.FindMachine(target.MachineId) is { Available: true } machine)
                     {
                         if (awaiting) directory.PendingPlacements.Add(target);
                         if (id != null)

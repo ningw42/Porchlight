@@ -19,14 +19,9 @@ public class RemoteTests
         return await open;
     }
 
-    static async Task<CoreSession> OpenRoster(Peer p, object[]? machines = null, bool metadata = false, params object[] terminals)
-    {
-        var open = p.Open();
-        await p.Hello(machines: true, docs: metadata, exec: metadata, save: metadata);
-        await p.ListMachines(machines ?? [Peer.Machine(state: "connecting")]);
-        await p.Call("events.subscribe"); await p.Reply(2, new { channel = 9, seq = 80, terminals });
-        return await open;
-    }
+    static Task<CoreSession> OpenRoster(Peer p, object[]? machines = null, bool metadata = false, params object[] terminals) =>
+        p.OpenSnapshot(terminals, docs: metadata, exec: metadata, save: metadata,
+            machines: machines ?? [Peer.Machine(state: "connecting")]);
 
     static async Task ExpectMachinePoll(Peer p)
     {

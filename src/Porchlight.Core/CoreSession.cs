@@ -33,7 +33,6 @@ public sealed partial class CoreSession : IAsyncDisposable
     bool helloAuto, closing, finished;
     bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
     const int MachineListId = 4;
-    IReadOnlyList<Machine> Machines => catalog.Routes.Machines;
     MachineDirectory directory = new([], []);
     readonly TimeProvider time;
     MachineWatch? machineWatch;
@@ -156,7 +155,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (reply.Channel != 0 || reply.Kind != Kind.Data) throw new InvalidDataException();
             listing = Wire.Result(reply.Bytes, MachineListId, "machine.list");
         }
-        catalog.Routes = MachineDirectory.ReadMachines(Identity, listing);
+        catalog.Routes = MachineDirectory.ReadRoutes(Identity, listing);
         await Wire.WriteAsync(pipe, new(0, Kind.Data, Wire.Request(2, "events.subscribe", new { })), ct).ConfigureAwait(false);
         // Event stream (unlike attach) can beat the RPC result. Buffer at most its initial credit.
         var early = new List<Frame>(); int bytes = 0;
@@ -181,13 +180,13 @@ public sealed partial class CoreSession : IAsyncDisposable
         foreach (var e in early)
         {
             if (e.Channel != events) throw new InvalidDataException();
-            catalog.Consume(e.Bytes, directory, ObserveCatalog);
+            catalog.Consume(e.Bytes, ObserveCatalog);
             if (e.Bytes.Length != 0) await Wire.WriteAsync(pipe, Wire.Credit(e), ct).ConfigureAwait(false);
         }
         if (supportsDocuments)
         {
             catalog.DocumentChanged += alias => {
-                if (directory.FindAlias(alias) is { Available: true } machine) RequestDocument(machine);
+                if (catalog.Routes.FindAlias(alias) is { Available: true } machine) RequestDocument(machine);
             };
             catalog.Resynced += RefreshDocuments;
         }
@@ -202,7 +201,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     }
 
     // Under gate, the latest listing may already have retired a still-visible machine.
-    Machine? AvailableMachine(string machineId) => Machines.FirstOrDefault(m => m.Id == machineId && m.Available);
+    Machine? AvailableMachine(string machineId) => catalog.Routes.Machines.FirstOrDefault(m => m.Id == machineId && m.Available);
 
     Machine? TerminalMachine(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
         directory.Contains(target, role) ? AvailableMachine(target.MachineId) : null;
@@ -431,7 +430,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes, directory, ObserveCatalog)) CatalogChanged?.Invoke();
+                if (catalog.Consume(f.Bytes, ObserveCatalog)) CatalogChanged?.Invoke();
                 lock (gate) if (!Stopping && f.Bytes.Length != 0)
                 {
                     Enqueue(Wire.Credit(f));
@@ -539,13 +538,13 @@ public sealed partial class CoreSession : IAsyncDisposable
         lock (gate)
         {
             requestedAt = machineWatch?.RequestedAt ?? throw new InvalidDataException();
-            catalog.Routes = MachineDirectory.ReadMachines(Identity, Wire.Result(reply, MachineListId, "machine.list"));
+            catalog.Routes = MachineDirectory.ReadRoutes(Identity, Wire.Result(reply, MachineListId, "machine.list"));
         }
         if (machineWatch.PassivePoll) catalog.ExpireUnpairedRemovals(requestedAt);
-        bool changed = !previous.Machines.SequenceEqual(Machines);
+        bool changed = !previous.Machines.SequenceEqual(catalog.Routes.Machines);
         if (changed)
         {
-            var current = Machines.ToDictionary(m => m.Id);
+            var current = catalog.Routes.Machines.ToDictionary(m => m.Id);
             catalog.Rebind(previous, current, machinesConfirmedThrough, requestedAt);
             if (supportsDocuments) ReconcileLayouts(current);
         }

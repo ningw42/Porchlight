@@ -31,7 +31,7 @@ public sealed partial class CoreSession
 
     void RefreshDocuments()
     {
-        foreach (var machine in Machines)
+        foreach (var machine in catalog.Routes.Machines)
             if (machine.Available) RequestDocument(machine);
     }
 
@@ -53,7 +53,7 @@ public sealed partial class CoreSession
                 documentRequests.Remove(slot.RequestId);
             }
         }
-        foreach (var machine in Machines)
+        foreach (var machine in catalog.Routes.Machines)
             if (machine.Available && !slots.ContainsKey(machine.Id)) RequestDocument(machine);
     }
 

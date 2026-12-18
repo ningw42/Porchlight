@@ -128,11 +128,12 @@ sealed class Peer : IDisposable
         return await CoreSession.FromConnectedPipeAsync(await OpenStreamAsync(token).ConfigureAwait(false), token, Clock).ConfigureAwait(false);
     }
     internal async Task<CoreSession> OpenSnapshot(object[] terminals, bool docs, bool remote = false,
-        bool save = false, bool run = false, bool exec = false, bool terminalGet = false)
+        bool save = false, bool run = false, bool exec = false, bool terminalGet = false, object[]? machines = null)
     {
         var opening = Open();
-        await Hello(docs: docs, machines: remote, save: save, run: run, exec: exec, terminalGet: terminalGet);
-        if (remote) await ListMachines(Machine());
+        if (remote) machines ??= [Machine()];
+        await Hello(docs: docs, machines: machines != null, save: save, run: run, exec: exec, terminalGet: terminalGet);
+        if (machines != null) await ListMachines(machines);
         await Reply((await Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals });
         return await opening.WaitAsync(TimeSpan.FromSeconds(4));
     }

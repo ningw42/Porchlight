@@ -60,7 +60,7 @@ internal sealed partial class TerminalCatalog
             }
     }
 
-    public void Rebind(MachineDirectory.GatewayRoutes previous, IReadOnlyDictionary<string, Machine> current,
+    public void Rebind(GatewayRoutes previous, IReadOnlyDictionary<string, Machine> current,
         ulong confirmedThrough, ulong requestedAt)
     {
         var aliases = current.Values.Select(m => m.RouteAlias).ToHashSet();
@@ -84,7 +84,8 @@ internal sealed partial class TerminalCatalog
         }
 
         // Lift *all* sources first: two machines can swap names and have the same local IDs.
-        var lifted = new List<(string Address, Edge Edge, Entry? Entry, Hold? Hold, EchoOrder Order)>();
+        // A resync can supersede a missing spelling with another key for the same destination.
+        var lifted = new Dictionary<string, (WireRecord Record, Hold? Hold, EchoOrder Order, bool WasAlias)>();
         foreach (var (address, edge) in lineage)
         {
             var updated = edge.Parent is { } parent && Move(parent, edge.ParentSince) is { } next && parent == next.Source
@@ -97,16 +98,18 @@ internal sealed partial class TerminalCatalog
             lineage.Remove(address);
             live.Remove(address, out var entry);
             createdEchoes.Remove(address, out var order);
-            var hold = held.GetValueOrDefault(address);
-            // Only the old alias becomes obsolete; the ID remains a valid spelling after a rename.
-            if (entry != null && hold == null) removedEchoes.Add(move.Source);
-            lifted.Add((move.Destination, updated, entry, hold, order));
+            var record = new WireRecord(address, updated, entry);
+            if (!lifted.TryGetValue(move.Destination, out var prior) || record.Supersedes(prior.Record))
+                lifted[move.Destination] = (record, held.GetValueOrDefault(address), order, address == move.Source);
         }
         foreach (var address in held.Keys)
             if (!live.ContainsKey(address) && previous.Resolve(address)?.Machine.RouteAlias is { } alias && moves.ContainsKey(alias))
                 Release(address);
-        foreach (var (address, edge, entry, hold, order) in lifted)
+        foreach (var (address, (record, hold, order, wasAlias)) in lifted)
         {
+            var (source, edge, entry) = record;
+            // Only an actual, obsolete alias can produce a late removal echo.
+            if (wasAlias && entry != null && hold == null) removedEchoes.Add(source);
             if (lineage.TryGetValue(address, out var buffered)) buffered.SavedSpace = edge.SavedSpace;
             else lineage.Add(address, edge);
             if (entry == null) continue;
