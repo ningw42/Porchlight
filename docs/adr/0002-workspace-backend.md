@@ -7,11 +7,11 @@ Porchlight’s WinUI shell currently couples directly to `herdr-core` sessions, 
 Boxes and arrows show target dependency direction, not concrete projects or type names.
 
 ```mermaid
-flowchart TD
-    Shell["GUI shell (Porchlight.App)"] --> Workspace["Workspace contract (model, operations, attachment, capabilities)"]
-    Shell --> View["Terminal view (TermControl or ADR-0001)"]
-    Herdr["Herdr backend (herdr-core)"] --> Workspace
-    Rex["Rex backend (future)"] --> Workspace
+flowchart LR
+    Shell["GUI shell (Porchlight.App)"] -->|uses| Workspace["Workspace contract (model, operations, attachment, capabilities)"]
+    Shell -->|hosts| View["Terminal view (TermControl or ADR-0001)"]
+    Herdr["Herdr backend (herdr-core)"] -->|implements| Workspace
+    Rex["Rex backend (future)"] -->|implements| Workspace
 ```
 
 | Layer | Owns |
