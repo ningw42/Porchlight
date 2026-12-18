@@ -50,6 +50,7 @@
 
 # Agents and notifications
 
+- Classify continuity in `TerminalCatalog` and publish all confirmed `TerminalRef` outcomes with the directory under one gate. A restart breaks continuity even with an identical report; only a changed rename mirror needs a silent resync. Keep turn timers, alerts and read history in `AgentLedger`. If a turn expires during a hold, deliver it only after continuity is confirmed.
 - Supervise only placed Root (`parent == null`) reporting terminals for `Agents`, attention, notifications, and coalesced per-terminal `porchlight.seen` writes (respecting lower shared watermarks as unread and falling back to local read history when absent).
 - Treat snapshots, resyncs, replacements, and newly connected routes as silent baselines, hold `working -> idle` briefly for the matching `turn` event, and re-validate `Watch` under `gate` against an uncovered, live `Workspace` lease.
 - Keep notification rules out of the ledger, attention and `porchlight.seen`. Drain deliveries and edits FIFO on the owner thread across re-entrant callbacks and failures. Track cards (including hidden ones) and toasts until the channel accepts removal; tightening withdraws affected notices, enabling never replays.

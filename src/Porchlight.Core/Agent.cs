@@ -13,8 +13,4 @@ public sealed record AgentNotification(TerminalRef Target, NotificationKind Kind
 public sealed record NotificationChange(TerminalRef Target, AgentNotification? Notification);
 
 internal sealed record AgentReport(AgentStatus? State = null, InputRequest? Kind = null, ulong? StatusMs = null,
-    ulong Turn = 0, ulong? Seen = null)
-{
-    // Timestamp and prompt kind affect presentation, not the supervised turn.
-    public bool SameSupervision(AgentReport other) => State == other.State && Turn == other.Turn && Seen == other.Seen;
-}
+    ulong Turn = 0, ulong? Seen = null);

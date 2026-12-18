@@ -50,7 +50,33 @@ public sealed record LiveTerminal
 
 // Single reader. Derive names and allowlist structured status at ingestion, never retain command lines or report text.
 internal enum CatalogEventKind { Other, Resync, Rename, Replacement, Status, Labels, Turn, Foreground, Title, Removal }
-internal readonly record struct CatalogEvent(CatalogEventKind Kind, string? Address);
+internal readonly record struct CatalogChanges(CatalogEventKind Kind, TerminalRef? Target)
+{
+    readonly IReadOnlyDictionary<TerminalRef, CatalogEventKind>? settled;
+    public CatalogChanges(IReadOnlyDictionary<TerminalRef, CatalogEventKind> settled)
+        : this(CatalogEventKind.Other, null) => this.settled = settled;
+
+    public bool HasSettled => settled?.Count > 0;
+    public bool IsSnapshot => Kind == CatalogEventKind.Resync && Target == null;
+
+    static bool BreaksContinuity(CatalogEventKind kind) => kind is CatalogEventKind.Replacement or CatalogEventKind.Removal;
+    public bool BreaksContinuity(TerminalRef target) => BreaksContinuity(For(target));
+
+    // A rename mirror is not terminal activity, even when it refreshes the agent's report.
+    static bool IsActivity(CatalogEventKind kind) => BreaksContinuity(kind) || kind is CatalogEventKind.Status or
+        CatalogEventKind.Turn or CatalogEventKind.Labels or CatalogEventKind.Foreground or CatalogEventKind.Title;
+
+    public IEnumerable<string> ActiveMachines()
+    {
+        if (Target != null && IsActivity(Kind)) yield return Target.MachineId;
+        if (settled != null)
+            foreach (var (target, kind) in settled)
+                if (IsActivity(kind)) yield return target.MachineId;
+    }
+
+    public CatalogEventKind For(TerminalRef target) => IsSnapshot || Target == target ? Kind :
+        settled?.GetValueOrDefault(target) ?? CatalogEventKind.Other;
+}
 
 internal sealed partial class TerminalCatalog
 {
@@ -68,6 +94,8 @@ internal sealed partial class TerminalCatalog
         ulong FirstSeen, string? LaunchFolder, string? ForegroundFolder,
         ProgramName Launch, ProgramName? Foreground, ProgramName? Agent, string? TitleCandidate)
     {
+        // Only a creation can turn out to be a rename echo. Partial observations keep this fact.
+        public bool Restarted { get; init; }
         public string? Folder => ForegroundFolder ?? LaunchFolder;
         public ProgramName Program => Agent ?? Foreground ?? Launch;
         public string Title => TabTitles.Format(Address, Name, Program, Agent != null, TitleCandidate);
@@ -81,6 +109,7 @@ internal sealed partial class TerminalCatalog
     // still sort strictly after any listing already dispatched by this reader.
     ulong wireSequence;
     public ulong Sequence { get; private set; }
+    public event Action<TerminalRef>? TerminalHeld;
     public event Action<string>? UnavailableAlias;
     public event Action<string?>? DocumentChanged;
     public event Action? Resynced;
@@ -164,7 +193,7 @@ internal sealed partial class TerminalCatalog
         return removed;
     }
 
-    bool Update(JsonElement t, bool snapshot = false)
+    bool Update(JsonElement t, bool snapshot = false, bool restarted = false)
     {
         var id = t.GetProperty("address").GetString();
         if (!Accepts(id)) return false;
@@ -189,17 +218,23 @@ internal sealed partial class TerminalCatalog
         }
         var report = ReadStatus(t, new(Turn: Wire.Number(t, "turn") ?? 0, Seen: Seen(labels)));
         t.TryGetProperty("foreground", out var fg);
-        var firstSeen = live.GetValueOrDefault(id!)?.FirstSeen ?? current?.Live?.FirstSeen ?? Sequence;
+        var existing = live.GetValueOrDefault(id!);
+        var firstSeen = existing?.FirstSeen ?? current?.Live?.FirstSeen ?? Sequence;
+        // A later creation can refresh an unconfirmed arrival, not undo its restart.
+        var hold = held.GetValueOrDefault(id!);
+        if (!snapshot && (hold?.Arrival?.Entry.Restarted == true || current == null && existing?.Restarted == true))
+            restarted = true;
         var entry = new Entry(id!, Wire.Text(t, "name"), label, report, firstSeen,
-            Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg), Agent(t), TabTitles.Candidate(Wire.Text(t, "title")));
-        if (held.TryGetValue(id!, out var hold))
+            Folder(t), Folder(fg), programs.FromArgv(t) ?? programs.Shell, programs.FromArgv(fg), Agent(t),
+            TabTitles.Candidate(Wire.Text(t, "title"))) { Restarted = restarted };
+        if (hold != null)
         {
             hold.Arrival = (entry with { FirstSeen = Sequence }, edge);
             return false;
         }
         edge.SavedSpace = prior?.SavedSpace;
         lineage[id!] = edge;
-        if (live.GetValueOrDefault(id!) == entry && prior?.Parent == parent) return false;
+        if (existing == entry && prior?.Parent == parent) return false;
         live[id!] = entry;
         return true;
     }
@@ -258,7 +293,7 @@ internal sealed partial class TerminalCatalog
             (updated.Agent == null ? updated.Foreground != prior.Foreground : updated.TitleCandidate != prior.TitleCandidate);
     }
 
-    public bool Consume(ReadOnlySpan<byte> bytes, Func<CatalogEvent, bool, bool> observed)
+    public bool Consume(ReadOnlySpan<byte> bytes, Func<CatalogChanges, bool, bool> observed)
     {
         bool changed = false;
         while (!bytes.IsEmpty)
@@ -286,7 +321,7 @@ internal sealed partial class TerminalCatalog
         partial.SetLength(0);
     }
 
-    bool Apply(JsonElement msg, Func<CatalogEvent, bool, bool> observed)
+    bool Apply(JsonElement msg, Func<CatalogChanges, bool, bool> observed)
     {
         var p = msg.GetProperty("params");
         switch (msg.GetProperty("method").GetString())
@@ -312,13 +347,20 @@ internal sealed partial class TerminalCatalog
                     return false;
                 }
                 if (!p.TryGetProperty("terminal", out var terminal) || terminal.GetString() is not { } address || !Accepts(address)) return false;
-                if (type == "removed" && removedEchoes.Remove(address)) return false;
-                var owner = Routes.Resolve(address)?.Machine;
-                if (type == "removed" && owner is { IsLocal: false })
+                if (type == "removed" && removedEchoes.Remove(address))
+                {
+                    // Until the roster confirms a swap, this could be the arrival's own removal.
+                    if (held.TryGetValue(address, out var pending)) held[address] = new(Sequence) { Arrival = pending.Arrival };
+                    return false;
+                }
+                var route = Routes.Resolve(address);
+                var owner = route?.Machine;
+                if (type == "removed" && route is { Machine.IsLocal: false } remote)
                 {
                     var source = LiveAddress(address);
                     createdEchoes.Remove(source);
                     held[source] = new(Sequence);
+                    TerminalHeld?.Invoke(remote.Target);
                     return false;
                 }
                 var prefix = LiveTerminal.AliasOf(address);
@@ -337,17 +379,23 @@ internal sealed partial class TerminalCatalog
                 if (kind == CatalogEventKind.Replacement)
                 {
                     removedEchoes.Remove(address); // A new owner can reuse an unacknowledged old address.
-                    if (type == "created" && prefix != null && Routes.FindAlias(prefix) != null) BufferPossibleReassignment(prefix, address);
+                    if (prefix != null && route is { } bound && bound.Machine.RouteAlias == prefix)
+                        BufferPossibleReassignment(address, bound.Target, type == "created");
                 }
-                if (kind == CatalogEventKind.Removal) return observed(new(kind, address), EndLive(address));
+                if (kind == CatalogEventKind.Removal) return observed(new(kind, route?.Target), EndLive(address));
                 if (kind is not (CatalogEventKind.Replacement or CatalogEventKind.Rename) && !held.ContainsKey(address))
                     address = LiveAddress(address);
                 if (kind != CatalogEventKind.Replacement && held.GetValueOrDefault(address) is { Arrival: null }) return false;
+                var previous = kind == CatalogEventKind.Rename ? Current(address)?.Live : null;
                 bool changed = kind switch {
-                    CatalogEventKind.Replacement or CatalogEventKind.Rename => Update(data),
+                    CatalogEventKind.Replacement or CatalogEventKind.Rename => Update(data, restarted: type == "restarted"),
                     CatalogEventKind.Other => false, _ => Observe(kind, address, data)
                 };
-                return !held.ContainsKey(address) && observed(new(kind, address), changed);
+                if (previous != null && live.TryGetValue(address, out var mirror)) kind = MirrorKind(previous, mirror);
+                if (!held.ContainsKey(address)) return observed(new(kind, route?.Target), changed);
+                // A missing spelling can predate a pending turn started under the other spelling.
+                if (route is { } buffered) TerminalHeld?.Invoke(buffered.Target);
+                return false;
             default: return false; // heartbeat or additive protocol extension
         }
     }

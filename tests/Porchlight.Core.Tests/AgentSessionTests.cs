@@ -330,19 +330,308 @@ public class AgentSessionTests
         Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
     }
 
+    [TestMethod, DataRow("restarted", false), DataRow("restarted", true), DataRow("created", true)]
+    public async Task RemoteReplacementCancelsAPendingTurnEvenWithAnIdenticalReport(string arrival, bool held)
+    {
+        using var p = new Peer();
+        const string address = "studio/t1";
+        await using var s = await Connect(p, [Terminal(address, "working")], [Peer.Machine()]);
+        await Send(p, Status(1, "idle", terminal: address));
+        Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status);
+        if (held)
+        {
+            await Send(p, Event(2, "removed", null, address));
+            await p.Call("machine.list");
+        }
+        await Send(p, Event(3, arrival, Terminal(address, "idle", ms: 1), address));
+        if (held) { await p.ReplyMachines(Peer.Machine()); await p.Fence(); }
+
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    static async Task Rename(Peer p, bool eventsFirst, Func<Task> before, params byte[][] echoes)
+    {
+        // Dispatch a passive poll before starting any 250ms timers.
+        if (!eventsFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
+        await before();
+        if (eventsFirst) { await Send(p, echoes); await p.Call("machine.list"); }
+        await p.ReplyMachines(Peer.Machine("office"));
+        if (!eventsFirst) await Send(p, echoes);
+        await p.Fence();
+    }
+
+    [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(true, true)]
+    public async Task RestartDuringRenameStillCancelsThePendingTurn(bool eventsFirst, bool followedByCreation)
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "working")], [Peer.Machine()]);
+        var mirror = Terminal("office/t1", "idle");
+        await Rename(p, eventsFirst, () => Send(p, Status(1, "idle", terminal: "studio/t1")),
+            Event(2, "removed", null, "studio/t1"), Event(3, "restarted", mirror, "office/t1"),
+            followedByCreation ? Event(4, "created", mirror, "office/t1") : []);
+
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual("office/t1", s.Agents.Single().Terminal.Address);
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod, DataRow("studio/t1", false), DataRow("core-studio/t1", false), DataRow("studio/t1", true)]
+    public async Task HeldRestartFollowsItsOwnerThroughAListingThatAlsoRenamesIt(string address, bool pollFirst)
+    {
+        using var p = new Peer();
+        var child = Terminal("studio/t2", "working", parent: "studio/t1");
+        await using var s = await Connect(p, [Terminal(address, "working"), child], [Peer.Machine()]);
+        if (pollFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
+        await Send(p, Status(1, "idle", terminal: address), Event(2, "removed", null, address),
+            Event(3, "restarted", Terminal(address, "idle", ms: 3), address),
+            Event(4, "removed", null, "studio/t2"), Event(5, "restarted", child, "studio/t2"));
+        if (pollFirst)
+        {
+            await p.ReplyMachines(Peer.Machine("office")); await p.Call("machine.list");
+            p.Clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.IsEmpty(s.DrainNotifications());
+            await p.ReplyMachines(Peer.Machine("office"));
+        }
+        else await p.ListMachines(Peer.Machine("office"));
+        await p.Fence();
+        await p.PollRemote(Peer.Studio, "office");
+
+        var agent = s.Agents.Single();
+        Assert.AreEqual("office/t1", agent.Terminal.Address);
+        Assert.AreEqual(3UL, agent.StatusMs);
+        Assert.AreEqual("office/t2", agent.Backstage.Single().Address);
+        Assert.AreEqual(AgentStatus.Idle, agent.Status);
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod]
+    public async Task HeldRestartRetractsUnreadDoneAndCanMarkTheSameTurnSeenAgain()
+    {
+        using var p = new Peer();
+        const string address = "studio/t1";
+        await using var s = await Connect(p, [Terminal(address, "working", turn: 8)], [Peer.Machine()], actions: true);
+        var target = new TerminalRef(Peer.Studio, "t1");
+        var pane = await p.Attach(s, _ => { }, target);
+        s.Watch(target);
+        await p.Reply(await Label(p, Peer.Studio + "/t1", "8"), new { });
+        await p.Detach(pane, 4);
+        await Send(p, Status(1, "idle", terminal: address));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
+
+        await Send(p, Event(2, "removed", null, address), Event(3, "restarted", Terminal(address, "idle", turn: 8), address));
+        await p.ListMachines(Peer.Machine()); await p.Fence();
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+        Assert.AreEqual(new NotificationChange(target, null), s.DrainNotifications().Single());
+        pane = await p.Attach(s, _ => { }, target);
+        s.Watch(target);
+        await p.Reply(await Label(p, Peer.Studio + "/t1", "8"), new { });
+        await p.Detach(pane, 4);
+    }
+
+    [TestMethod]
+    public async Task OneListingPublishesHeldReplacementsRemovalAndRenameTogether()
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "working", turn: 5, labels: Seen("5")),
+            Terminal("studio/t2", "working"), Terminal("desk/t1", "working"), Terminal("lab/t1", "working")],
+            [Peer.Machine(), Peer.Machine("desk", "second"), Peer.Machine("lab", "third")]);
+        await Send(p, Status(1, "idle", terminal: "studio/t1"), Status(2, "blocked", terminal: "studio/t2"),
+            Status(3, "idle", terminal: "desk/t1"), Status(4, "idle", terminal: "lab/t1"));
+        var prompt = s.DrainNotifications().Single();
+        Assert.AreEqual(NotificationKind.NeedsInput, prompt.Notification!.Kind);
+
+        await Send(p, Event(5, "removed", null, "studio/t1"), Event(6, "removed", null, "studio/t2"),
+            Event(7, "restarted", Terminal("studio/t1", "working", turn: 6, labels: Seen("0")), "studio/t1"),
+            Status(8, "idle", terminal: "studio/t1"), Event(9, "turn", new { turn = 5 }, "studio/t1"),
+            Event(10, "labels", new { labels = Seen("5") }, "studio/t1"),
+            // This creation is buffered as a possible swap, but desk keeps its alias.
+            Event(11, "created", Terminal("desk/t1", "idle"), "desk/t1"),
+            Event(12, "removed", null, "lab/t1"), Event(13, "created", Terminal("office/t1", "idle"), "office/t1"));
+        Assert.AreEqual(4, s.Agents.Count);
+        Assert.IsEmpty(s.DrainNotifications());
+        var publications = new List<(MachineDirectory Directory, IReadOnlyList<Agent> Agents, IReadOnlyList<NotificationChange> Notices)>();
+        s.CatalogChanged += () => publications.Add((s.Directory, s.Agents, s.DrainNotifications()));
+        await p.ListMachines(Peer.Machine(), Peer.Machine("desk", "second"), Peer.Machine("office", "third"));
+        await p.Fence();
+
+        var (directory, agents, notices) = publications.Single();
+        Assert.AreEqual(new NotificationChange(prompt.Target, null), notices.Single());
+        Assert.AreEqual(3, directory.Terminals.Count);
+        foreach (var agent in agents) Assert.AreSame(directory.Terminals.Single(t => t.Target == agent.Target), agent.Terminal);
+        var studio = agents.Single(a => a.Terminal.Address == "studio/t1");
+        Assert.AreEqual(8UL, studio.StatusMs);
+        Assert.AreEqual(AgentStatus.Idle, studio.Status);
+        Assert.AreEqual(AgentStatus.Idle, agents.Single(a => a.Terminal.Address == "desk/t1").Status);
+        Assert.AreEqual(AgentStatus.Working, agents.Single(a => a.Terminal.Address == "office/t1").Status);
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(new TerminalRef("third", "t1"), publications[1].Notices.Single().Notification!.Target);
+        Assert.AreEqual(2, publications.Count);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task RenameMirrorsResyncOnlyChangedReportsAndKeepStillActivePrompts(bool eventsFirst)
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "idle"), Terminal("studio/t2", "idle"),
+            Terminal("t3", "working")], [Peer.Machine()]);
+        await Rename(p, eventsFirst, async () => {
+            await Send(p, Status(1, "blocked", terminal: "studio/t1"), Status(2, "blocked", terminal: "studio/t2"),
+                Status(3, "idle", terminal: "t3"));
+            Assert.AreEqual(2, s.DrainNotifications().Count);
+        }, Event(4, "removed", null, "studio/t1"), Event(5, "removed", null, "studio/t2"),
+            Event(6, "created", Terminal("office/t1", "working"), "office/t1"),
+            Event(7, "created", Terminal("office/t2", "blocked", turn: 1), "office/t2"));
+        Assert.AreEqual(new NotificationChange(new(Peer.Studio, "t1"), null), s.DrainNotifications().Single());
+        Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single(a => a.Terminal.Address == "office/t2").Status);
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(new TerminalRef("peer", "t3"), s.DrainNotifications().Single().Notification!.Target);
+    }
+
+    [TestMethod, DataRow("paired"), DataRow("split"), DataRow("interleaved")]
+    public async Task SwappedAliasesApplyTheBufferedRestartOnlyToItsConfirmedOwner(string order)
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("a/t1", "working"), Terminal("b/t1", "working")],
+            [Peer.Machine("a", "left"), Peer.Machine("b", "right")]);
+        await Send(p, Status(1, "idle", terminal: "a/t1"), Status(2, "idle", terminal: "b/t1"), Event(3, "removed", null, "a/t1"));
+        await p.Call("machine.list");
+        if (order != "interleaved") await Send(p, Event(4, "removed", null, "b/t1"));
+        await Send(p, Event(5, "restarted", Terminal("b/t1", "working"), "b/t1"), Status(6, "idle", terminal: "b/t1"));
+        if (order == "interleaved") await Send(p, Event(7, "removed", null, "b/t1"));
+        var echo = Event(8, "created", Terminal("a/t1", "idle"), "a/t1");
+        if (order != "split") await Send(p, echo);
+        await p.ReplyMachines(Peer.Machine("b", "left"), Peer.Machine("a", "right"));
+        if (order == "split") await Send(p, echo);
+        await p.Fence();
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target.MachineId == "left").Status);
+        Assert.AreEqual(AgentStatus.Working, s.Agents.Single(a => a.Target.MachineId == "right").Status);
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(new TerminalRef("right", "t1"), s.DrainNotifications().Single().Notification!.Target);
+    }
+
+    [TestMethod, DataRow("restarted", false), DataRow("created", false), DataRow("created", true)]
+    public async Task ASlowListingSettlesOnlyTheTurnsThatSurviveConfirmation(string arrival, bool rename)
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "working"), Terminal("t2", "working")], [Peer.Machine()]);
+        string address = rename ? "office/t1" : "studio/t1";
+        await Send(p, Status(1, "idle", terminal: "studio/t1"), Status(2, "idle", terminal: "t2"),
+            Event(3, "removed", null, "studio/t1"), Event(4, arrival, Terminal(address, "idle"), address));
+        await p.Call("machine.list");
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(new TerminalRef("peer", "t2"), s.DrainNotifications().Single().Target);
+        await p.ReplyMachines(Peer.Machine(rename ? "office" : "studio")); await p.Fence();
+        var remote = s.Agents.Single(a => !a.Machine.IsLocal);
+        Assert.AreEqual(rename ? AgentStatus.Done : AgentStatus.Idle, remote.Status);
+        if (rename) Assert.AreEqual(remote.Target, s.DrainNotifications().Single().Notification!.Target);
+        else Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod, DataRow("restarted"), DataRow("created")]
+    public async Task ArrivalIntoAMissingSpellingHoldDefersThePendingTurn(string arrival)
+    {
+        using var p = new Peer();
+        const string alias = "studio/t1", id = "core-studio/t1";
+        await using var s = await Connect(p, [Terminal(alias, "working"), Terminal(id, "working")], [Peer.Machine()]);
+        await p.Missed(2, Terminal(id, "working")); await p.Call("machine.list");
+        await Send(p, Status(3, "idle", terminal: id), Event(4, arrival, Terminal(alias, "idle"), alias));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.IsEmpty(s.DrainNotifications());
+        Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status);
+
+        await p.ReplyMachines(Peer.Machine()); await p.Fence();
+        Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
+    [TestMethod, DataRow("studio/t1"), DataRow("core-studio/t1")]
+    public async Task MissingSpellingCannotMaskTheOtherSpellingsRestart(string address)
+    {
+        using var p = new Peer();
+        await using var s = await Connect(p, [Terminal("studio/t1", "idle"), Terminal("core-studio/t1", "idle")], [Peer.Machine()]);
+        await Send(p, Status(1, "blocked", terminal: address));
+        var prompt = s.DrainNotifications().Single();
+        await p.Missed(2); await p.Call("machine.list");
+        await Send(p, Event(3, "restarted", Terminal(address, "blocked"), address));
+        await p.ReplyMachines(Peer.Machine()); await p.Fence();
+        Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status);
+        Assert.AreEqual(new NotificationChange(prompt.Target, null), s.DrainNotifications().Single());
+    }
+
+    [TestMethod]
+    public async Task RestartWhileOfflineDoesNotRestoreThePreviousSessionsViewedTurn()
+    {
+        using var p = new Peer();
+        const string address = "studio/t1";
+        var target = new TerminalRef(Peer.Studio, "t1");
+        var report = Terminal(address, "idle", turn: 8, labels: Seen("7"));
+        await using var s = await Connect(p, [report], [Peer.Machine()]);
+        var pane = await p.Attach(s, _ => { }, target);
+        s.Watch(target);
+        await p.Detach(pane, 4);
+        await p.PollRemote(Peer.Studio, "studio", "unreachable");
+        await Send(p, Event(1, "removed", null, address), Event(2, "restarted", report, address));
+        await p.ListMachines(Peer.Machine(state: "unreachable")); await p.Fence();
+        await p.PollRemote(Peer.Studio, "studio");
+        pane = await p.Attach(s, _ => { }, target);
+        s.Watch(target);
+        var status = s.Agents.Single().Status;
+        await p.Detach(pane, 4);
+        Assert.AreEqual(AgentStatus.Idle, status);
+    }
+
+    [TestMethod, DataRow("studio/t2", AgentStatus.Idle), DataRow("desk/t1", AgentStatus.Working)]
+    public async Task RestartDuringASiblingHoldCannotSwallowItsOwnRemoval(string sibling, AgentStatus beforeConfirmation)
+    {
+        using var p = new Peer();
+        object[] machines = [Peer.Machine(), Peer.Machine("desk", "second")];
+        await using var s = await Connect(p, [Terminal("studio/t1", "working"), Terminal(sibling, "idle")], machines);
+        await Send(p, Event(1, "removed", null, sibling));
+        await p.Call("machine.list");
+        await Send(p, Event(2, "restarted", Terminal("studio/t1", "idle"), "studio/t1"));
+        Assert.AreEqual(beforeConfirmation, s.Agents.Single(a => a.Terminal.Address == "studio/t1").Status);
+        await Send(p, Event(3, "removed", null, "studio/t1"));
+        await p.ReplyMachines(machines);
+        await p.ListMachines(machines); await p.Fence();
+        Assert.IsEmpty(s.Directory.Terminals);
+        Assert.IsEmpty(s.Agents);
+    }
+
+    [TestMethod, DataRow("status", AgentStatus.NeedsInput), DataRow("turn", AgentStatus.Done), DataRow("labels", AgentStatus.Done)]
+    public async Task MovedRestartAppliesUpdatesToTheNewestMirror(string update, AgentStatus expected)
+    {
+        using var p = new Peer();
+        const string oldAddress = "studio/t1", destination = "office/t1";
+        await using var s = await Connect(p, [Terminal(oldAddress, "idle")], [Peer.Machine()]);
+        p.AdvancePoll(); await p.Call("machine.list");
+        await Send(p, Event(2, "removed", null, oldAddress),
+            Event(3, "restarted", Terminal(oldAddress, "idle"), oldAddress),
+            Event(4, "created", Terminal(destination, "idle", turn: 5, ms: 4, labels: Seen("5")), destination));
+        await p.ReplyMachines(Peer.Machine("office")); await p.Call("machine.list");
+        Assert.IsNull(s.Agents.Single().StatusMs); // The newer mirror is still provisional.
+        await Send(p, update switch {
+            "status" => Status(5, "blocked", terminal: destination),
+            "turn" => Event(5, "turn", new { turn = 6 }, destination),
+            _ => Event(5, "labels", new { labels = Seen("4") }, destination)
+        });
+        await p.ReplyMachines(Peer.Machine("office")); await p.Fence();
+        var agent = s.Agents.Single();
+        Assert.AreEqual(expected, agent.Status);
+        Assert.AreEqual(update == "status" ? 5UL : 4UL, agent.StatusMs);
+        Assert.IsEmpty(s.DrainNotifications());
+    }
+
     [TestMethod, DataRow(false), DataRow(true)]
     public async Task RenameDoesNotSettleOrCancelAPendingTurn(bool eventsFirst)
     {
         using var p = new Peer();
-        await using var s = await Connect(p, [Terminal("studio/t1", "working")], machines: [Peer.Machine(id: "stable")]);
-        if (!eventsFirst) { p.AdvancePoll(); await p.Call("machine.list"); }
-        await Send(p, Status(1, "idle", terminal: "studio/t1"));
-        async Task Echo() => await Send(p, Event(2, "removed", null, "studio/t1"),
-            Event(3, "created", Terminal("office/t1", "idle"), "office/t1"));
-        if (eventsFirst) { await Echo(); await p.Call("machine.list"); }
-        await p.ReplyMachines(Peer.Machine("office", "stable"));
-        if (!eventsFirst) await Echo();
-        await p.Fence();
+        await using var s = await Connect(p, [Terminal("studio/t1", "working")], [Peer.Machine()]);
+        await Rename(p, eventsFirst, () => Send(p, Status(1, "idle", terminal: "studio/t1")),
+            Event(2, "removed", null, "studio/t1"), Event(3, "created", Terminal("office/t1", "idle"), "office/t1"));
         Assert.AreEqual(AgentStatus.Working, s.Agents.Single().Status);
         Assert.IsEmpty(s.DrainNotifications());
         await Send(p, Event(4, "turn", new { turn = 1 }, "office/t1"));
