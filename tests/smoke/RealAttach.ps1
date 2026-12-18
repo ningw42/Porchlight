@@ -64,7 +64,7 @@ function FindFixtureTab {
     if ($items.Count -ne 1) { return } # Refuse to attach if the fixture would have a neighbor.
     $tab = $items[0]; $label = "$id · $name"
     # Placing a provisional tab in the saved layout can append its current program title.
-    if ($tab.Current.ProcessId -eq $viewer.Id -and $tab.Current.AutomationId -ceq "TerminalTab-$id" -and
+    if ($tab.Current.ProcessId -eq $viewer.Id -and $tab.Current.AutomationId -ceq "TerminalTab-tab/$($hello.core.id)/$id" -and
         ($tab.Current.Name -ceq $label -or $tab.Current.Name.StartsWith("$label · ", [StringComparison]::Ordinal))) { $tab }
 }
 function CheckOwner([IntPtr]$h) {

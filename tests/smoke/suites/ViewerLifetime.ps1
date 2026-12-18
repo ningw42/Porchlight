@@ -129,6 +129,8 @@ Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
 }
 
 function CheckCardFocus($address) {
+    # The outgoing renderer can still expose a UIA peer while its text range is retiring.
+    [void](WaitFor "card attachment on $address" { $state.auxiliary.activeAddress -ceq $address })
     $pane = (WaitForTerminalText BackstageCard $root "Fixture $address").DocumentRange.GetEnclosingElement()
     [void](WaitFor "focused Backstage card on $address" {
         $pane.Current.HasKeyboardFocus -and $state.auxiliary.focusedAddress -ceq $address -and !$state.focusedAddress
@@ -155,7 +157,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # Reuse the same host for the parent card, then retire the replacement as well.
     $state.auxiliary.expectDetach = $true
     $state.auxiliary.nextTerminal = 't85'
-    (Pattern Crumb-t85 ([InvokePattern]::Pattern)).Invoke()
+    (Pattern Crumb-session/core-local/t85 ([InvokePattern]::Pattern)).Invoke()
     CheckCardFocus t85
     CheckRendererReleased $single $pair 2 -Remaining $pair
 

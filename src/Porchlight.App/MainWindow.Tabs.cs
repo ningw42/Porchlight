@@ -1,6 +1,8 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Porchlight.Core;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.App;
 
@@ -8,6 +10,7 @@ public sealed partial class MainWindow
 {
     // Reuse headers from at most one displaced strip; never cache a space's membership.
     TabViewItem[] shownTabs = [], previousStrip = [];
+    readonly HashSet<TabId> closingTabs = [];
     SelectedTabExit? selectedExit;
     object? closeFocus;
 
@@ -15,7 +18,7 @@ public sealed partial class MainWindow
 
     TabHandoff? ReconcileExit(MachineDirectory catalog)
     {
-        var handoff = selectedExit?.Reconcile(catalog, stripDirectory);
+        var handoff = selectedExit?.Reconcile(catalog, shown.Directory);
         if (card != null && handoff != null) return handoff with { Focus = HandoffFocus.None };
         // A delayed × must not adopt a control the user focused while waiting for the kill or prune.
         if (handoff?.Focus != HandoffFocus.FromSelection) return handoff;
@@ -25,36 +28,33 @@ public sealed partial class MainWindow
             ? handoff : handoff with { Focus = HandoffFocus.None };
     }
 
-    string AutomationKey(TerminalRef target) => target.MachineId == session?.Identity.Id
-        ? target.LocalId : $"{target.MachineId}/{target.LocalId}";
-
-    // Keep the native tab (and keyboard focus) when only the foreground title changes.
-    // Neither a display name nor a position in the strip identifies a terminal.
-    void ShowTerminalTabs(IReadOnlyList<LiveTerminal> terminals)
+    // A title change must not replace the native tab or steal keyboard focus.
+    void ShowTerminalTabs(IReadOnlyList<TabSnapshot> tabs)
     {
         if (session == null) previousStrip = [];
-        var existing = shownTabs.ToDictionary(tab => (TerminalRef)tab.Tag);
-        foreach (var tab in previousStrip) existing.TryAdd((TerminalRef)tab.Tag, tab);
-        var next = new TabViewItem[terminals.Count];
+        var existing = shownTabs.ToDictionary(tab => (TabId)tab.Tag);
+        foreach (var tab in previousStrip) existing.TryAdd((TabId)tab.Tag, tab);
+        var next = new TabViewItem[tabs.Count];
+        var selectedId = RequestedSession is { } id ? shown.Snapshot.FindPlacement(id)?.Tab.Id : null;
         TabViewItem? selected = null;
-        for (int i = 0; i < terminals.Count; ++i)
+        for (int i = 0; i < tabs.Count; ++i)
         {
-            var terminal = terminals[i];
-            var target = terminal.Target;
-            if (!existing.TryGetValue(target, out var tab))
+            var item = tabs[i];
+            if (!existing.TryGetValue(item.Id, out var tab))
             {
-                tab = new TabViewItem { Tag = target, IsClosable = session?.SupportsKill == true, MaxWidth = 240 };
+                tab = new TabViewItem { Tag = item.Id, MaxWidth = 240 };
                 tab.Tapped += (_, _) => DismissCard();
-                AutomationProperties.SetAutomationId(tab, $"TerminalTab-{AutomationKey(target)}");
+                AutomationProperties.SetAutomationId(tab, $"TerminalTab-{item.Id.Value}");
             }
             next[i] = tab;
-            if (!Equals(tab.Header, terminal.Title)) tab.Header = terminal.Title;
-            if (AutomationProperties.GetName(tab) != terminal.Label)
+            tab.IsClosable = shown.Snapshot.Capabilities.CanCloseTab && !closingTabs.Contains(item.Id);
+            if (!Equals(tab.Header, item.Title)) tab.Header = item.Title;
+            if (AutomationProperties.GetName(tab) != item.AccessibleLabel)
             {
-                AutomationProperties.SetName(tab, terminal.Label);
-                ToolTipService.SetToolTip(tab, terminal.Label);
+                AutomationProperties.SetName(tab, item.AccessibleLabel);
+                ToolTipService.SetToolTip(tab, item.AccessibleLabel);
             }
-            if (target == requested) selected = tab;
+            if (item.Id == selectedId) selected = tab;
         }
         // Publish a changed strip once, not one WinUI removal/insertion per terminal.
         if (!shownTabs.AsSpan().SequenceEqual(next))
@@ -70,7 +70,8 @@ public sealed partial class MainWindow
     // A warm view can be ready before the new strip; a cold grant arrives after it.
     void UpdatePaneName()
     {
-        if (TerminalTabs.SelectedItem is TabViewItem { Tag: TerminalRef target } tab && target == viewed)
+        if (viewed != null && TerminalTabs.SelectedItem is TabViewItem { Tag: TabId id } tab &&
+            shown.Snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(viewed))?.Tab.Id == id)
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 
@@ -114,12 +115,17 @@ public sealed partial class MainWindow
 
     void AddTabClicked(TabView sender, object args)
     {
-        if (selection.Machine != null && selection.Space != null) _ = CreateShell(selection.Machine.Id, selection.Space.Id);
+        if (SelectedSpace is { } space) _ = CreateShell(space.MachineId, space.Id);
     }
 
-    async Task CreateShell(string machineId, string? spaceId)
+    async Task CreateShell(MachineId machineId, SpaceId? spaceId)
     {
-        if (closing || createIntent.HasValue || session is not { SupportsCreate: true } gateway || !gateway.Directory.IsAvailable(machineId)) return;
+        var capabilities = shown.Snapshot.Capabilities;
+        if (closing || createIntent.HasValue || session is not { } gateway ||
+            !(spaceId == null ? capabilities.CanCreateSpace : capabilities.CanCreateTab) ||
+            shown.Snapshot.FindMachine(machineId)?.State != MachineState.Connected) return;
+        var route = HerdrCoreMultiplexer.FindMachine(shown.Directory, machineId)!;
+        var destination = spaceId is { } id ? HerdrCoreMultiplexer.FindSpace(shown.Directory, id)!.Id : null;
         DismissCard();
         var intent = ++selectionIntent;
         createIntent = intent;
@@ -129,7 +135,7 @@ public sealed partial class MainWindow
         Controls();
         try
         {
-            var launch = gateway.CreateShellAsync(machineId, spaceId, requested);
+            var launch = gateway.CreateShellAsync(route.Id, destination, requested);
             // The deadline is for feedback, not cancellation: either half of the confirmation can be late.
             LiveTerminal created;
             try { created = await launch.WaitAsync(TimeSpan.FromSeconds(10)); }
@@ -140,10 +146,10 @@ public sealed partial class MainWindow
                 created = await launch;
             }
             if (closing || session != gateway || intent != selectionIntent) return;
-            var catalog = gateway.Directory;
-            if (catalog.LocateRoot(created.Target) is not ({ } machine, { } space) || space.Id != created.Space.Id) return;
-            if (spaceId == null) ExpandMachine(machine);
-            ShowScope(catalog, selection.Enter(catalog, machine, space, created.Target));
+            var next = multiplexer!.ReadCatalog();
+            if (next.Directory.LocateRoot(created.Target) is not ({ } machine, { } space) || space.Id != created.Space.Id) return;
+            if (spaceId == null) ExpandMachine(machineId);
+            ShowScope(next, selection.Enter(next.Directory, machine, space, created.Target));
         }
         catch (CoreException ex)
         {
@@ -161,8 +167,12 @@ public sealed partial class MainWindow
     {
         // The close glyph may belong to an unselected tab. Do not select it or detach a viewer.
         var tab = e.Tab;
-        if (updatingSelection || closing || !tab.IsClosable || !shownTabs.Contains(tab) || tab.Tag is not TerminalRef target ||
-            session is not { SupportsKill: true } gateway || selection.Machine?.Id != target.MachineId || selection.Space == null) return;
+        if (updatingSelection || closing || session is not { } gateway || !shown.Snapshot.Capabilities.CanCloseTab ||
+            !shownTabs.Contains(tab) || tab.Tag is not TabId id || !closingTabs.Add(id)) return;
+        var target = HerdrCoreMultiplexer.TargetOf(id);
+        var sessionId = (shown.Snapshot.FindTab(id)!.Layout as PaneNode)?.SessionId;
+        string? CurrentLocator() => sessionId is { } pane ? shown.Snapshot.FindSession(pane)?.DisplayLocator : null;
+        var locator = CurrentLocator() ?? "this tab";
         tab.IsClosable = false;
         var close = requested == target ? selectedExit : null;
         if (close != null)
@@ -170,7 +180,8 @@ public sealed partial class MainWindow
             closeFocus = WorkspaceFocus();
             close.BeginKill();
         }
-        bool CanShowFeedback() => !closing && session == gateway && shownTabs.Contains(tab) &&
+        TabViewItem? CurrentHeader() => shownTabs.FirstOrDefault(item => (TabId)item.Tag == id);
+        bool CanShowFeedback() => !closing && session == gateway && CurrentHeader() != null &&
             (close == null || close == selectedExit && requested == target);
         try
         {
@@ -179,7 +190,7 @@ public sealed partial class MainWindow
             try { await kill.WaitAsync(TimeSpan.FromSeconds(10)); }
             catch (TimeoutException)
             {
-                var waiting = $"Still waiting to close {stripDirectory.AddressOf(target)}. Check herdr-core on that machine.";
+                var waiting = $"Still waiting to close {CurrentLocator() ?? locator}. Check herdr-core on that machine.";
                 if (CanShowFeedback()) ShowStatus(viewerNotice = waiting);
                 try { await kill; }
                 finally
@@ -206,14 +217,16 @@ public sealed partial class MainWindow
             }
             if (CanShowFeedback())
             {
-                viewerNotice = $"Could not confirm closing {stripDirectory.AddressOf(target)}. {ex.Message}";
+                viewerNotice = $"Could not confirm closing {CurrentLocator() ?? locator}. {ex.Message}";
                 ShowStatus(viewerNotice);
             }
         }
         finally
         {
             // Acknowledgment need not mean exit. If the program survives, don't strand its close button.
-            if (!closing && session == gateway) tab.IsClosable = true;
+            closingTabs.Remove(id);
+            if (!closing && session == gateway && CurrentHeader() is { } header)
+                header.IsClosable = shown.Snapshot.Capabilities.CanCloseTab;
         }
     }
 }

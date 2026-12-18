@@ -88,6 +88,30 @@ Invoke-SmokeFixture -Test {
 # Browse has a selected space but no viewed terminal, even when --select names a reporting agent.
 $Startup = 'Browse'
 Invoke-SmokeFixture -Instant -BeforeConnect {
+    $state.extraTargets = @{
+        t76 = @{ address='t76'; name='work sibling'; state='live'; labels=@{'porchlight.space'='sp1'}; status=@{app='pi'; state='blocked'} }
+        t85 = @{ address='t85'; name='helper'; state='live'; parent='t76' }
+    }
+} -Test {
+    [void](WaitFor 'Work tab, Backstage child and attention badge while browsing' {
+        (FindId TerminalTab-tab/core-local/t76).Current.Name -ceq $localWork.t76 -and
+            (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 1' -and (VisibleBadge).Current.Name -ceq '1'
+    })
+    SelectMode AgentsMode
+    $agent = FindId AgentRow-session/core-local/t76
+    if ($agent.Current.Name -cne 'Needs input, work sibling, Pi, Local · Work') { throw 'Wrong initial agent context' }
+    SendCatalogEdit move-t76 -NoWait
+    [void](WaitFor 'agent move to Tools' { $agent.Current.Name -ceq 'Needs input, work sibling, Pi, Local · Tools' } -FastPoll)
+    # Once the new roster is visible, do not wait for a second repaint to catch the strip up.
+    if ((FindId TerminalTab-tab/core-local/t76) -or (FindId SpaceBackstage) -or
+        (FindId AgentBackstage-session/core-local/t76).Current.Name -cne 'Agent Backstage, 1' -or
+        (VisibleBadge).Current.Name -cne '1') { throw 'Roster and workspace disagree on the move to Tools' }
+    SelectMode SpacesMode
+    CheckScope core-local Work @{t74=$localWork.t74} $null
+    if ($state.roots.Count -or (FindId BackstageCard)) { throw 'Browse attached during a catalog refresh' }
+}
+
+Invoke-SmokeFixture -Instant -BeforeConnect {
     # All six root rows must be visible together for the inset checks.
     ResizeFixtureInDips 1200 800
     $state.supportsLabel = $true
@@ -112,8 +136,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SelectMode AgentsMode
     $agentsMode = Pattern AgentsMode ([SelectionItemPattern]::Pattern)
     $roster = FindId AgentRoster
-    $parentId = 'AgentRow-core-studio-t76'; $childId = 'AgentRow-core-studio-t85'
-    $order = 'AgentRow-core-local-t77',$parentId,'AgentRow-core-local-t76','AgentRow-core-local-t75','AgentRow-core-local-t80','AgentRow-core-local-t81'
+    $parentId = 'AgentRow-session/core-studio/t76'; $childId = 'AgentRow-session/core-studio/t85'
+    $order = 'AgentRow-session/core-local/t77',$parentId,'AgentRow-session/core-local/t76','AgentRow-session/core-local/t75','AgentRow-session/core-local/t80','AgentRow-session/core-local/t81'
     function AgentButtons {
         $roster.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) |
             Where-Object { $_.Current.AutomationId -like 'AgentRow-*' }
@@ -187,11 +211,11 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SelectSpace core-local Work $localWork t74
     SelectSpace core-studio Work $remoteWork core-studio/t76 # Remember the jumped-to root, not the first sibling.
     SelectMode AgentsMode
-    $stale = Pattern AgentRow-core-local-t77 ([InvokePattern]::Pattern)
+    $stale = Pattern AgentRow-session/core-local/t77 ([InvokePattern]::Pattern)
     # Invoke as soon as the row leaves the roster. The normal 80 ms fixture
     # polling delay can outlive the detached button's automation peer.
     SendCatalogEdit finish-terminal t77 -NoWait
-    [void](WaitFor 'local agent left the roster' { !(FindId AgentRow-core-local-t77) } -FastPoll)
+    [void](WaitFor 'local agent left the roster' { !(FindId AgentRow-session/core-local/t77) } -FastPoll)
     $stale.Invoke() # A click carrying the old identity, after the catalog changed. No attach/detach authorized.
     [void](WaitFor 'stale-target notice without replacing the pane' {
         (FindId Status).Current.Name -ceq 'That terminal is no longer available.' -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76'])

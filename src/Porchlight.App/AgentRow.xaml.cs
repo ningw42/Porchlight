@@ -1,23 +1,23 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Porchlight.Core;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
 
 public sealed partial class AgentRow : Button
 {
-    internal TerminalRef Target { get; }
+    internal TerminalSessionId SessionId { get; }
 
-    internal AgentRow(TerminalRef target)
+    internal AgentRow(TerminalSessionId sessionId)
     {
         InitializeComponent();
-        Target = target;
-        AutomationProperties.SetAutomationId(StackButton, $"AgentBackstage-{target.MachineId}-{target.LocalId}");
+        SessionId = sessionId;
+        AutomationProperties.SetAutomationId(StackButton, $"AgentBackstage-{sessionId.Value}");
         RegisterPropertyChangedCallback(IsPointerOverProperty, (_, _) => RevealStack());
         GotFocus += (_, _) => RevealStack();
         LostFocus += (_, _) => RevealStack();
-        AutomationProperties.SetAutomationId(this, $"AgentRow-{target.MachineId}-{target.LocalId}");
+        AutomationProperties.SetAutomationId(this, $"AgentRow-{sessionId.Value}");
     }
 
     internal BackstageStack Stack => StackButton;
@@ -31,11 +31,11 @@ public sealed partial class AgentRow : Button
         AppText.Visibility = reveal ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void Display(Agent agent, bool current)
+    internal void Display(AgentSnapshot agent, PanePlacement placement, int backstageCount, bool current)
     {
-        StackButton.Display("Agent", agent.Backstage.Count);
+        StackButton.Display("Agent", backstageCount);
         RevealStack();
-        var title = agent.Terminal.Title;
+        var title = placement.Session.Title;
         var status = agent.Status == AgentStatus.NeedsInput
             ? AgentNoticeCopy.NeedsInput(agent.RequestedInput)
             : agent.Status.ToString();
@@ -47,7 +47,7 @@ public sealed partial class AgentRow : Button
         PromptText.Text = status;
         PromptText.Visibility = agent.Status == AgentStatus.NeedsInput ? Visibility.Visible : Visibility.Collapsed;
         ToolTipService.SetToolTip(StatusIcon, status);
-        ContextText.Text = $"{agent.Machine.DisplayName} · {agent.Terminal.Space.DisplayName}";
+        ContextText.Text = $"{placement.Machine.DisplayName} · {placement.Space.DisplayName}";
         CurrentMark.Visibility = current ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetItemStatus(this, current ? "Current terminal" : "");
         var caption = title == agent.App ? title : $"{title}, {agent.App}";

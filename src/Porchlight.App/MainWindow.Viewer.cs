@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Porchlight.Core;
 using Porchlight.Core.Configuration;
+using Porchlight.Multiplexer.HerdrCore;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 
@@ -49,13 +50,13 @@ public sealed partial class MainWindow
         viewerHost = null;
         viewed = null;
         // A removed tab may stay on screen pending its stream result, but never in the hidden cache.
-        if (outgoing != null && session?.Directory.LocateRoot(outgoing).Space == null) EvictRoot(outgoing);
+        if (outgoing != null && shown.Snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(outgoing)) == null) EvictRoot(outgoing);
         AutomationProperties.SetName(PaneHost, "");
-        if (target == null || session == null) { SyncWatchAndSidebar(); return; }
+        if (target == null || session == null) { SyncWatch(); return; }
         ShowStatus();
         // Both visibility changes for a warm switch belong to this XAML turn.
         _ = ShowRoot(session, target, version, focus);
-        if (viewed == null) SyncWatchAndSidebar();
+        if (viewed == null) SyncWatch();
     }
 
     async Task ShowRoot(CoreSession gateway, TerminalRef target, long version, HandoffFocus focus)
@@ -80,15 +81,17 @@ public sealed partial class MainWindow
                 if (loadingSettings != null) await loadingSettings;
                 if (retiringViews.TryGetValue(target, out var closingView)) await closingView;
                 if (!Current()) return;
-                var (machine, space) = gateway.Directory.LocateRoot(target);
-                if (machine == null || selection.Machine?.Id != machine.Id || space == null || space.Id != selection.Space?.Id)
+                var snapshot = shown.Snapshot;
+                if (snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(target)) is not { } placement ||
+                    placement.Space.Id != SelectedSpace?.Id)
                     throw new CoreException("That terminal or space is no longer available. Choose a live terminal.");
                 host = new(new Border());
                 roots.Add(target, host);
                 WorkspaceViews.Children.Add(host.Host);
                 host.Activate(mainActive);
                 host.SetInteractive(card == null);
-                var connection = MountViewer(host, gateway, target, machine.IsLocal, AttachmentRole.Workspace);
+                var execution = snapshot.FindMachine(placement.Session.ExecutionMachineId)!;
+                var connection = MountViewer(host, gateway, target, execution.IsLocal, AttachmentRole.Workspace);
                 _ = ObserveRoot(gateway, target, host, connection);
             }
             else
@@ -100,7 +103,7 @@ public sealed partial class MainWindow
             var bridge = host.Mounted!;
             if (!await bridge.Ready || !Current() || bridge.Retiring) return;
             viewed = target;
-            SyncWatchAndSidebar();
+            SyncWatch();
             UpdatePaneName();
             // Give a ready neighbor focus before ShowTerminalTabs removes the focused
             // header. A later dispatcher turn can't distinguish XAML fallback from a user click.
@@ -110,7 +113,7 @@ public sealed partial class MainWindow
             if (mainActive && card == null && picker == null && (uncovered || focus switch {
                 HandoffFocus.FromPane => focused == expectedFocus,
                 HandoffFocus.FromSelection => focused == expectedFocus || focused is null || focused == TerminalTabs.SelectedItem ||
-                    focused is AgentRow row && row.Target == target,
+                    focused is AgentRow row && row.SessionId == HerdrCoreMultiplexer.SessionIdOf(target),
                 _ => false
             }))
                 host.Focus();
@@ -177,7 +180,7 @@ public sealed partial class MainWindow
         RequestViewer(null);
         EvictRoot(target);
         // The directory owns the notice when it detaches a dropped or removed route.
-        if (!end.IsLocalDetach || gateway.Directory.IsAvailable(target.MachineId)) ClearTerminalSelection(end.Message);
+        if (!end.IsLocalDetach || shown.Directory.IsAvailable(target.MachineId)) ClearTerminalSelection(end.Message);
         RefreshList(gateway);
     }
 
@@ -227,7 +230,7 @@ public sealed partial class MainWindow
         if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
         if (end.IsLocalDetach)
         {
-            if (detachingMachine != null && session.Directory.IsAvailable(detachingMachine)) ClearTerminalSelection(end.Message);
+            if (detachingMachine != null && shown.Directory.IsAvailable(detachingMachine)) ClearTerminalSelection(end.Message);
             return;
         }
         viewerNotice = end.Message;

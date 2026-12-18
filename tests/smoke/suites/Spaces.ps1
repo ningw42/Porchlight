@@ -47,8 +47,8 @@ function SpaceButton($machine) {
 }
 function CheckUnavailable($button) {
     if (!$button -or $button.Current.IsOffscreen) { return }
-    if ($button.Current.IsEnabled) { throw "Unexpected available create button: $($button.Current.Name)" }
-    # If UIA exposes the disabled button, try it without authorizing another terminal.run.
+    if ($button.Current.IsEnabled) { throw "Unexpected available button: $($button.Current.Name)" }
+    # If UIA exposes the disabled button, try it without authorizing a mutation.
     $invoke = $null
     if ($button.TryGetCurrentPattern([InvokePattern]::Pattern, [ref]$invoke)) {
         try { $invoke.Invoke() } catch [ElementNotEnabledException] { }
@@ -92,6 +92,30 @@ function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
     $state.expectRun = @{ on=$on; route=$route; address=$address; cwd=$cwd; space=$space; ackFirst=$ackFirst.IsPresent }
     $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor "terminal.run for $address" { $state.runSpace })
+}
+
+# A read-only gateway can still publish a layout warning and live tabs.
+Invoke-SmokeFixture -BeforeConnect {
+    $state.noKill = $true
+    $state.layouts = [hashtable]::Synchronized(@{})
+    $state.unsupportedStudioLayout = $true
+} -Test {
+    CheckCreateBlocked
+    $tab = FindId TerminalTab-tab/core-local/t74
+    if (!$tab) { throw 'Missing local tab' }
+    CheckUnavailable $tab.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button))
+    $warning = 'studio: space layout uses an unsupported version. Update Porchlight to save changes.'
+    [void](WaitFor 'adapter layout warning' { (FindId LayoutStatus).Current.Name -ceq $warning })
+    $toolsRow = FindId Space-core-local/sp4
+    if ($CheckFocus) { $toolsRow.SetFocus() }
+    SendCatalogEdit update-folders
+    [void](WaitFor 'sticky layout warning across a space rename' {
+        (FindId Space-core-local/sp4).Current.Name -ceq 'Renamed Tools' -and (FindId LayoutStatus).Current.Name -ceq $warning
+    })
+    if (![Automation]::Compare($toolsRow, (FindId Space-core-local/sp4)) -or ($CheckFocus -and !$toolsRow.Current.HasKeyboardFocus)) {
+        throw 'Space rename replaced the row or lost keyboard focus'
+    }
+    CheckScope core-local Work $localWork $startupTerminal
 }
 
 $extraMachines = @(
@@ -251,7 +275,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # Clipped WinUI headers can have empty bounds. Check their actual strip order, not coordinates.
     $order = $strip.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::TabItem)) |
         ForEach-Object { $_.Current.AutomationId }
-    if (($order -join ',') -cne 'TerminalTab-core-studio/t74,TerminalTab-core-studio/t76,TerminalTab-core-studio/t83,TerminalTab-core-studio/t73') {
+    if (($order -join ',') -cne 'TerminalTab-tab/core-studio/t74,TerminalTab-tab/core-studio/t76,TerminalTab-tab/core-studio/t83,TerminalTab-tab/core-studio/t73') {
         throw "New shell did not append after the unplaced tab: $($order -join ', ')"
     }
     if ($CheckFocus -and !$settings.Current.HasKeyboardFocus) { throw 'Late create took focus from Settings' }

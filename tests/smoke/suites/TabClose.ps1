@@ -17,6 +17,22 @@ function CloseTab($terminals, $route, [string[]]$Now = @('finished','stream','ac
     [void](WaitFor "terminal.kill for $route" { !$state.expectedClose })
 }
 
+# Displace the pending background header from both cached strips before the refusal.
+Invoke-SmokeFixture -Test {
+    if (!$startupTerminal) { CommitTerminal $localWork t74 }
+    $current = $startupTerminal ?? 't74'
+    $background = if ($current -ceq 't74') { 't76' } else { 't74' }
+    CloseTab $localWork $background -Now @()
+    SelectSpace core-local Tools $tools t77
+    SelectSpace core-local Personal $personal t75
+    SelectSpace core-local Work $localWork $current
+    SendCatalogEdit close-refuse
+    CloseTab $localWork $background -Now refuse
+    [void](WaitFor 'recreated background header supports retry without changing selection' {
+        (SidebarStatus) -like "Could not confirm closing $background.*" -and (PaneMatches $current $localWork[$current])
+    })
+}
+
 Invoke-SmokeFixture -BeforeConnect {
     $state.supportsRun = $true
     $state.layouts = [hashtable]::Synchronized(@{})
@@ -99,7 +115,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # Refocusing is not a selection change: preserve the close feedback as well as the pending follow.
     $retryNotice = SidebarStatus
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
-    (Pattern 'AgentRow-core-studio-t77' ([InvokePattern]::Pattern)).Invoke()
+    (Pattern 'AgentRow-session/core-studio/t77' ([InvokePattern]::Pattern)).Invoke()
     if ($CheckFocus) { CheckTerminalFocus core-studio/t77 }
     if ((SidebarStatus) -cne $retryNotice) { throw 'Refocusing an agent discarded its close feedback' }
     (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()

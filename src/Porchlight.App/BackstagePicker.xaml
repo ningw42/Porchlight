@@ -23,6 +23,8 @@
           <TextBlock Grid.Row="1" Text="{x:Bind Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
           <TextBlock Grid.Row="2" Text="{x:Bind Caption}" Style="{ThemeResource CaptionTextBlockStyle}"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+          <FontIcon Grid.Column="1" Grid.Row="2" Glyph="&#xE977;" FontSize="14" Visibility="{x:Bind CrossMachine}"
+                    AutomationProperties.Name="{x:Bind ExecutionMachine}" ToolTipService.ToolTip="{x:Bind ExecutionMachine}" />
           <FontIcon Grid.Column="1" Grid.Row="1" Glyph="&#xE73E;" FontSize="14" Visibility="{x:Bind Current}" AutomationProperties.Name="Open in card" />
         </Grid>
       </DataTemplate>

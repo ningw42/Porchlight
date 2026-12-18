@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using System.Text;
+using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
@@ -41,8 +41,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
         manager = candidate;
     }
 
-    static string Tag(TerminalRef target) => Convert.ToHexString(SHA256.HashData(
-        Encoding.UTF8.GetBytes($"{target.MachineId}/{target.LocalId}")));
+    static string Tag(TerminalRef target) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(target)));
 
     static (string Alias, AppNotificationSoundEvent Event) Sound(NotificationSound sound) => sound switch
     {

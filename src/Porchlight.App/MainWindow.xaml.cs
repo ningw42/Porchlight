@@ -6,7 +6,10 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Porchlight.Core;
 using Porchlight.Core.Configuration;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 using Windows.Graphics;
+using Catalog = (Porchlight.Multiplexer.MultiplexerSnapshot Snapshot, Porchlight.Core.MachineDirectory Directory);
 
 namespace Porchlight.App;
 
@@ -26,7 +29,14 @@ public sealed partial class MainWindow : Window
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     PaneConnection? paneBeforeSettingsFocus;
-    MachineDirectory stripDirectory = new([], []);
+    HerdrCoreMultiplexer? multiplexer;
+    CatalogRefreshQueue? refreshes;
+    Catalog shown = (MultiplexerSnapshot.Empty, new([], []));
+    MachineSnapshot? SelectedMachine => selection.Machine is { } machine
+        ? shown.Snapshot.FindMachine(HerdrCoreMultiplexer.MachineIdOf(machine)) : null;
+    SpaceSnapshot? SelectedSpace => selection.Machine is { } machine && selection.Space is { } space
+        ? shown.Snapshot.FindSpace(HerdrCoreMultiplexer.SpaceIdOf(machine, space)) : null;
+    TerminalSessionId? RequestedSession => requested == null ? null : HerdrCoreMultiplexer.SessionIdOf(requested);
     Task<SettingsStore>? loadingSettings;
     Task? connecting, retiringSession;
     bool closing, mayClose, updatingSelection, showingDisconnect;
@@ -227,14 +237,17 @@ public sealed partial class MainWindow : Window
                 }),
                 cancellationToken: lifetime.Token);
             pending = false;
+            // Subscribing projects the first catalog synchronously, just like a reader update.
+            var adapter = await Task.Run(() => new HerdrCoreMultiplexer(s));
             if (closing) { await s.DisposeAsync(); return; }
             session = s;
+            multiplexer = adapter;
             ShowStatus();
             var dispatcher = DispatcherQueue;
             DispatcherQueueHandler? handler = null;
-            var refreshes = new CatalogRefreshQueue(
+            refreshes = new CatalogRefreshQueue(
                 drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), () => RefreshList(s));
-            s.CatalogChanged += refreshes.Post;
+            multiplexer.SnapshotChanged += refreshes.Post;
             RefreshList(s, initial: true);
             _ = WatchGateway(s);
         }
@@ -335,13 +348,13 @@ public sealed partial class MainWindow : Window
     void RefreshList(CoreSession s, bool initial = false)
     {
         if (session != s || closing) return;
-        var catalog = s.Directory;
-        if (initial) selection.Start(catalog, options.Machine, options.Select, options.Browse);
+        var next = multiplexer!.ReadCatalog();
+        if (initial) selection.Start(next.Directory, options.Machine, options.Select, options.Browse);
         var previous = selection.LayoutTimeout;
-        var entry = selection.Refresh(catalog, requested);
+        var entry = selection.Refresh(next.Directory, requested);
         if (selection.LayoutTimeout is { } timeout && timeout != previous) _ = FinishLateLayout(s, timeout);
-        ShowScope(catalog, entry);
-        if (entry?.Card is { } child) OpenCard(child.Target, new(child.Origin.Id, child.Space?.Id));
+        ShowScope(next, entry);
+        if (entry?.Card is { } child) OpenCard(HerdrCoreMultiplexer.SessionIdOf(child.Target));
     }
 
     async Task FinishLateLayout(CoreSession s, Task timeout)
@@ -350,7 +363,7 @@ public sealed partial class MainWindow : Window
         if (selection.LayoutTimeout == timeout) RefreshList(s);
     }
 
-    void ShowScope(MachineDirectory catalog, WorkspaceEntry? entry = null)
+    void ShowScope(Catalog next, WorkspaceEntry? entry = null)
     {
         // Removing the tab, then hiding the add button, can move focus twice in one repaint.
         // Carry only automatic changes across the repaint, not user focus changes between updates.
@@ -358,12 +371,13 @@ public sealed partial class MainWindow : Window
         updatingSelection = true;
         try
         {
+            var (snapshot, catalog) = next;
             var machine = selection.Machine;
             var handoff = entry == null ? ReconcileExit(catalog) : null;
+            shown = next;
             if (handoff?.EnterSpace is { } neighbor) entry = selection.Enter(catalog, machine, neighbor);
             var space = selection.Space;
-            ShowLayoutWarning(catalog.LayoutWarning);
-            var items = machine != null && space != null ? catalog.TerminalsIn(machine, space) : [];
+            ShowLayoutWarning(snapshot.DiagnosticWarning);
             if (entry != null)
             {
                 viewerNotice = entry.Notice;
@@ -373,66 +387,78 @@ public sealed partial class MainWindow : Window
             }
             else if (handoff != null) FollowExitedTab(catalog, handoff);
             EvictRoots(catalog);
-            ShowTerminalTabs(items);
-            stripDirectory = catalog;
-            SpaceBackstage.Display("Space", machine == null || space == null ? 0 :
-                catalog.Backstage.Count(new BackstageScope(machine.Id, space.Id).Contains));
-            SyncWatchAndSidebar(catalog);
-            RefreshBackstage(catalog);
+            var selected = SelectedSpace;
+            ShowTerminalTabs(selected?.Tabs ?? []);
+            SpaceBackstage.Display("Space", selected == null ? 0 :
+                snapshot.Backstage.Count(new BackstageScope(selected.MachineId, selected.Id).Contains));
+            SyncWatch();
+            ShowMachineGroups(snapshot, selected?.Id);
+            ShowAgents(snapshot);
+            RefreshBackstage(snapshot);
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
         if (preserveCloseFocus && closeFocus != null) closeFocus = WorkspaceFocus();
     }
 
-    void ShowMachineGroups(MachineDirectory catalog)
+    void ShowMachineGroups(MultiplexerSnapshot snapshot, SpaceId? selected)
     {
-        // Reuse each Expander by core ID so directory updates don't reset expansion or focus.
-        var machines = catalog.Machines;
+        var machines = snapshot.Machines;
         var rows = MachineGroups.Children;
         var existing = rows.Cast<MachineSpaceGroup>().ToDictionary(g => g.Machine.Id);
-        // A rename only needs a move if it crosses another surviving group. Walk
-        // backwards so the old predecessors are still mounted when we compare them.
-        bool Moved(string id, int index)
+        // Move a renamed group, not its unchanged neighbors. Insertions and removals alone
+        // must not unmount a focused group, even if they change its absolute index.
+        bool Moved(MachineId id, int index)
         {
             var before = rows.Cast<MachineSpaceGroup>().Take(index).Select(g => g.Machine.Id)
-                .Where(key => catalog.FindMachine(key) != null).ToHashSet();
+                .Where(key => snapshot.FindMachine(key) != null).ToHashSet();
             return !before.SetEquals(machines.TakeWhile(m => m.Id != id).Select(m => m.Id).Where(existing.ContainsKey));
         }
         for (int i = rows.Count - 1; i >= 0; --i)
         {
             var old = ((MachineSpaceGroup)rows[i]).Machine;
-            var current = catalog.FindMachine(old.Id);
-            if (current == null || current.Name != old.Name && Moved(old.Id, i)) rows.RemoveAt(i);
+            var current = snapshot.FindMachine(old.Id);
+            if (current == null || current.DisplayName != old.DisplayName && Moved(old.Id, i)) rows.RemoveAt(i);
         }
-        for (int i = 0; i < machines.Count; ++i)
+        for (int i = 0; i < machines.Length; ++i)
         {
-            var m = machines[i];
-            if (!existing.TryGetValue(m.Id, out var group))
+            var machine = machines[i];
+            if (!existing.TryGetValue(machine.Id, out var group))
             {
                 group = new MachineSpaceGroup();
                 group.SpaceChanged += SpaceChanged;
-                group.SpaceInvoked += () => DismissCard();
+                group.SpaceInvoked += () =>
+                {
+                    if (cardView is not { } coveredBy) return;
+                    // Finish dispatching Enter before restoring focus to a terminal that could consume it.
+                    DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+                    {
+                        if (!closing && cardView == coveredBy) DismissCard();
+                    });
+                };
                 group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
             }
-            if (i == rows.Count || rows[i] != group) rows.Insert(i, group);
-            group.Stack.Display("Machine", catalog.Backstage.Count(new BackstageScope(m.Id).Contains));
-            group.Display(m, catalog.SpacesFor(m), m.Id == selection.Machine?.Id ? selection.Space : null);
+            if (i == rows.Count || rows[i] != group)
+            {
+                if (rows.Contains(group)) rows.Remove(group);
+                rows.Insert(i, group);
+            }
+            group.Stack.Display("Machine", snapshot.Backstage.Count(new BackstageScope(machine.Id).Contains));
+            group.Display(machine, selected);
         }
     }
 
-    void ExpandMachine(Machine machine) =>
-        MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == machine.Id)?.Expand();
+    void ExpandMachine(MachineId id) =>
+        MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == id)?.Expand();
 
     void SpaceChanged(MachineSpaceGroup group)
     {
         if (updatingSelection || session == null || closing) return;
-        var catalog = session.Directory;
-        var machine = catalog.FindMachine(group.Machine.Id);
-        var space = machine != null && group.SelectedSpaceId is { } id ? catalog.SpacesFor(machine).FirstOrDefault(s => s.Id == id) : null;
+        var machine = HerdrCoreMultiplexer.FindMachine(shown.Directory, group.Machine.Id);
+        var space = group.SelectedSpaceId is { } id ? HerdrCoreMultiplexer.FindSpace(shown.Directory, id) : null;
         ++selectionIntent;
-        ShowScope(catalog, selection.Enter(catalog, machine, space));
+        ShowScope(shown, selection.Enter(shown.Directory, machine, space));
         DismissCard();
     }
 
@@ -472,9 +498,10 @@ public sealed partial class MainWindow : Window
 
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingSelection || closing || session == null || selection.Machine is not { Available: true } machine ||
-            selection.Space is not { } space || TerminalTabs.SelectedItem is not TabViewItem { Tag: TerminalRef target } || target.MachineId != machine.Id) return;
-        ChooseTab(stripDirectory, machine, space, target);
+        if (updatingSelection || closing || session == null || selection.Machine is not { } machine ||
+            selection.Space is not { } space || SelectedSpace is not { } selectedSpace ||
+            TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.Snapshot.FindTab(id)?.SpaceId != selectedSpace.Id) return;
+        ChooseTab(shown.Directory, machine, space, HerdrCoreMultiplexer.TargetOf(id));
     }
 
     void ChooseTab(MachineDirectory catalog, Machine machine, TerminalSpace space, TerminalRef target)
@@ -498,7 +525,7 @@ public sealed partial class MainWindow : Window
     void SelectionStatus()
     {
         if (requested != null || card != null || session == null || closing) return;
-        var offline = selection.Machine?.OfflineGuidance;
+        var offline = SelectedMachine?.OfflineGuidance;
         ShowStatus(offline ?? viewerNotice ?? "", disconnected: offline != null);
     }
     void Controls()
@@ -507,11 +534,12 @@ public sealed partial class MainWindow : Window
         SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
         SidebarMode.IsEnabled = !closing;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && session != null;
-        TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && selection.Machine is { Available: true };
-        bool canCreate = !closing && !createIntent.HasValue && session?.SupportsCreate == true;
+        TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
+        var capabilities = shown.Snapshot.Capabilities;
+        bool canCreate = !closing && !createIntent.HasValue;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
-            group.CanCreateSpace = canCreate && group.Machine.Available;
-        TerminalTabs.IsAddTabButtonVisible = canCreate && selection.Machine is { Available: true } && selection.Space != null;
+            group.CanCreateSpace = canCreate && capabilities.CanCreateSpace && group.Machine.State == MachineState.Connected;
+        TerminalTabs.IsAddTabButtonVisible = canCreate && capabilities.CanCreateTab && SelectedSpace != null;
     }
 
     async Task WatchGateway(CoreSession s)
@@ -522,9 +550,13 @@ public sealed partial class MainWindow : Window
         retiringSession = s.DisposeAsync().AsTask();
         ClearSelection();
         session = null;
-        selection.Enter(s.Directory, null, null);
+        var empty = multiplexer!.ReadCatalog();
+        multiplexer.SnapshotChanged -= refreshes!.Post;
+        refreshes = null;
+        multiplexer = null;
+        selection.Enter(empty.Directory, null, null);
         notifications?.Clear();
-        ShowScope(s.Directory);
+        ShowScope(empty);
         ShowStatus(end.Message, disconnected: true);
     }
 }

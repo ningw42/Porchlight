@@ -5,21 +5,29 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Porchlight.Core;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
     BackstagePicker? picker;
-    BackstageTerminal? card;
+    // Retain the last header through trailing DATA and the exit banner, not the entire catalog.
+    sealed record CardState(BackstageEntry Entry, TerminalSessionSnapshot Session, TerminalSessionId[] Ancestors)
+    {
+        public static CardState From(MultiplexerSnapshot snapshot, BackstageEntry entry) =>
+            new(entry, snapshot.Sessions[entry.SessionId], [.. BackstagePicker.Ancestors(snapshot, entry)]);
+    }
+    CardState? card;
     BackstageScope? cardScope;
     ViewerHost? cardView;
     Task releasingCard = Task.CompletedTask;
 
     void ShowSpaceBackstage(object sender, RoutedEventArgs args)
     {
-        if (selection.Machine != null && selection.Space != null)
-            ShowPicker(SpaceBackstage, new(selection.Machine.Id, selection.Space.Id), FlyoutPlacementMode.BottomEdgeAlignedRight);
+        if (SelectedSpace is { } space)
+            ShowPicker(SpaceBackstage, new(space.MachineId, space.Id), FlyoutPlacementMode.BottomEdgeAlignedRight);
     }
 
     void SwitchBackstage(object sender, RoutedEventArgs args)
@@ -29,31 +37,32 @@ public sealed partial class MainWindow
 
     void ShowPicker(FrameworkElement anchor, BackstageScope scope, FlyoutPlacementMode placement = FlyoutPlacementMode.BottomEdgeAlignedLeft)
     {
-        if (closing || picker != null || session?.Directory is not { } directory || !directory.Backstage.Any(scope.Contains)) return;
-        picker = new(scope, card?.Target, target =>
+        var snapshot = shown.Snapshot;
+        if (closing || picker != null || !snapshot.Backstage.Any(scope.Contains)) return;
+        picker = new(scope, card?.Session.Id, target =>
         {
             picker = null;
             if (closing) return;
-            if (target != null) OpenCard(target, scope);
+            if (target is { } id) OpenCard(id, scope.AgentTarget);
             else RestorePaneFocus((cardView ?? viewerHost)?.Mounted);
         });
-        picker.Update(directory, requested);
+        picker.Update(snapshot, RequestedSession);
         picker.Show(anchor, placement);
     }
 
-    async void OpenCard(TerminalRef target, BackstageScope scope)
+    async void OpenCard(TerminalSessionId id, TerminalSessionId? agent = null)
     {
         if (closing || session is not { } gateway) return;
-        var directory = gateway.Directory;
-        if (directory.Backstage.FirstOrDefault(t => t.Target == target) is not { } item) return;
+        var snapshot = shown.Snapshot;
+        if (snapshot.FindBackstage(id) is not { } item) return;
         selection.CancelStartup();
         if (createIntent == selectionIntent) ++selectionIntent;
-        bool same = card?.Target == target && ExitBanner.Visibility != Visibility.Visible;
-        card = item;
-        cardScope = scope;
+        bool same = card?.Session.Id == id && ExitBanner.Visibility != Visibility.Visible;
+        card = CardState.From(snapshot, item);
+        cardScope = new(item.OriginMachineId, item.OriginSpaceId, agent);
         ExitBanner.Visibility = Visibility.Collapsed;
         BackstageLayer.Visibility = Visibility.Visible;
-        RefreshBackstage(directory);
+        RefreshBackstage(snapshot);
         if (same)
         {
             RestorePaneFocus(cardView?.Mounted);
@@ -69,17 +78,18 @@ public sealed partial class MainWindow
         try
         {
             CardLoading.IsActive = true;
-            SyncWatchAndSidebar();
+            SyncWatch();
             viewerHost?.SetInteractive(false);
             if (mainActive) DismissBackstage.Focus(FocusState.Programmatic);
             var loadingFocus = view.SafeFocusMarker();
             await previous;
             if (loadingSettings != null) await loadingSettings;
             if (!Current()) return;
-            if (session != gateway || gateway.Directory.Backstage.FirstOrDefault(t => t.Target == target) is not { } live)
+            if (session != gateway || shown.Snapshot.FindBackstage(id) == null)
                 throw new CoreException("That terminal or machine is no longer available.");
+            var execution = shown.Snapshot.FindMachine(shown.Snapshot.Sessions[id].ExecutionMachineId)!;
             view.Activate(mainActive);
-            var bridge = MountViewer(view, gateway, target, live.Machine.IsLocal, AttachmentRole.Auxiliary);
+            var bridge = MountViewer(view, gateway, HerdrCoreMultiplexer.TargetOf(id), execution.IsLocal, AttachmentRole.Auxiliary);
             bool ready = await bridge.Ready;
             if (!Current()) return;
             CardLoading.IsActive = false;
@@ -104,62 +114,56 @@ public sealed partial class MainWindow
         if (failure != null) ShowStatus(failure);
     }
 
-    void RefreshBackstage(MachineDirectory directory)
+    void RefreshBackstage(MultiplexerSnapshot snapshot)
     {
-        picker?.Update(directory, requested);
+        picker?.Update(snapshot, RequestedSession);
         if (card == null || cardScope == null) return;
-        if (directory.FindMachine(card.Origin.Id) is not { Available: true } origin ||
-            directory.FindMachine(card.Machine.Id) is not { Available: true } execution)
+        if (snapshot.FindBackstage(card.Session.Id) is { } live) card = CardState.From(snapshot, live);
+        var (entry, terminal, ancestors) = card;
+        if (snapshot.FindMachine(entry.OriginMachineId) is not { State: MachineState.Connected } origin ||
+            snapshot.FindMachine(terminal.ExecutionMachineId) is not { State: MachineState.Connected } execution)
         {
             DismissCard(automatic: true);
             return;
         }
-        // Catalog removal can precede final DATA and CLOSE. Retain the last
-        // rendered session, but never preserve a dead link on its exit banner.
-        var live = directory.Backstage.FirstOrDefault(t => t.Target == card.Target);
-        var item = live ?? card;
-        card = item;
-        var root = live?.Root ?? directory.Terminals.FirstOrDefault(t => t.Target == item.Root?.Target);
-        var space = root?.Space ?? directory.SpacesFor(origin).FirstOrDefault(s => s.Id == item.Space?.Id);
-        if (cardScope.AgentTarget == null || root?.Target != cardScope.AgentTarget ||
-            shownAgents?.Any(a => a.Target == cardScope.AgentTarget) != true)
-            cardScope = new(item.Origin.Id, space?.Id);
-        CardSwitcher.IsEnabled = directory.Backstage.Any(cardScope.Contains);
-        CardTitle.Text = item.Title;
-        bool remote = item.Machine.Id != item.Origin.Id;
+        var root = entry.OriginPaneSessionId is { } pane ? snapshot.FindPlacement(pane) : null;
+        var space = root?.Space ?? (entry.OriginSpaceId is { } id ? snapshot.FindSpace(id) : null);
+        if (cardScope.AgentTarget == null || root?.Session.Id != cardScope.AgentTarget ||
+            !snapshot.Agents.Any(a => a.SessionId == cardScope.AgentTarget))
+            cardScope = new(origin.Id, space?.Id);
+        CardSwitcher.IsEnabled = snapshot.Backstage.Any(cardScope.Contains);
+        CardTitle.Text = terminal.Title;
+        bool remote = execution.Id != origin.Id;
         ExecutionHost.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
         ExecutionHost.Text = execution.DisplayName;
-        AutomationProperties.SetName(CardSwitcher, remote ? $"{execution.DisplayName} · {item.Title}" : item.Title);
+        AutomationProperties.SetName(CardSwitcher, remote ? $"{execution.DisplayName} · {terminal.Title}" : terminal.Title);
         Breadcrumbs.Children.Clear();
-        if (space == null || item.Origin.Id != selection.Machine?.Id || space.Id != selection.Space?.Id)
+        if (space == null || space.Id != SelectedSpace?.Id)
         {
             Crumb(origin.DisplayName);
             if (space != null) Crumb(space.DisplayName);
         }
-        if (root != null) Crumb(root.Title, root.Target, root: true);
-        foreach (var ancestor in BackstagePicker.Ancestors(item))
-        {
-            var link = live != null ? ancestor : directory.Backstage.FirstOrDefault(t => t.Target == ancestor.Target);
-            if (link != null) Crumb(link.Title, link.Target);
-        }
+        if (root != null) Crumb(root.Tab.Title, root.Session.Id, root: true);
+        foreach (var ancestor in ancestors)
+            if (snapshot.FindBackstage(ancestor) != null) Crumb(snapshot.Sessions[ancestor].Title, ancestor);
     }
 
-    void Crumb(string label, TerminalRef? target = null, bool root = false)
+    void Crumb(string label, TerminalSessionId? target = null, bool root = false)
     {
         var text = new TextBlock { Text = label, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center, Margin = new(6, 0, 6, 0) };
-        if (target == null) Breadcrumbs.Children.Add(text);
+        if (target is not { } id) Breadcrumbs.Children.Add(text);
         else
         {
             var button = new Button {
                 Content = text, Style = (Style)Application.Current.Resources["SubtleButtonStyle"], Padding = new(2, 4, 2, 4)
             };
             AutomationProperties.SetName(button, label);
-            AutomationProperties.SetAutomationId(button, $"Crumb-{AutomationKey(target)}");
+            AutomationProperties.SetAutomationId(button, $"Crumb-{id.Value}");
             button.Click += (_, _) =>
             {
-                if (root) JumpTo(target);
-                else if (cardScope != null) OpenCard(target, cardScope);
+                if (root) JumpTo(id);
+                else if (cardScope != null) OpenCard(id, cardScope.AgentTarget);
             };
             Breadcrumbs.Children.Add(button);
         }
@@ -195,7 +199,7 @@ public sealed partial class MainWindow
         CardLoading.IsActive = false;
         _ = RetireCardView();
         viewerHost?.SetInteractive(true);
-        SyncWatchAndSidebar();
+        SyncWatch();
         SelectionStatus();
         if (!restore) return;
         if (ReadyPane != null) RestorePaneFocus(viewerHost?.Mounted);
