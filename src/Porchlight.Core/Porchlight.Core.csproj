@@ -9,6 +9,7 @@
     <PackageReference Include="Microsoft.Windows.CsWin32" PrivateAssets="all" />
     <PackageReference Include="Tomlyn" />
     <InternalsVisibleTo Include="Porchlight.Core.Tests" />
+    <InternalsVisibleTo Include="Porchlight.Multiplexer.HerdrCore" />
     <InternalsVisibleTo Include="Porchlight.FakeHc" />
     <EmbeddedResource Include="ProgramNames.json" LogicalName="Porchlight.Core.ProgramNames.json" />
     <EmbeddedResource Include="Configuration/Catppuccin/*.json" />

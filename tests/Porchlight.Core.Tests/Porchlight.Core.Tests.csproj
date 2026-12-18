@@ -12,6 +12,7 @@
     <PackageReference Include="MSTest.TestAdapter" />
     <PackageReference Include="MSTest.TestFramework" />
     <ProjectReference Include="../../src/Porchlight.Core/Porchlight.Core.csproj" />
+    <ProjectReference Include="../../src/Porchlight.Multiplexer.HerdrCore/Porchlight.Multiplexer.HerdrCore.csproj" />
     <ProjectReference Include="../Porchlight.FakeHc/Porchlight.FakeHc.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <Target Name="CopyFakeHc" AfterTargets="Build">

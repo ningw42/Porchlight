@@ -1,0 +1,424 @@
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
+using Status = Porchlight.Multiplexer.AgentStatus;
+
+namespace Porchlight.Core.Tests;
+
+[TestClass]
+public class HerdrCoreMultiplexerTests
+{
+    [TestMethod]
+    public async Task RootTabsProjectNegotiatedActionsAndSeparateStableIdentities()
+    {
+        using var peer = new Peer();
+        var opening = peer.Open();
+        await peer.Hello(run: true, kill: true, machines: true);
+        await peer.ListMachines(Peer.Machine());
+        await peer.Reply((await peer.Request("events.subscribe")).Id, new {
+            channel = 9, seq = 80, terminals = new[] { Peer.Owned("t1"), Peer.Owned("studio/t1") }
+        });
+        await using var session = await opening;
+        IMultiplexer mux = new HerdrCoreMultiplexer(session);
+        var snapshot = mux.CurrentSnapshot;
+        Assert.AreEqual(new MultiplexerCapabilities(true, true, true), snapshot.Capabilities);
+        var local = snapshot.Machines.First();
+        Assert.AreEqual("Local", local.DisplayName);
+        Assert.IsTrue(local.IsLocal);
+        var machine = snapshot.Machines.Last();
+        Assert.AreEqual(new MachineId(Peer.Studio), machine.Id);
+        Assert.AreEqual(MachineState.Connected, machine.State);
+        Assert.AreEqual("connected", machine.StatusLabel);
+        Assert.IsNull(machine.OfflineGuidance);
+        var space = machine.Spaces.Single();
+        Assert.AreNotEqual(local.Spaces.Single().Id, space.Id);
+        var tab = space.Tabs.Single();
+        Assert.AreEqual("fixture", tab.Title);
+        Assert.AreEqual("studio/t1 · fixture", tab.AccessibleLabel);
+        var pane = Assert.IsInstanceOfType<PaneNode>(tab.Layout);
+        Assert.AreEqual(2, snapshot.Sessions.Count);
+        Assert.AreEqual("studio/t1", snapshot.Sessions[pane.SessionId].DisplayLocator);
+        Assert.IsFalse(snapshot.Sessions.Keys.Any(id => id.Value == tab.Id.Value));
+    }
+
+    [TestMethod]
+    public async Task RenamesKeepIdsAndDropsRemovePlacementsUntilReconnected()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([Peer.Owned("studio/t2")], docs: false, remote: true);
+        var mux = new HerdrCoreMultiplexer(session);
+        var original = mux.CurrentSnapshot;
+        Assert.AreEqual(default, original.Capabilities);
+        var placed = original.FindPlacement(original.Sessions.Keys.Single())!;
+        var revisions = new List<long> { original.Revision };
+        mux.SnapshotChanged += () => revisions.Add(mux.CurrentSnapshot.Revision);
+
+        await peer.PollRemote(Peer.Studio, "lab");
+        var renamed = mux.CurrentSnapshot.FindPlacement(placed.Session.Id)!;
+        Assert.AreEqual(placed.Tab.Id, renamed.Tab.Id);
+        Assert.AreEqual(placed.Space.Id, renamed.Space.Id);
+        Assert.AreEqual("lab/t2", renamed.Session.DisplayLocator);
+        Assert.AreEqual("studio/t2", placed.Session.DisplayLocator);
+        await Offline("connecting", MachineState.Connecting, "connecting", "Connecting to lab… Check progress with hc machine ls.");
+        await Offline("needs_login", MachineState.NeedsAttention, "needs login", "lab needs login. Run hc machine login lab.");
+        await Offline("needs_update", MachineState.NeedsAttention, "needs update", "lab needs an update. Update herdr-core on lab.");
+        await Offline("unreachable", MachineState.Unavailable, "unreachable", "lab is unreachable. Check your connection and run hc machine ls.");
+        await Offline("unknown", MachineState.Unavailable, "unavailable", "lab is unavailable. Check its status with hc machine ls.");
+        await peer.PollRemote(Peer.Studio, "lab");
+        Assert.AreEqual(placed.Tab.Id, mux.CurrentSnapshot.FindPlacement(placed.Session.Id)!.Tab.Id);
+        Assert.AreEqual(8, revisions.Count);
+        Assert.IsTrue(revisions.Zip(revisions.Skip(1)).All(pair => pair.First < pair.Second));
+
+        async Task Offline(string state, MachineState expected, string label, string guidance)
+        {
+            await peer.PollRemote(Peer.Studio, "lab", state);
+            var snapshot = mux.CurrentSnapshot;
+            var machine = snapshot.FindMachine(placed.Machine.Id)!;
+            Assert.AreEqual(expected, machine.State);
+            Assert.AreEqual(label, machine.StatusLabel);
+            Assert.AreEqual(guidance, machine.OfflineGuidance);
+            Assert.IsEmpty(machine.Spaces);
+            Assert.IsEmpty(snapshot.Sessions);
+        }
+    }
+
+    [TestMethod]
+    public async Task LayoutOrderAndSafeStickyWarningsSurviveCatalogUpdates()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([Peer.Target("t1"), Peer.Target("t2")], docs: true, save: true);
+        var mux = new HerdrCoreMultiplexer(session);
+        Assert.IsEmpty(mux.CurrentSnapshot.Sessions);
+        await peer.ReplyLayout(Peer.Space("z", "/Zed", "t2", "t1"), Peer.Space("a", "/Alpha"));
+        await peer.Fence();
+        var spaces = mux.CurrentSnapshot.Machines.Single().Spaces;
+        Assert.AreEqual("Zed", spaces[0].DisplayName);
+        Assert.AreEqual("Alpha", spaces[1].DisplayName);
+        Assert.IsEmpty(spaces[1].Tabs);
+        Assert.AreEqual("t2 · fixture", spaces[0].Tabs[0].AccessibleLabel);
+        Assert.AreEqual("t1 · fixture", spaces[0].Tabs[1].AccessibleLabel);
+        await peer.Reply(await peer.ChangedDocument(81), new { version = 2, value = new { schema = 77 } });
+        await peer.Fence();
+        const string warning = "Local: space layout uses an unsupported version. Update Porchlight to save changes.";
+        Assert.AreEqual(warning, mux.CurrentSnapshot.DiagnosticWarning);
+        await peer.TerminalEvent(82, "t1", "finished", null);
+        Assert.AreEqual(warning, mux.CurrentSnapshot.DiagnosticWarning);
+        await peer.Reply(await peer.ChangedDocument(83), Peer.Layout(Peer.Space("z", "/Zed", "t2")));
+        await peer.Fence();
+        Assert.IsNull(mux.CurrentSnapshot.DiagnosticWarning);
+    }
+
+    [TestMethod]
+    public async Task CrossMachineChildrenInheritOnlySurvivingOriginAndParentLinks()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([
+            Peer.Owned("t1"),
+            new { address = "studio/t1", state = "live", parent = "t1", cwd = "/child", name = "Child" },
+            new { address = "t3", state = "live", parent = "studio/t1", name = "Grandchild" }
+        ], docs: false, remote: true);
+        var mux = new HerdrCoreMultiplexer(session);
+        var initial = mux.CurrentSnapshot;
+        var root = initial.Machines[0].Spaces.Single();
+        var origin = ((PaneNode)root.Tabs.Single().Layout).SessionId;
+        var child = initial.Backstage[0];
+        var grandchild = initial.Backstage[1];
+        Assert.AreEqual(new BackstageEntry(child.SessionId, root.MachineId, root.Id, origin), child);
+        Assert.AreEqual(child.SessionId, grandchild.ParentSessionId);
+        Assert.AreEqual(origin, grandchild.OriginPaneSessionId);
+        var remote = initial.Sessions[child.SessionId];
+        Assert.AreEqual(new MachineId(Peer.Studio), remote.ExecutionMachineId);
+        Assert.AreEqual("Child", remote.Title);
+        Assert.AreEqual("/child", remote.Folder);
+        Assert.AreEqual("studio/t1", remote.DisplayLocator);
+        await peer.TerminalEvent(81, "studio/t1", "finished", null);
+        var survivor = mux.CurrentSnapshot.Backstage.Single();
+        Assert.AreEqual(grandchild with { ParentSessionId = null }, survivor);
+        await peer.TerminalEvent(82, "t1", "finished", null);
+        Assert.AreEqual(new BackstageEntry(grandchild.SessionId, root.MachineId), mux.CurrentSnapshot.Backstage.Single());
+    }
+
+    [TestMethod]
+    public async Task StatusAndTurnTimerPublishOneCoherentRosterWithTheLatestTitles()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([Peer.Owned("t1"),
+            new { address = "t2", state = "live", labels = Peer.Labels, cwd = "/Code", title = "Task",
+                status = new { app = "pi", state = "blocked", kind = "question" } }
+        ], docs: false);
+        var mux = new HerdrCoreMultiplexer(session);
+        var before = mux.CurrentSnapshot;
+        var agent = before.Agents.Single();
+        Assert.AreEqual(new AgentSnapshot(agent.SessionId, "Pi", Status.NeedsInput, Multiplexer.InputRequest.Question), agent);
+        var terminal = before.Sessions[agent.SessionId];
+        Assert.AreEqual("Pi", terminal.Program);
+        Assert.AreEqual("/Code", terminal.Folder);
+        Assert.AreEqual("Task", terminal.Title);
+        await peer.TerminalEvent(81, "t2", "status", new { status = new { app = "pi", state = "working" } });
+        await peer.TerminalEvent(82, "t2", "title", new { title = "New task" });
+        await peer.TerminalEvent(83, "t2", "status", new { status = new { app = "pi", state = "idle" } });
+        var pending = mux.CurrentSnapshot;
+        Assert.AreEqual(Status.Working, pending.Agents.Single().Status);
+        MultiplexerSnapshot? notified = null;
+        mux.SnapshotChanged += () => notified = mux.CurrentSnapshot;
+        peer.Clock.Advance(TimeSpan.FromMilliseconds(250));
+        Assert.IsNotNull(notified);
+        Assert.IsTrue(notified.Revision > pending.Revision);
+        var done = notified.Agents.Single();
+        Assert.AreEqual(Status.Done, done.Status);
+        Assert.IsTrue(done.NeedsAttention);
+        Assert.IsNull(done.RequestedInput);
+        Assert.AreEqual("New task", notified.FindPlacement(done.SessionId)!.Tab.Title);
+        Assert.AreEqual("New task", notified.Sessions[done.SessionId].Title);
+        await peer.TerminalEvent(84, "t2", "finished", null);
+        Assert.IsEmpty(mux.CurrentSnapshot.Agents);
+        Assert.IsNull(mux.CurrentSnapshot.FindSession(done.SessionId));
+    }
+
+    [TestMethod]
+    public async Task WatchUnwatchCoverAndDetachPublishEvenWithoutAnotherCatalogFrame()
+    {
+        using var peer = new Peer();
+        var target = new TerminalRef("peer", "t1");
+        await using var session = await peer.OpenSnapshot([
+            Unread(),
+            new { address = "t2", state = "live", parent = "t1" }
+        ], docs: false);
+        var mux = new HerdrCoreMultiplexer(session);
+        var pane = await peer.Attach(session, _ => { }, target);
+        var initial = mux.CurrentSnapshot;
+        Assert.AreEqual(Status.Done, initial.Agents.Single().Status);
+        var changes = Observe(mux);
+        session.Watch(target);
+        var watched = await changes();
+        session.Watch(target); // A repaint watching the same pane cannot invalidate itself.
+        session.Watch(null);
+        var unwatched = await changes();
+        session.Watch(target);
+        var restored = await changes();
+        var card = await peer.Attach(session, _ => { }, new("peer", "t2"), 7, AttachmentRole.Auxiliary);
+        var covered = await changes();
+        await peer.Detach(card, 7);
+        session.Watch(target);
+        var uncovered = await changes();
+        await peer.Detach(pane, 4);
+        var detached = await changes();
+        CollectionAssert.AreEqual(new[] { Status.Idle, Status.Done, Status.Idle, Status.Done, Status.Idle, Status.Done },
+            new[] { watched, unwatched, restored, covered, uncovered, detached }.Select(s => s.Agents.Single().Status).ToArray());
+        Assert.AreEqual(Status.Done, initial.Agents.Single().Status);
+    }
+
+    [TestMethod]
+    public async Task TemporaryBridgeRoundTripsTheExactDirectoryThatWasRendered()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([
+            Peer.Target("studio/t1", new Dictionary<string, string> { ["porchlight.space"] = "work/plan" }),
+            new { address = "t2", state = "live", parent = "studio/t1" }
+        ], docs: false, remote: true);
+        var mux = new HerdrCoreMultiplexer(session);
+        var (snapshot, directory) = mux.ReadCatalog();
+        Assert.AreSame(mux.CurrentSnapshot, snapshot);
+        var remote = snapshot.Machines.Last();
+        var space = remote.Spaces.Single();
+        var tab = space.Tabs.Single();
+        var pane = (PaneNode)tab.Layout;
+        var machine = directory.Machines.Last();
+        var terminal = directory.Terminals.Single();
+        Assert.AreEqual(remote.Id, HerdrCoreMultiplexer.MachineIdOf(machine));
+        Assert.AreEqual(space.Id, HerdrCoreMultiplexer.SpaceIdOf(machine, terminal.Space));
+        Assert.AreEqual(tab.Id, HerdrCoreMultiplexer.TabIdOf(terminal.Target));
+        Assert.AreEqual(pane.SessionId, HerdrCoreMultiplexer.SessionIdOf(terminal.Target));
+        Assert.AreEqual("core-studio/work/plan", space.Id.Value);
+        Assert.AreEqual("tab/core-studio/t1", tab.Id.Value);
+        Assert.AreEqual("session/core-studio/t1", pane.SessionId.Value);
+        await peer.PollRemote(Peer.Studio, "lab");
+        Assert.AreSame(machine, HerdrCoreMultiplexer.FindMachine(directory, remote.Id));
+        Assert.AreEqual(terminal.Space, HerdrCoreMultiplexer.FindSpace(directory, space.Id));
+        Assert.AreEqual(terminal.Target, HerdrCoreMultiplexer.TargetOf(tab.Id));
+        Assert.AreEqual(terminal.Target, HerdrCoreMultiplexer.TargetOf(pane.SessionId));
+        Assert.AreEqual(directory.Backstage.Single().Target, HerdrCoreMultiplexer.TargetOf(snapshot.Backstage.Single().SessionId));
+        Assert.AreEqual("studio", machine.Name);
+        var next = mux.ReadCatalog();
+        Assert.AreEqual("lab", next.Directory.Machines.Last().Name);
+        Assert.AreEqual("lab", next.Snapshot.FindMachine(remote.Id)!.DisplayName);
+    }
+
+    [TestMethod]
+    public async Task InvalidProjectionOnTurnSettleDisconnectsWithASafeDiagnostic()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([
+            new { address = "t1", state = "live", labels = Peer.Labels, status = new { app = "pi", state = "working" } },
+            new { address = "t2", state = "live", parent = "t1", name = "private title" }
+        ], docs: false);
+        var mux = new HerdrCoreMultiplexer(session);
+        await peer.TerminalEvent(81, "t1", "status", new { status = new { app = "pi", state = "idle" } });
+        DuplicateChild(session);
+        peer.Clock.Advance(TimeSpan.FromMilliseconds(250));
+        var end = await session.GatewayEnded.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.AreEqual(EndKind.Disconnected, end.Kind);
+        Assert.AreEqual("Invalid herdr-core catalog. Reconnect to refresh the terminal list.", end.Message);
+        Assert.AreSame(MultiplexerSnapshot.Empty, mux.CurrentSnapshot);
+        Assert.IsEmpty(mux.ReadCatalog().Directory.Machines);
+        await peer.ExpectEnd();
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task GatewayEndAlwaysFollowsEmptyPublication(bool graceful)
+    {
+        using var peer = new Peer();
+        await using var session = await peer.Connect();
+        var mux = new HerdrCoreMultiplexer(session);
+        Assert.IsNotEmpty(mux.CurrentSnapshot.Sessions);
+        bool notifiedBeforeEnd = false;
+        mux.SnapshotChanged += () => notifiedBeforeEnd = !session.GatewayEnded.IsCompleted &&
+            mux.CurrentSnapshot == MultiplexerSnapshot.Empty && mux.ReadCatalog().Directory.Machines.Count == 0;
+        if (graceful) await session.DisposeAsync();
+        else peer.Dispose();
+        await session.GatewayEnded.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.IsTrue(notifiedBeforeEnd);
+        Assert.AreSame(MultiplexerSnapshot.Empty, mux.CurrentSnapshot);
+    }
+
+    [TestMethod]
+    public async Task ClosingTheWindowUnwatchesBeforeWaitingForTheLastDetach()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([Unread()], docs: false);
+        var mux = new HerdrCoreMultiplexer(session);
+        var target = new TerminalRef("peer", "t1");
+        await peer.Attach(session, _ => { }, target);
+        var changes = Observe(mux);
+        session.Watch(target);
+        var watched = await changes();
+        var closing = session.DisposeAsync();
+        await peer.Expect(4, 2);
+        var detaching = await changes();
+        await peer.Write(4, 2, []);
+        await closing;
+        Assert.AreEqual(Status.Idle, watched.Agents.Single().Status);
+        Assert.AreEqual(Status.Done, detaching.Agents.Single().Status);
+        Assert.AreSame(MultiplexerSnapshot.Empty, mux.CurrentSnapshot);
+    }
+
+    static object Unread() => new {
+        address = "t1", state = "live", status = new { app = "pi", state = "idle" }, turn = 1,
+        labels = new Dictionary<string, string> { ["porchlight.space"] = "work", ["porchlight.seen"] = "0" }
+    };
+
+    [TestMethod]
+    public async Task DelayedReaderSignalCannotRollBackANewerWatchOrMixItsDirectory()
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([Unread()], docs: false);
+        var mux = new HerdrCoreMultiplexer(session);
+        var target = new TerminalRef("peer", "t1");
+        await peer.Attach(session, _ => { }, target);
+        var entered = new TaskCompletionSource<MultiplexerSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(4);
+        mux.SnapshotChanged += () => {
+            if (entered.TrySetResult(mux.CurrentSnapshot)) resume.Wait(timeout);
+        };
+        var bytes = await peer.WriteTerminalEvent(81, "t1", "title", new { title = "Updated" });
+        MultiplexerSnapshot first;
+        (MultiplexerSnapshot Snapshot, MachineDirectory Directory) watched;
+        try
+        {
+            first = await entered.Task.WaitAsync(timeout);
+            var changes = Observe(mux);
+            session.Watch(target);
+            await changes();
+            watched = mux.ReadCatalog();
+        }
+        finally { resume.Set(); }
+        await peer.Credit(9, bytes);
+        var afterReader = mux.CurrentSnapshot;
+        var lost = Observe(mux);
+        await peer.Write(4, 2, "{\"reason\":\"holder_lost\"}"u8.ToArray());
+        await lost();
+        Assert.AreEqual(Status.Done, first.Agents.Single().Status);
+        Assert.IsTrue(first.Revision < watched.Snapshot.Revision);
+        Assert.AreEqual(Status.Idle, watched.Snapshot.Agents.Single().Status);
+        Assert.AreEqual("Updated", watched.Directory.Terminals.Single().Title);
+        Assert.AreEqual("Updated", watched.Snapshot.Sessions.Values.Single().Title);
+        Assert.AreSame(watched.Snapshot, afterReader);
+        Assert.AreEqual(Status.Done, mux.CurrentSnapshot.Agents.Single().Status);
+        Assert.IsTrue(mux.CurrentSnapshot.Revision > afterReader.Revision);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task InvalidProjectionDuringReaderOrShutdownUnwatchIsNotAnOrdinaryDetach(bool shutdown)
+    {
+        using var peer = new Peer();
+        await using var session = await peer.OpenSnapshot([Unread(),
+            new { address = "t2", state = "live", parent = "t1" }], docs: false);
+        var mux = new HerdrCoreMultiplexer(session);
+        var target = new TerminalRef("peer", "t1");
+        await peer.Attach(session, _ => { }, target);
+        var changes = Observe(mux);
+        session.Watch(target);
+        await changes();
+        DuplicateChild(session);
+        if (shutdown)
+        {
+            var closing = session.DisposeAsync();
+            peer.Clock.Advance(TimeSpan.FromSeconds(3));
+            await closing.AsTask().WaitAsync(TimeSpan.FromSeconds(4));
+        }
+        else await peer.Write(4, 2, "{\"reason\":\"holder_lost\"}"u8.ToArray());
+        var end = await session.GatewayEnded.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.AreEqual(EndKind.Disconnected, end.Kind);
+        Assert.AreEqual("Invalid herdr-core catalog. Reconnect to refresh the terminal list.", end.Message);
+        Assert.AreSame(MultiplexerSnapshot.Empty, mux.CurrentSnapshot);
+    }
+
+    static Func<Task<MultiplexerSnapshot>> Observe(IMultiplexer mux)
+    {
+        var signals = System.Threading.Channels.Channel.CreateUnbounded<MultiplexerSnapshot>();
+        mux.SnapshotChanged += () => signals.Writer.TryWrite(mux.CurrentSnapshot);
+        return () => signals.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
+    }
+
+    // Core normally deduplicates wire records. Inject a duplicate at its output boundary
+    // to exercise the adapter's validation barrier, not a protocol parser rejection.
+    static void DuplicateChild(CoreSession session)
+    {
+        var child = session.Directory.Backstage.Single();
+        session.Directory.Backstage = [child, child];
+    }
+
+    [TestMethod]
+    public async Task CompetingPublishersRetainEveryWatchTransitionAndTheLastReaderUpdate()
+    {
+        using var peer = new Peer();
+        object[] roots = [Unread(), .. Enumerable.Range(2, 128).Select(n => Peer.Owned($"t{n}"))];
+        await using var session = await peer.OpenSnapshot(roots, docs: false);
+        var mux = new HerdrCoreMultiplexer(session);
+        var target = new TerminalRef("peer", "t1");
+        var sessionPane = await peer.Attach(session, _ => { }, target);
+        var initial = mux.CurrentSnapshot.Revision;
+        const int pairs = 20;
+        var changes = Observe(mux);
+        // No waiting for any publisher between changes. A pull can skip intermediate rows,
+        // but each reversal must have a revision and signal, even if its worker runs late.
+        for (int i = 0; i < pairs; i++)
+        {
+            session.Watch(target);
+            session.Watch(null);
+        }
+        await peer.TerminalEvent(81, "t1", "title", new { title = "After watches" });
+        for (int i = 0; i < pairs * 2 + 1; i++) await changes();
+        var final = mux.CurrentSnapshot;
+        await peer.Detach(sessionPane, 4);
+        Assert.AreEqual(initial + pairs * 2 + 1, final.Revision);
+        var agent = final.Agents.Single();
+        Assert.AreEqual(Status.Done, agent.Status);
+        Assert.AreEqual("After watches", final.Sessions[agent.SessionId].Title);
+    }
+}

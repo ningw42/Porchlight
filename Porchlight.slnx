@@ -8,8 +8,11 @@
       <Platform Project="*" />
     </Project>
     <Project Path="src/Porchlight.Core/Porchlight.Core.csproj" />
+    <Project Path="src/Porchlight.Multiplexer/Porchlight.Multiplexer.csproj" />
+    <Project Path="src/Porchlight.Multiplexer.HerdrCore/Porchlight.Multiplexer.HerdrCore.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj" />
+    <Project Path="tests/Porchlight.Multiplexer.Tests/Porchlight.Multiplexer.Tests.csproj" />
   </Folder>
 </Solution>

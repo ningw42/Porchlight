@@ -43,20 +43,23 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
     readonly HashSet<TerminalRef> delivered = [];
     TerminalRef? watched;
 
-    public void Unwatch(TerminalRef target)
-    {
-        if (watched == target) Watch(null);
-    }
+    public bool Unwatch(TerminalRef target) => watched == target && Watch(null);
 
-    public void Watch(TerminalRef? target)
+    // Only the old and new rows can change. A repeated watch during repaint must not invalidate itself.
+    public bool Watch(TerminalRef? target)
     {
-        if (watched != target) projected = null;
+        bool changed = watched != target && watched != null && entries.TryGetValue(watched, out var prior) &&
+            prior.Report.State != null && prior.Status(true) != prior.Status(false);
+        bool alreadyWatching = watched == target;
+        if (!alreadyWatching) projected = null;
         watched = target;
-        if (target == null || !entries.TryGetValue(target, out var entry) || entry.Report.State == null) return;
+        if (target == null || !entries.TryGetValue(target, out var entry) || entry.Report.State == null) return changed;
+        var before = entry.Status(alreadyWatching);
         if (entry.Pending != null) entry.WatchedAtEnd = true;
         MarkSeen(entry);
         Retract(entry);
         if (!delivered.Contains(target)) changes.Remove(target);
+        return changed || before != entry.Status(true);
     }
 
     void MarkSeen(Entry entry)

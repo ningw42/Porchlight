@@ -1,0 +1,212 @@
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace Porchlight.Multiplexer.Tests;
+
+[TestClass]
+public class SnapshotTests
+{
+    static readonly MachineId Owner = new("z"), Remote = new("a");
+    static readonly SpaceId Desk = new("notes");
+    static readonly TabId Page = new("review");
+    static readonly TerminalSessionSnapshot Shell = new(new("oak"), Owner, "Console"),
+        Editor = new(new("birch"), Remote, "Edit"), Build = new(new("cedar"), Owner, "Compile");
+
+    static MachineSnapshot Machine(MachineId id, params SpaceSnapshot[] spaces) =>
+        new(id, "Machine", id == Owner, MachineState.Connected, "online", null, [.. spaces]);
+    static SpaceSnapshot Space(params TabSnapshot[] tabs) => new(Desk, Owner, "Desk", [.. tabs]);
+    static TabSnapshot Tab(LayoutNode layout) => new(Page, Desk, "Code", "Code review", layout);
+    static PaneNode Pane(TerminalSessionSnapshot session) => new(session.Id);
+
+    [TestMethod]
+    public void RemovingPanesPreservesTheSurvivingTabThenLeavesAnEmptySpace()
+    {
+        var split = new SplitNode(SplitDirection.Horizontal, 0.25, Pane(Shell),
+            new SplitNode(SplitDirection.Vertical, 0.6, Pane(Editor), Pane(Build)));
+        var tab = Tab(split);
+        var space = Space(tab);
+        var owner = Machine(Owner, space);
+        var snapshot = new MultiplexerSnapshot(7, new(true, false, false), [owner, Machine(Remote)], [Build, Shell, Editor], [], []);
+        var placement = snapshot.FindPlacement(Editor.Id)!;
+        Assert.AreSame(owner, snapshot.FindMachine(Owner));
+        Assert.AreSame(space, snapshot.FindSpace(Desk));
+        Assert.AreSame(tab, snapshot.FindTab(Page));
+        Assert.AreSame(Editor, snapshot.FindSession(Editor.Id));
+        Assert.AreSame(Editor, snapshot.Sessions[Editor.Id]);
+        Assert.AreEqual(new PanePlacement(owner, space, tab, Editor), placement);
+        Assert.AreEqual(Remote, placement.Session.ExecutionMachineId);
+        Assert.IsNull(snapshot.FindBackstage(Editor.Id));
+        Assert.AreSame(split, placement.Tab.Layout);
+
+        var collapsed = new MultiplexerSnapshot(8, default,
+            [Machine(Owner, Space(Tab(new SplitNode(SplitDirection.Horizontal, 0.25, Pane(Shell), Pane(Editor))))), Machine(Remote)],
+            [Shell, Editor], [], []);
+        Assert.AreEqual(Page, collapsed.FindPlacement(Editor.Id)!.Tab.Id);
+        Assert.IsNull(collapsed.FindPlacement(Build.Id));
+        Assert.IsNull(collapsed.FindSession(Build.Id));
+        Assert.AreSame(Build, snapshot.FindPlacement(Build.Id)!.Session);
+
+        var last = new MultiplexerSnapshot(9, default, [Machine(Owner, Space(Tab(Pane(Shell))))], [Shell], [], []);
+        Assert.AreEqual(Page, last.FindPlacement(Shell.Id)!.Tab.Id);
+        var empty = new MultiplexerSnapshot(10, default, [Machine(Owner, Space())], [], [], []);
+        Assert.IsEmpty(empty.FindSpace(Desk)!.Tabs);
+        Assert.IsNull(empty.FindTab(Page));
+        Assert.IsNull(empty.FindMachine(Remote));
+        Assert.IsFalse(empty.Capabilities.CanCreateSpace || empty.Capabilities.CanCreateTab || empty.Capabilities.CanCloseTab);
+    }
+
+    [TestMethod]
+    public void HierarchyRequiresGlobalKeysAndMatchingOwners()
+    {
+        var tab = Tab(Pane(Shell));
+        var space = Space(tab);
+        var other = new SpaceId("other");
+        Invalid([Machine(Owner), Machine(Owner)]);
+        Invalid([Machine(Owner, Space()), Machine(Remote, Space() with { MachineId = Remote })]);
+        Invalid([Machine(Owner, space), Machine(Remote,
+            new SpaceSnapshot(other, Remote, "Other", [tab with { SpaceId = other, Layout = Pane(Editor) }]))], Shell, Editor);
+        Invalid([Machine(Owner, Space() with { MachineId = Remote }), Machine(Remote)]);
+        Invalid([Machine(Owner, Space(tab with { SpaceId = other }), Space() with { Id = other })], Shell);
+        foreach (var state in new[] { MachineState.Connecting, MachineState.NeedsAttention, MachineState.Unavailable })
+            Invalid([Machine(Owner, Space()) with { State = state }]);
+
+        // default(struct) bypasses the ID constructor.
+        Invalid([Machine(default)]);
+        Invalid([Machine(Owner, Space() with { Id = default })]);
+        Invalid([Machine(Owner, Space(tab with { Id = default }))], Shell);
+        Invalid([Machine(Owner, Space(Tab(new PaneNode(default))))], Shell with { Id = default });
+
+        static void Invalid(MachineSnapshot[] machines, params TerminalSessionSnapshot[] sessions) =>
+            Assert.Throws<ArgumentException>(() => new MultiplexerSnapshot(1, default, machines, sessions, [], []));
+    }
+
+    [TestMethod]
+    public void ALayoutIsANonemptyBinaryTreeWithAFiniteInteriorShare()
+    {
+        foreach (var ratio in new[] { -0.5, 0, 1, 1.2, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            Invalid(new SplitNode(SplitDirection.Horizontal, ratio, Pane(Shell), Pane(Build)), Shell, Build);
+        Invalid(new SplitNode((SplitDirection)99, 0.4, Pane(Shell), Pane(Build)), Shell, Build);
+        Invalid(new SplitNode(SplitDirection.Vertical, 0.5, null!, Pane(Shell)), Shell);
+        Invalid(new SplitNode(SplitDirection.Horizontal, 0.5, Pane(Shell), null!), Shell);
+        Invalid(null!);
+
+        static void Invalid(LayoutNode layout, params TerminalSessionSnapshot[] sessions) =>
+            Assert.Throws<ArgumentException>(() => new MultiplexerSnapshot(1, default,
+                [Machine(Owner, Space(Tab(layout)))], sessions, [], []));
+    }
+
+    [TestMethod]
+    public void SessionsExactlyPartitionIntoPanesAndBackstageOnAvailableMachines()
+    {
+        var tab = Tab(Pane(Shell));
+        var entry = new BackstageEntry(Build.Id, Owner);
+        Invalid([tab], [Shell, Shell], []);
+        Invalid([tab], [], []);
+        Invalid([], [], [entry]);
+        Invalid([tab], [Shell, Build], []);
+        Invalid([tab, tab with { Id = new("another") }], [Shell], []);
+        Invalid([Tab(new SplitNode(SplitDirection.Vertical, 0.5, Pane(Shell), Pane(Shell)))], [Shell], []);
+        Invalid([], [Build], [entry, entry]);
+        Invalid([tab], [Shell], [new(Shell.Id, Owner)]);
+        Invalid([tab], [Shell with { ExecutionMachineId = new("absent") }], []);
+        Invalid([tab], [Shell with { ExecutionMachineId = Remote }], []);
+        Invalid([], [Editor], [new(Editor.Id, Owner)]);
+
+        static void Invalid(TabSnapshot[] tabs, TerminalSessionSnapshot[] sessions, BackstageEntry[] backstage) =>
+            Assert.Throws<ArgumentException>(() => new MultiplexerSnapshot(1, default,
+                [Machine(Owner, Space(tabs)), Machine(Remote) with { State = MachineState.Unavailable }], sessions, backstage, []));
+    }
+
+    [TestMethod]
+    public void BackstageLineageUsesTheSurvivingOriginAndCannotCycleOrCrossContainers()
+    {
+        var parent = new BackstageEntry(Editor.Id, Owner, Desk, Shell.Id);
+        var child = new BackstageEntry(Build.Id, Owner, Desk, Shell.Id, Editor.Id);
+        var snapshot = Snapshot(child, parent);
+        Assert.AreSame(child, snapshot.Backstage[0]); // Parent need not precede child.
+        Assert.AreSame(parent, snapshot.FindBackstage(child.ParentSessionId!.Value));
+        Assert.AreEqual(Remote, snapshot.Sessions[parent.SessionId].ExecutionMachineId);
+        Assert.IsNull(snapshot.FindPlacement(parent.SessionId));
+        var flat = Snapshot(new(Build.Id, Owner), new(Editor.Id, Owner, Desk));
+        Assert.IsNull(flat.Backstage[0].OriginSpaceId);
+        Assert.IsNull(flat.Backstage[1].OriginPaneSessionId);
+
+        Invalid(new(Build.Id, new("offline")), parent);
+        Invalid(new(Build.Id, new("missing")), parent);
+        Invalid(new(Build.Id, Remote, Desk), parent);
+        Invalid(new(Build.Id, Owner, new("missing")), parent);
+        Invalid(child with { OriginPaneSessionId = Editor.Id }, parent);
+        Invalid(new(Build.Id, Owner, null, Shell.Id), parent);
+        Invalid(new(Build.Id, Owner, new("other"), Shell.Id), parent);
+        Invalid(child with { ParentSessionId = Shell.Id }, parent);
+        Invalid(child with { ParentSessionId = Build.Id }, parent);
+        Invalid(child, parent with { ParentSessionId = Build.Id });
+        Invalid(child, new(Editor.Id, Owner, new("other")));
+        Invalid(new(Build.Id, Owner, ParentSessionId: Editor.Id), new(Editor.Id, Remote));
+
+        static MultiplexerSnapshot Snapshot(BackstageEntry first, BackstageEntry second) => new(2, default,
+            [Machine(Owner, Space(Tab(Pane(Shell))), Space() with { Id = new("other") }), Machine(Remote),
+             Machine(new("offline")) with { State = MachineState.Connecting }],
+            [Shell, Editor, Build], [first, second], []);
+        static void Invalid(BackstageEntry first, BackstageEntry second) =>
+            Assert.Throws<ArgumentException>(() => Snapshot(first, second));
+    }
+
+    [TestMethod]
+    public void OnlyPlacedSessionsCanHaveOneAgentAndOnlyInputRequestsCanSpecifyAKind()
+    {
+        var prompt = new AgentSnapshot(Shell.Id, "Edit", AgentStatus.NeedsInput, InputRequest.Auth);
+        Assert.IsTrue(Snapshot(prompt).Agents.Single().NeedsAttention);
+        Assert.IsTrue(Snapshot(prompt with { RequestedInput = null }).Agents.Single().NeedsAttention);
+        foreach (var status in new[] { AgentStatus.Working, AgentStatus.Idle, AgentStatus.Done })
+        {
+            var agent = new AgentSnapshot(Shell.Id, "Edit", status);
+            Assert.AreEqual(status == AgentStatus.Done, Snapshot(agent).Agents.Single().NeedsAttention);
+            Assert.Throws<ArgumentException>(() => Snapshot(prompt with { Status = status }));
+        }
+        Assert.Throws<ArgumentException>(() => Snapshot(prompt, prompt));
+        Assert.Throws<ArgumentException>(() => Snapshot(prompt with { SessionId = Build.Id }));
+        Assert.Throws<ArgumentException>(() => Snapshot(prompt with { SessionId = Editor.Id }));
+
+        static MultiplexerSnapshot Snapshot(params AgentSnapshot[] agents) => new(2, default,
+            [Machine(Owner, Space(Tab(Pane(Shell))))], [Shell, Build], [new(Build.Id, Owner)], agents);
+    }
+
+    [TestMethod]
+    public void SnapshotRetainsServerOrderAndOwnsItsCollectionsUntilDisconnected()
+    {
+        var tabs = Space(Tab(Pane(Shell)), Tab(Pane(Build)) with { Id = new("first") });
+        var owner = Machine(Owner, tabs, Space() with { Id = new("archive") });
+        MachineSnapshot[] machines = [owner, Machine(Remote)];
+        TerminalSessionSnapshot[] sessions = [Editor, Shell, Build];
+        BackstageEntry[] backstage = [new(Editor.Id, Owner)];
+        AgentSnapshot[] agents = [new(Shell.Id, "Edit", AgentStatus.Idle), new(Build.Id, "Make", AgentStatus.Done)];
+        var live = new MultiplexerSnapshot(14, new(false, true, false), machines, sessions, backstage, agents, "Read only");
+        Array.Clear(machines);
+        Array.Clear(sessions);
+        Array.Clear(backstage);
+        Array.Clear(agents);
+        Assert.AreEqual(14L, live.Revision);
+        Assert.AreEqual("Read only", live.DiagnosticWarning);
+        Assert.AreEqual(new MultiplexerCapabilities(false, true, false), live.Capabilities);
+        CollectionAssert.AreEqual(new[] { Owner, Remote }, live.Machines.Select(m => m.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { "notes", "archive" }, live.Machines[0].Spaces.Select(s => s.Id.Value).ToArray());
+        CollectionAssert.AreEqual(new[] { "review", "first" }, live.FindSpace(Desk)!.Tabs.Select(t => t.Id.Value).ToArray());
+        Assert.AreSame(Editor, live.Sessions[live.Backstage.Single().SessionId]);
+        Assert.AreEqual(Shell.Id, live.Agents[0].SessionId);
+        var disconnected = MultiplexerSnapshot.Empty;
+        Assert.IsTrue(disconnected.Revision > live.Revision);
+        Assert.IsEmpty(disconnected.Machines);
+        Assert.IsEmpty(disconnected.Sessions);
+        Assert.IsEmpty(disconnected.Agents);
+        Assert.IsEmpty(disconnected.Backstage);
+        Assert.AreEqual(default, disconnected.Capabilities);
+        Assert.IsNull(disconnected.DiagnosticWarning);
+    }
+
+    [TestMethod]
+    public void LiveRevisionsCannotUseTheDisconnectionSentinel()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new MultiplexerSnapshot(long.MaxValue, default, [Machine(Owner)], [], [], []));
+    }
+}
