@@ -16,7 +16,7 @@
 - Run one `MachineWatch` request at a time: poll after 1s while any machine is `connecting`, 10s otherwise. Credit the subscription frame before checking immediately on `missed`, bound remote `removed`, or a new unbound/offline alias edge. Coalesce unresolved hints into one follow-up; viewer activity never polls.
 - Confirm only observations consumed before dispatch. Even a same-sequence `missed` is newer than an outstanding listing. Hold missing or removed mirrors until confirmation.
 - Batch alias moves before releasing buffered arrivals. Only the obsolete alias consumes a rename’s removal echo. A split echo gets until the next scheduled check, not an extra RPC.
-- Snapshot omissions apply only to the missing spelling. An explicit exit or confirmed removal ends the session across spellings; preserve newer arrivals.
+- Snapshot omissions apply only to the missing spelling. An explicit exit or confirmed removal ends the session across confirmed spellings. Match buffered arrivals to their owner after alias moves; discard only that session’s pre-exit arrivals.
 - Preserve placement, Backstage lineage, attachments, probes and agent turns across renames. On removal or reassignment, retire confirmed records and sever parent links under both alias and ID. Project only available machines’ terminals and detach leases when their routes drop.
 
 # Attachments, streams, and hyperlinks

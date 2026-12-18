@@ -288,11 +288,62 @@ public class RemoteTests
         await p.Detach(lease,4); await p.Fence();
     }
 
+    static object Twin(string alias, string name) => new { address = alias + "/t1", state = "live", name, labels = Peer.Labels };
+
+    [TestMethod, DataRow(false, true), DataRow(true, true), DataRow(true, false)]
+    public async Task IdQualifiedExitDuringASwapOnlyEndsTheMatchingTwin(bool exitLeft, bool leftSeen)
+    {
+        using var p = new Peer();
+        var rightTwin = Twin("b", "original right");
+        await using var s = await OpenRoster(p, [Peer.Machine("a", "left"), Peer.Machine("b", "right")],
+            terminals: leftSeen ? [Twin("a", "original left"), rightTwin] : [rightTwin]);
+        await p.TerminalEvent(81, "a/t1", "removed", null);
+        await p.Call("machine.list");
+        await p.TerminalEvent(82, "b/t1", "removed", null);
+        await p.TerminalEvent(83, "a/t1", "created", Twin("a", "new right"));
+        await p.TerminalEvent(84, "b/t1", "created", Twin("b", "new left"));
+        if (exitLeft) await p.TerminalEvent(85, "left/t1", "finished", new { reason = "exited" });
+        Assert.AreEqual(exitLeft ? 1 : 2, s.Directory.Terminals.Count);
+        Assert.AreEqual("original right", s.Directory.Terminals.Single(t => t.Address == "b/t1").Name);
+
+        object[] swapped = [Peer.Machine("b", "left"), Peer.Machine("a", "right")];
+        await p.ReplyMachines(swapped); await p.Fence();
+        void Check()
+        {
+            var tabs = s.Directory.Terminals;
+            Assert.AreEqual(exitLeft ? 1 : 2, tabs.Count);
+            var right = tabs.Single(t => t.Target == new TerminalRef("right", "t1"));
+            Assert.AreEqual("a/t1", right.Address);
+            Assert.AreEqual("new right", right.Name);
+            if (!exitLeft) Assert.AreEqual("new left", tabs.Single(t => t.Address == "b/t1").Name);
+        }
+        Check();
+        for (int i = 0; i < 2; i++)
+        {
+            p.AdvancePoll(); await p.ListMachines(swapped); await p.Fence();
+            Check();
+        }
+    }
+
+    [TestMethod, DataRow(Alias, false), DataRow(Alias, true), DataRow("office", false), DataRow("office", true)]
+    public async Task ConfirmingAnAliasOnlyReleasesArrivalsAfterTheExit(string alias, bool restart)
+    {
+        using var p = new Peer();
+        await using var s = await p.OpenSnapshot([Twin(Alias, "original")], docs: false, remote: true);
+        await p.TerminalEvent(81, "studio/t1", "removed", null);
+        await p.Call("machine.list");
+        await p.TerminalEvent(82, alias + "/t1", "created", Twin(alias, "before exit"));
+        await p.TerminalEvent(83, "core-studio/t1", "finished", new { reason = "exited" });
+        if (restart) await p.TerminalEvent(84, alias + "/t1", "restarted", Twin(alias, "after exit"));
+        await p.ReplyMachines(Peer.Machine(alias)); await p.Fence();
+        if (restart) Assert.AreEqual("after exit", s.Directory.Terminals.Single().Name);
+        else Assert.IsEmpty(s.Directory.Terminals);
+    }
+
     [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(true, true)]
     public async Task SimultaneousSwapKeepsTwinsAndTheirForeignChildrenWithTheirOriginalOwners(bool eventsFirst, bool interleaved)
     {
         using var p = new Peer();
-        static object Twin(string alias, string owner) => new { address = alias + "/t1", state = "live", name = owner, labels = Peer.Labels };
         await using var s = await OpenRoster(p, [Peer.Machine("a", "left"), Peer.Machine("b", "right")],
             terminals: [Twin("a", "left"), Twin("b", "right"), new { address = "t2", state = "live", parent = "a/t1" }]);
         void Check(string left, string right)

@@ -128,7 +128,7 @@ internal sealed partial class TerminalCatalog
     {
         wireSequence = p.GetProperty("seq").GetUInt64();
         Sequence++;
-        removedEchoes.Clear(); createdEchoes.Clear(); held.Clear();
+        removedEchoes.Clear(); createdEchoes.Clear(); held.Clear(); pendingExits.Clear();
         var absent = live.Keys.ToHashSet();
         foreach (var t in p.GetProperty("terminals").EnumerateArray())
         {
@@ -151,11 +151,13 @@ internal sealed partial class TerminalCatalog
     bool EndLive(string address, ulong? through = null)
     {
         bool removed = false;
-        IEnumerable<string> spellings = Routes.Resolve(address) is { } route ? Routes.Spellings(route.Target) : [address];
+        var route = Routes.Resolve(address);
+        if (through == null && route is { Machine.IsLocal: false } remote) pendingExits[remote.Target] = Sequence;
+        IEnumerable<string> spellings = route is { } known ? Routes.Spellings(known.Target) : [address];
         foreach (var key in spellings)
         {
             if (through != null && lineage.GetValueOrDefault(key)?.Sequence > through) continue;
-            if (through == null) held.Remove(key);
+            if (through == null && held.GetValueOrDefault(key)?.Arrival == null) held.Remove(key);
             createdEchoes.Remove(key);
             removed |= live.Remove(key);
         }

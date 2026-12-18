@@ -11,6 +11,8 @@ internal sealed partial class TerminalCatalog
         public (Entry Entry, Edge Edge)? Arrival;
     }
     readonly Dictionary<string, Hold> held = [];
+    // An arrival's alias can still belong to a different machine when its owner exits.
+    readonly Dictionary<TerminalRef, ulong> pendingExits = [];
     public bool HasHolds => held.Count != 0;
 
     // A swap or chain can create a mirror on an alias that still names a different
@@ -42,6 +44,15 @@ internal sealed partial class TerminalCatalog
                 Release(address);
                 yield return (address, wasLive || live.ContainsKey(address));
             }
+
+        // Rebind and Release have established ownership. Before publishing, end any
+        // pre-exit arrivals of that identity, including ones on a formerly unknown alias.
+        foreach (var (target, exitedAt) in pendingExits)
+        {
+            if (exitedAt <= confirmedThrough) pendingExits.Remove(target);
+            if (Current(target)?.Live is { } entry && EndLive(entry.Address, exitedAt))
+                yield return (entry.Address, true);
+        }
     }
 
     readonly HashSet<string> removedEchoes = [];
