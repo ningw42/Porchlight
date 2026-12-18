@@ -3,40 +3,30 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Input;
-using Porchlight.Core;
+using Porchlight.Multiplexer;
 using Windows.System;
 
 namespace Porchlight.App;
 
-internal sealed record BackstageScope(string MachineId, string? SpaceId = null, TerminalRef? AgentTarget = null)
+internal sealed record BackstageScope(MachineId MachineId, SpaceId? SpaceId = null, TerminalSessionId? AgentTarget = null)
 {
-    public bool Grouped => SpaceId != null && AgentTarget == null;
-
-    public bool Contains(BackstageTerminal item) => item.Origin.Id == MachineId &&
-        (AgentTarget != null ? item.Root?.Target == AgentTarget : item.Space?.Id == SpaceId);
-
-    public IEnumerable<BackstageTerminal> Items(MachineDirectory directory, TerminalRef? selected)
-    {
-        var items = directory.Backstage.Where(Contains);
-        if (!Grouped) return items;
-        var groups = items.ToLookup(t => t.Root?.Target);
-        var tabs = directory.Terminals.Where(t => t.Space.Id == SpaceId && groups.Contains(t.Target))
-            .OrderByDescending(t => t.Target == selected);
-        return tabs.SelectMany(t => groups[t.Target]).Concat(groups[null]);
-    }
+    public bool Contains(BackstageEntry item) => item.OriginMachineId == MachineId &&
+        (AgentTarget != null ? item.OriginPaneSessionId == AgentTarget : item.OriginSpaceId == SpaceId);
 }
 
 internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<BackstageChoice>(rows)
 {
-    public string Header => this[0].Terminal.Root?.Title ?? "Closed Terminals";
+    public string Header => this[0].RootTitle ?? "Closed Terminals";
 }
 
-internal sealed record BackstageChoice(BackstageTerminal Terminal, string Path, bool Current)
+internal sealed record BackstageChoice(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane, string? RootTitle,
+    string Path, string? ExecutionHost, bool Current)
 {
-    public string Title => Terminal.Title;
-    public string Caption => Terminal.Folder is { } folder ? $"{Terminal.Address} · {folder}" : Terminal.Address;
+    public string Title => Session.Title;
+    public string Caption => string.Join(" · ", new[] { Session.DisplayLocator, Session.Folder }.Where(s => !string.IsNullOrEmpty(s)));
     public bool HasPath => Path.Length > 0;
-    public override string ToString() => $"{Title}, {Caption}";
+    public bool CrossMachine => ExecutionHost != null;
+    public override string ToString() => Caption.Length == 0 ? Title : $"{Title}, {Caption}";
 }
 
 public sealed partial class BackstagePicker : Grid
@@ -44,11 +34,12 @@ public sealed partial class BackstagePicker : Grid
     readonly Flyout flyout = new();
     readonly CollectionViewSource groups = new() { IsSourceGrouped = true };
     readonly BackstageScope scope;
-    readonly TerminalRef? current;
-    BackstageTerminal[] items = [];
-    TerminalRef? choice;
+    readonly TerminalSessionId? current;
+    BackstageChoice[] items = [];
+    bool grouped;
+    TerminalSessionId? choice;
 
-    internal BackstagePicker(BackstageScope scope, TerminalRef? current, Action<TerminalRef?> closed)
+    internal BackstagePicker(BackstageScope scope, TerminalSessionId? current, Action<TerminalSessionId?> closed)
     {
         this.scope = scope;
         this.current = current;
@@ -64,17 +55,38 @@ public sealed partial class BackstagePicker : Grid
         flyout.ShowAt(anchor);
     }
 
-    internal void Update(MachineDirectory directory, TerminalRef? selected)
+    internal void Update(MultiplexerSnapshot snapshot, TerminalSessionId? selected)
     {
-        items = scope.Items(directory, selected).ToArray();
-        if (items.Length == 0) flyout.Hide();
+        var entries = snapshot.Backstage.Where(scope.Contains).ToArray();
+        if (entries.Length == 0) { flyout.Hide(); return; }
+        // Filtering out every live pane must not flatten a mixed scope.
+        grouped = scope.SpaceId != null && scope.AgentTarget == null && entries.Any(b => b.OriginPaneSessionId != null);
+        if (grouped)
+        {
+            // Selected pane first, then adapter tab order, then survivors of closed tabs.
+            var byTab = entries.ToLookup(b => b.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Id : (TabId?)null);
+            var tabs = snapshot.FindSpace(scope.SpaceId!.Value)!.Tabs;
+            entries = [.. tabs.SelectMany(tab => byTab[tab.Id]).OrderByDescending(b => b.OriginPaneSessionId == selected), .. byTab[null]];
+        }
+        items = entries.Select(entry =>
+        {
+            var root = entry.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Title : null;
+            var path = string.Join(" › ", Ancestors(snapshot, entry).Select(parent => snapshot.Sessions[parent].Title));
+            var session = snapshot.Sessions[entry.SessionId];
+            var host = session.ExecutionMachineId == entry.OriginMachineId ? null : snapshot.FindMachine(session.ExecutionMachineId)!.DisplayName;
+            return new BackstageChoice(session, entry.OriginPaneSessionId, root, path, host, entry.SessionId == current);
+        }).ToArray();
         Filter();
     }
 
-    internal static IEnumerable<BackstageTerminal> Ancestors(BackstageTerminal terminal)
+    internal static IEnumerable<TerminalSessionId> Ancestors(MultiplexerSnapshot snapshot, BackstageEntry entry)
     {
-        var path = new Stack<BackstageTerminal>();
-        for (var parent = terminal.Parent; parent != null; parent = parent.Parent) path.Push(parent);
+        var path = new Stack<TerminalSessionId>();
+        while (entry.ParentSessionId is { } parent)
+        {
+            path.Push(parent);
+            entry = snapshot.FindBackstage(parent)!;
+        }
         return path;
     }
 
@@ -84,23 +96,17 @@ public sealed partial class BackstagePicker : Grid
     {
         var search = BackstageSearch.Text.Trim();
         bool Matches(string? text) => text?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
-        var rows = new List<BackstageChoice>();
-        var previous = (Results.SelectedItem as BackstageChoice)?.Terminal.Target;
-        foreach (var t in items)
+        var previous = (Results.SelectedItem as BackstageChoice)?.Session.Id;
+        var rows = items.Where(row => Matches(row.Title) || Matches(row.Session.DisplayLocator) || Matches(row.Session.Program) ||
+            Matches(row.Session.Folder) || Matches(row.RootTitle) || Matches(row.Path)).ToList();
+        if (grouped)
         {
-            var path = string.Join(" › ", Ancestors(t).Select(a => a.Title));
-            if (!Matches(t.Title) && !Matches(t.Address) && !Matches(t.Program) && !Matches(t.Folder) &&
-                !Matches(t.Root?.Title) && !Matches(path)) continue;
-            rows.Add(new(t, path, t.Target == current));
-        }
-        if (scope.Grouped)
-        {
-            groups.Source = rows.GroupBy(r => r.Terminal.Root?.Target).Select(g => new BackstageGroup(g)).ToArray();
+            groups.Source = rows.GroupBy(r => r.OriginPane).Select(g => new BackstageGroup(g)).ToArray();
             Results.ItemsSource = groups.View;
         }
         else Results.ItemsSource = rows;
         Empty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (rows.Count != 0) Select(Math.Max(0, rows.FindIndex(r => r.Terminal.Target == previous)));
+        if (rows.Count != 0) Select(Math.Max(0, rows.FindIndex(r => r.Session.Id == previous)));
     }
 
     void Select(int index)
@@ -112,7 +118,7 @@ public sealed partial class BackstagePicker : Grid
     void PickItem(object sender, ItemClickEventArgs e) => Pick((BackstageChoice)e.ClickedItem);
     void Pick(BackstageChoice row)
     {
-        choice = row.Terminal.Target;
+        choice = row.Session.Id;
         flyout.Hide();
     }
 

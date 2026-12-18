@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -57,6 +58,31 @@ public class CreateShellTests
         Assert.AreEqual(address, tab.Address); Assert.AreEqual(spaceId, tab.Space.Id);
         if (newSpace) Assert.AreEqual("repo", tab.Space.DisplayName);
         await p.Fence(); // No implicit attach or layout write.
+    }
+
+    [TestMethod]
+    public async Task LaunchConfirmationCannotOvertakePublicationOfTheCreatedTab()
+    {
+        using var peer = new Peer(); await using var session = await Connect(peer);
+        var adapter = new HerdrCoreMultiplexer(session);
+        var launch = session.CreateShellAsync("remote-id", "sp1");
+        var (id, args) = await peer.Request("terminal.run");
+        await Created(peer, "studio/t76", args.GetProperty("labels"));
+        const string address = "studio/t75";
+        // The reply continuation can run while Core consumes a batch. The shell must be
+        // able to select the new tab immediately, without waiting for another event.
+        var created = new { seq = 82, type = "created", terminal = address, data = Peer.Target(address, args.GetProperty("labels")) };
+        var lines = Enumerable.Range(83, 128).Select(seq => JsonSerializer.Serialize(new { method = "event",
+            @params = new { seq, type = "title", terminal = address, data = new { title = $"Shell {seq}" } } }));
+        var events = lines.Prepend(JsonSerializer.Serialize(new { method = "event", @params = created }));
+        var batch = System.Text.Encoding.UTF8.GetBytes(string.Join('\n', events) + "\n");
+        await peer.Reply(id, new { address });
+        await peer.Write(9, 0, batch);
+        var tab = await launch.WaitAsync(Limit);
+        var published = adapter.ReadCatalog();
+        Assert.IsNotNull(published.Snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(tab.Target)));
+        Assert.AreEqual("sp1", published.Directory.LocateRoot(tab.Target).Space?.Id);
+        await peer.Credit(9, batch.Length);
     }
 
     static async Task<CoreSession> ConnectToEmptySavedSpace(Peer p)

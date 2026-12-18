@@ -3,6 +3,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Porchlight.Core;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
+using AgentStatus = Porchlight.Multiplexer.AgentStatus;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 
@@ -16,8 +19,6 @@ public sealed partial class MainWindow
     TerminalRef? ReadyPane => card == null && viewerHost?.Mounted?.Retiring == false ? viewed : null;
     bool mainActive, settingsActive, settlingActivation;
     HashSet<(TerminalRef Target, NotificationKind Kind)>? startupBacklog;
-    MachineDirectory? shownDirectory;
-    IReadOnlyList<Agent>? shownAgents;
 
     void SizeAttentionBadge(object sender, SizeChangedEventArgs e)
     {
@@ -37,7 +38,7 @@ public sealed partial class MainWindow
     {
         if (closing) return;
         // A synchronous window activation must see the new selection, not mark the outgoing pane seen.
-        JumpTo(target);
+        JumpTo(HerdrCoreMultiplexer.SessionIdOf(target));
         if (!fromBackground) return;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();
@@ -45,11 +46,13 @@ public sealed partial class MainWindow
         if (viewed == target) RestorePaneFocus(viewerHost?.Mounted);
     }
 
-    void JumpTo(TerminalRef target)
+    void JumpTo(TerminalSessionId id)
     {
         if (closing) return;
-        if (session?.Directory is not { } catalog ||
-            catalog.LocateRoot(target) is not ({ } machine, { } space))
+        var catalog = shown.Directory;
+        if (session == null || shown.Snapshot.FindPlacement(id) is not { } placement ||
+            HerdrCoreMultiplexer.FindMachine(catalog, placement.Machine.Id) is not { } machine ||
+            HerdrCoreMultiplexer.FindSpace(catalog, placement.Space.Id) is not { } space)
         {
             ShowStatus(viewerNotice = StaleAgentNotice);
             if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
@@ -57,9 +60,10 @@ public sealed partial class MainWindow
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();
         if (viewerNotice == StaleAgentNotice) viewerNotice = null;
+        var target = HerdrCoreMultiplexer.TargetOf(id);
         ChooseTab(catalog, machine, space, target);
-        ExpandMachine(machine);
-        ShowScope(catalog);
+        ExpandMachine(placement.Machine.Id);
+        ShowScope(shown);
         if (viewed == target && mainActive) RestorePaneFocus(viewerHost?.Mounted);
     }
 
@@ -73,7 +77,7 @@ public sealed partial class MainWindow
             settlingActivation = true;
             DispatcherQueue.TryEnqueue(() => { settlingActivation = false; SyncNotifications(); });
         }
-        SyncWatchAndSidebar();
+        SyncWatch();
     }
 
     void SyncNotifications()
@@ -86,8 +90,8 @@ public sealed partial class MainWindow
             // The ledger owns all pending edges. Only silence attention observed while away
             // that has remained uninterrupted since returning to the foreground.
             if (session == null || (appForeground && startupBacklog == null)) return;
-            var attention = session.Agents.Where(a => a.NeedsAttention)
-                .Select(a => (a.Target, a.Status == AgentStatus.NeedsInput ? NotificationKind.NeedsInput : NotificationKind.Done));
+            var attention = shown.Snapshot.Agents.Where(a => a.NeedsAttention)
+                .Select(a => (HerdrCoreMultiplexer.TargetOf(a.SessionId), a.Status == AgentStatus.NeedsInput ? NotificationKind.NeedsInput : NotificationKind.Done));
             if (appForeground) startupBacklog!.IntersectWith(attention);
             else startupBacklog = attention.ToHashSet();
             return;
@@ -97,45 +101,43 @@ public sealed partial class MainWindow
         notifications.SetPresence(appForeground, ReadyPane, session?.DrainNotifications(), backlog);
     }
 
-    void SyncWatchAndSidebar(MachineDirectory? directoryToShow = null)
+    void SyncWatch()
     {
         session?.Watch(mainActive && !closing ? ReadyPane : null);
         SyncNotifications();
-        var agents = session?.Agents ?? [];
-        // Core publishes new immutable directories. If a reader update overtook this repaint,
-        // its queued refresh will render both views; never mix a newer roster with the old tree.
-        if (session != null && session.Directory != (directoryToShow ?? shownDirectory)) return;
-        if (directoryToShow != null)
-        {
-            shownDirectory = directoryToShow;
-            ShowMachineGroups(directoryToShow);
-        }
-        if (shownAgents == agents && shownViewed == viewed) return;
-        shownAgents = agents; shownViewed = viewed;
+        // Watch can publish asynchronously. Even if the ledger is unchanged, the current
+        // pane marker may have moved. Never pull and repaint just the roster.
+        if (!updatingSelection && !closing && viewed != shownViewed) refreshes?.Post();
+    }
+
+    void ShowAgents(MultiplexerSnapshot snapshot)
+    {
+        shownViewed = viewed;
+        var agents = snapshot.Agents;
         int count = agents.Count(a => a.NeedsAttention);
         AttentionBadge.Value = count;
         AttentionBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(AgentsMode, count switch {
             0 => "Agents", 1 => "Agents, 1 needs attention", _ => $"Agents, {count} need attention"
         });
-        AgentEmpty.Visibility = agents.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ShowAgentRows(agents);
-    }
-
-    void ShowAgentRows(IReadOnlyList<Agent> agents)
-    {
+        AgentEmpty.Visibility = agents.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+        var current = viewed == null ? (TerminalSessionId?)null : HerdrCoreMultiplexer.SessionIdOf(viewed);
         var rows = AgentRows.Children;
-        var existing = rows.Cast<AgentRow>().ToDictionary(row => row.Target);
+        var existing = rows.Cast<AgentRow>().ToDictionary(row => row.SessionId);
         int index = 0;
         foreach (var agent in agents)
         {
-            var target = agent.Target;
-            if (!existing.TryGetValue(target, out var row))
+            var id = agent.SessionId;
+            var placement = snapshot.FindPlacement(id)!;
+            if (!existing.TryGetValue(id, out var row))
             {
-                row = new AgentRow(target);
-                row.Click += (_, _) => JumpTo(target);
-                row.Stack.Click += (_, _) => ShowPicker(row.Stack, new(target.MachineId, AgentTarget: target),
-                    FlyoutPlacementMode.RightEdgeAlignedTop);
+                row = new AgentRow(id);
+                row.Click += (_, _) => JumpTo(id);
+                row.Stack.Click += (_, _) =>
+                {
+                    if (shown.Snapshot.FindPlacement(id) is { } live)
+                        ShowPicker(row.Stack, new(live.Machine.Id, AgentTarget: id), FlyoutPlacementMode.RightEdgeAlignedTop);
+                };
                 rows.Insert(index, row);
             }
             else if (rows[index] != row)
@@ -143,7 +145,8 @@ public sealed partial class MainWindow
                 rows.Remove(row);
                 rows.Insert(index, row);
             }
-            row.Display(agent, target == viewed);
+            var scope = new BackstageScope(placement.Machine.Id, AgentTarget: id);
+            row.Display(agent, placement, snapshot.Backstage.Count(scope.Contains), id == current);
             index++;
         }
         while (rows.Count > index) rows.RemoveAt(rows.Count - 1);

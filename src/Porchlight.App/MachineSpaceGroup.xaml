@@ -1,6 +1,6 @@
 <UserControl x:Class="Porchlight.App.MachineSpaceGroup"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:core="using:Porchlight.Core" xmlns:local="using:Porchlight.App">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Porchlight.App">
   <local:ReflowExpander x:Name="Group" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="0" BackgroundSizing="OuterBorderEdge">
     <Expander.Resources>
       <Thickness x:Key="ExpanderChevronMargin">4,0,8,0</Thickness>
@@ -97,12 +97,6 @@
       </Grid>
     </Expander.Header>
     <ListView x:Name="Spaces" Margin="4" SelectionMode="Single" SelectionChanged="SpaceSelectionChanged"
-              ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
-      <ListView.ItemTemplate>
-        <DataTemplate x:DataType="core:TerminalSpace">
-          <TextBlock Text="{x:Bind DisplayName}" TextTrimming="CharacterEllipsis" />
-        </DataTemplate>
-      </ListView.ItemTemplate>
-    </ListView>
+              ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" />
   </local:ReflowExpander>
 </UserControl>

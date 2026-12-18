@@ -38,9 +38,47 @@ function CheckGroupHeader($name) {
     })
 }
 
+# When the last origin pane exits, keep its children in the open space picker as a flat list.
+$Startup = 'Browse'
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t74'} }
+    ActivateFixtureWindow
+} -Test {
+    InvokeButton SpaceBackstage
+    CheckGroupHeader pwsh
+    SendCatalogEdit finish-terminal t74
+    [void](WaitFor 'flat Backstage after the only origin exits, without attaching' {
+        $list = FindId Results
+        $rows = @(Results)
+        $list -and $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'Review, t85' -and
+            !(FindId TerminalTab-tab/core-local/t74) -and (FindId TerminalTab-tab/core-local/t76) -and
+            !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Closed Terminals')) -and
+            !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'pwsh')) -and
+            (PaneMatches $null '')
+    })
+    SendFixtureKey $root Escape
+}
+
+# A bare local locator alone cannot tell which machine runs a remote agent's child.
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{
+        'core-studio/t74' = @{address='studio/t74'; name='remote twin'; state='live'; status=@{app='pi'; state='working'}}
+        t85 = @{address='t85'; name='local helper'; state='live'; parent='studio/t74'}
+    }
+    ActivateFixtureWindow
+} -Test {
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    InvokeButton AgentBackstage-session/core-studio/t74
+    [void](WaitFor 'local execution cue in remote agent picker' {
+        $row = @(Results)[0]
+        $row -and $row.Current.Name -ceq 'local helper, t85' -and
+            $row.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Local'))
+    })
+    SendFixtureKey $root Escape
+}
+
 # A switch can lose its target while the old card is still detaching. In
 # browse mode there is no workspace selection to supply a status instead.
-$Startup = 'Browse'
 Invoke-SmokeFixture -BeforeConnect {
     $state.extraTargets = @{
         t85 = @{address='t85'; name='Review'; state='live'; parent='t74'}
@@ -55,7 +93,7 @@ Invoke-SmokeFixture -BeforeConnect {
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'Fixture t86')
     $state.auxiliary.expectDetach = $state.auxiliary.holdClose = $true
-    InvokeButton Crumb-t85
+    InvokeButton Crumb-session/core-local/t85
     [void](WaitFor 'switch waiting for outgoing card CLOSE' { $state.auxiliary.awaitingAck })
     SendCatalogEdit finish-terminal t85
     [void](WaitFor 'switch target exited' { (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 1' })
@@ -97,7 +135,7 @@ Invoke-SmokeFixture -BeforeConnect {
     if ((FindId CardSwitcher).Current.Name -notlike '*studio*') { throw 'Missing remote execution cue' }
     SendMachineEdit rename core-studio -Name lab
     [void](WaitFor 'renamed execution host on the same focused Backstage card' {
-        (FindId CardSwitcher).Current.Name -ceq 'lab · worker' -and (FindId Crumb-t74) -and $child.Current.HasKeyboardFocus
+        (FindId CardSwitcher).Current.Name -ceq 'lab · worker' -and (FindId Crumb-session/core-local/t74) -and $child.Current.HasKeyboardFocus
     })
     CheckCard core-studio/t85
     $aux.expectInputByte = 27
@@ -117,10 +155,10 @@ Invoke-SmokeFixture -BeforeConnect {
     SendFixtureKey $root Enter
     CheckCard core-studio/t85
     SendCatalogEdit finish-terminal,stream-end core-studio/t85 @{reason='exited'; exit_code=0}
-    [void](WaitFor 'retained final output with a live root' { (FindId DismissExit) -and (FindId Crumb-t74) })
+    [void](WaitFor 'retained final output with a live root' { (FindId DismissExit) -and (FindId Crumb-session/core-local/t74) })
     AuthorizeAttach t76
     SendCatalogEdit stream-end,finish-terminal t74 @{reason='exited'; exit_code=0}
-    [void](WaitFor 'no stale root link on the exit banner' { (PaneMatches t76 $localWork.t76) -and !(FindId Crumb-t74) })
+    [void](WaitFor 'no stale root link on the exit banner' { (PaneMatches t76 $localWork.t76) -and !(FindId Crumb-session/core-local/t74) })
     [void](WaitForTerminalText BackstageCard $root 'Fixture core-studio/t85')
     InvokeButton DismissExit
     CheckTerminalFocus t76
@@ -139,7 +177,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
     $original.SetFocus()
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
-    InvokeButton AgentBackstage-core-studio-t74
+    InvokeButton AgentBackstage-session/core-studio/t74
     [void](WaitFor 'remote picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 1 })
     SendFixtureKey $root Enter
     CheckCard core-studio/t85
@@ -148,7 +186,7 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'updated origin breadcrumb on the mounted card' {
         $card = FindId BackstageCard
         $card -and $card.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'atlas')) -and
-            (FindId Crumb-core-studio/t74) -and $child.Current.HasKeyboardFocus
+            (FindId Crumb-session/core-studio/t74) -and $child.Current.HasKeyboardFocus
     })
     CheckCard core-studio/t85
     SendMachineEdit drop core-studio -Status unreachable
@@ -173,35 +211,35 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $original.SetFocus()
     ActivateFixtureWindow
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
-    $row = WaitFor 'agent in Personal' { FindId AgentRow-core-local-t75 }
+    $row = WaitFor 'agent in Personal' { FindId AgentRow-session/core-local/t75 }
     $row.SetFocus()
-    InvokeButton AgentBackstage-core-local-t75
+    InvokeButton AgentBackstage-session/core-local/t75
     [void](WaitFor 'agent picker for all live descendants' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('ReVieW')
     [void](WaitFor 'filter by live ancestor, omitting the finished hop' { @(Results).Count -eq 2 -and @(Results)[1].Current.Name -like 'Shell, t85*' })
     $state.auxiliary = $aux = [hashtable]::Synchronized(@{ nextTerminal='t85'; resizeCount=0; holdAttach=$true })
     SendFixtureKey $root DownArrow
     SendFixtureKey $root Enter
-    [void](WaitFor 'pending card attach without switching Spaces' { !$aux.holdAttach -and !$original.Current.IsEnabled -and (FindId Crumb-t75) -and (FindId Crumb-t83) -and !(FindId Crumb-t84) })
+    [void](WaitFor 'pending card attach without switching Spaces' { !$aux.holdAttach -and !$original.Current.IsEnabled -and (FindId Crumb-session/core-local/t75) -and (FindId Crumb-session/core-local/t83) -and !(FindId Crumb-session/core-local/t84) })
     SendAgentEvent status t74 @{status=@{state='working'}}
-    [void](WaitFor 'covered root working' { (FindId AgentRow-core-local-t74).Current.Name -like 'Working,*' })
+    [void](WaitFor 'covered root working' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Working,*' })
     SendAgentEvent status t74 @{status=@{state='idle'}}
     SendAgentEvent turn t74 @{turn=1}
-    [void](WaitFor 'covered completion is unread with foreground notice above veil' { (FindId AgentRow-core-local-t74).Current.Name -like 'Done,*' -and (FindId ActivateNotice) })
+    [void](WaitFor 'covered completion is unread with foreground notice above veil' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Done,*' -and (FindId ActivateNotice) })
     SendCatalogEdit grant-attach
     CheckCard t85
     SendAgentEvent status t75 @{status=$null}
-    [void](WaitFor 'Agent shortcut disappears' { !(FindId AgentRow-core-local-t75) })
+    [void](WaitFor 'Agent shortcut disappears' { !(FindId AgentRow-session/core-local/t75) })
     InvokeButton CardSwitcher
     [void](WaitFor 'switcher steps down to grouped Space scope' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
     SendFixtureKey $root Escape
     CheckCard t85
     SendCatalogEdit finish-terminal t75
-    [void](WaitFor 'closed Space steps down without replay' { !(FindId Crumb-t75) -and (FindId Crumb-t83) -and !($state.layouts['core-local'].value.spaces.id -contains 'sp2') })
+    [void](WaitFor 'closed Space steps down without replay' { !(FindId Crumb-session/core-local/t75) -and (FindId Crumb-session/core-local/t83) -and !($state.layouts['core-local'].value.spaces.id -contains 'sp2') })
     CheckCard t85
     $aux.expectDetach = $true
     $aux.nextTerminal = 't83'
-    InvokeButton Crumb-t83
+    InvokeButton Crumb-session/core-local/t83
     CheckCard t83
     SendCatalogEdit finish-terminal t83
     SendCatalogEdit stream-end t83 @{reason='exited'; exit_code=7}
@@ -210,7 +248,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     if ($original.Current.IsEnabled -or $state.focusedAddress) { throw 'Exit redirected input to the workspace' }
     InvokeButton DismissExit
     CheckTerminalFocus t74
-    [void](WaitFor 'dismissal watches the same workspace' { (FindId AgentRow-core-local-t74).Current.Name -like 'Idle,*' -and !(FindId ActivateNotice) })
+    [void](WaitFor 'dismissal watches the same workspace' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Idle,*' -and !(FindId ActivateNotice) })
     (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
     [void](WaitFor 'remaining two children on Machine stack' { (FindId MachineBackstage-core-local).Current.Name -ceq 'Machine Backstage, 2' })
     InvokeButton MachineBackstage-core-local
@@ -220,7 +258,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckCard t85
     $aux.expectDetach = $true
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
-    InvokeButton AgentRow-core-local-t74
+    InvokeButton AgentRow-session/core-local/t74
     CheckTerminalFocus t74
     if (FindId BackstageCard) { throw 'Explicit navigation left the card open' }
 }
@@ -306,7 +344,7 @@ Invoke-SmokeFixture -SelectAddress 'studio/t85' -BeforeConnect {
     [void](WaitFor 'covered tab handoff' { PaneMatches t76 $localWork.t76 })
     $original = (WaitForTerminalText PaneHost $root 'Fixture t76').DocumentRange.GetEnclosingElement()
     CheckCard core-studio/t85
-    if (FindId Crumb-t74) { throw 'Exited root is still in the breadcrumb' }
+    if (FindId Crumb-session/core-local/t74) { throw 'Exited root is still in the breadcrumb' }
     InvokeButton CardSwitcher
     [void](WaitFor 'switcher search after handoff' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     CheckGroupHeader 'work sibling'

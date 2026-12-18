@@ -42,8 +42,8 @@ Invoke-SmokeFixture -BeforeConnect {
     PaintHistory t76 '0;0;255' -Alternate
     $green = 0x00ff00; $blue = 0x0000ff; $yellow = 0xffff00
     foreach ($i in 1..3) {
-        WarmSwitch (Pattern TerminalTab-t74 ([SelectionItemPattern]::Pattern)) t74 $localWork.t74 $blue $green
-        WarmSwitch (Pattern TerminalTab-t76 ([SelectionItemPattern]::Pattern)) t76 $localWork.t76 $green $blue
+        WarmSwitch (Pattern TerminalTab-tab/core-local/t74 ([SelectionItemPattern]::Pattern)) t74 $localWork.t74 $blue $green
+        WarmSwitch (Pattern TerminalTab-tab/core-local/t76 ([SelectionItemPattern]::Pattern)) t76 $localWork.t76 $green $blue
     }
     SelectSpace core-studio Work $remoteWork core-studio/t74
     PaintHistory core-studio/t74 '255;255;0'

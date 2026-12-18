@@ -36,6 +36,7 @@
 
 - Bind at most one adapter per live session. Capture directory, agents and capabilities together under `gate`, including every watch reversal. Publish outside the gate.
 - During catalog replacement, suppress detach-driven captures until the ledger matches the new directory. Never pair new placements with old agents.
+- With an adapter bound, confirm shell creation only after publishing the matching directory. A launch reply can race an intermediate placement inside a batch.
 - Clear the subscriber under `gate` at teardown. Flush pending captures and finish the empty-catalog signal before `GatewayEnded`. A projection fault during the flush overrides a graceful detach.
 
 # Catalog, layouts, and handoff

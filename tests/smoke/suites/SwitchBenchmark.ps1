@@ -8,7 +8,7 @@ Invoke-SmokeFixture -Test {
     $state.switchesOnly = [Diagnostics.Stopwatch]::StartNew()
     $times = for ($i = 0; $i -lt 14; $i++) {
         $which = $i % 2; $address = "t$($which+1)00"
-        $match = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, "TerminalTab-$address")
+        $match = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, "TerminalTab-tab/core-local/$address")
         AuthorizeAttach $address
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $spaces[$which].Select()

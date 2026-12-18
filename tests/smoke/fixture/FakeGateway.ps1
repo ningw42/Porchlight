@@ -172,6 +172,7 @@ $layouts['core-local'] = @{ version=1; value=@{ schema=1; spaces=@(
 ) } }
 if ($state.duplicatePlacement) { $layouts['core-local'].value.spaces[2].terminals += 't74' }
 $layouts['core-studio'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/work/Work'; terminals=@('t74') }) } }
+if ($state.unsupportedStudioLayout) { $layouts['core-studio'].value.schema = 2 }
 $layouts['core-dialing'] = @{ version=1; value=@{ schema=1; spaces=@(@{ id='sp1'; folder='/Saved on dialing'; terminals=@('t70') }) } }
 $targets = @{
     t74 = @{ address='t74'; state='live'; argv=@('pwsh.exe'); cwd='C:\fixture\launch'; foreground=@{cwd='C:\fixture\Work\src'} }
@@ -196,7 +197,8 @@ while (($b = $reader.ReadByte()) -ne 10) {
 }
 $hello = $utf8.GetString($line.ToArray()) | ConvertFrom-Json
 if ($hello.method -cne 'hello' -or !$hello.params.framed) { throw 'Expected framed hello' }
-$methods = @('machine.list','events.subscribe','terminal.attach','terminal.kill','doc.get','machine.exec')
+$methods = @('machine.list','events.subscribe','terminal.attach','doc.get','machine.exec')
+if (!$state.noKill) { $methods += 'terminal.kill' }
 if ($state.supportsRun) { $methods += 'terminal.run' }
 if ($state.layouts) { $methods += 'doc.set','terminal.get' }
 if ($state.supportsLabel) { $methods += 'terminal.label' }

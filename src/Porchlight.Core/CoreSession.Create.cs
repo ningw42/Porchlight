@@ -57,7 +57,13 @@ public sealed partial class CoreSession
         var ready = new TaskCompletionSource<LiveTerminal>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Check()
         {
-            var snapshot = Directory;
+            MachineDirectory snapshot;
+            lock (gate)
+            {
+                // The reply continuation can see an intermediate placement inside an event batch.
+                if (awaitingPublication) return;
+                snapshot = directory;
+            }
             if (!snapshot.IsAvailable(target.MachineId)) ready.TrySetException(new CoreException("The selected machine is no longer available."));
             else if (snapshot.Terminals.FirstOrDefault(t => t.Target == target && t.Space.Id == spaceId) is { } terminal)
                 ready.TrySetResult(terminal);

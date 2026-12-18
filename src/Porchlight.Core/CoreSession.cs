@@ -67,6 +67,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     // projection and observer callbacks run outside the gate.
     internal sealed record CatalogState(MachineDirectory Directory, IReadOnlyList<Agent> Agents, bool CanCreate, bool CanKill);
     Func<CatalogState, Action>? catalogSubscriber;
+    bool awaitingPublication;
 
     internal void SubscribeCatalog(Func<CatalogState, Action> capture)
     {
@@ -108,8 +109,16 @@ public sealed partial class CoreSession : IAsyncDisposable
     void NotifyCatalogChanged()
     {
         Action? publish;
-        lock (gate) publish = CaptureCatalog();
+        MachineDirectory captured;
+        lock (gate)
+        {
+            captured = directory;
+            publish = CaptureCatalog();
+        }
         publish?.Invoke();
+        // A turn-settle timer can publish concurrently with the reader. Only release
+        // placement waiters for a directory that has actually reached the adapter.
+        lock (gate) if (directory == captured) awaitingPublication = false;
         CatalogChanged?.Invoke();
     }
 

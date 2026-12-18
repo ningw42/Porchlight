@@ -250,6 +250,7 @@ public sealed partial class CoreSession
         {
             next.ContinueRoster(directory);
             directory = next;
+            awaitingPublication = catalogSubscriber != null;
             // Track the displayed selection independently of the cached leases.
             if (selectedExit != null)
             {

@@ -4,20 +4,26 @@
 - Confine `Microsoft.Terminal.Control`/`Core` types and renderer properties to `ControlSettings` and `Native/` (managed connections implement only `ITerminalConnection`), and allocate native WinRT font-feature maps in C++.
 - Keep `TermControl` and `ControlCore` in C++/WinRT for UI-thread COM release. Never project them as managed RCWs via senders, focus queries, or old/new focus targets. Handle routed events whose `RoutedEventArgs.OriginalSource` can retain `TermControl` natively; forward only scalar focus state.
 
+# Live catalog
+
+- Subscribe to `SnapshotChanged` before the first pull. Coalesce on `CatalogRefreshQueue` and re-arm before reading. Render the tree, tabs, Backstage, Agents, capabilities and warning from one `MultiplexerSnapshot`, including after watch or activation changes.
+- Keep the [temporary bridge](../Porchlight.Multiplexer.HerdrCore/AGENTS.md#temporary-bridge) directory paired with the displayed revision for Core interactions. Reconcile exits against the outgoing strip before replacing the pair. Never read `CoreSession.Directory` or `CoreSession.Agents`.
+- Preserve adapter order and copy. Key groups, rows and tabs by opaque machine, space and tab IDs; use session IDs for agents and Backstage links. Append ID values verbatim to automation prefixes.
+- Group space pickers only if the unfiltered scope has an origin pane. Show the selected pane first, then other panes in tab order and “Closed Terminals” last. Keep flat lists in adapter order.
+
 # Terminal views, selection, and focus
 
-- Key views, tabs, Backstage links, agent rows and notifications by `TerminalRef(MachineId, LocalId)`, never a display address or machine snapshot.
+- Keep `TerminalRef` for Core attachments, handoffs and notifications until their migrations.
 - Let Core’s per-window `WorkspaceSelection` suspend the space on drop, re-enter after layout or timeout, and clear it on removal. Only refresh for the current wait. A local detach must not replace offline guidance; report a disowned Root on a connected machine.
 - Reuse machine groups by ID. Move a renamed group only when it crosses another surviving group so focus and expansion survive in-place updates. Renames update mounted Root and Backstage labels without replacing their views.
 - Mount one `ViewerHost` per visited Root on first selection and switch warm views synchronously in one XAML turn. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
 - Keep a removed displayed Root mounted for trailing output until `CLOSE`, kill handoff, space prune, or navigation; evict unplaced hidden Roots silently.
 - Watch only a ready, uncovered workspace Root in the active main window: pickers keep the watch, opening the Backstage card clears it immediately, and retiring a hidden Root leaves the displayed Root watched.
 - Keep the covered workspace Root disabled behind the Backstage veil—including while an exited card retains its final output and exit banner so typing never redirects to the covered Root—step the card’s scope down (`Agent -> Space -> Machine`) in place, and finish retiring an outgoing card view before mounting the next.
-- Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the Backstage terminal when the picker is closed (`"Closed Terminals"` groups survivors of closed Root tabs). Allow nested synchronous VT replies on hidden and covered views while dropping user input.
-- Reconcile exits against the directory snapshot rendered in the tab strip, treat our own local detach during space prune as non-disconnecting, and snapshot focus before async close/prune/attach awaits so XAML focus fallback is not mistaken for user navigation.
+- Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the Backstage terminal when the picker is closed. Allow nested synchronous VT replies on hidden and covered views while dropping user input.
+- Treat our own local detach during space prune as non-disconnecting, and snapshot focus before async close/prune/attach awaits so XAML focus fallback is not mistaken for user navigation.
 - Revoke pending creation selection on navigation, and use 10-second launch/close waits for status feedback only without cancelling the RPC.
-- Queue at most one pending `CatalogChanged` refresh per `CoreSession`, even while another runs. Re-arm before `RefreshList` reads `Directory` so an update that overtakes the snapshot gets a follow-up. Agent and notice changes can keep the same directory; keep direct UI refreshes synchronous.
-- Render the machine tree and agent roster from the same `MachineDirectory` revision. On `GatewayEnded`, clear the workspace, Backstage and notifications and show the disconnect without awaiting renderers.
+- On `GatewayEnded`, clear the workspace, Backstage and notifications and show the disconnect without awaiting renderers.
 - Retire views in parallel. Close each native `TermControl` on the UI thread only after its own attachment and blink callbacks finish. Window shutdown joins all retiring views and `CoreSession.DisposeAsync()` even after gateway loss.
 
 # Startup, windows, and WinUI chrome

@@ -33,7 +33,7 @@ if ($CheckFocus) {
     Invoke-SmokeFixture -BeforeConnect { ActivateFixtureWindow } -Test {
         SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'}}
         WaitNotice 'Pi · Needs input' 'π - ScopeJobs' 'Local · Personal'
-        $header = FindId TerminalTab-t74
+        $header = FindId TerminalTab-tab/core-local/t74
         $header.SetFocus()
         [void](WaitFor 'outgoing tab header has focus' { $header.Current.HasKeyboardFocus })
         AuthorizeAttach t75
@@ -90,7 +90,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
     $toggle.Toggle()
     [void](WaitFor 'dismissed prompt is still unread in Agents' {
-        (FindId AgentRow-core-local-t78).Current.Name -ceq 'Needs input, Codex, Local · Tools' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention'
+        (FindId AgentRow-session/core-local/t78).Current.Name -ceq 'Needs input, Codex, Local · Tools' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention'
     })
 
     SendAgentEvent status studio/t74 @{status=@{app='pi'; state='blocked'}}
