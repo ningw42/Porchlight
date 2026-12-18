@@ -10,7 +10,7 @@ Use PowerShell 7.4+ on Windows ARM64 or x64. To launch Porchlight, use an intera
 
 From the repository root, run `.\Install-Porchlight.ps1` in PowerShell, then open **Start → Porchlight**. No administrator access is needed. By default, the script builds Release for your OS architecture. To choose the target explicitly, run `.\Install-Porchlight.ps1 -Platform ARM64` or `.\Install-Porchlight.ps1 -Platform x64` when the selected target’s build tools are installed.
 
-To update or switch architectures, close the installed window and rerun the script, or pass `-Restart` to close and reopen it automatically. Each install replaces the contents of `%LOCALAPPDATA%\Programs\Porchlight`; keep personal files outside that directory. Your settings are stored separately. Building or cleaning the checkout won’t change the installed copy. To uninstall, delete the `Porchlight` Start menu shortcut and the `%LOCALAPPDATA%\Programs\Porchlight` folder. This leaves your settings intact.
+To update or switch architectures, close the installed window and rerun the script, or pass `-Restart` to close Porchlight if running and launch it after installation. Each install replaces the contents of `%LOCALAPPDATA%\Programs\Porchlight`; keep personal files outside that directory. Your settings are stored separately. Building or cleaning the checkout won’t change the installed copy. To uninstall, delete the `Porchlight` Start menu shortcut and the `%LOCALAPPDATA%\Programs\Porchlight` folder. This leaves your settings intact.
 
 ## Run a development build
 
