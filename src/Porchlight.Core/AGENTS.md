@@ -9,13 +9,15 @@
 - Cold-start `herdr-core` only when a discovered same-user local pipe (`\\.\pipe\`, `CurrentUserOnly`) is confirmed absent. Explicit pipes, busy pipes (after a short retry), invalid `HC_SESSION` or consulted `config.toml` files (including duplicate keys), and any failure after connecting fail closed.
 - Probe only fully-qualified candidates. Own the entire `--version` tree in a private kill-on-close job from process creation through completion, even if a shim exits first or the start is abandoned.
 - Start `connect` outside the probe job with the unmodified environment and immediate stdin EOF. On abort, stop only the direct starter so detached daemons survive. For both commands, inherit only their standard handles and never wait for inherited stdio on cancellation (`OperationCanceledException`).
-- Identify terminal sessions by `TerminalRef(MachineId, LocalId)` with a bare `tN`. Use alias addresses only at the wire, launch and display boundaries.
+- Resolve inbound terminal and `parent` addresses through the confirmed roster to `TerminalRef(MachineId, LocalId)`. Bare `tN` names Local; an ID or alias can qualify any machine, including Local. Reject ambiguous rosters.
+- Keep startup `ResolveAddress` alias-only for remotes and bare for Local. Display the execution machine’s current alias.
 - Pin `terminal.*`, `machine.exec` and `doc.*` requests to remote IDs, omit `on` on Local, and validate attach grants against the requested or current alias of that ID. Inbound `doc` events identify remotes by alias.
 - Retain layouts by machine ID across connected renames. Cache checkout names by machine ID and folder only while the folder stays visible.
 - Run one `MachineWatch` request at a time: poll after 1s while any machine is `connecting`, 10s otherwise. Credit the subscription frame before checking immediately on `missed`, bound remote `removed`, or a new unbound/offline alias edge. Coalesce unresolved hints into one follow-up; viewer activity never polls.
 - Confirm only observations consumed before dispatch. Even a same-sequence `missed` is newer than an outstanding listing. Hold missing or removed mirrors until confirmation.
-- Batch alias moves before releasing buffered arrivals. A removal split from its rename echo gets until the next scheduled check, not an extra RPC. A snapshot missing both addresses settles at confirmation.
-- Preserve placement, Backstage lineage, attachments, probes and agent turns across renames. Retire confirmed records and sever their parent links on reassignment. Project only available machines’ terminals and detach leases when their routes drop.
+- Batch alias moves before releasing buffered arrivals. Only the obsolete alias consumes a rename’s removal echo. A split echo gets until the next scheduled check, not an extra RPC.
+- Snapshot omissions apply only to the missing spelling. An explicit exit or confirmed removal ends the session across confirmed spellings. Match buffered arrivals to their owner after alias moves; discard only that session’s pre-exit arrivals.
+- Preserve placement, Backstage lineage, attachments, probes and agent turns across renames. On removal or reassignment, retire confirmed records and sever parent links under both alias and ID. Project only available machines’ terminals and detach leases when their routes drop.
 
 # Attachments, streams, and hyperlinks
 
@@ -32,6 +34,7 @@
 
 # Catalog, layouts, and handoff
 
+- Project one record per `TerminalRef` and apply the same rule when merging rename sources: newest full record wins; a tie never promotes a child to a Root.
 - Partition owned live terminals strictly by `parent`: `parent == null` placed or `porchlight.space`-labelled terminals are Root tabs; `parent != null` is always Backstage and never persisted or supervised.
 - Launch new shells with `no_parent: true` and `porchlight.space`, confirm both reply and placement within 30s, and retry only a confirmed spawn failure.
 - Project live Backstage descendants outward from placed Root origins across session-seen `lineage` (mapping malformed non-string `parent` JSON to `""`, never `null`), collapsing non-live and unavailable-machine hops into the origin’s finest surviving container (`Root -> Space -> Origin`) while routing attachments by execution machine.

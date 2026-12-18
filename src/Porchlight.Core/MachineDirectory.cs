@@ -32,6 +32,47 @@ public sealed record TerminalSpace(string Id, string DisplayName)
     public override string ToString() => DisplayName;
 }
 
+// A gateway can qualify either end of a lineage link by name or ID, even on Local.
+internal sealed class GatewayRoutes
+{
+    readonly Dictionary<string, Machine> prefixes = [];
+    public IReadOnlyList<Machine> Machines { get; }
+
+    public GatewayRoutes(IReadOnlyList<Machine> machines)
+    {
+        Machines = machines;
+        foreach (var machine in machines)
+        {
+            if (!prefixes.TryAdd(machine.Id, machine) || machine.Name != machine.Id && !prefixes.TryAdd(machine.Name, machine))
+                throw new CoreException("Ambiguous machine directory: IDs and aliases must identify just one machine. Rename conflicting aliases in herdr-core and reconnect.");
+            if (machine.IsLocal) prefixes[""] = machine;
+        }
+    }
+
+    public Machine? FindAlias(string? alias) => prefixes.TryGetValue(alias ?? "", out var machine) && machine.RouteAlias == alias
+        ? machine : null;
+
+    // Bounded reverse lookup for the catalog's raw wire keys, including Local's bare ID.
+    public IEnumerable<string> Spellings(TerminalRef target)
+    {
+        if (!prefixes.TryGetValue(target.MachineId, out var machine) || machine.Id != target.MachineId) yield break;
+        if (machine.IsLocal) yield return target.LocalId;
+        if (machine.Name != machine.Id && machine.Name.Length != 0) yield return $"{machine.Name}/{target.LocalId}";
+        yield return $"{machine.Id}/{target.LocalId}";
+    }
+
+    public bool SameTerminal(string? left, string? right) => left == right ||
+        Resolve(left) is { } route && route.Target == Resolve(right)?.Target;
+
+    public (Machine Machine, TerminalRef Target)? Resolve(string? address)
+    {
+        if (address == null || address.StartsWith('/')) return null;
+        var localId = LiveTerminal.LocalIdOf(address);
+        return LiveTerminal.IsLocal(localId) && prefixes.TryGetValue(LiveTerminal.AliasOf(address) ?? "", out var machine)
+            ? (machine, new(machine.Id, localId)) : null;
+    }
+}
+
 public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyList<LiveTerminal> terminals)
 {
     // The window can coalesce several listings into one repaint. Carry just the last
@@ -63,7 +104,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
 
     internal Machine? FindAlias(string? alias) => Machines.FirstOrDefault(m => m.RouteAlias == alias);
 
-    // Resolve external addresses once, at the CLI or gateway boundary.
+    // Startup addresses use only the current alias (or a bare local ID).
     public TerminalRef? ResolveAddress(string? address)
     {
         if (address == null) return null;
@@ -114,26 +155,22 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     internal LiveTerminal[] TabsInSpace(Machine machine, string spaceId) =>
         On(machine).Where(t => t.Space.Id == spaceId).ToArray();
 
-    internal static IReadOnlyList<Machine> ReadMachines(CoreIdentity gateway, JsonElement? listing)
+    internal static GatewayRoutes ReadRoutes(CoreIdentity gateway, JsonElement? listing)
     {
         var machines = new List<Machine> { new(gateway.Id, gateway.Name, "connected", true) };
         if (listing is { } result)
         {
-            // The gateway matches the local ID/name first, then the first remote with this ID OR alias.
-            var prefixes = new HashSet<string>(StringComparer.Ordinal) { gateway.Id, gateway.Name };
             foreach (var entry in result.GetProperty("machines").EnumerateArray())
             {
                 var id = entry.GetProperty("id").GetString();
                 var name = entry.GetProperty("name").GetString();
                 if (!Machine.ValidId(id) || !ValidAlias(name)) throw new InvalidDataException("Invalid machine directory.");
-                if (!prefixes.Add(id) || name != id && !prefixes.Add(name!))
-                    throw new CoreException("Ambiguous machine directory: IDs and aliases must identify just one machine. Rename conflicting aliases in herdr-core and reconnect.");
                 var state = entry.GetProperty("state").GetString();
                 if (state is not ("connected" or "connecting" or "needs_login" or "needs_update" or "unreachable")) state = "unavailable";
                 machines.Add(new(id, name!, state, false));
             }
         }
-        return Array.AsReadOnly(machines.OrderByDescending(m => m.IsLocal).ThenBy(m => m.Name, StringComparer.Ordinal).ToArray());
+        return new(Array.AsReadOnly(machines.OrderByDescending(m => m.IsLocal).ThenBy(m => m.Name, StringComparer.Ordinal).ToArray()));
     }
 
     internal static bool IsMachineFolder(string? folder)

@@ -31,7 +31,7 @@ public sealed partial class CoreSession
 
     void RefreshDocuments()
     {
-        foreach (var machine in machines)
+        foreach (var machine in catalog.Routes.Machines)
             if (machine.Available) RequestDocument(machine);
     }
 
@@ -53,7 +53,7 @@ public sealed partial class CoreSession
                 documentRequests.Remove(slot.RequestId);
             }
         }
-        foreach (var machine in machines)
+        foreach (var machine in catalog.Routes.Machines)
             if (machine.Available && !slots.ContainsKey(machine.Id)) RequestDocument(machine);
     }
 
@@ -138,9 +138,8 @@ public sealed partial class CoreSession
 
     bool IsLiveOrLaunching(Machine machine, string localId)
     {
-        var address = machine.AddressOf(localId);
-        return catalog.IsLive(address) || pendingPlacement is { Target: var target } &&
-            target.MachineId == machine.Id && target.LocalId == localId;
+        var target = new TerminalRef(machine.Id, localId);
+        return catalog.IsLive(target) || pendingPlacement?.Target == target;
     }
 
     bool NeedsProbe(LayoutSlot slot, string localId) =>
@@ -216,14 +215,14 @@ public sealed partial class CoreSession
         var layouts = slots.Values.Where(s => s.Projection != null).ToDictionary(s => s.Machine.Id, s => s.Projection!);
         var warnings = supportsLayoutWrites ? string.Join(Environment.NewLine, slots.Values.Select(s => s.Warning).OfType<string>()) : "";
         var pendingPrunes = new HashSet<(string MachineId, string SpaceId)>();
-        MachineDirectory Project() => catalog.Directory(machines, supportsDocuments ? layouts : null,
+        MachineDirectory Project() => catalog.Directory(supportsDocuments ? layouts : null,
             supportsCheckout ? checkoutNames.Lookup : null, warnings.Length == 0 ? null : warnings, pendingPrunes);
         var next = Project();
         bool changed = false;
         foreach (var slot in slots.Values)
         {
             lock (gate) if (Stopping) break;
-            bool IsChild(string id) => catalog.IsChild(slot.Machine.AddressOf(id));
+            bool IsChild(string id) => catalog.IsChild(new(slot.Machine.Id, id));
             if (slot.Writable is { } doc)
             {
                 bool edited = doc.AppendUnplaced(next.On(slot.Machine), slot.Machine.IsLocal);
@@ -273,6 +272,5 @@ public sealed partial class CoreSession
 
     // Reader under gate. A still-live tab losing ownership isn't an exit, even after an accepted kill.
     bool Disowned(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
-        directory.FindMachine(target.MachineId) is not { Available: true } machine ||
-        catalog.IsLive(machine.AddressOf(target.LocalId)) && !directory.Contains(target, role);
+        !directory.IsAvailable(target.MachineId) || catalog.IsLive(target) && !directory.Contains(target, role);
 }
