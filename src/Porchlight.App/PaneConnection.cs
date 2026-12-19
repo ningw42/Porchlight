@@ -2,6 +2,8 @@ using System.Text;
 using Microsoft.Terminal.TerminalConnection;
 using Porchlight.Core;
 using Porchlight.Core.Configuration;
+using Porchlight.Multiplexer;
+using ConnectionState = Microsoft.Terminal.TerminalConnection.ConnectionState;
 using Windows.Foundation;
 using Windows.Foundation.Collections;
 
@@ -11,31 +13,29 @@ namespace Porchlight.App;
 internal sealed partial class PaneConnection : ITerminalConnection
 {
     [ThreadStatic] static PaneConnection? dispatching;
-    readonly CoreSession session;
-    readonly TerminalRef target;
-    readonly AttachmentRole role;
+    readonly IMultiplexer multiplexer;
+    readonly TerminalSessionId target;
     readonly CursorBlinkStream output;
 
     readonly object gate = new();
     readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    TerminalAttachment? attachment;
+    readonly TaskCompletionSource<AttachmentEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    ITerminalAttachment? attachment;
     bool releasing, covered, hidden;
-    (int Rows, int Cols) sent;
-    int rows = 30, cols = 80;
+    TerminalSize size = new(30, 80), sent;
 
-    internal PaneConnection(CoreSession session, TerminalRef target, AttachmentRole role, TerminalOptions initial)
+    internal PaneConnection(IMultiplexer multiplexer, TerminalSessionId target, TerminalOptions initial)
     {
-        this.session = session; this.target = target; this.role = role;
+        this.multiplexer = multiplexer; this.target = target;
         output = new(Render, initial.Blink);
     }
 
     internal Task<bool> Ready => ready.Task;
     internal bool Retiring
     {
-        get { lock (gate) return releasing || attachment is { Detaching: true } or { Completion.IsCompleted: true }; }
+        get { lock (gate) return releasing || attachment?.IsEnding == true; }
     }
-    internal Task<SessionEnd> Completion => ended.Task;
+    internal Task<AttachmentEnd> Completion => ended.Task;
     public Guid SessionId { get; } = Guid.NewGuid();
     public ConnectionState State { get; private set; } = ConnectionState.NotConnected;
     public event TypedEventHandler<ITerminalConnection, object>? StateChanged;
@@ -44,34 +44,33 @@ internal sealed partial class PaneConnection : ITerminalConnection
 
     public async void Start()
     {
-        TerminalAttachment? stream = null;
-        try
+        ITerminalAttachment stream;
+        lock (gate)
         {
-            lock (gate)
-            {
-                if (releasing || State != ConnectionState.NotConnected) return;
-                State = ConnectionState.Connecting;
-                // TermControl has installed its output handler and initialized the renderer.
-                // No native work runs inline here, nor can the first DATA beat the initial mode.
-                _ = ObserveLocal(output.StartAsync());
-                sent = (rows, cols);
-                attachment = stream = session.Attach(target, rows, cols, output.Render, role);
-            }
-            bool ok = await stream.Accepted;
-            lock (gate)
-            {
-                ok &= !releasing;
-                if (ok) State = ConnectionState.Connected;
-            }
-            if (ok) StateChanged?.Invoke(this, null!);
-            ready.TrySetResult(ok);
-            await Finish(await stream.Completion);
+            if (releasing || State != ConnectionState.NotConnected) return;
+            State = ConnectionState.Connecting;
+            // TermControl has installed its output handler and initialized the renderer.
+            // No native work runs inline here, nor can the first DATA beat the initial mode.
+            _ = ObserveLocal(output.StartAsync());
+            sent = size;
+            attachment = stream = multiplexer.Attach(target, size, new TermControlOutput(output));
         }
-        catch (Exception ex)
+        bool ok = await stream.Ready;
+        lock (gate)
         {
-            if (stream != null) await stream.DisposeAsync();
-            await Finish(new(EndKind.Disconnected, ex is CoreException ? ex.Message : "Could not open the terminal viewer."));
+            ok &= !releasing;
+            if (ok) State = ConnectionState.Connected;
         }
+        if (ok) NotifyStateChanged();
+        ready.TrySetResult(ok);
+        await Finish(await stream.Completion);
+    }
+
+    // A native observer cannot change the attachment's result or prevent teardown.
+    void NotifyStateChanged()
+    {
+        try { StateChanged?.Invoke(this, null!); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
     }
 
     internal void SetCursorBlink(bool enabled) => _ = ObserveLocal(output.SetCursorBlinkAsync(enabled));
@@ -86,7 +85,8 @@ internal sealed partial class PaneConnection : ITerminalConnection
 
     void Render(char[] chars)
     {
-        lock (gate) if (releasing) return;
+        // The attachment revokes unread bytes. A confirmed exit may still be draining
+        // after the view starts retiring; the native control stays alive until Finish.
         var previous = dispatching; dispatching = this;
         try { (TerminalOutput ?? throw new InvalidOperationException("Renderer unavailable."))(chars); }
         finally { dispatching = previous; }
@@ -95,12 +95,17 @@ internal sealed partial class PaneConnection : ITerminalConnection
     {
         // Covered controls still owe their programs synchronous VT replies, never keystrokes.
         bool reply = ReferenceEquals(dispatching, this);
-        lock (gate) if (!releasing && (!covered || reply)) attachment?.Input(Encoding.UTF8.GetBytes(data), reply);
+        lock (gate)
+        {
+            if (releasing || attachment == null) return;
+            if (reply) attachment.SendAutomaticReply(Encoding.UTF8.GetBytes(data));
+            else if (!covered && !hidden) attachment.SendInput(Encoding.UTF8.GetBytes(data));
+        }
     }
     public void Resize(uint r, uint c)
     {
         if (r is 0 or > ushort.MaxValue || c is 0 or > ushort.MaxValue) return;
-        lock (gate) { rows = (int)r; cols = (int)c; SendSize(); }
+        lock (gate) { size = new((int)r, (int)c); SendSize(); }
     }
     internal void SetHidden(bool value)
     {
@@ -110,9 +115,9 @@ internal sealed partial class PaneConnection : ITerminalConnection
     // only the settled size on reveal; never let a hidden view claim the session’s grid.
     void SendSize()
     {
-        if (hidden || releasing || attachment == null || sent == (rows, cols)) return;
-        attachment.Resize(rows, cols);
-        sent = (rows, cols);
+        if (hidden || releasing || attachment == null || sent == size) return;
+        attachment.Resize(size);
+        sent = size;
     }
     internal void SetCovered(bool value)
     {
@@ -126,18 +131,18 @@ internal sealed partial class PaneConnection : ITerminalConnection
 
     internal Task CloseAsync()
     {
-        TerminalAttachment? stream;
+        ITerminalAttachment? stream;
         lock (gate)
         {
             if (releasing) return ended.Task;
             releasing = true; stream = attachment;
         }
-        if (stream == null) _ = Finish(SessionEnd.LocalDetach);
-        else _ = stream.DisposeAsync(); // Render already rejects new paints; Finish joins the one in flight.
+        if (stream == null) _ = Finish(new(AttachmentEndKind.Detached, null));
+        else _ = stream.DisposeAsync();
         return ended.Task;
     }
     public void Close() => _ = CloseAsync();
-    async Task Finish(SessionEnd result)
+    async Task Finish(AttachmentEnd result)
     {
         lock (gate) releasing = true;
         await output.CloseAsync(); // MainWindow may destroy the native control as soon as ended resolves.
@@ -147,7 +152,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
             State = ConnectionState.Closed;
         }
         ready.TrySetResult(false);
-        try { StateChanged?.Invoke(this, null!); }
-        finally { ended.TrySetResult(result); }
+        NotifyStateChanged();
+        ended.TrySetResult(result);
     }
 }

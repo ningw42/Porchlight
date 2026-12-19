@@ -4,7 +4,7 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-public enum AttachmentRole { Workspace, Auxiliary }
+internal enum AttachmentRole { Workspace, Auxiliary }
 
 /// One viewer lease. Keeping an old lease (for example, in a late UI callback) never
 /// grants access to the session's next terminal, even if the core reuses a channel.
@@ -63,14 +63,10 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
     public void Focus(bool focused) => session.Send(this, Kind.Focus, [focused ? (byte)1 : (byte)0]);
     public ValueTask DisposeAsync() => session.Detach(this);
 
-    // Accepted includes grants crossing local detach; only the #150 shim needs it.
-    internal bool Accepted { get; private set; }
-    internal void Grant(uint channel, bool available, bool automaticInput)
+    internal void Grant(uint channel, bool automaticInput)
     {
         Channel = channel; this.automaticInput = automaticInput;
-        if (ready.Task.IsCompleted) return; // A grant after retirement is only for CLOSE.
-        Accepted = available;
-        ready.SetResult(available && !IsEnding);
+        ready.TrySetResult(!IsEnding); // A grant after retirement is only for CLOSE.
     }
 
     internal Frame TakeWrite()

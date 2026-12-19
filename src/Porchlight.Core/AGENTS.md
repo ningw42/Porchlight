@@ -24,12 +24,12 @@
 
 - Infer one `Workspace` slot per placed terminal and one shared `Auxiliary` slot for Backstage under the session gate. Pin the execution route by ID and track the current Backstage origin across resyncs. Losing either route is silent, even on a stale attach; disowning a live session on connected machines is unavailable.
 - Preserve per-attachment command order across grants. Send `automatic_input` only when both `hello` and `terminal.attach` negotiated it.
-- Serialize output admission and revocation under the session gate. Drain raw VT off `ReadLoop`; count the in-flight frame against the 256 KiB window until `Write` returns. Keep UTF-16 decoding in the temporary shim until #150.
+- Serialize output admission and revocation under the session gate. Drain raw VT off `ReadLoop`; count the in-flight frame against the 256 KiB window until `Write` returns.
 - On gateway loss, discard queued output, clear the live catalog and retract alerts before signaling `GatewayEnded`. Only `CoreSession.Completion` and `DisposeAsync()` join all renderers.
 - Drain trailing output and call `EndOfStream` only for `exited` or `killed`. An interrupted drain disconnects; a late callback failure cannot override an earlier retirement.
 - If detach precedes `CLOSE`, discard queued output. An empty acknowledgment confirms the recorded detach cause; honor a crossing exit, refusal or disconnect.
 - Send `CLOSE` across granted channels on shutdown; while another viewer needs the pipe, retire a timed-out renderer but keep its channel slot reserved until refusal or `CLOSE` so late frames or grants cannot crash `ReadLoop` or replay input.
-- Keep cursor blink renderer-local at safe VT boundaries inside a single synchronous output buffer, with newer program cursor choices taking precedence.
+- Decode UTF-8 per view in `TermControlOutput` before `CursorBlinkStream`; flush partial scalars only on `EndOfStream`. Apply renderer-local blink at safe VT boundaries in the same synchronous buffer; newer program cursor choices win.
 - Coalesce program clipboard writes per pane and let an explicit user copy supersede queued text.
 - Resolve hyperlinks without filesystem I/O: validate `http(s)://` with `Uri` on any machine, lexically normalize strict-UTF-8 `file://` paths within the original Local Windows drive (rejecting DOS devices) or named `wsl.localhost` / `wsl$` share root, and ignore missing paths or `Win32Exception` shell-launch failures.
 

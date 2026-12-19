@@ -15,8 +15,9 @@ public sealed partial class MainWindow
 {
     const string StaleAgentNotice = "That terminal is no longer available.";
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
-    TerminalRef? viewed, shownViewed;
-    TerminalRef? ReadyPane => card == null && viewerHost?.Mounted?.Retiring == false ? viewed : null;
+    TerminalSessionId? viewed, shownViewed;
+    TerminalSessionId? ReadyPane => card == null && viewerHost?.Mounted?.Retiring == false ? viewed : null;
+    TerminalRef? WatchTarget => ReadyPane is { } id ? HerdrCoreMultiplexer.TargetOf(id) : null;
     bool mainActive, settingsActive, settlingActivation;
     HashSet<(TerminalRef Target, NotificationKind Kind)>? startupBacklog;
 
@@ -30,7 +31,7 @@ public sealed partial class MainWindow
 
     void DismissStaleFeedback(object sender, RoutedEventArgs e)
     {
-        if (viewerNotice == StaleAgentNotice) viewerNotice = null;
+        if (viewerNotice == Status.Text) viewerNotice = null;
         ShowStatus();
     }
 
@@ -38,18 +39,19 @@ public sealed partial class MainWindow
     {
         if (closing) return;
         // A synchronous window activation must see the new selection, not mark the outgoing pane seen.
-        JumpTo(HerdrCoreMultiplexer.SessionIdOf(target));
+        var id = HerdrCoreMultiplexer.SessionIdOf(target);
+        JumpTo(id);
         if (!fromBackground) return;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();
         PInvoke.SetForegroundWindow((HWND)WinRT.Interop.WindowNative.GetWindowHandle(this));
-        if (viewed == target) RestorePaneFocus(viewerHost?.Mounted);
+        if (viewed == id) RestorePaneFocus(viewerHost?.Mounted);
     }
 
     void JumpTo(TerminalSessionId id)
     {
         if (closing) return;
-        if (session == null || selection.FocusPane(shown.Snapshot, id)?.Pane is not { } pane)
+        if (shown.Snapshot.Connection != ConnectionState.Connected || selection.FocusPane(shown.Snapshot, id)?.Pane is not { } pane)
         {
             ShowStatus(viewerNotice = StaleAgentNotice);
             if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
@@ -60,7 +62,7 @@ public sealed partial class MainWindow
         ChoosePane(pane);
         ExpandMachine(selection.Machine!.Value);
         ShowScope(shown);
-        if (viewed != null && HerdrCoreMultiplexer.SessionIdOf(viewed) == pane && mainActive) RestorePaneFocus(viewerHost?.Mounted);
+        if (viewed == pane && mainActive) RestorePaneFocus(viewerHost?.Mounted);
     }
 
     void ActivationChanged(bool activated)
@@ -94,12 +96,14 @@ public sealed partial class MainWindow
         }
         var backlog = startupBacklog;
         startupBacklog = null;
-        notifications.SetPresence(appForeground, ReadyPane, session?.DrainNotifications(), backlog);
+        notifications.SetPresence(appForeground, WatchTarget, session?.DrainNotifications(), backlog);
     }
+
+    void StopWatching() => session?.Watch(null);
 
     void SyncWatch()
     {
-        session?.Watch(mainActive && !closing ? ReadyPane : null);
+        session?.Watch(mainActive && !closing ? WatchTarget : null);
         SyncNotifications();
         // Watch can publish asynchronously. Even if the ledger is unchanged, the current
         // pane marker may have moved. Never pull and repaint just the roster.
@@ -117,7 +121,6 @@ public sealed partial class MainWindow
             0 => "Agents", 1 => "Agents, 1 needs attention", _ => $"Agents, {count} need attention"
         });
         AgentEmpty.Visibility = agents.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
-        var current = viewed == null ? (TerminalSessionId?)null : HerdrCoreMultiplexer.SessionIdOf(viewed);
         var rows = AgentRows.Children;
         var existing = rows.Cast<AgentRow>().ToDictionary(row => row.SessionId);
         int index = 0;
@@ -142,7 +145,7 @@ public sealed partial class MainWindow
                 rows.Insert(index, row);
             }
             var scope = new BackstageScope(placement.Machine.Id, AgentTarget: id);
-            row.Display(agent, placement, snapshot.Backstage.Count(scope.Contains), id == current);
+            row.Display(agent, placement, snapshot.Backstage.Count(scope.Contains), id == viewed);
             index++;
         }
         while (rows.Count > index) rows.RemoveAt(rows.Count - 1);

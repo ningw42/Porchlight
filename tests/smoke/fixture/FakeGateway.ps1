@@ -292,7 +292,9 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                     else { $state.roots[$state.cursorProbe.address].channel }
                 if (!$probeChannel -or $probe) { throw 'No matching attachment for cursor probe' }
                 $probe = $state.cursorProbe; $remainingReply = $probe.expected
-                $bytes = $utf8.GetBytes($probe.query); $probeCredit = $bytes.Length
+                $bytes = $probe.query
+                if ($bytes -isnot [byte[]]) { $bytes = $utf8.GetBytes($bytes) }
+                $probeCredit = $bytes.Length
                 WriteFrame $probeChannel 0 $bytes
             }
             'retitle' {

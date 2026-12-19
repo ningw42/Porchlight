@@ -1,5 +1,6 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
 
@@ -269,9 +270,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     InvokeButton Crumb-session/core-local/t83
     CheckCard t83
     SendCatalogEdit finish-terminal t83
+    CursorProbe t83 ([byte[]]([Text.Encoding]::UTF8.GetBytes('Final: ') + 0xe2)) '' 'to credit a partial UTF-8 scalar before exit'
     SendCatalogEdit stream-end t83 @{reason='exited'; exit_code=7}
     [void](WaitFor 'exit banner' { (FindId ExitMessage).Current.Name -eq 'Program exited (code 7).' })
-    [void](WaitForTerminalText BackstageCard $root 'Fixture t83')
+    [void](WaitForTerminalText BackstageCard $root @('Fixture t83', "Final: `u{FFFD}"))
     if ($original.Current.IsEnabled -or $state.focusedAddress) { throw 'Exit redirected input to the workspace' }
     InvokeButton DismissExit
     CheckTerminalFocus t74

@@ -7,7 +7,6 @@ using Microsoft.UI.Xaml.Media.Animation;
 using Porchlight.Core;
 using Porchlight.Core.Configuration;
 using Porchlight.Multiplexer;
-using Porchlight.Multiplexer.HerdrCore;
 using Windows.Graphics;
 using Catalog = (Porchlight.Multiplexer.MultiplexerSnapshot Snapshot, Porchlight.Core.MachineDirectory Directory, Porchlight.Core.CoreSession? Session);
 
@@ -29,14 +28,13 @@ public sealed partial class MainWindow : Window
     SettingsWindow? settingsWindow;
     PaneConnection? paneBeforeSettingsFocus;
     IMultiplexer? multiplexer;
-    Func<Catalog> readCatalog = null!; // Temporary M3–M7 bridge on the same adapter.
+    Func<Catalog> readCatalog = null!; // Temporary M5–M7 bridge on the same adapter.
     CatalogRefreshQueue? refreshes;
     Catalog shown = (MultiplexerSnapshot.Connecting(0), new([], []), null);
     MachineSnapshot? SelectedMachine => selection?.Machine is { } machine ? shown.Snapshot.FindMachine(machine) : null;
     SpaceSnapshot? SelectedSpace => selection?.Space is { } space ? shown.Snapshot.FindSpace(space) : null;
-    TerminalSessionId? RequestedSession => requested == null ? null : HerdrCoreMultiplexer.SessionIdOf(requested);
     Task<SettingsStore>? loadingSettings;
-    bool closing, mayClose, updatingSelection, showingDisconnect;
+    bool closing, mayClose, updatingSelection, showInWorkspace;
     long selectionIntent;
     long? createIntent;
     string? viewerNotice;
@@ -94,7 +92,7 @@ public sealed partial class MainWindow : Window
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             var stopCard = RetireCardView();
             ClearSelection();
-            EvictRoots(new([], []));
+            foreach (var id in roots.Keys.ToArray()) EvictRoot(id);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var flush = FlushSettingsOnCloseAsync();
             await Task.WhenAll(retiringViews.Values.Append(stopCard));
@@ -211,16 +209,16 @@ public sealed partial class MainWindow : Window
         SettingsStatus.Visibility = Visibility.Visible;
     }
 
-    void ShowStatus(string message = "", bool disconnected = false)
+    void ShowStatus(string message = "", bool inWorkspace = false)
     {
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        showingDisconnect = disconnected;
+        showInWorkspace = inWorkspace;
         UpdateWorkspaceStatus();
     }
 
     void UpdateWorkspaceStatus() => WorkspaceStatusHost.Visibility =
-        showingDisconnect && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
+        showInWorkspace && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
 
     void ShowLayoutWarning(string? warning)
     {
@@ -340,11 +338,11 @@ public sealed partial class MainWindow : Window
             ClearSelection();
             notifications?.Clear();
             ShowScope(next);
-            ShowStatus(snapshot.Status!, disconnected: wasConnected);
+            ShowStatus(snapshot.Status!, inWorkspace: wasConnected);
             return;
         }
         if (shown.Snapshot.Connection == ConnectionState.Connecting) ShowStatus();
-        var entry = selection.Refresh(snapshot, RequestedSession);
+        var entry = selection.Refresh(snapshot, requested);
         ShowScope(next, entry);
         if (entry?.Card is { } child) OpenCard(child);
     }
@@ -369,7 +367,7 @@ public sealed partial class MainWindow : Window
                     SelectTerminal(pane, handoff?.Focus ?? HandoffFocus.FromSelection, entry.Renew);
                 else ClearSelection();
             }
-            EvictRoots(catalog);
+            EvictRoots(snapshot);
             var selected = SelectedSpace;
             ShowTerminalTabs(selected?.Tabs ?? []);
             SpaceBackstage.Display("Space", selected == null ? 0 :
@@ -437,7 +435,7 @@ public sealed partial class MainWindow : Window
 
     void SpaceChanged(MachineSpaceGroup group)
     {
-        if (updatingSelection || session == null || closing) return;
+        if (updatingSelection || shown.Snapshot.Connection != ConnectionState.Connected || closing) return;
         ++selectionIntent;
         ShowScope(shown, selection.EnterSpace(shown.Snapshot, group.Machine.Id, group.SelectedSpaceId));
         DismissCard();
@@ -479,7 +477,7 @@ public sealed partial class MainWindow : Window
 
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingSelection || closing || session == null || SelectedSpace is not { } space ||
+        if (updatingSelection || closing || shown.Snapshot.Connection != ConnectionState.Connected || SelectedSpace is not { } space ||
             TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.Snapshot.FindTab(id)?.SpaceId != space.Id) return;
         if (selection.ChooseTab(shown.Snapshot, id)?.Pane is { } pane) ChoosePane(pane);
     }
@@ -487,7 +485,7 @@ public sealed partial class MainWindow : Window
     void ChoosePane(TerminalSessionId pane)
     {
         ++selectionIntent;
-        if (RequestedSession == pane)
+        if (requested == pane)
         {
             if (selectedExit != null) selectedExit.CreatingShell = false;
         }
@@ -503,9 +501,9 @@ public sealed partial class MainWindow : Window
 
     void SelectionStatus()
     {
-        if (requested != null || card != null || session == null || closing) return;
+        if (requested != null || card != null || shown.Snapshot.Connection != ConnectionState.Connected || closing) return;
         var offline = SelectedMachine?.OfflineGuidance;
-        ShowStatus(offline ?? viewerNotice ?? "", disconnected: offline != null);
+        ShowStatus(offline ?? viewerNotice ?? "", inWorkspace: offline != null || viewerNotice != null);
     }
     void Controls()
     {

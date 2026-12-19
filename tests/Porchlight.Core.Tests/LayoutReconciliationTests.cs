@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -34,7 +36,7 @@ public class LayoutReconciliationTests
         var before = s.Directory;
         var exit = new SelectedTabExit(new(s.Identity.Id, "t1"), "work");
         s.TrackSelection(exit);
-        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
         int bytes = await p.WriteTerminalEvent(81, "t1", "lost", null);
         int probe = await Probe(p, "t1"); await p.Credit(9, bytes);
         var checking = s.Directory;
@@ -215,7 +217,8 @@ public class LayoutReconciliationTests
         await p.ReplyLayout(active, missing, pending, Peer.Space("empty", ""));
         int probe = await Probe(p, "t1"); await Probe(p, "t2");
         await Save(p, 1, [active, missing, pending]); await p.Fence();
-        var lease = await p.Attach(s, _ => { });
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = await p.Attach(mux);
         var closing = s.DisposeAsync();
         Assert.IsEmpty(await p.Expect(4, 2));
         var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -226,7 +229,7 @@ public class LayoutReconciliationTests
         var spaces = s.Directory.SpacesFor(s.Directory.Machines.Single());
         await p.Write(4, 2, []);
         await closing.AsTask().WaitAsync(TimeSpan.FromSeconds(1));
-        Assert.AreEqual(EndKind.Detached, (await lease.Completion).Kind);
+        Assert.AreEqual(AttachmentEndKind.Detached, (await lease.Completion).Kind);
         await p.ExpectEnd(); // No check for the newly missing active terminal.
         Assert.AreEqual(3, spaces.Count); // Ignore even a definitive result crossing the detach.
     }
@@ -263,7 +266,8 @@ public class LayoutReconciliationTests
         await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(Peer.Space("remote", "", stale)));
         await Probe(p, Peer.Studio + "/t1000");
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
-        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 24, 80, _ => { });
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput());
         // Leave the remote unanswered. It must not exhaust the shared control outbox.
         while (true)
         {
@@ -273,7 +277,7 @@ public class LayoutReconciliationTests
             await p.Attached(frame.GetProperty("id").GetInt32());
             break;
         }
-        Assert.IsTrue(await lease.Accepted.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.IsTrue(await lease.Ready.WaitAsync(TimeSpan.FromSeconds(4)));
         await p.Detach(lease, 4);
     }
 

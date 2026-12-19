@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -37,7 +39,8 @@ public class AgentSessionTests
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "idle", turn: 1, labels: Seen("0"))], actions: true);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(new("peer", "t1"));
         int id = await Label(p, "t1", "1");
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
@@ -86,9 +89,8 @@ public class AgentSessionTests
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working")]);
-        var pane = s.Attach(new(s.Identity.Id, "t1"), 24, 80, _ => { });
-        await p.Attached((await p.Request("terminal.attach")).Id, address: "t1");
-        Assert.IsTrue(await pane.Accepted);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         await Send(p, Status(1, "blocked"));
         var alert = s.DrainNotifications().Single();
         Assert.AreEqual(NotificationKind.NeedsInput, alert.Notification!.Kind);
@@ -96,7 +98,7 @@ public class AgentSessionTests
         int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
 
         await p.Write(4, 2, "{\"reason\":\"exited\",\"exit_code\":0}"u8.ToArray());
-        Assert.AreEqual(EndKind.Exited, (await pane.Completion.WaitAsync(TimeSpan.FromSeconds(5))).Kind);
+        Assert.AreEqual(AttachmentEndKind.Exited, (await pane.Completion.WaitAsync(TimeSpan.FromSeconds(5))).Kind);
         Assert.AreEqual(new NotificationChange(alert.Target, null), s.DrainNotifications().Single());
         await p.Fence();
         Assert.AreEqual(1, changes);
@@ -113,21 +115,22 @@ public class AgentSessionTests
         using var peer = new Peer();
         await using var s = await Connect(peer, [Terminal("t1", "working"), Terminal("t2", "working")]);
         var t1 = new TerminalRef("peer", "t1");
-        var pane = await peer.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await peer.Attach(mux, address: "t1");
         await Send(peer, Status(1, "blocked"), Status(2, "blocked", terminal: "t2"));
         var events = 0; s.CatalogChanged += () => Interlocked.Increment(ref events);
         s.Watch(t1); s.Watch(t1);
         Assert.AreEqual(0, events);
         Assert.AreEqual("t2", s.DrainNotifications().Single().Target.LocalId);
         await peer.Detach(pane, 4);
-        pane = await peer.Attach(s, _ => { }, new("peer", "t2"));
+        pane = await peer.Attach(mux, address: "t2");
         s.Watch(new("peer", "t2"));
         Assert.IsNull(s.DrainNotifications().Single().Notification); // already delivered
         s.Watch(null);
         await Send(peer, Status(3, "idle")); // blocked → idle, no turn event on this older core
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single(a => a.Target == t1).Status);
         await peer.Detach(pane, 4);
-        pane = await peer.Attach(s, _ => { }, new("peer", "t1"));
+        pane = await peer.Attach(mux, address: "t1");
         var before = s.Agents; events = 0;
         s.Watch(t1);
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target == t1).Status);
@@ -153,7 +156,8 @@ public class AgentSessionTests
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")]);
-        var first = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var first = await p.Attach(mux, address: "t1");
         var previous = new TerminalRef("peer", "t1");
         var next = new TerminalRef("peer", "t2");
         int seq = 0;
@@ -167,10 +171,10 @@ public class AgentSessionTests
             Assert.IsNull(s.DrainNotifications().Single().Notification);
         }
 
-        var second = s.Attach(new("peer", "t2"), 24, 80, _ => { });
+        var second = mux.Attach(mux.SessionId("t2"), new(24, 80), new TestOutput());
         int id = (await p.Request("terminal.attach")).Id;
         await CheckUnwatched(); // No grant yet.
-        await p.Attached(id, 5, "t2"); Assert.IsTrue(await second.Accepted);
+        await p.Attached(id, 5, "t2"); Assert.IsTrue(await second.Ready);
         var closing = second.DisposeAsync(); Assert.IsEmpty(await p.Expect(5, 2));
         await CheckUnwatched(); // CLOSE is in flight.
         await p.Write(5, 2, []); await closing;
@@ -184,12 +188,10 @@ public class AgentSessionTests
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working"),
             Terminal("t3", "working"), Terminal("t4", "working", parent: "t1")], actions: true);
-        var first = await p.Attach(s, _ => { }, new("peer", "t1"));
-        var second = s.Attach(new("peer", "t2"), 24, 80, _ => { });
-        await p.Attached((await p.Request("terminal.attach")).Id, 5, "t2");
-        var third = s.Attach(new("peer", "t3"), 24, 80, _ => { });
-        await p.Attached((await p.Request("terminal.attach")).Id, 6, "t3");
-        Assert.IsTrue(await second.Accepted && await third.Accepted);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var first = await p.Attach(mux, address: "t1");
+        var second = await p.Attach(mux, address: "t2", channel: 5);
+        var third = await p.Attach(mux, address: "t3", channel: 6);
         s.Watch(new("peer", "t1")); await p.Reply(await Label(p, "t1", "0"), new { });
         await p.Write(5, 0, [65]); await p.Credit(5, 1);
         await Send(p, Status(1, "blocked", terminal: "t2"), Status(2, "blocked", terminal: "t3"));
@@ -200,8 +202,7 @@ public class AgentSessionTests
         await Send(p, Status(3, "working", terminal: "t2"), Status(4, "blocked", terminal: "t2"));
         Assert.IsEmpty(s.DrainNotifications());
 
-        var card = s.Attach(new("peer", "t4"), 24, 80, _ => { }, AttachmentRole.Auxiliary);
-        await p.Attached((await p.Request("terminal.attach")).Id, 7, "t4"); Assert.IsTrue(await card.Accepted);
+        var card = await p.Attach(mux, address: "t4", channel: 7);
         s.Watch(new("peer", "t1"));
         await Send(p, Status(5, "blocked"), Status(6, "working", terminal: "t2"), Status(7, "blocked", terminal: "t2"));
         CollectionAssert.AreEqual(new[] { "t1", "t2" }, s.DrainNotifications().Select(c => c.Target.LocalId).ToArray());
@@ -212,16 +213,18 @@ public class AgentSessionTests
     public async Task AuxiliaryLoadingAndGrantPreventEitherPaneFromWatchingUntilUncovered()
     {
         using var p = new Peer();
-        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")], actions: true);
-        var workspace = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working"),
+            Terminal("t3", "working", parent: "t1")], actions: true);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var workspace = await p.Attach(mux, address: "t1");
         var target = new TerminalRef("peer", "t1");
         s.Watch(target); await p.Reply(await Label(p, "t1", "0"), new { });
-        var auxiliary = s.Attach(new("peer", "t2"), 24, 80, _ => { }, AttachmentRole.Auxiliary);
+        var auxiliary = mux.Attach(mux.SessionId("t3"), new(24, 80), new TestOutput());
         int id = (await p.Request("terminal.attach")).Id;
         s.Watch(target); // stale activation during loading
         await Send(p, Status(1, "done"), Turn(2, 1, "done"));
         Assert.AreEqual(target, s.DrainNotifications().Single().Notification!.Target);
-        await p.Attached(id, 7, "t2"); Assert.IsTrue(await auxiliary.Accepted);
+        await p.Attached(id, 7, "t3"); Assert.IsTrue(await auxiliary.Ready);
         s.Watch(new("peer", "t2")); s.Watch(target);
         await Send(p, Status(3, "blocked", terminal: "t2"));
         Assert.AreEqual("t2", s.DrainNotifications().Single().Notification!.Target.LocalId);
@@ -253,11 +256,12 @@ public class AgentSessionTests
         await using var s = await Connect(p, [Terminal("t1", "working"), Terminal(child, "working", parent: "t1")],
             machines: [Peer.Machine()], actions: true);
         var target = s.Agents.Single().Backstage.Single().Target;
-        var lease = s.Attach(target, 24, 80, _ => { }, AttachmentRole.Auxiliary);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = mux.Attach(mux.SessionId(child), new(24, 80), new TestOutput());
         var (request, args) = await p.Request("terminal.attach");
         Assert.AreEqual("core-studio/t74", args.GetProperty("terminal").GetString());
         await p.Attached(request, address: child);
-        Assert.IsTrue(await lease.Accepted);
+        Assert.IsTrue(await lease.Ready);
         s.Watch(target);
         await Send(p, Status(1, "blocked", terminal: child), Event(2, "finished", null), Event(3, "removed", null));
         Assert.IsEmpty(s.Agents);
@@ -279,11 +283,12 @@ public class AgentSessionTests
             machines: [Peer.Machine(id: "stable")], actions: true);
         var remote = new TerminalRef("stable", "t1");
         var local = new TerminalRef("peer", "t1");
-        var pane = await p.Attach(s, _ => { }, remote);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "studio/t1");
         s.Watch(new("stale", "t1")); s.Watch(remote);
         int remoteId = await Label(p, "stable/t1", "8");
         await p.Detach(pane, 4);
-        pane = await p.Attach(s, _ => { }, local);
+        pane = await p.Attach(mux, address: "t1");
         s.Watch(local);
         int localId = await Label(p, "t1", "0");
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target == remote).Status);
@@ -300,7 +305,7 @@ public class AgentSessionTests
         await p.Reply(newest, new { }); await p.Refuse(remoteId); await p.Fence();
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single(a => a.Target == remote).Status); // optimistic 8 rolled back
         await p.Detach(pane, 4);
-        pane = await p.Attach(s, _ => { }, remote);
+        pane = await p.Attach(mux, address: "studio/t1");
         s.Watch(remote); s.Watch(remote); await p.Fence(); // refusal never spin-retries turn 8
         await Send(p, Event(3, "labels", new { labels = Seen("10") }, "studio/t1"));
         s.Watch(null); s.Watch(remote); await p.Fence(); // never lower 10 to 8
@@ -414,7 +419,8 @@ public class AgentSessionTests
         const string address = "studio/t1";
         await using var s = await Connect(p, [Terminal(address, "working", turn: 8)], [Peer.Machine()], actions: true);
         var target = new TerminalRef(Peer.Studio, "t1");
-        var pane = await p.Attach(s, _ => { }, target);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: address);
         s.Watch(target);
         await p.Reply(await Label(p, Peer.Studio + "/t1", "8"), new { });
         await p.Detach(pane, 4);
@@ -426,7 +432,7 @@ public class AgentSessionTests
         await p.ListMachines(Peer.Machine()); await p.Fence();
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
         Assert.AreEqual(new NotificationChange(target, null), s.DrainNotifications().Single());
-        pane = await p.Attach(s, _ => { }, target);
+        pane = await p.Attach(mux, address: address);
         s.Watch(target);
         await p.Reply(await Label(p, Peer.Studio + "/t1", "8"), new { });
         await p.Detach(pane, 4);
@@ -570,14 +576,15 @@ public class AgentSessionTests
         var target = new TerminalRef(Peer.Studio, "t1");
         var report = Terminal(address, "idle", turn: 8, labels: Seen("7"));
         await using var s = await Connect(p, [report], [Peer.Machine()]);
-        var pane = await p.Attach(s, _ => { }, target);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: address);
         s.Watch(target);
         await p.Detach(pane, 4);
         await p.PollRemote(Peer.Studio, "studio", "unreachable");
         await Send(p, Event(1, "removed", null, address), Event(2, "restarted", report, address));
         await p.ListMachines(Peer.Machine(state: "unreachable")); await p.Fence();
         await p.PollRemote(Peer.Studio, "studio");
-        pane = await p.Attach(s, _ => { }, target);
+        pane = await p.Attach(mux, address: address);
         s.Watch(target);
         var status = s.Agents.Single().Status;
         await p.Detach(pane, 4);
@@ -681,17 +688,16 @@ public class AgentSessionTests
         await Send(p, Status(24, "blocked", terminal: "t2")); Assert.IsEmpty(s.DrainNotifications()); // orphan never notifies
     }
 
-    [TestMethod, DataRow(AttachmentRole.Workspace), DataRow(AttachmentRole.Auxiliary)]
-    public async Task GatewayLossCompletesIdleSiblingBeforeBlockedRendererReturns(AttachmentRole role)
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task GatewayLossCompletesIdleSiblingBeforeBlockedRendererReturns(bool backstage)
     {
         var limit = TimeSpan.FromSeconds(4);
         using var p = new Peer();
-        using var renderer = new BlockedRenderer();
-        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working")]);
-        var busy = await p.Attach(s, renderer.Render, new("peer", "t1"));
-        var idle = s.Attach(new(s.Identity.Id, "t2"), 24, 80, _ => { }, role);
-        await p.Attached((await p.Request("terminal.attach")).Id, 5, "t2");
-        Assert.IsTrue(await idle.Accepted.WaitAsync(limit));
+        using var renderer = new BlockedOutput();
+        await using var s = await Connect(p, [Terminal("t1", "working"), Terminal("t2", "working", parent: backstage ? "t1" : null)]);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var busy = await p.Attach(mux, renderer, "t1");
+        var idle = await p.Attach(mux, address: "t2", channel: 5);
         SessionEnd end;
         Task shutdown;
         try
@@ -710,7 +716,7 @@ public class AgentSessionTests
             Assert.IsTrue(clearedBeforeEnd);
             Assert.AreEqual(EndKind.Disconnected, end.Kind);
             Assert.IsTrue(idle.Completion.IsCompleted);
-            Assert.AreEqual(end, await idle.Completion);
+            Assert.AreEqual(new AttachmentEnd(AttachmentEndKind.Disconnected, end.Message), await idle.Completion);
             p.Clock.Advance(TimeSpan.FromSeconds(1));
             Assert.IsEmpty(s.Agents); Assert.IsEmpty(s.Terminals);
             Assert.AreEqual(new NotificationChange(new("peer", "t1"), null), s.DrainNotifications().Single());
@@ -720,8 +726,8 @@ public class AgentSessionTests
             Assert.IsFalse(shutdown.IsCompleted);
         }
         finally { renderer.Release(); }
-        Assert.AreEqual(end, await busy.Completion.WaitAsync(limit));
-        Assert.AreEqual("first", renderer.Text);
+        Assert.AreEqual(await idle.Completion, await busy.Completion.WaitAsync(limit));
+        CollectionAssert.AreEqual("first"u8.ToArray(), renderer.Bytes);
         Assert.AreEqual(end, await s.Completion.WaitAsync(limit));
         await shutdown.WaitAsync(limit);
     }
@@ -730,7 +736,8 @@ public class AgentSessionTests
     public async Task RestartOwnsItsSeenWatermarkEvenWhileThePreviousWriteIsInFlight()
     {
         using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "idle", turn: 8, labels: Seen("0"))], actions: true);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(new("peer", "t1")); int previous = await Label(p, "t1", "8");
         await Send(p, Event(1, "restarted", Terminal("t1", "done", turn: 1, labels: Seen("0"))));
         await p.Refuse(previous); int current = await Label(p, "t1", "1");
@@ -758,7 +765,8 @@ public class AgentSessionTests
         await using var s = await Connect(p, [Terminal(address, "idle", turn: 8, labels: Seen("7"))],
             machines: [Peer.Machine(id: "stable")], actions: true);
         var target = new TerminalRef("stable", "t1");
-        var pane = await p.Attach(s, _ => { }, target);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: address);
         s.Watch(target); int id = await Label(p, "stable/t1", "8");
         await p.Reply(id, new { }); await Send(p, Event(1, "labels", new { labels = Seen("8") }, address));
         p.AdvancePoll(); await p.ListMachines(Peer.Machine(id: "stable", state: "unreachable"));
@@ -767,7 +775,7 @@ public class AgentSessionTests
         await p.ListMachines(Peer.Machine(id: "stable"));
         s.Watch(target); // A stale activation cannot re-watch the retired route.
         await p.Fence(); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); Assert.IsEmpty(s.DrainNotifications());
-        await p.Write(4, 2, []); Assert.IsTrue((await pane.Completion).IsLocalDetach);
+        await p.Write(4, 2, []); Assert.AreEqual(AttachmentEndKind.Detached, (await pane.Completion).Kind);
     }
 
     [TestMethod]
@@ -822,7 +830,8 @@ public class AgentSessionTests
         if (timeout) p.Clock.Advance(TimeSpan.FromMilliseconds(250)); else await Send(p, Event(2, "title", new { title = "New" }));
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
         Assert.AreEqual(NotificationKind.Done, s.DrainNotifications().Single().Notification!.Kind);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(new("peer", "t1")); s.Watch(null); await p.Fence(); // no write for an invented turn 2
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); Assert.IsNull(s.DrainNotifications().Single().Notification);
         var turn = Turn(3, 2); await p.Write(9, 0, turn);
@@ -845,7 +854,8 @@ public class AgentSessionTests
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working", labels: Seen("0"))], actions: true);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(new("peer", "t1")); await Send(p, Status(1, "idle")); s.Watch(null);
         if (timeout) p.Clock.Advance(TimeSpan.FromMilliseconds(250));
         else await Send(p, Event(2, "title", new { title = "New tab" }));
@@ -862,7 +872,8 @@ public class AgentSessionTests
         using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "idle", turn: 8, labels: Seen("7"))]);
         var target = new TerminalRef("peer", "t1");
         Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(target); Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status);
         s.Watch(null); Assert.AreEqual(AgentStatus.Done, s.Agents.Single().Status); // no shared write was possible
         s.Watch(target); Assert.AreEqual(AgentStatus.Idle, s.Agents.Single().Status); s.Watch(null);
@@ -875,7 +886,8 @@ public class AgentSessionTests
     public async Task RefusingAWriteAfterStatusClearsDoesNotPublishANonAgent()
     {
         using var p = new Peer(); await using var s = await Connect(p, [Terminal("t1", "idle", turn: 8, labels: Seen("7"))], actions: true);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(new("peer", "t1")); int id = await Label(p, "t1", "8"); s.Watch(null);
         await Send(p, Status(1, null)); int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
         await p.Refuse(id); await p.Fence(); Assert.AreEqual(0, changes); Assert.IsEmpty(s.Agents);
@@ -900,7 +912,8 @@ public class AgentSessionTests
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working")], actions: true);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(new("peer", "t1")); int first = await Label(p, "t1", "0");
         await Send(p, Status(1, "idle"), Turn(2, 1));
         await Send(p, Event(3, "labels", new { labels = Seen("0") }));
@@ -916,7 +929,8 @@ public class AgentSessionTests
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working")], actions: true);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(new("peer", "t1")); int first = await Label(p, "t1", "0");
         await Send(p, Turn(1, 1, "working")); s.Watch(null);
         await Send(p, Line("missed", new { seq = 5, terminals = new[] { Terminal("t1", "idle", turn: 1) } }));
@@ -931,7 +945,8 @@ public class AgentSessionTests
     {
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working", labels: Seen("0"))], actions: true);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(new("peer", "t1"));
         await Send(p, Status(1, "blocked", "question"));
         Assert.AreEqual(AgentStatus.NeedsInput, s.Agents.Single().Status);
@@ -951,7 +966,8 @@ public class AgentSessionTests
         using var p = new Peer();
         await using var s = await Connect(p, [Terminal("t1", "working", turn: 8, labels: Seen("8"))], actions: true);
         var target = new TerminalRef("peer", "t1");
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         s.Watch(target);
         await Send(p, Status(1, "done")); s.Watch(null);
         var turn = Turn(2, 9, "done"); await p.Write(9, 0, turn);
@@ -1045,7 +1061,8 @@ public class AgentSessionTests
         var target = new TerminalRef("peer", "t1");
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
-        var pane = await p.Attach(s, _ => { }, new("peer", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var pane = await p.Attach(mux, address: "t1");
         var workers = Enumerable.Range(0, 8).Select(async i => {
             await ready.Task.ConfigureAwait(false);
             for (int n = 0; n < 128; n++)

@@ -191,21 +191,6 @@ sealed class Peer : IDisposable
         var task = Open(); await Hello(auto);
         await Call("events.subscribe"); await Subscribe(); return await task;
     }
-    internal async Task<TerminalAttachment> Attach(CoreSession s, Action<char[]> consume, TerminalRef? target = null,
-        uint channel = 4, AttachmentRole role = AttachmentRole.Workspace)
-    {
-        target ??= new(s.Identity.Id, Address);
-        var address = s.Directory.AddressOf(target);
-        var lease = s.Attach(target, 24, 80, consume, role);
-        await Attached((await Request("terminal.attach")).Id, channel, address);
-        Assert.IsTrue(await lease.Accepted.WaitAsync(deadline.Token)); return lease;
-    }
-    internal async Task Detach(TerminalAttachment lease, uint channel)
-    {
-        var close = lease.DisposeAsync(); Assert.IsEmpty(await Expect(channel,2));
-        await Write(channel,2,[]); await close.AsTask().WaitAsync(deadline.Token);
-        Assert.AreEqual(EndKind.Detached,(await lease.Completion).Kind);
-    }
     // The credit fences all preceding inbound frames. Any stray outbound frame fails Expect.
     internal async Task Fence()
     {
@@ -213,24 +198,4 @@ sealed class Peer : IDisposable
         await Write(9,0,heartbeat); await Credit(9,heartbeat.Length);
     }
     public void Dispose() { pipe.Dispose(); deadline.Dispose(); }
-}
-
-// Hold the first callback while the peer queues more frames. Read Text only after lease completion.
-sealed class BlockedRenderer : IDisposable
-{
-    readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    readonly ManualResetEventSlim release = new();
-    readonly System.Text.StringBuilder output = new();
-    internal Task Entered => entered.Task;
-    internal string Text => output.ToString();
-
-    internal void Render(char[] chars)
-    {
-        entered.TrySetResult();
-        if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
-        output.Append(chars);
-    }
-
-    internal void Release() => release.Set();
-    public void Dispose() => release.Dispose();
 }

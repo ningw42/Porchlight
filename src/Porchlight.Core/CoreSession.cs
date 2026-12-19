@@ -5,13 +5,8 @@ using Porchlight.Multiplexer;
 namespace Porchlight.Core;
 
 public sealed record CoreIdentity(string Name, string Id, string Version);
-public enum EndKind { Detached, Exited, Disconnected }
-public sealed record SessionEnd(EndKind Kind, string Message)
-{
-    // Includes cancellation before an attachment starts, not a gateway refusal.
-    public static SessionEnd LocalDetach { get; } = new(EndKind.Detached, "Detached.") { IsLocalDetach = true };
-    public bool IsLocalDetach { get; private init; }
-}
+public enum EndKind { Detached, Disconnected }
+public sealed record SessionEnd(EndKind Kind, string Message);
 
 /// One existing pipe and catalog, with one lease per visited workspace terminal and one auxiliary slot.
 /// Connection loss, unlike the end of a terminal stream, requires a new session.
@@ -270,11 +265,11 @@ public sealed partial class CoreSession : IAsyncDisposable
     // Under gate, the latest listing may already have retired a still-visible machine.
     Machine? AvailableMachine(string machineId) => catalog.Routes.Machines.FirstOrDefault(m => m.Id == machineId && m.Available);
 
-    Machine? TerminalMachine(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
-        directory.Contains(target, role) ? AvailableMachine(target.MachineId) : null;
+    Machine? TerminalMachine(TerminalRef target) =>
+        directory.Contains(target, AttachmentRole.Workspace) ? AvailableMachine(target.MachineId) : null;
 
-    Machine RequireTerminalMachine(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
-        TerminalMachine(target, role) ??
+    Machine RequireTerminalMachine(TerminalRef target) =>
+        TerminalMachine(target) ??
         throw new CoreException("That program or machine is no longer available. Select a live terminal on the intended machine.");
 
     int? SendSeen(TerminalRef target, ulong turn)
@@ -655,7 +650,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             // the directory subscription must survive even when this was the sole viewer.
             if (ch == events || OnChannel(ch) != null || !matches || !available && !lease.IsEnding)
                 throw new CoreException("Unexpected attach channel or terminal identity. Reconnect and reselect.");
-            lease.Grant(ch, available, helloAuto && Wire.Flag(result, "automatic_input"));
+            lease.Grant(ch, helloAuto && Wire.Flag(result, "automatic_input"));
             if (lease.IsEnding)
             {
                 // Preserve an in-flight detach deadline. A grant after timeout has none.

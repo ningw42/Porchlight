@@ -31,11 +31,11 @@ public sealed partial class MainWindow
     // A title change must not replace the native tab or steal keyboard focus.
     void ShowTerminalTabs(IReadOnlyList<TabSnapshot> tabs)
     {
-        if (session == null) previousStrip = [];
+        if (shown.Snapshot.Connection != ConnectionState.Connected) previousStrip = [];
         var existing = shownTabs.ToDictionary(tab => (TabId)tab.Tag);
         foreach (var tab in previousStrip) existing.TryAdd((TabId)tab.Tag, tab);
         var next = new TabViewItem[tabs.Count];
-        var selectedId = RequestedSession is { } id ? shown.Snapshot.FindPlacement(id)?.Tab.Id : null;
+        var selectedId = requested is { } id ? shown.Snapshot.FindPlacement(id)?.Tab.Id : null;
         TabViewItem? selected = null;
         for (int i = 0; i < tabs.Count; ++i)
         {
@@ -59,7 +59,7 @@ public sealed partial class MainWindow
         // Publish a changed strip once, not one WinUI removal/insertion per terminal.
         if (!shownTabs.AsSpan().SequenceEqual(next))
         {
-            previousStrip = session != null ? shownTabs : [];
+            previousStrip = shown.Snapshot.Connection == ConnectionState.Connected ? shownTabs : [];
             TerminalTabs.TabItemsSource = shownTabs = next;
         }
         // Only reflect the requested viewer. A refresh (including the selected terminal's exit) never picks one here.
@@ -70,8 +70,8 @@ public sealed partial class MainWindow
     // A warm view can be ready before the new strip; a cold grant arrives after it.
     void UpdatePaneName()
     {
-        if (viewed != null && TerminalTabs.SelectedItem is TabViewItem { Tag: TabId id } tab &&
-            shown.Snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(viewed))?.Tab.Id == id)
+        if (viewed is { } pane && TerminalTabs.SelectedItem is TabViewItem { Tag: TabId id } tab &&
+            shown.Snapshot.FindPlacement(pane)?.Tab.Id == id)
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 
@@ -100,9 +100,8 @@ public sealed partial class MainWindow
     // its selection can still hand off when the catalog catches up.
     void SelectTerminal(TerminalSessionId pane, HandoffFocus focus = HandoffFocus.FromSelection, bool renew = false)
     {
-        var (exit, target) = HerdrCoreMultiplexer.ExitBridge.Create(shown.Directory, pane, selection.Space!.Value);
-        TrackSelection(exit);
-        RequestViewer(target, focus, renew);
+        TrackSelection(HerdrCoreMultiplexer.ExitBridge.Create(shown.Directory, pane, selection.Space!.Value));
+        RequestViewer(pane, focus, renew);
     }
 
     void ClearSelection()
@@ -135,7 +134,8 @@ public sealed partial class MainWindow
         Controls();
         try
         {
-            var launch = gateway.CreateShellAsync(route.Id, destination, requested);
+            var launch = gateway.CreateShellAsync(route.Id, destination,
+                requested is { } current ? HerdrCoreMultiplexer.TargetOf(current) : null);
             // The deadline is for feedback, not cancellation: either half of the confirmation can be late.
             LiveTerminal created;
             try { created = await launch.WaitAsync(TimeSpan.FromSeconds(10)); }
@@ -176,7 +176,7 @@ public sealed partial class MainWindow
         string? CurrentLocator() => sessionId is { } pane ? shown.Snapshot.FindSession(pane)?.DisplayLocator : null;
         var locator = CurrentLocator() ?? "this tab";
         tab.IsClosable = false;
-        var close = requested == target ? selectedExit : null;
+        var close = requested == sessionId ? selectedExit : null;
         if (close != null)
         {
             closeFocus = WorkspaceFocus();
@@ -184,7 +184,7 @@ public sealed partial class MainWindow
         }
         TabViewItem? CurrentHeader() => shownTabs.FirstOrDefault(item => (TabId)item.Tag == id);
         bool CanShowFeedback() => !closing && session == gateway && CurrentHeader() != null &&
-            (close == null || close == selectedExit && requested == target);
+            (close == null || close == selectedExit && requested == sessionId);
         try
         {
             var kill = gateway.KillTerminalAsync(target);

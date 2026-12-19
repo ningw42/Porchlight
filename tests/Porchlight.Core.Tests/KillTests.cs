@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -37,7 +39,8 @@ public class KillTests
     {
         using var p = new Peer(); await using var s = await Open(p);
         Assert.IsTrue(s.SupportsKill);
-        var viewer = await p.Attach(s, _ => { });
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var viewer = await p.Attach(mux);
         var remote = s.KillTerminalAsync(new(RemoteId, Local));
         int remoteId = await ExpectKill(p, RemoteId + "/" + Local);
         await p.Reply(remoteId, new { address = Remote, state = "finished", reason = "killed" }); await remote.WaitAsync(Limit);
@@ -52,7 +55,7 @@ public class KillTests
         await p.Reply(localId, new { address = Local, state = "finished", reason = "killed" }); await local.WaitAsync(Limit);
         Assert.IsFalse(viewer.Completion.IsCompleted); // Nor is the RPC ack a stream CLOSE.
         await p.Write(4, 2, "{\"reason\":\"killed\"}"u8.ToArray());
-        Assert.AreEqual(EndKind.Exited, (await viewer.Completion.WaitAsync(Limit)).Kind);
+        Assert.AreEqual(AttachmentEndKind.Exited, (await viewer.Completion.WaitAsync(Limit)).Kind);
         await p.Fence(); // No implicit detach, removal, or other follow-up request.
     }
 
@@ -89,11 +92,12 @@ public class KillTests
         int doc1 = await p.ReadDocument(), doc2 = await p.ReadDocument(RemoteId);
         var close = s.KillTerminalAsync(new(RemoteId, Local));
         int killId = await ExpectKill(p, RemoteId + "/" + Local);
-        var viewer = s.Attach(new(s.Identity.Id, Local), 24, 80, _ => { });
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var viewer = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput());
         int attachId = (await p.Request("terminal.attach")).Id;
         Assert.AreEqual(4, new[] { doc1, doc2, killId, attachId }.Distinct().Count());
         await p.Attached(attachId); await p.Refuse(doc2); await p.Reply(doc1, new { }); await p.Fence();
-        Assert.IsTrue(await viewer.Accepted.WaitAsync(Limit)); Assert.IsFalse(close.IsCompleted);
+        Assert.IsTrue(await viewer.Ready.WaitAsync(Limit)); Assert.IsFalse(close.IsCompleted);
 
         await p.Refuse(killId);
         var error = await Assert.ThrowsExactlyAsync<CoreException>(() => close.WaitAsync(Limit));

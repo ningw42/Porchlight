@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -89,14 +91,15 @@ public class CheckoutRpcTests
         await p.ReplyLayout();
         await p.Reply(await p.ReadDocument(MachineId), Peer.Layout(Space("work", Local)));
         await Checkout(p, await Probe(p, "/one/src", MachineId), "/one"); await p.Fence();
-        var original = await p.Attach(s, _ => { }, new(MachineId, Local));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var original = await p.Attach(mux, address: Remote);
         await p.TerminalEvent(81, Remote, "removed", null); await p.Call("machine.list");
         await p.TerminalEvent(82, "studio/t2", "created", new { address = "studio/t2", state = "live", cwd = "/two/src", labels = Peer.Labels });
         await p.Fence(); Assert.AreEqual(Remote, s.Terminals.Single().Address);
         await p.ReplyMachines(Peer.Machine(id: "replacement"));
         int read = await p.ReadDocument("replacement");
         Assert.IsEmpty(await p.Expect(4, 2)); await p.Write(4, 2, []);
-        Assert.IsTrue((await original.Completion).IsLocalDetach);
+        Assert.AreEqual(AttachmentEndKind.Detached, (await original.Completion).Kind);
         int probe = await Probe(p, "/two/src", "replacement");
         await p.Reply(read, Peer.Layout(Space("work", "t2")));
         await Checkout(p, probe, "/two"); await p.Fence();
@@ -133,7 +136,8 @@ public class CheckoutRpcTests
             Assert.IsEmpty(s.DrainNotifications());
         }
         Check("a", "b");
-        var attached = await p.Attach(s, _ => { }, new("left", "t1"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var attached = await p.Attach(mux, address: "a/t1");
         await p.TerminalEvent(81, "b/t2", "removed", null); await p.Call("machine.list");
         await p.TerminalEvent(82, rightAlias + "/t2", "created", Root(rightAlias + "/t2", "two"));
         await p.Fence(); Check("a", "b");
@@ -157,9 +161,9 @@ public class CheckoutRpcTests
         await p.Reply(await p.ReadDocument(MachineId), Peer.Layout(Space("work", Local)));
         await Checkout(p, await Probe(p, cwd, MachineId), "/work/repo"); await p.Fence();
         Assert.AreEqual("repo", Name(s, Remote));
-        var root = await p.Attach(s, _ => { }, new(MachineId, Local));
-        var card = s.Attach(s.Directory.Backstage.Single().Target, 24, 80, _ => { }, AttachmentRole.Auxiliary);
-        await p.Attached((await p.Request("terminal.attach")).Id, 5, "studio/t75"); Assert.IsTrue(await card.Accepted);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var root = await p.Attach(mux, address: Remote);
+        var card = await p.Attach(mux, address: "studio/t75", channel: 5);
         p.Clock.Advance(TimeSpan.FromMinutes(2)); await p.Call("machine.list");
         async Task Echo()
         {
@@ -175,7 +179,7 @@ public class CheckoutRpcTests
         if (!eventsFirst) await Echo();
         Assert.AreEqual("repo", Name(s, renamed));
         Assert.AreEqual("office/t75", s.Directory.Backstage.Single().Address);
-        root.Input([1]); card.Input([2]);
+        root.SendInput([1]); card.SendInput([2]);
         CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(4, 0));
         CollectionAssert.AreEqual(new byte[] { 2 }, await p.Expect(5, 0));
         await p.Detach(card, 5); await p.Detach(root, 4); await p.Fence();

@@ -3,7 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Porchlight.Core;
 using Porchlight.Core.Configuration;
-using Porchlight.Multiplexer.HerdrCore;
+using Porchlight.Multiplexer;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 
@@ -13,9 +13,9 @@ public sealed partial class MainWindow
 {
     readonly TerminalOptionsState terminalOptions = new();
     (long Revision, object? Marker)? focusOnUncover;
-    TerminalRef? requested;
-    readonly Dictionary<TerminalRef, ViewerHost> roots = [];
-    readonly Dictionary<TerminalRef, Task> retiringViews = [];
+    TerminalSessionId? requested;
+    readonly Dictionary<TerminalSessionId, ViewerHost> roots = [];
+    readonly Dictionary<TerminalSessionId, Task> retiringViews = [];
     ViewerHost? viewerHost;
     object? releasedPaneFocus; // Where XAML put focus when it hid the focused terminal.
     long revision;
@@ -38,31 +38,35 @@ public sealed partial class MainWindow
         else if (changed && Status.Text == failure) ShowStatus();
     }
 
-    void RequestViewer(TerminalRef? target, HandoffFocus focus = HandoffFocus.None, bool renew = false)
+    void RequestViewer(TerminalSessionId? target, HandoffFocus focus = HandoffFocus.None, bool renew = false)
     {
         // A drop and reconnect can share a repaint. The same Root then needs a fresh attachment.
         if (!renew && requested == target && (target == null || viewerHost?.Mounted?.Retiring != true)) return;
         var outgoing = requested;
         requested = target;
         long version = ++revision;
-        session?.Watch(null); // Stop attributing turns to the outgoing Root before XAML moves focus or lays out its successor.
+        StopWatching(); // Stop attributing turns to the outgoing Root before XAML moves focus or lays out its successor.
         if (viewerHost != null) releasedPaneFocus = viewerHost.Hide();
         viewerHost = null;
         viewed = null;
         // A removed tab may stay on screen pending its stream result, but never in the hidden cache.
-        if (outgoing != null && shown.Snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(outgoing)) == null) EvictRoot(outgoing);
+        if (outgoing is { } previous && shown.Snapshot.FindPlacement(previous) == null) EvictRoot(previous);
         AutomationProperties.SetName(PaneHost, "");
-        if (target == null || session == null) { SyncWatch(); return; }
-        if (renew) EvictRoot(target);
+        if (target is not { } id || multiplexer == null || shown.Snapshot.Connection != ConnectionState.Connected)
+        {
+            SyncWatch();
+            return;
+        }
+        if (renew) EvictRoot(id);
         ShowStatus();
         // Both visibility changes for a warm switch belong to this XAML turn.
-        _ = ShowRoot(session, target, version, focus);
+        _ = ShowRoot(multiplexer, id, version, focus);
         if (viewed == null) SyncWatch();
     }
 
-    async Task ShowRoot(CoreSession gateway, TerminalRef target, long version, HandoffFocus focus)
+    async Task ShowRoot(IMultiplexer mux, TerminalSessionId target, long version, HandoffFocus focus)
     {
-        bool Current() => !closing && session == gateway && revision == version;
+        bool Current() => !closing && multiplexer == mux && revision == version && shown.Snapshot.Connection == ConnectionState.Connected;
         try
         {
             var expectedFocus = releasedPaneFocus;
@@ -77,31 +81,35 @@ public sealed partial class MainWindow
             if (host == null) await Task.Yield();
             if (!Current()) return;
             if (focus == HandoffFocus.FromSelection) expectedFocus = WorkspaceFocus();
+            PaneConnection bridge;
             if (host == null)
             {
                 if (loadingSettings != null) await loadingSettings;
                 if (retiringViews.TryGetValue(target, out var closingView)) await closingView;
                 if (!Current()) return;
                 var snapshot = shown.Snapshot;
-                if (snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(target)) is not { } placement ||
-                    placement.Space.Id != SelectedSpace?.Id)
-                    throw new CoreException("That terminal or space is no longer available. Choose a live terminal.");
+                if (snapshot.FindPlacement(target) is not { } placement || placement.Space.Id != SelectedSpace?.Id)
+                {
+                    ClearSelection();
+                    ClearTerminalSelection("That terminal or space is no longer available. Choose a live terminal.");
+                    return;
+                }
                 host = new(new Border());
                 roots.Add(target, host);
                 WorkspaceViews.Children.Add(host.Host);
                 host.Activate(mainActive);
                 host.SetInteractive(card == null);
-                var execution = snapshot.FindMachine(placement.Session.ExecutionMachineId)!;
-                var connection = MountViewer(host, gateway, target, execution.IsLocal, AttachmentRole.Workspace);
-                _ = ObserveRoot(target, host, connection);
+                bridge = MountViewer(host, mux, placement.Session);
+                viewerHost = host; // An immediately rejected handle may already have completed.
+                _ = ObserveRoot(target, host, bridge);
             }
             else
             {
                 if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
                 host.Reveal(mainActive, card == null);
+                viewerHost = host;
+                bridge = host.Mounted!;
             }
-            viewerHost = host;
-            var bridge = host.Mounted!;
             if (!await bridge.Ready || !Current() || bridge.Retiring) return;
             viewed = target;
             SyncWatch();
@@ -114,29 +122,30 @@ public sealed partial class MainWindow
             if (mainActive && card == null && picker == null && (uncovered || focus switch {
                 HandoffFocus.FromPane => focused == expectedFocus,
                 HandoffFocus.FromSelection => focused == expectedFocus || focused is null || focused == TerminalTabs.SelectedItem ||
-                    focused is AgentRow row && row.SessionId == HerdrCoreMultiplexer.SessionIdOf(target),
+                    focused is AgentRow row && row.SessionId == target,
                 _ => false
             }))
                 host.Focus();
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             if (!Current()) return;
             if (viewed == target) { ShowStatus("Could not focus the terminal."); return; }
             ClearSelection();
             EvictRoot(target);
-            ClearTerminalSelection(ex is CoreException ? ex.Message : "Could not host the terminal. Check the native helper and Windows App Runtime, then select a terminal again.");
+            ClearTerminalSelection("Could not host the terminal. Check the native helper and Windows App Runtime, then select a terminal again.");
         }
     }
 
-    PaneConnection MountViewer(ViewerHost host, CoreSession gateway, TerminalRef target, bool isLocal, AttachmentRole role)
+    PaneConnection MountViewer(ViewerHost host, IMultiplexer mux, TerminalSessionSnapshot terminal)
     {
+        bool isLocal = shown.Snapshot.FindMachine(terminal.ExecutionMachineId)!.IsLocal;
         // Settle any transition started while waiting for settings or the outgoing renderer.
         if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
         var initial = terminalOptions.Current;
-        var bridge = new PaneConnection(gateway, target, role, initial);
+        var bridge = new PaneConnection(mux, terminal.Id, initial);
         bool Current() => !closing && host.AcceptsGestures(bridge);
         var dispatcher = DispatcherQueue;
         var copies = new PaneClipboardWrites(drain => dispatcher.TryEnqueue(drain.Invoke),
@@ -172,7 +181,7 @@ public sealed partial class MainWindow
     }
 
     // One completion observer per mounted control, independent of how often it is selected.
-    async Task ObserveRoot(TerminalRef target, ViewerHost host, PaneConnection bridge)
+    async Task ObserveRoot(TerminalSessionId target, ViewerHost host, PaneConnection bridge)
     {
         var end = await bridge.Completion;
         if (closing || !roots.TryGetValue(target, out var current) || current != host) return;
@@ -180,8 +189,7 @@ public sealed partial class MainWindow
         selectedExit?.StreamEnded(end.Kind, mainActive && FocusedViewer() == bridge);
         RequestViewer(null);
         EvictRoot(target);
-        // The directory owns the notice when it detaches a dropped or removed route.
-        if (!end.IsLocalDetach || shown.Directory.IsAvailable(target.MachineId)) ClearTerminalSelection(end.Message);
+        if (end.Message is { } notice) ClearTerminalSelection(notice);
         RefreshSnapshot();
     }
 
@@ -189,30 +197,26 @@ public sealed partial class MainWindow
     {
         var retiring = viewerHost?.Mounted;
         bool focused = mainActive && retiring != null && FocusedViewer() == retiring;
-        // Catalog refresh can win the race with ObserveRoot. Distinguish a detach already
-        // initiated by Core from our own silent detach when pruning a space.
-        var detachingMachine = retiring?.Retiring == true ? requested?.MachineId : null;
         RequestViewer(null);
-        if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused, detachingMachine);
+        if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused);
     }
 
-    void EvictRoots(MachineDirectory directory)
+    void EvictRoots(MultiplexerSnapshot snapshot)
     {
         foreach (var (target, host) in roots.ToArray())
         {
-            var (owner, space) = directory.LocateRoot(target);
-            if (space != null) continue; // ObserveRoot owns stream completion for placed terminals.
+            if (snapshot.FindPlacement(target) != null) continue; // ObserveRoot owns stream completion for placed terminals.
             if (requested == target)
             {
                 // Catalog removal can precede the last DATA and the authoritative CLOSE.
-                if (owner != null && selectedExit != null && host.Mounted?.Retiring == false) continue;
+                if (SelectedMachine?.State == MachineState.Connected && selectedExit != null && host.Mounted?.Retiring == false) continue;
                 ReleaseSelection();
             }
             EvictRoot(target);
         }
     }
 
-    async void EvictRoot(TerminalRef target)
+    async void EvictRoot(TerminalSessionId target)
     {
         if (!roots.Remove(target, out var host)) return;
         var stopping = host.DismissAsync();
@@ -224,18 +228,14 @@ public sealed partial class MainWindow
 
     // Pruning can force us to detach before either the stream end or the kill reply arrives.
     // Neither cancelling before Start nor an empty CLOSE acknowledgment can cancel a pending kill.
-    async Task FinishRetiredPane(PaneConnection retiring, long version, long intent, bool focused, string? detachingMachine)
+    async Task FinishRetiredPane(PaneConnection retiring, long version, long intent, bool focused)
     {
         await Task.Yield(); // Finish publishing the empty strip even if CLOSE already arrived.
         var end = await retiring.Completion;
-        if (version != revision || intent != selectionIntent || closing || session == null || createIntent == intent) return;
-        if (end.IsLocalDetach)
-        {
-            if (detachingMachine != null && shown.Directory.IsAvailable(detachingMachine)) ClearTerminalSelection(end.Message);
-            return;
-        }
+        if (version != revision || intent != selectionIntent || closing || createIntent == intent ||
+            shown.Snapshot.Connection != ConnectionState.Connected || end.Message == null) return;
         viewerNotice = end.Message;
-        if (card == null) ShowStatus(viewerNotice);
+        SelectionStatus();
         if (selectedExit == null) return;
         selectedExit.StreamEnded(end.Kind, focused);
         RefreshSnapshot();

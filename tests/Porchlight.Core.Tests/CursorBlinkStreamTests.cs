@@ -1,4 +1,5 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core.Tests;
 
@@ -337,15 +338,31 @@ public class CursorBlinkStreamTests
     }
 
     [TestMethod]
+    public async Task SplitUtf8ReachesTheBlinkStreamAsWholeScalarsAndFlushesOnlyAtExit()
+    {
+        var (stream, calls) = await StartRecording();
+        ITerminalOutput output = new TermControlOutput(stream);
+        output.Write("A"u8);
+        output.Write([0xf0, 0x9f]);
+        await stream.SetCursorBlinkAsync(false);
+        CollectionAssert.AreEqual(new[] { "A" }, calls);
+        output.Write([0x98, 0x80, 0xe2]);
+        CollectionAssert.AreEqual(new[] { "A", Off + "😀" }, calls);
+        output.EndOfStream();
+        CollectionAssert.AreEqual(new[] { "A", Off + "😀", "\uFFFD" }, calls);
+        await stream.CloseAsync();
+    }
+
+    [TestMethod]
     public async Task SplitQueryRepliesRemainOneSynchronousAutomaticFrameBeforeCredit()
     {
-        using var peer = new Peer(); await using var core = await peer.Connect();
-        var calls = new List<string>(); TerminalAttachment? lease = null;
+        using var peer = new Peer(); await using var mux = await peer.OpenMultiplexer([Peer.Owned()]);
+        var calls = new List<string>(); ITerminalAttachment? lease = null;
         var stream = new CursorBlinkStream(c => {
             string text = new(c); calls.Add(text);
-            if (text.EndsWith('n')) lease!.Input("\x1b[3;4R\x1b[3;4R"u8, synchronousReply: true);
+            if (text.EndsWith('n')) lease!.SendAutomaticReply("\x1b[3;4R\x1b[3;4R"u8);
         }, null);
-        await stream.StartAsync(); lease = await peer.Attach(core, stream.Render);
+        await stream.StartAsync(); lease = await peer.Attach(mux, new TermControlOutput(stream));
         await peer.Write(4, 0, "\x1b[6"u8.ToArray()); await peer.Credit(4, 3);
         await stream.SetCursorBlinkAsync(false);
         byte[] suffix = "n\x1b[6n"u8.ToArray(); await peer.Write(4, 0, suffix);
