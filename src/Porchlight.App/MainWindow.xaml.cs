@@ -232,8 +232,9 @@ public sealed partial class MainWindow : Window
         ShowStatus();
     }
 
-    void UpdateWorkspaceStatus() => WorkspaceStatusHost.Visibility =
-        statusScope != StatusScope.Sidebar && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
+    void UpdateWorkspaceStatus(bool oneShot = false) => WorkspaceStatusHost.Visibility =
+        card == null && (oneShot || statusScope != StatusScope.Sidebar) && SidebarToggle.IsChecked != true
+            ? Visibility.Visible : Visibility.Collapsed;
 
     void ShowLayoutWarning(string? warning)
     {

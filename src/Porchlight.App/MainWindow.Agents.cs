@@ -48,7 +48,7 @@ public sealed partial class MainWindow
         if (!Connected || selection.FocusPane(shown.Snapshot, id)?.Pane is not { } pane)
         {
             ShowViewerNotice(StaleAgentNotice);
-            if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
+            UpdateWorkspaceStatus(oneShot: true);
             return;
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();

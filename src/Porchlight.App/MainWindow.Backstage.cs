@@ -62,6 +62,7 @@ public sealed partial class MainWindow
         cardScope = new(item.OriginMachineId, item.OriginSpaceId, agent);
         ExitBanner.Visibility = Visibility.Collapsed;
         BackstageLayer.Visibility = Visibility.Visible;
+        UpdateWorkspaceStatus();
         RefreshBackstage(snapshot);
         if (same)
         {
@@ -202,6 +203,7 @@ public sealed partial class MainWindow
         card = null;
         cardScope = null;
         BackstageLayer.Visibility = Visibility.Collapsed;
+        UpdateWorkspaceStatus();
         CardLoading.IsActive = false;
         _ = RetireCardView();
         viewerHost?.SetInteractive(true);
