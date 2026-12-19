@@ -83,10 +83,10 @@ internal sealed partial class TerminalCatalog
         var pending = new Stack<(TerminalRef Target, BackstageTerminal? Parent)>();
         foreach (var (root, (_, edge, rootEntry)) in resolvedLineage)
         {
-            if (edge.Parent != null || directory.FindMachine(root.MachineId) is not { Available: true } origin) continue;
+            if (edge.Parent != null || directory.FindMachine(root.MachineId) is not { } origin) continue;
             var tab = tabs.GetValueOrDefault(root);
             var saved = layouts?.GetValueOrDefault(origin.Id)?.Locate(root.LocalId, null).SpaceId;
-            if (saved != null || rootEntry != null) edge.SavedSpace = saved;
+            if (origin.Available && (saved != null || rootEntry != null)) edge.SavedSpace = saved;
             var id = tab?.Space.Id ?? edge.SavedSpace ?? edge.Label;
             bool awaiting = directory.AwaitingLayout(origin);
             if (id == null && !awaiting || !visited.Add(root)) continue;
@@ -101,8 +101,10 @@ internal sealed partial class TerminalCatalog
                     var parent = current.Parent;
                     if (resolvedLineage[target].Live is { } entry && directory.FindMachine(target.MachineId) is { Available: true } machine)
                     {
-                        if (awaiting) directory.PendingPlacements.Add(target);
-                        if (id != null)
+                        // Keep the reason a live child is hidden, even at initial negotiation.
+                        if (!origin.Available) directory.OfflineSessions.Add(target);
+                        else if (awaiting) directory.PendingPlacements.Add(target);
+                        if (origin.Available && id != null)
                         {
                             parent = new(target, machine, origin, space, tab, parent, entry.Title, entry.Program.Name, entry.Folder) {
                                 FirstSeen = entry.FirstSeen

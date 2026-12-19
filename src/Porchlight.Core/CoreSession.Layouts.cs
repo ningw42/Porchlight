@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
@@ -248,6 +249,13 @@ public sealed partial class CoreSession
         }
         lock (gate)
         {
+            if (directory.Machines != next.Machines) RememberDroppedRoutes(next);
+            // A resync can restore a session under a new origin without a roster change.
+            if (droppedRoutes.Count != 0)
+            {
+                foreach (var pane in next.Terminals) droppedRoutes.Remove(pane.Target);
+                foreach (var card in next.Backstage) droppedRoutes.Remove(card.Target);
+            }
             directory = next;
             awaitingPublication = catalogSubscriber != null;
             // Track the displayed selection independently of the cached leases.
@@ -257,13 +265,37 @@ public sealed partial class CoreSession
                 else selectedExit.ObservePlacement(directory);
             }
             foreach (var lease in attachments)
-                if (Disowned(lease.Target, lease.Role)) BeginDetach(lease, publishingCatalog: true);
+            {
+                // A resync may move a live card under a different root without changing its stream.
+                if (lease.OriginId != null && directory.FindBackstage(lease.Target) is { } card)
+                {
+                    lease.OriginId = card.Origin.Id;
+                    continue;
+                }
+                if (!directory.IsAvailable(lease.Target.MachineId) || lease.OriginId != null &&
+                    (!directory.IsAvailable(lease.OriginId) || directory.OfflineSessions.Contains(lease.Target)))
+                    BeginDetach(lease, publishingCatalog: true);
+                else if (lease.OriginId != null ? catalog.IsLive(lease.Target) : Disowned(lease.Target))
+                    BeginDetach(lease, new(AttachmentEndKind.Unavailable, "Detached."), publishingCatalog: true);
+            }
             ledger.Publish(next, change);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
     }
 
+    // A stale snapshot can still name sessions hidden by a route drop, including
+    // local children whose parent link was severed on remote reassignment.
+    readonly Dictionary<TerminalRef, string> droppedRoutes = [];
+    void RememberDroppedRoutes(MachineDirectory next)
+    {
+        foreach (var (target, origin) in droppedRoutes)
+            if (next.IsAvailable(target.MachineId) && next.IsAvailable(origin)) droppedRoutes.Remove(target);
+        foreach (var pane in directory.Terminals)
+            if (!next.IsAvailable(pane.Target.MachineId)) droppedRoutes[pane.Target] = pane.Target.MachineId;
+        foreach (var card in directory.Backstage)
+            if (!next.IsAvailable(card.Target.MachineId) || !next.IsAvailable(card.Origin.Id)) droppedRoutes[card.Target] = card.Origin.Id;
+    }
+
     // Reader under gate. A still-live tab losing ownership isn't an exit, even after an accepted kill.
-    bool Disowned(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
-        !directory.IsAvailable(target.MachineId) || catalog.IsLive(target) && !directory.Contains(target, role);
+    bool Disowned(TerminalRef target) => catalog.IsLive(target) && !directory.Contains(target, AttachmentRole.Workspace);
 }

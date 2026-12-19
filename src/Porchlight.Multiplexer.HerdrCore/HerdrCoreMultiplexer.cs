@@ -27,6 +27,22 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
     public MultiplexerSnapshot CurrentSnapshot => published.Snapshot;
     public event Action? SnapshotChanged;
 
+    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output)
+    {
+        if (sessionId == default) throw new ArgumentException("Expected a terminal session.", nameof(sessionId));
+        ArgumentOutOfRangeException.ThrowIfEqual(initialSize, default);
+        ArgumentNullException.ThrowIfNull(output);
+
+        if (published.Session is not { } connected) return RejectedAttachment.Disconnected;
+        return TryTarget(sessionId.Value, "session") is { } target
+            ? connected.Attach(target, initialSize, output)
+            : RejectedAttachment.Unavailable;
+    }
+
+    static TerminalRef? TryTarget(string token, string kind) =>
+        token.Split('/') is [var prefix, var machine, var local] && prefix == kind &&
+        Machine.ValidId(machine) && LiveTerminal.IsLocal(local) ? new(machine, local) : null;
+
     [SupportedOSPlatform("windows6.0.6000")]
     public static HerdrCoreMultiplexer Open(HerdrCoreLaunch launch) => new(launch, new CoreConnector());
 
