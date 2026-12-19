@@ -12,17 +12,9 @@ public sealed partial class HerdrCoreMultiplexer
         return (current.Snapshot, current.Directory, current.Session);
     }
 
-    // M5: remove when shell creation no longer routes through Core.
-    public static Machine? FindMachine(MachineDirectory directory, MachineId id) => directory.FindMachine(id.Value);
-
-    // M5: remove with Core space creation.
-    public static TerminalSpace? FindSpace(MachineDirectory directory, SpaceId id)
-    {
-        int slash = id.Value.IndexOf('/');
-        if (slash < 0 || directory.FindMachine(id.Value[..slash]) is not { } machine) return null;
-        string localId = id.Value[(slash + 1)..];
-        return directory.SpacesFor(machine).FirstOrDefault(s => s.Id == localId);
-    }
+    static TerminalSpace? FindSpace(MachineDirectory directory, SpaceId id) =>
+        TrySpace(id) is { } space && directory.FindMachine(space.MachineId) is { } machine
+            ? directory.SpacesFor(machine).FirstOrDefault(s => s.Id == space.LocalId) : null;
 
     // M6: remove with the two-signal exit handoff. Space IDs can contain slashes.
     public static class ExitBridge
@@ -31,7 +23,7 @@ public sealed partial class HerdrCoreMultiplexer
             new(TargetOf(pane), FindSpace(directory, space)!.Id);
 
         public static (SpaceId? Space, TerminalSessionId? Pane) Destination(MachineId machine, TabHandoff handoff) =>
-            (handoff.EnterSpace is { } space ? SpaceIdOf(machine, space) : null,
+            (handoff.EnterSpace is { } space ? SpaceIdOf(machine, space.Id) : null,
              handoff.Neighbor is { } target ? SessionIdOf(target) : null);
     }
 

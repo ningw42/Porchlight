@@ -28,7 +28,7 @@ public sealed partial class MainWindow : Window
     SettingsWindow? settingsWindow;
     PaneConnection? paneBeforeSettingsFocus;
     IMultiplexer? multiplexer;
-    Func<Catalog> readCatalog = null!; // Temporary M5–M7 bridge on the same adapter.
+    Func<Catalog> readCatalog = null!; // Temporary M6–M7 bridge on the same adapter.
     CatalogRefreshQueue? refreshes;
     Catalog shown = (MultiplexerSnapshot.Connecting(0), new([], []), null);
     bool Connected => shown.Snapshot.Connection == ConnectionState.Connected;
@@ -36,8 +36,6 @@ public sealed partial class MainWindow : Window
     SpaceSnapshot? SelectedSpace => selection?.Space is { } space ? shown.Snapshot.FindSpace(space) : null;
     Task<SettingsStore>? loadingSettings;
     bool closing, mayClose, updatingSelection;
-    long selectionIntent;
-    long? createIntent;
     enum StatusScope { Sidebar, Workspace, Backstage }
     StatusScope statusScope;
     (string? Text, StatusScope Scope) viewerNotice;
@@ -218,6 +216,21 @@ public sealed partial class MainWindow : Window
         ShowStatus(message);
     }
 
+    void ApplyNotice(NoticeTransition notice)
+    {
+        switch (notice)
+        {
+            case NoticeTransition.Show show:
+                viewerNotice = (show.Message, StatusScope.Sidebar);
+                if (requested != null) ShowStatus(show.Message);
+                break;
+            case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == viewerNotice.Text:
+                if (viewerNotice.Text == Status.Text) ShowStatus();
+                viewerNotice = default;
+                break;
+        }
+    }
+
     void ShowStatus(string message = "", StatusScope scope = StatusScope.Sidebar)
     {
         Status.Text = message;
@@ -349,21 +362,20 @@ public sealed partial class MainWindow : Window
         if (snapshot.Connection == ConnectionState.Ended)
         {
             bool wasConnected = Connected;
-            selection.Refresh(snapshot);
+            var cleared = selection.Refresh(snapshot);
             StopRefreshes();
-            ClearSelection();
             notifications?.Clear();
-            ShowScope(next);
+            ShowScope(next, cleared);
             ShowStatus(snapshot.Status!, wasConnected ? StatusScope.Workspace : StatusScope.Sidebar);
             return;
         }
         if (shown.Snapshot.Connection == ConnectionState.Connecting) ShowStatus();
-        var entry = selection.Refresh(snapshot, requested);
-        ShowScope(next, entry);
-        if (entry?.Card is { } child) OpenCard(child);
+        var change = selection.Refresh(snapshot, requested);
+        ShowScope(next, change);
+        if (change.Card is { } child) OpenCard(child);
     }
 
-    void ShowScope(Catalog next, WorkspaceEntry? entry = null)
+    void ShowScope(Catalog next, WorkspaceTransition change)
     {
         // Removing the tab, then hiding the add button, can move focus twice in one repaint.
         // Carry only automatic changes across the repaint, not user focus changes between updates.
@@ -372,17 +384,16 @@ public sealed partial class MainWindow : Window
         try
         {
             var (snapshot, catalog, _) = next;
-            var handoff = entry == null ? ReconcileExit(catalog) : null;
+            // Reconcile against the outgoing strip while a just-settled launch still suppresses handoff.
+            var handoff = change.Viewer is ViewerTransition.Keep ? ReconcileExit(catalog) : null;
             shown = next;
-            if (handoff != null) entry = FollowExitedTab(snapshot, handoff);
+            if (handoff != null) change = FollowExitedTab(snapshot, handoff) ?? change;
             ShowLayoutWarning(snapshot.DiagnosticWarning);
-            if (entry != null)
-            {
-                viewerNotice = (entry.Notice, StatusScope.Sidebar);
-                if (entry.Pane is { } pane)
-                    SelectTerminal(pane, handoff?.Focus ?? HandoffFocus.FromSelection, entry.Renew);
-                else ClearSelection();
-            }
+            if (change.Viewer is ViewerTransition.Select select)
+                SelectTerminal(select.Pane, handoff?.Focus ?? HandoffFocus.FromSelection, select.Renew);
+            else if (change.Viewer is ViewerTransition.Clear) ClearSelection();
+            SyncCreationState();
+            ApplyNotice(change.Notice);
             EvictRoots(snapshot);
             var selected = SelectedSpace;
             ShowTerminalTabs(selected?.Tabs ?? []);
@@ -390,6 +401,7 @@ public sealed partial class MainWindow : Window
                 snapshot.Backstage.Count(new BackstageScope(selected.MachineId, selected.Id).Contains));
             SyncWatch();
             ShowMachineGroups(snapshot, selected?.Id);
+            if (change.Viewer is ViewerTransition.Select { ExpandMachine: { } owner }) ExpandMachine(owner);
             ShowAgents(snapshot);
             RefreshBackstage(snapshot);
         }
@@ -426,6 +438,7 @@ public sealed partial class MainWindow : Window
                 group.SpaceChanged += SpaceChanged;
                 group.SpaceInvoked += () =>
                 {
+                    if (selection.AwaitingCreatedSelection) SpaceChanged(group);
                     if (cardView is not { } coveredBy) return;
                     // Finish dispatching Enter before restoring focus to a terminal that could consume it.
                     DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
@@ -452,7 +465,6 @@ public sealed partial class MainWindow : Window
     void SpaceChanged(MachineSpaceGroup group)
     {
         if (updatingSelection || !Connected || closing) return;
-        ++selectionIntent;
         ShowScope(shown, selection.EnterSpace(shown.Snapshot, group.Machine.Id, group.SelectedSpaceId));
         DismissCard();
     }
@@ -495,21 +507,24 @@ public sealed partial class MainWindow : Window
     {
         if (updatingSelection || closing || !Connected || SelectedSpace is not { } space ||
             TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.Snapshot.FindTab(id)?.SpaceId != space.Id) return;
-        if (selection.ChooseTab(shown.Snapshot, id)?.Pane is { } pane) ChoosePane(pane);
+        ChooseTab(id);
+    }
+
+    void ChooseTab(TabId id)
+    {
+        if (selection.ChooseTab(shown.Snapshot, id).Viewer is ViewerTransition.Select select) ChoosePane(select.Pane);
     }
 
     void ChoosePane(TerminalSessionId pane)
     {
-        ++selectionIntent;
         if (requested == pane)
-        {
-            if (selectedExit != null) selectedExit.CreatingShell = false;
-        }
+            ApplyNotice(new NoticeTransition.Clear(WorkspaceSelection.CreationSlowNotice));
         else
         {
             viewerNotice = default;
             SelectTerminal(pane);
         }
+        SyncCreationState();
         // Hide the outgoing selection before uncovering so navigation can't
         // acknowledge a covered turn on the tab we're leaving.
         DismissCard();
@@ -528,10 +543,8 @@ public sealed partial class MainWindow : Window
         SidebarMode.IsEnabled = !closing;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
-        var capabilities = shown.Snapshot.Capabilities;
-        bool canCreate = !closing && !createIntent.HasValue;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
-            group.CanCreateSpace = canCreate && capabilities.CanCreateSpace && group.Machine.State == MachineState.Connected;
-        TerminalTabs.IsAddTabButtonVisible = canCreate && capabilities.CanCreateTab && SelectedSpace != null;
+            group.CanCreateSpace = !closing && selection.CanCreateSpace(shown.Snapshot, group.Machine.Id);
+        TerminalTabs.IsAddTabButtonVisible = !closing && SelectedSpace is { } space && selection.CanCreateTab(shown.Snapshot, space.Id);
     }
 }

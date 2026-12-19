@@ -31,7 +31,7 @@ public sealed partial class CoreSession
         public bool Stale;
     }
     readonly Dictionary<int, TerminalProbe> terminalRequests = [];
-    (TerminalRef Target, Task<LiveTerminal> Completion)? pendingPlacement;
+    (TerminalRef Target, Task Completion)? pendingPlacement;
     bool supportsLayoutWrites, supportsTerminalGet;
 
     void RefreshDocuments()
@@ -126,7 +126,7 @@ public sealed partial class CoreSession
     void ProtectPendingPlacement(JsonElement run)
     {
         if (supportsTerminalGet && supportsLayoutWrites && creation is { } launch &&
-            Wire.Text(run, "address") is { } address && LiveTerminal.IsAddress(address))
+            LaunchAddress(run) is { } address && LiveTerminal.IsAddress(address))
             pendingPlacement = (new(launch.MachineId, LiveTerminal.LocalIdOf(address)), launch.Task);
     }
 

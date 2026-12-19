@@ -43,7 +43,12 @@ public sealed partial class MainWindow
             if (!existing.TryGetValue(item.Id, out var tab))
             {
                 tab = new TabViewItem { Tag = item.Id, MaxWidth = 240 };
-                tab.Tapped += (_, _) => DismissCard();
+                tab.Tapped += (_, _) =>
+                {
+                    if (selection.AwaitingCreatedSelection && ReferenceEquals(TerminalTabs.SelectedItem, tab) && tab.Tag is TabId tapped)
+                        ChooseTab(tapped);
+                    else DismissCard();
+                };
                 AutomationProperties.SetAutomationId(tab, $"TerminalTab-{item.Id.Value}");
             }
             next[i] = tab;
@@ -75,7 +80,7 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 
-    WorkspaceEntry? FollowExitedTab(MultiplexerSnapshot snapshot, TabHandoff handoff)
+    WorkspaceTransition? FollowExitedTab(MultiplexerSnapshot snapshot, TabHandoff handoff)
     {
         if (selection.Machine is { } machine)
         {
@@ -110,59 +115,27 @@ public sealed partial class MainWindow
         RequestViewer(null);
     }
 
-    void CreateSpaceRequested(MachineSpaceGroup group) => _ = CreateShell(group.Machine.Id, null);
+    void CreateSpaceRequested(MachineSpaceGroup group)
+    {
+        if (!closing && selection.BeginCreateSpace(multiplexer!, shown.Snapshot, group.Machine.Id)) CreationStarted();
+    }
 
     void AddTabClicked(TabView sender, object args)
     {
-        if (SelectedSpace is { } space) _ = CreateShell(space.MachineId, space.Id);
+        if (!closing && SelectedSpace is { } space && selection.BeginCreateTab(multiplexer!, shown.Snapshot, space.Id))
+            CreationStarted();
     }
 
-    async Task CreateShell(MachineId machineId, SpaceId? spaceId)
+    void CreationStarted()
     {
-        var capabilities = shown.Snapshot.Capabilities;
-        if (closing || createIntent.HasValue || session is not { } gateway ||
-            !(spaceId == null ? capabilities.CanCreateSpace : capabilities.CanCreateTab) ||
-            shown.Snapshot.FindMachine(machineId)?.State != MachineState.Connected) return;
-        var route = HerdrCoreMultiplexer.FindMachine(shown.Directory, machineId)!;
-        var destination = spaceId is { } id ? HerdrCoreMultiplexer.FindSpace(shown.Directory, id)!.Id : null;
         DismissCard();
-        var intent = ++selectionIntent;
-        createIntent = intent;
-        var origin = selectedExit;
-        if (origin != null) origin.CreatingShell = true;
-        selection.CancelStartup();
+        SyncCreationState();
         Controls();
-        try
-        {
-            var launch = gateway.CreateShellAsync(route.Id, destination,
-                requested is { } current ? HerdrCoreMultiplexer.TargetOf(current) : null);
-            // The deadline is for feedback, not cancellation: either half of the confirmation can be late.
-            LiveTerminal created;
-            try { created = await launch.WaitAsync(TimeSpan.FromSeconds(10)); }
-            catch (TimeoutException)
-            {
-                if (!closing && session == gateway && intent == selectionIntent)
-                    ShowViewerNotice("Still waiting for the new shell. Check the machine before trying again.");
-                created = await launch;
-            }
-            if (closing || session != gateway || intent != selectionIntent) return;
-            var next = readCatalog();
-            var pane = HerdrCoreMultiplexer.SessionIdOf(created.Target);
-            if (next.Snapshot.FindPlacement(pane) is not { } live || live.Machine.Id != machineId ||
-                HerdrCoreMultiplexer.FindSpace(next.Directory, live.Space.Id)?.Id != created.Space.Id) return;
-            if (spaceId == null) ExpandMachine(machineId);
-            ShowScope(next, selection.FocusPane(next.Snapshot, pane));
-        }
-        catch (CoreException ex)
-        {
-            if (!closing && session == gateway && intent == selectionIntent) ShowViewerNotice(ex.Message);
-        }
-        finally
-        {
-            createIntent = null;
-            if (origin != null) origin.CreatingShell = false;
-            if (!closing) Controls();
-        }
+    }
+
+    void SyncCreationState()
+    {
+        if (selectedExit != null) selectedExit.CreatingShell = selection.AwaitingCreatedSelection;
     }
 
     async void TerminalCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs e)
