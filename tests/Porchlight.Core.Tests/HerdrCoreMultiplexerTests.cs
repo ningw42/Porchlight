@@ -682,6 +682,51 @@ public class HerdrCoreMultiplexerTests
     }
 
     [TestMethod]
+    public async Task LaunchWaitsForAPlacementSignalEvenWithConcurrentWatchPublication()
+    {
+        using var peer = new Peer();
+        var session = await peer.OpenSnapshot([Unread()], docs: false, run: true);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(session);
+        var pane = await peer.Attach(mux, address: "t1");
+        var launch = mux.CreateTabAsync(new("peer/work"));
+        await peer.Reply((await peer.Request("terminal.run")).Id, new { address = "t2" });
+        await peer.Fence();
+        using var release = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(4);
+        var placement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseWatch = new ManualResetEventSlim();
+        var watch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool signaled = false;
+        mux.SnapshotChanged += () => {
+            var live = mux.CurrentSnapshot;
+            if (live.FindTab(new("tab/peer/t2")) == null) return;
+            bool watched = live.Agents.Single().Status == Status.Idle;
+            (watched ? watch : placement).TrySetResult();
+            (watched ? releaseWatch : release).Wait(timeout + timeout);
+            Volatile.Write(ref signaled, true);
+        };
+        var arrival = peer.TerminalEvent(81, "t2", "created", Peer.Owned("t2"));
+        try
+        {
+            await placement.Task.WaitAsync(timeout);
+            session.Watch(new("peer", "t1"));
+            await watch.Task.WaitAsync(timeout);
+            Assert.IsFalse(launch.IsCompleted);
+            // Either publisher can signal this placement. The reader is still in its callback.
+            releaseWatch.Set();
+            Assert.AreEqual(new CreateResult.Created(new("peer/work"), new("tab/peer/t2")), await launch.WaitAsync(timeout));
+            Assert.IsTrue(Volatile.Read(ref signaled));
+        }
+        finally
+        {
+            releaseWatch.Set();
+            release.Set();
+            await arrival;
+            await peer.Detach(pane, 4);
+        }
+    }
+
+    [TestMethod]
     public async Task CompetingPublishersRetainEveryWatchTransitionAndTheLastReaderUpdate()
     {
         using var peer = new Peer();

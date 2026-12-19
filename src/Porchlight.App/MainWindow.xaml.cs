@@ -390,7 +390,11 @@ public sealed partial class MainWindow : Window
             if (handoff != null) change = FollowExitedTab(snapshot, handoff) ?? change;
             ShowLayoutWarning(snapshot.DiagnosticWarning);
             if (change.Viewer is ViewerTransition.Select select)
+            {
                 SelectTerminal(select.Pane, handoff?.Focus ?? HandoffFocus.FromSelection, select.Renew);
+                if (change.Notice is NoticeTransition.Keep && viewerNotice.Text is { } kept)
+                    ShowStatus(kept, viewerNotice.Scope);
+            }
             else if (change.Viewer is ViewerTransition.Clear) ClearSelection();
             SyncCreationState();
             ApplyNotice(change.Notice);

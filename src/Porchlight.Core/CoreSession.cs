@@ -107,16 +107,8 @@ public sealed partial class CoreSession : IAsyncDisposable
     void NotifyCatalogChanged()
     {
         Action? publish;
-        MachineDirectory captured;
-        lock (gate)
-        {
-            captured = directory;
-            publish = CaptureCatalog();
-        }
+        lock (gate) publish = CaptureCatalog();
         publish?.Invoke();
-        // A turn-settle timer can publish concurrently with the reader. Only release
-        // placement waiters for a directory that has actually reached the adapter.
-        lock (gate) if (directory == captured) awaitingPublication = false;
         CatalogChanged?.Invoke();
     }
 

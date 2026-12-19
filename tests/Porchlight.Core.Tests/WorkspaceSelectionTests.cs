@@ -225,7 +225,7 @@ public class WorkspaceSelectionTests
         Assert.AreEqual(WorkspaceTransition.Select(Left), window.ChooseTab(returned, Editor));
     }
 
-    static MultiplexerSnapshot Drop(MultiplexerSnapshot live) => live.Next(default,
+    static MultiplexerSnapshot Drop(MultiplexerSnapshot live) => live.Next(live.Capabilities,
         [RemoteMachine with { State = MachineState.Unavailable, Spaces = [], OfflineGuidance = "Try again later" }], [], [], []);
 
     [TestMethod, DataRow(true), DataRow(false)]
@@ -436,6 +436,12 @@ public class WorkspaceSelectionTests
 
     static readonly MultiplexerCapabilities Writable = new(true, true, false);
 
+    static (MultiplexerSnapshot Live, FakeMultiplexer Mux) WritableWorkspace()
+    {
+        var live = Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
+        return (live, new(live));
+    }
+
     [TestMethod, DataRow(true, false), DataRow(false, true), DataRow(false, false), DataRow(true, true)]
     public void CreationUsesTheTargetCapabilityAndOneWindowWideSlot(bool spaces, bool tabs)
     {
@@ -555,8 +561,7 @@ public class WorkspaceSelectionTests
     public void NavigationDisarmsSelectionAndFeedbackButDoesNotReleaseTheLaunch(string destination)
     {
         using var window = OpenWindow();
-        var live = Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
-        var mux = new FakeMultiplexer(live);
+        var (live, mux) = WritableWorkspace();
         window.FocusPane(live, Left);
         window.BeginCreateTab(mux, live, Work);
         long generation = window.NavigationGeneration;
@@ -594,8 +599,7 @@ public class WorkspaceSelectionTests
     public void OpeningACardClearsOnlyTheSlowNoticeAndDoesNotCancelReconnectRecovery()
     {
         using var window = OpenWindow();
-        var live = Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
-        var mux = new FakeMultiplexer(live);
+        var (live, mux) = WritableWorkspace();
         window.FocusPane(live, Prompt);
         window.BeginCreateSpace(mux, live, Home);
         var offline = Drop(live);
@@ -609,23 +613,25 @@ public class WorkspaceSelectionTests
         Assert.IsFalse(window.AwaitingCreatedSelection);
     }
 
-    [TestMethod, DataRow("gone"), DataRow("moved"), DataRow("other space"), DataRow("other machine")]
-    public void AStaleOrMismatchedConfirmationOnlyClearsItsOwnSlowNotice(string reason)
+    public enum StalePlacement { Gone, Moved, OtherSpace, OtherMachine }
+
+    [TestMethod, DataRow(StalePlacement.Gone), DataRow(StalePlacement.Moved)]
+    [DataRow(StalePlacement.OtherSpace), DataRow(StalePlacement.OtherMachine)]
+    public void AStaleOrMismatchedConfirmationOnlyClearsItsOwnSlowNotice(StalePlacement reason)
     {
         using var window = OpenWindow();
-        var live = Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
-        var mux = new FakeMultiplexer(live);
+        var (live, mux) = WritableWorkspace();
         window.FocusPane(live, Prompt);
-        if (reason == "other machine") window.BeginCreateSpace(mux, live, Home);
+        if (reason == StalePlacement.OtherMachine) window.BeginCreateSpace(mux, live, Home);
         else window.BeginCreateTab(mux, live, Work);
         clock.Advance(TimeSpan.FromSeconds(10));
         Assert.AreEqual(new NoticeTransition.Show(Slow), window.Refresh(live, Prompt).Notice);
-        bool different = reason.StartsWith("other", StringComparison.Ordinal);
+        bool different = reason is StalePlacement.OtherSpace or StalePlacement.OtherMachine;
         var placed = Placed(live, different);
         mux.Publish(placed);
         mux.Launch.SetResult(new CreateResult.Created(different ? NewSpace : Work, NewTab));
-        if (reason == "gone") mux.Publish(placed.Next(Writable, live.Machines, BothMachines, [], []));
-        if (reason == "moved") mux.Publish(Placed(placed, true));
+        if (reason == StalePlacement.Gone) mux.Publish(placed.Next(Writable, live.Machines, BothMachines, [], []));
+        if (reason == StalePlacement.Moved) mux.Publish(Placed(placed, true));
         Assert.AreEqual(new WorkspaceTransition(new ViewerTransition.Keep(), new NoticeTransition.Clear(Slow)),
             window.Refresh(mux.CurrentSnapshot, Prompt));
         Assert.AreEqual(Prompt, window.Focus);
@@ -636,8 +642,7 @@ public class WorkspaceSelectionTests
     public void EndedWinsOverPendingPatienceAndSettledErrors(bool failed)
     {
         using var window = OpenWindow();
-        var live = Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
-        var mux = new FakeMultiplexer(live);
+        var (live, mux) = WritableWorkspace();
         window.Refresh(live);
         window.BeginCreateTab(mux, live, Other);
         clock.Advance(TimeSpan.FromSeconds(10));
@@ -701,8 +706,7 @@ public class WorkspaceSelectionTests
     public void AlreadyCompletedCreationStillPostsOnePullWithoutAPatienceTimer()
     {
         using var window = OpenWindow();
-        var live = Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
-        var mux = new FakeMultiplexer(live);
+        var (live, mux) = WritableWorkspace();
         mux.Launch.SetResult(new CreateResult.Failed("Unavailable"));
         window.Refresh(live);
         window.BeginCreateTab(mux, live, Other);
@@ -716,8 +720,7 @@ public class WorkspaceSelectionTests
     public void CompletionOvertakingAPullWaitsForTheAlreadyQueuedPlacementRepaint()
     {
         using var window = OpenWindow();
-        var live = Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
-        var mux = new FakeMultiplexer(live);
+        var (live, mux) = WritableWorkspace();
         window.FocusPane(live, Prompt);
         window.BeginCreateTab(mux, live, Work);
         var pulled = mux.CurrentSnapshot;
@@ -727,6 +730,63 @@ public class WorkspaceSelectionTests
         Assert.AreEqual(WorkspaceTransition.Keep(), window.Refresh(pulled, Prompt));
         Assert.IsTrue(window.AwaitingCreatedSelection);
         Assert.AreEqual(WorkspaceTransition.Select(First), window.Refresh(mux.CurrentSnapshot, Prompt));
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void ReconnectDoesNotSelectAnUnconfirmedFirstTabInAnEmptySpace(bool coalesced)
+    {
+        using var window = OpenWindow();
+        var live = Connecting.Next(Writable, [RemoteMachine with { Spaces = [Project with { Tabs = [] }] }], [], [], []);
+        var mux = new FakeMultiplexer(live);
+        window.Refresh(live);
+        window.BeginCreateTab(mux, live, Work);
+        var offline = Drop(live);
+        if (!coalesced) window.Refresh(offline);
+        var returned = offline.Next(Writable, [RemoteMachine with { Spaces = [Project with { Tabs = [Run] }] }],
+            [new(Prompt, Remote, "")], [], []);
+        mux.Publish(returned);
+        Assert.AreEqual(WorkspaceTransition.Clear(), window.Refresh(returned));
+        Assert.AreEqual(Work, window.Space);
+        Assert.IsNull(window.Focus);
+        Assert.AreEqual(WorkspaceTransition.Keep(), window.Refresh(returned));
+        mux.Launch.SetResult(new CreateResult.Created(Work, Shell));
+        Assert.AreEqual(WorkspaceTransition.Select(Prompt), window.Refresh(returned));
+    }
+
+    [TestMethod]
+    public void AutomaticSplitFallbackAndReconnectKeepAnAlreadyVisibleLaunchNotice()
+    {
+        using var window = OpenWindow();
+        var live = Connecting.Next(Writable, [Tiled, Local], [.. BothMachines, new(Right, Remote, "")], [], []);
+        var mux = new FakeMultiplexer(live);
+        window.FocusPane(live, Right);
+        window.BeginCreateSpace(mux, live, Home);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.AreEqual(new NoticeTransition.Show(Slow), window.Refresh(live, Right).Notice);
+        var sibling = live.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
+        Assert.AreEqual(new WorkspaceTransition(new ViewerTransition.Select(Left), new NoticeTransition.Keep()),
+            window.Refresh(sibling, Right));
+        var returned = WithSplit(Drop(sibling));
+        Assert.AreEqual(new WorkspaceTransition(new ViewerTransition.Select(Left, Renew: true), new NoticeTransition.Keep()),
+            window.Refresh(returned, Left));
+        Assert.AreEqual(new NoticeTransition.Clear(Slow), window.EnterBackstage());
+    }
+
+    [TestMethod]
+    public void ReconnectCannotUseAnUnconfirmedNewSpaceAsFallbackForAPrunedOne()
+    {
+        using var window = OpenWindow();
+        var (live, mux) = WritableWorkspace();
+        window.FocusPane(live, Left);
+        window.BeginCreateSpace(mux, live, Remote);
+        var space = new SpaceSnapshot(NewSpace, Remote, "New", [new(NewTab, NewSpace, "New", "New", new PaneNode(First))]);
+        var returned = Drop(live).Next(Writable, [RemoteMachine with { Spaces = [space] }], [new(First, Remote, "")], [], []);
+        mux.Publish(returned);
+        Assert.AreEqual(WorkspaceTransition.Clear(), window.Refresh(returned, Left));
+        Assert.IsNull(window.Space);
+        Assert.IsNull(window.Focus);
+        mux.Launch.SetResult(new CreateResult.Created(NewSpace, NewTab));
+        Assert.AreEqual(WorkspaceTransition.Select(First, expandMachine: Remote), window.Refresh(returned));
     }
 
     // Timer granularity can differ from the timestamp clock used to check a deadline.

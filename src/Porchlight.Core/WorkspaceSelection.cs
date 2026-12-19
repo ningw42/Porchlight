@@ -51,7 +51,7 @@ public sealed class WorkspaceSelection : IDisposable
         }
     }
 
-    readonly Deadline deadline, patience;
+    readonly Deadline settlingDeadline, creationFeedbackDeadline;
     readonly Action wake;
     volatile bool disposed;
 
@@ -59,8 +59,8 @@ public sealed class WorkspaceSelection : IDisposable
     {
         this.wake = wake;
         browsing = browse;
-        deadline = new(time, Wake);
-        patience = new(time, Wake);
+        settlingDeadline = new(time, Wake);
+        creationFeedbackDeadline = new(time, Wake);
     }
 
     void Wake()
@@ -112,7 +112,7 @@ public sealed class WorkspaceSelection : IDisposable
         AwaitingCreatedSelection = true;
         pending.Launch = pending.Machine is { } machine ? mux.CreateSpaceAsync(machine, Focus)
             : mux.CreateTabAsync(pending.Space!.Value, Focus);
-        if (!pending.Launch.IsCompleted) patience.TryArm(CreationWait);
+        if (!pending.Launch.IsCompleted) creationFeedbackDeadline.TryArm(CreationWait);
         _ = WakeOnCompletion(mux, pending);
         return true;
     }
@@ -137,10 +137,13 @@ public sealed class WorkspaceSelection : IDisposable
         if (snapshot.Connection != ConnectionState.Connected) return WorkspaceTransition.Keep();
         var change = Reconcile(snapshot, requested);
         if (creation is not { Launch: not null } pending) return change;
+        // An automatic viewer change must not dismiss a launch notice we already emitted.
+        if (slowNotice && change.Notice is NoticeTransition.Clear)
+            change = new(change.Viewer, new NoticeTransition.Keep());
         if (!pending.Launch.IsCompleted)
         {
-            if (!AwaitingCreatedSelection || slowNotice || patience.TryArm(CreationWait)) return change;
-            patience.Cancel();
+            if (!AwaitingCreatedSelection || slowNotice || creationFeedbackDeadline.TryArm(CreationWait)) return change;
+            creationFeedbackDeadline.Cancel();
             slowNotice = true;
             return new(change.Viewer, new NoticeTransition.Show(CreationSlowNotice));
         }
@@ -170,7 +173,7 @@ public sealed class WorkspaceSelection : IDisposable
         bool dropped = machine.DroppedRevision > since;
         if (dropped || machine.State != MachineState.Connected)
         {
-            deadline.Cancel();
+            settlingDeadline.Cancel();
             suspended ??= Space;
             Space = null;
             Tab = null;
@@ -204,8 +207,10 @@ public sealed class WorkspaceSelection : IDisposable
     {
         var space = machine.Spaces.FirstOrDefault(s => s.Id == desired);
         bool pending = machine.Settling || space?.Settling == true;
-        if (pending && deadline.TryArm(LayoutWait)) return dropped ? WorkspaceTransition.Clear() : WorkspaceTransition.Keep();
-        if (space == null || pending && space.Tabs.IsEmpty) space = FirstSpace(machine);
+        if (pending && settlingDeadline.TryArm(LayoutWait)) return dropped ? WorkspaceTransition.Clear() : WorkspaceTransition.Keep();
+        // A fallback can itself be the new space before its launch reply arrives.
+        if ((space == null || pending && space.Tabs.IsEmpty) && !(AwaitingCreatedSelection && creation?.Machine == machine.Id))
+            space = FirstSpace(machine);
         // A live fallback ends recovery. Without one, wait for a real placement or confirmation.
         if (pending && (space == null || space.Tabs.IsEmpty)) return WorkspaceTransition.Keep();
         return Enter(snapshot, machine.Id, space, browseOnly: browsing, renew: dropped);
@@ -222,7 +227,7 @@ public sealed class WorkspaceSelection : IDisposable
         if (machine.State != MachineState.Connected) return Enter(snapshot, machine.Id, null);
         Machine = machine.Id;
         var wait = launch?.Exact == true ? ExactLaunchWait : LayoutWait;
-        if ((launch?.Settling ?? machine.Settling) && deadline.TryArm(wait)) return WorkspaceTransition.Keep();
+        if ((launch?.Settling ?? machine.Settling) && settlingDeadline.TryArm(wait)) return WorkspaceTransition.Keep();
         if (launch is { Exact: true })
         {
             if (launch.Session is { } target)
@@ -231,7 +236,7 @@ public sealed class WorkspaceSelection : IDisposable
                 if (snapshot.FindPlacement(target) is { } live)
                     return EnterPane(snapshot, live, browsing);
                 // The timer and a late origin can arrive in the same repaint.
-                if (!deadline.Expired && snapshot.FindBackstage(target) is { } card)
+                if (!settlingDeadline.Expired && snapshot.FindBackstage(target) is { } card)
                 {
                     var origin = card.OriginSpaceId is { } key ? snapshot.FindSpace(key) : null;
                     return Enter(snapshot, card.OriginMachineId, origin, browseOnly: browsing, card: browsing ? null : target);
@@ -252,7 +257,7 @@ public sealed class WorkspaceSelection : IDisposable
 
     void DisarmCreation()
     {
-        patience.Cancel();
+        creationFeedbackDeadline.Cancel();
         slowNotice = false;
         AwaitingCreatedSelection = false;
     }
@@ -309,7 +314,7 @@ public sealed class WorkspaceSelection : IDisposable
         TerminalSessionId? card = null, string? notice = null, MachineId? expandMachine = null)
     {
         Observe(snapshot);
-        deadline.Cancel();
+        settlingDeadline.Cancel();
         startup = false;
         suspended = null;
         browsing = browseOnly;
@@ -327,6 +332,9 @@ public sealed class WorkspaceSelection : IDisposable
         }
         if (tab == null && last.Tabs.TryGetValue(space.Id, out var remembered) &&
             snapshot.FindTab(remembered) is { } saved && saved.SpaceId == space.Id) tab = saved;
+        // Reconnect may restore a remembered tab, but an empty destination's first
+        // arrival (or a replacement for a lost tab) is not a launch confirmation.
+        if (tab == null && AwaitingCreatedSelection && creation?.Space == space.Id) return WorkspaceTransition.Clear();
         tab ??= space.Tabs[0];
         if (pane == null && last.Panes.TryGetValue(tab.Id, out var previous) &&
             snapshot.FindPlacement(previous)?.Tab.Id == tab.Id) pane = previous;
@@ -339,13 +347,13 @@ public sealed class WorkspaceSelection : IDisposable
     {
         if (!startup) return;
         startup = false;
-        deadline.Cancel();
+        settlingDeadline.Cancel();
     }
 
     public void Dispose()
     {
         disposed = true;
-        deadline.Cancel();
+        settlingDeadline.Cancel();
         DisarmCreation();
     }
 }

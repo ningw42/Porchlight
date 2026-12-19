@@ -86,30 +86,39 @@ public sealed partial class CoreSession
         catch (OperationCanceledException) { return new ShellLaunch.Disconnected(); }
     }
 
+    // Another publisher can drain a capture and still be signaling when the reader
+    // returns. Only the worker that finished signaling this directory can release it.
+    Action? checkPlacement;
+    internal void CatalogPublished(MachineDirectory published)
+    {
+        lock (gate)
+        {
+            if (!awaitingPublication || directory != published) return;
+            awaitingPublication = false;
+            checkPlacement?.Invoke();
+        }
+    }
+
     async Task<ShellLaunch> ConfirmPlacement(TerminalRef target, string spaceId)
     {
         var ready = new TaskCompletionSource<ShellLaunch>(TaskCreationOptions.RunContinuationsAsynchronously);
-        void Check()
+        void Check() // Under gate, including the event-first check below.
         {
-            lock (gate)
-            {
-                // The reply continuation can see an intermediate placement inside an event batch.
-                if (awaitingPublication || Stopping) return;
-                if (!directory.IsAvailable(target.MachineId)) ready.TrySetResult(new ShellLaunch.Failed(ShellLaunch.MissingMachine));
-                else if (directory.Terminals.Any(t => t.Target == target && t.Space.Id == spaceId))
-                    ready.TrySetResult(new ShellLaunch.Placed(target, spaceId));
-            }
+            if (awaitingPublication || Stopping) return;
+            if (!directory.IsAvailable(target.MachineId)) ready.TrySetResult(new ShellLaunch.Failed(ShellLaunch.MissingMachine));
+            else if (directory.Terminals.Any(t => t.Target == target && t.Space.Id == spaceId))
+                ready.TrySetResult(new ShellLaunch.Placed(target, spaceId));
         }
         CancellationToken token;
         lock (gate)
         {
             if (Stopping) return new ShellLaunch.Disconnected();
             token = stop.Token;
+            checkPlacement = Check;
+            Check();
         }
-        CatalogChanged += Check;
         try
         {
-            Check(); // Covers a catalog event that arrived before the RPC reply.
             return await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), time, token).ConfigureAwait(false);
         }
         catch (TimeoutException)
@@ -117,7 +126,7 @@ public sealed partial class CoreSession
             lock (gate) if (Stopping) return new ShellLaunch.Disconnected();
             return new ShellLaunch.Failed($"herdr-core confirmed the launch of {Directory.AddressOf(target)}, but its tab could not be confirmed within 30 seconds. Check the machine before creating another shell.");
         }
-        finally { CatalogChanged -= Check; }
+        finally { lock (gate) checkPlacement = null; }
     }
 
     // GetString can reject malformed Unicode even after JSON parsing. Probe protection
