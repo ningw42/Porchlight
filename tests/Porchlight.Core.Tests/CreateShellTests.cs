@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
 using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
@@ -33,9 +34,10 @@ public class CreateShellTests
     public async Task RemoteSpaceAndTabUseAdoptionLabelsAndWaitForTheExactCatalogEntry(bool newSpace, bool ackFirst)
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var machine = s.Directory.Machines.Single(m => !m.IsLocal);
-        var create = s.CreateShellAsync(machine.Id, newSpace ? null : s.Directory.SpacesFor(machine).Single().Id,
-            new(newSpace ? s.Identity.Id : machine.Id, "t74"));
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var machine = mux.CurrentSnapshot.Machines.Single(m => !m.IsLocal);
+        var create = newSpace ? mux.CreateSpaceAsync(machine.Id, new("session/peer/t74"))
+            : mux.CreateTabAsync(machine.Spaces.Single().Id, new("session/remote-id/t74"));
         var (id, args) = await p.Request("terminal.run");
         Assert.AreEqual("remote-id", args.GetProperty("on").GetString());
         Assert.IsTrue(args.GetProperty("keep").GetBoolean()); Assert.IsTrue(args.GetProperty("no_parent").GetBoolean());
@@ -51,12 +53,14 @@ public class CreateShellTests
         if (ackFirst) await p.Reply(id, new { address });
         await Created(p, "t75", labels); // The local twin is never confirmation, in either delivery order.
         Assert.IsFalse(create.IsCompleted);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(machine.Id).WaitAsync(Limit));
+        Assert.AreEqual(new CreateResult.Failed("A shell launch is still awaiting confirmation."),
+            await mux.CreateSpaceAsync(machine.Id).WaitAsync(Limit));
         await Created(p, address, labels, 82);
         if (!ackFirst) { Assert.IsFalse(create.IsCompleted); await p.Reply(id, new { address }); }
-        var tab = await create.WaitAsync(Limit);
-        Assert.AreEqual(address, tab.Address); Assert.AreEqual(spaceId, tab.Space.Id);
-        if (newSpace) Assert.AreEqual("repo", tab.Space.DisplayName);
+        var expected = new CreateResult.Created(new($"remote-id/{spaceId}"), new("tab/remote-id/t75"));
+        Assert.AreEqual(expected, await create.WaitAsync(Limit));
+        Assert.AreEqual(expected.SpaceId, mux.CurrentSnapshot.FindTab(expected.TabId)?.SpaceId);
+        if (newSpace) Assert.AreEqual("repo", mux.CurrentSnapshot.FindSpace(expected.SpaceId)?.DisplayName);
         await p.Fence(); // No implicit attach or layout write.
     }
 
@@ -64,8 +68,10 @@ public class CreateShellTests
     public async Task LaunchConfirmationCannotOvertakePublicationOfTheCreatedTab()
     {
         using var peer = new Peer(); await using var session = await Connect(peer);
-        var adapter = new HerdrCoreMultiplexer(session);
-        var launch = session.CreateShellAsync("remote-id", "sp1");
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(session);
+        var launch = mux.CreateTabAsync(new("remote-id/sp1"));
+        bool signaled = false;
+        mux.SnapshotChanged += () => signaled |= mux.CurrentSnapshot.FindTab(new("tab/remote-id/t75")) != null;
         var (id, args) = await peer.Request("terminal.run");
         await Created(peer, "studio/t76", args.GetProperty("labels"));
         const string address = "studio/t75";
@@ -78,10 +84,9 @@ public class CreateShellTests
         var batch = System.Text.Encoding.UTF8.GetBytes(string.Join('\n', events) + "\n");
         await peer.Reply(id, new { address });
         await peer.Write(9, 0, batch);
-        var tab = await launch.WaitAsync(Limit);
-        var published = adapter.ReadCatalog();
-        Assert.IsNotNull(published.Snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(tab.Target)));
-        Assert.AreEqual("sp1", published.Directory.LocateRoot(tab.Target).Space?.Id);
+        var tab = Assert.IsInstanceOfType<CreateResult.Created>(await launch.WaitAsync(Limit));
+        Assert.IsTrue(signaled);
+        Assert.AreEqual(new SpaceId("remote-id/sp1"), mux.CurrentSnapshot.FindTab(tab.TabId)?.SpaceId);
         await peer.Credit(9, batch.Length);
     }
 
@@ -99,14 +104,15 @@ public class CreateShellTests
     public async Task ATabInAnEmptySavedSpaceUsesItsFolderOnTheOwningMachine()
     {
         using var p = new Peer(); await using var s = await ConnectToEmptySavedSpace(p);
-        var local = s.Directory.Machines.Single(); var space = s.Directory.SpacesFor(local).Single(x => x.Id == "sp-empty");
-        var create = s.CreateShellAsync(local.Id, space.Id, new(local.Id, "t74")); // The current pane is outside this space.
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var create = mux.CreateTabAsync(new("peer/sp-empty"), new("session/peer/t74")); // Outside the space.
         var (id, args) = await p.Request("terminal.run");
         Assert.AreEqual(@"C:\work", args.GetProperty("cwd").GetString());
         var labels = args.GetProperty("labels"); Assert.AreEqual("sp-empty", labels.GetProperty("porchlight.space").GetString());
         await Created(p, "t75", labels); await p.Reply(id, new { address = "t75" });
-        var placed = (await create.WaitAsync(Limit)).Space;
-        Assert.AreEqual(space.Id, placed.Id);
+        var tab = Assert.IsInstanceOfType<CreateResult.Created>(await create.WaitAsync(Limit));
+        Assert.AreEqual(new SpaceId("peer/sp-empty"), tab.SpaceId);
+        var placed = mux.CurrentSnapshot.FindSpace(tab.SpaceId)!;
         Assert.AreEqual("repo", placed.DisplayName); // The first live tab now names the space.
     }
 
@@ -120,57 +126,91 @@ public class CreateShellTests
         Assert.AreEqual(NullabilityState.NotNull, idContract.ReadState);
         var spaceId = space.Id;
         Assert.AreEqual("local", spaceId);
-        var create = s.CreateShellAsync(local.Id, space.Id, new(local.Id, "t74"));
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var create = mux.CreateTabAsync(new("peer/local"), new("session/peer/t74"));
         var (id, args) = await p.Request("terminal.run");
         Assert.IsFalse(args.TryGetProperty("on", out _));
         var labels = args.GetProperty("labels");
         Assert.AreEqual(spaceId, labels.GetProperty("porchlight.space").GetString());
         Assert.AreEqual(@"C:\local", args.GetProperty("cwd").GetString());
         await p.Reply(id, new { address = "t75" }); await Created(p, "t75", labels);
-        Assert.AreEqual(spaceId, (await create.WaitAsync(Limit)).Space.Id);
+        Assert.AreEqual(new CreateResult.Created(new("peer/local"), new("tab/peer/t75")), await create.WaitAsync(Limit));
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task InvalidAddressTextIsASafeFailureEvenWhenProbesAreEnabled(bool probes)
+    {
+        using var p = new Peer();
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(await p.OpenSnapshot([], docs: probes,
+            run: true, save: probes, terminalGet: probes));
+        if (probes) await p.ReadDocument();
+        var launch = mux.CreateSpaceAsync(new("peer"));
+        var (id, _) = await p.Request("terminal.run");
+        // Valid JSON can still contain an unpaired surrogate that fails string decoding.
+        var reply = $$"""{"jsonrpc":"2.0","id":{{id}},"result":{"address":"private-\ud800"} }""";
+        await p.Write(0, 0, System.Text.Encoding.UTF8.GetBytes(reply));
+        Assert.AreEqual(new CreateResult.Failed("The core returned an unexpected terminal address. Check the machine before trying again."),
+            await launch.WaitAsync(Limit));
+        await p.Fence();
     }
 
     [TestMethod]
     public async Task WrongRouteRefusalAndStaleTargetsNeverLaunchAnotherShell()
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        Task Reject(Task<LiveTerminal> create) => Assert.ThrowsExactlyAsync<CoreException>(() => create.WaitAsync(Limit));
-        await p.PollRemote(remote.Id, "studio", "unreachable");
-        await Reject(s.CreateShellAsync(remote.Id));
-        await p.PollRemote(remote.Id, "studio");
-        await Reject(s.CreateShellAsync("previous-core"));
-        await Reject(s.CreateShellAsync(remote.Id, "gone")); await p.Fence();
-        var first = s.CreateShellAsync(remote.Id); var (id, _) = await p.Request("terminal.run");
-        await Reject(s.CreateShellAsync(remote.Id)); await p.Reply(id, new { address = "t75" }); await Reject(first);
-        var second = s.CreateShellAsync(remote.Id); await p.Refuse((await p.Request("terminal.run")).Id);
-        await Reject(second); await p.Fence();
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        MachineId remote = new("remote-id");
+        var machineGone = new CreateResult.Failed("The selected machine is no longer available.");
+        var spaceGone = new CreateResult.Failed("The selected space is no longer available.");
+        await p.PollRemote(remote.Value, "studio", "unreachable");
+        Assert.AreEqual(machineGone, await mux.CreateSpaceAsync(remote));
+        await p.PollRemote(remote.Value, "studio");
+        foreach (var id in new[] { "previous-core", "machine/peer", "peer\t" })
+            Assert.AreEqual(machineGone, await mux.CreateSpaceAsync(new(id)));
+        foreach (var id in new[] { "remote-id/gone", "foreign", "/missing", "peer/", "peer\t/work" })
+            Assert.AreEqual(spaceGone, await mux.CreateTabAsync(new(id)));
+        await p.Fence();
+        var first = mux.CreateSpaceAsync(remote); var (id1, _) = await p.Request("terminal.run");
+        Assert.IsInstanceOfType<CreateResult.Failed>(await mux.CreateSpaceAsync(remote));
+        await p.Reply(id1, new { address = "t75" });
+        Assert.IsInstanceOfType<CreateResult.Failed>(await first.WaitAsync(Limit));
+        var second = mux.CreateSpaceAsync(remote); await p.Refuse((await p.Request("terminal.run")).Id);
+        Assert.AreEqual(new CreateResult.Failed("The core did not confirm the launch. Check the machine before trying again."),
+            await second.WaitAsync(Limit));
+        await p.Fence();
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
     public async Task ClosingTheGatewayReleasesPendingCreation(bool acknowledged)
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var create = s.CreateShellAsync(s.Directory.Machines.Single(m => !m.IsLocal).Id);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        bool ended = false;
+        mux.SnapshotChanged += () => ended |= mux.CurrentSnapshot.Connection == ConnectionState.Ended;
+        var create = mux.CreateSpaceAsync(new("remote-id"));
         var (id, _) = await p.Request("terminal.run");
         if (acknowledged) { await p.Reply(id, new { address = "studio/t75" }); await p.Fence(); }
-        await s.DisposeAsync();
-        await Assert.ThrowsExactlyAsync<CoreException>(() => create.WaitAsync(Limit));
+        var closing = mux.DisposeAsync().AsTask();
+        Assert.AreEqual(new CreateResult.Disconnected(), await create.WaitAsync(Limit));
+        Assert.IsTrue(ended);
+        Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
+        Assert.AreEqual(new CreateResult.Disconnected(), await mux.CreateTabAsync(new("peer/work")));
+        await closing.WaitAsync(Limit);
     }
 
     [TestMethod]
     public async Task ShellFinishedBeforeLaunchReplyReleasesPlacementForTheNextClick()
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        var space = s.Directory.SpacesFor(remote).Single();
-        var launch = s.CreateShellAsync(remote.Id, space.Id);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        SpaceId space = new("remote-id/sp1");
+        var launch = mux.CreateTabAsync(space);
         var (id, args) = await p.Request("terminal.run");
         const string address = "studio/t75";
         await Created(p, address, args.GetProperty("labels"));
         byte[] finished = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new { seq = 82, type = "finished", terminal = address } }), 10];
         await p.Write(9, 0, finished); await p.Credit(9, finished.Length);
-        Assert.IsFalse(s.Terminals.Any(t => t.Address == address));
+        Assert.IsNull(mux.CurrentSnapshot.FindTab(new("tab/remote-id/t75")));
         Assert.IsFalse(launch.IsCompleted); // No definitive launch reply yet.
         await p.Reply(id, new { address });
         await p.Fence();
@@ -182,17 +222,18 @@ public class CreateShellTests
             await Task.Yield();
         }
         await p.Call("machine.list"); // Only one outstanding poll during the placement timeout.
-        var notice = await Assert.ThrowsExactlyAsync<CoreException>(() => launch);
+        var notice = Assert.IsInstanceOfType<CreateResult.Failed>(await launch);
         StringAssert.Contains(notice.Message, address);
+        StringAssert.Contains(notice.Message, "30 seconds");
         await p.Fence(); // Abandon selection only: no automatic retry, kill, or attach.
 
-        var next = s.CreateShellAsync(remote.Id, space.Id); // Separate user intent on the same connection.
+        var next = mux.CreateTabAsync(space); // Separate user intent on the same connection.
         var (nextId, nextArgs) = await p.Request("terminal.run"); Assert.AreNotEqual(id, nextId);
         // Even a later catalog entry for the old address cannot select it for the new click.
         await Created(p, address, args.GetProperty("labels"), 83);
         await p.Reply(nextId, new { address = "studio/t76" }); await p.Fence(); Assert.IsFalse(next.IsCompleted);
         await Created(p, "studio/t76", nextArgs.GetProperty("labels"), 84);
-        Assert.AreEqual("studio/t76", (await next.WaitAsync(Limit)).Address); await p.Fence();
+        Assert.AreEqual(new CreateResult.Created(space, new("tab/remote-id/t76")), await next.WaitAsync(Limit)); await p.Fence();
     }
 
     [TestMethod, DataRow("other-id", "remote-id"), DataRow("test", "extra")]
@@ -210,11 +251,11 @@ public class CreateShellTests
     public async Task ConcurrentKillAndLaunchCompleteOnlyTheirOwnAcknowledgments(bool launchFirst)
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        var launch = s.CreateShellAsync(remote.Id); var (runId, args) = await p.Request("terminal.run");
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateSpaceAsync(new("remote-id")); var (runId, args) = await p.Request("terminal.run");
         var kill = s.KillTerminalAsync(new(s.Identity.Id, "t74")); var (killId, _) = await p.Request("terminal.kill");
         Assert.AreNotEqual(runId, killId);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(remote.Id));
+        Assert.IsInstanceOfType<CreateResult.Failed>(await mux.CreateSpaceAsync(new("remote-id")));
         await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(new(s.Identity.Id, "t74")));
         await Created(p, "studio/t75", args.GetProperty("labels"));
         if (launchFirst)
@@ -228,17 +269,19 @@ public class CreateShellTests
             await p.Reply(runId, new { address = "studio/t75" });
         }
         await Assert.ThrowsExactlyAsync<CoreException>(() => kill.WaitAsync(Limit));
-        Assert.AreEqual("studio/t75", (await launch.WaitAsync(Limit)).Address); await p.Fence();
+        Assert.AreEqual(new TabId("tab/remote-id/t75"), Assert.IsInstanceOfType<CreateResult.Created>(await launch.WaitAsync(Limit)).TabId); await p.Fence();
     }
 
     [TestMethod]
     public async Task DisconnectReleasesBothMutations()
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var launch = s.CreateShellAsync(s.Directory.Machines.Single(m => !m.IsLocal).Id); await p.Request("terminal.run");
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateSpaceAsync(new("remote-id")); await p.Request("terminal.run");
         var kill = s.KillTerminalAsync(new(s.Identity.Id, "t74")); await p.Request("terminal.kill");
         p.Dispose();
-        await Assert.ThrowsExactlyAsync<CoreException>(() => launch.WaitAsync(Limit));
+        Assert.AreEqual(new CreateResult.Disconnected(), await launch.WaitAsync(Limit));
+        Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
         await Assert.ThrowsExactlyAsync<CoreException>(() => kill.WaitAsync(Limit));
     }
 
@@ -249,8 +292,8 @@ public class CreateShellTests
     public async Task RetryFollowedFolderAtHomeOnlyForDefiniteSpawnFailure(string kind, string message, bool retry)
     {
         using var p = new Peer(); await using var s = await ConnectToEmptySavedSpace(p);
-        var machine = s.Directory.Machines.Single(); var space = s.Directory.SpacesFor(machine).Single(x => x.Id == "sp-empty");
-        var launch = s.CreateShellAsync(machine.Id, space.Id);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateTabAsync(new("peer/sp-empty"));
         var (id, args) = await p.Request("terminal.run"); Assert.AreEqual(@"C:\work", args.GetProperty("cwd").GetString());
         await p.Refuse(id, kind, message);
         if (retry)
@@ -259,9 +302,9 @@ public class CreateShellTests
             Assert.AreEqual(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), retryArgs.GetProperty("cwd").GetString());
             var labels = args.GetProperty("labels"); Assert.IsTrue(JsonElement.DeepEquals(labels, retryArgs.GetProperty("labels")));
             await p.Reply(retryId, new { address = "t75" }); await Created(p, "t75", labels);
-            Assert.AreEqual("t75", (await launch.WaitAsync(Limit)).Address);
+            Assert.AreEqual(new CreateResult.Created(new("peer/sp-empty"), new("tab/peer/t75")), await launch.WaitAsync(Limit));
         }
-        else await Assert.ThrowsExactlyAsync<CoreException>(() => launch.WaitAsync(Limit));
+        else Assert.IsInstanceOfType<CreateResult.Failed>(await launch.WaitAsync(Limit));
         await p.Fence(); // No replay on ambiguous failure, no additional launch on success.
     }
 
@@ -271,7 +314,8 @@ public class CreateShellTests
         using var p = new Peer(); await using var s = await Connect(p);
         const string machineId = "remote-id";
 
-        var launch = s.CreateShellAsync(machineId, source: new(machineId, "t74"));
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateSpaceAsync(new(machineId), new("session/remote-id/t74"));
         var first = await p.Request("terminal.run");
         await p.PollRemote(machineId, "office");
         await p.Refuse(first.Id, "spawn_failed", "missing working directory");
@@ -280,17 +324,17 @@ public class CreateShellTests
         await p.PollRemote(machineId, "desk");
         await p.Reply(retry.Id, new { address = "office/t75" });
         await Created(p, "desk/t75", retry.Args.GetProperty("labels"));
-        var tab = await launch.WaitAsync(Limit);
-        Assert.AreEqual(new TerminalRef(machineId, "t75"), tab.Target);
-        Assert.AreEqual("desk/t75", tab.Address);
+        var tab = Assert.IsInstanceOfType<CreateResult.Created>(await launch.WaitAsync(Limit));
+        Assert.AreEqual(new TabId("tab/remote-id/t75"), tab.TabId);
+        Assert.AreEqual("desk/t75", mux.CurrentSnapshot.FindPlacement(new("session/remote-id/t75"))?.Session.DisplayLocator);
     }
 
     [TestMethod]
     public async Task RemoteHomeRetryOmitsCwdKeepsRouteAndDoesNotRetryAgain()
     {
         using var p = new Peer(); await using var s = await Connect(p);
-        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        var launch = s.CreateShellAsync(remote.Id, s.Directory.SpacesFor(remote).Single().Id, new(remote.Id, "t74"));
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateTabAsync(new("remote-id/sp1"), new("session/remote-id/t74"));
         var (id, args) = await p.Request("terminal.run");
         Task MissingFolder(int call) => p.Refuse(call, "spawn_failed", "missing working directory");
         await MissingFolder(id);
@@ -299,15 +343,45 @@ public class CreateShellTests
         Assert.AreEqual("remote-id", home.GetProperty("on").GetString());
         Assert.IsTrue(JsonElement.DeepEquals(args.GetProperty("labels"), home.GetProperty("labels")));
         await MissingFolder(retry);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => launch.WaitAsync(Limit)); await p.Fence();
+        Assert.IsInstanceOfType<CreateResult.Failed>(await launch.WaitAsync(Limit)); await p.Fence();
+    }
+
+    [TestMethod]
+    public async Task DefaultTargetsAndExplicitDefaultHintsThrowBeforeReturningATask()
+    {
+        using var p = new Peer();
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(await Connect(p));
+        Assert.ThrowsExactly<ArgumentException>(() => { _ = mux.CreateSpaceAsync(default); });
+        Assert.ThrowsExactly<ArgumentException>(() => { _ = mux.CreateTabAsync(default); });
+        Assert.ThrowsExactly<ArgumentException>(() => { _ = mux.CreateSpaceAsync(new("peer"), default(TerminalSessionId)); });
+        Assert.ThrowsExactly<ArgumentException>(() => { _ = mux.CreateTabAsync(new("peer/local"), default(TerminalSessionId)); });
+        await p.Fence();
+    }
+
+    [TestMethod, DataRow("foreign"), DataRow("session/peer/t99"), DataRow("session/peer/t2")]
+    public async Task UnusableHintsAreIgnoredAndEmbeddedSpaceSlashesSurvive(string hint)
+    {
+        using var p = new Peer();
+        var labels = new Dictionary<string, string> { ["porchlight.space"] = "work/plan" };
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(await p.OpenSnapshot([
+            Peer.Target("t1", labels), new { address = "t2", state = "live", parent = "t1", cwd = @"C:\private" }
+        ], docs: false, run: true));
+        var launch = mux.CreateTabAsync(new("peer/work/plan"), new(hint));
+        var (id, args) = await p.Request("terminal.run");
+        Assert.AreEqual("work/plan", args.GetProperty("labels").GetProperty("porchlight.space").GetString());
+        Assert.AreEqual(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), args.GetProperty("cwd").GetString());
+        await p.Reply(id, new { address = "t3" }); await Created(p, "t3", labels);
+        Assert.AreEqual(new CreateResult.Created(new("peer/work/plan"), new("tab/peer/t3")), await launch.WaitAsync(Limit));
     }
 
     [TestMethod]
     public async Task WithoutRunCapabilityCreateSendsNothing()
     {
         using var p = new Peer(); await using var s = await p.Connect();
-        Assert.IsFalse(s.SupportsCreate);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.CreateShellAsync(s.Directory.Machines.Single().Id));
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var rejected = new CreateResult.Failed("This core does not support terminal.run.");
+        Assert.AreEqual(rejected, await mux.CreateSpaceAsync(new("invalid/machine")));
+        Assert.AreEqual(rejected, await mux.CreateTabAsync(new("invalid-space")));
         await p.Fence();
     }
 }

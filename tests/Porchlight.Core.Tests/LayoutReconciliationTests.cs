@@ -187,8 +187,8 @@ public class LayoutReconciliationTests
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([], docs: true, remote: true, save: true, run: true, terminalGet: true);
         int local = await p.ReadDocument(), remote = await p.ReadDocument(Peer.Studio);
-        var studio = s.Directory.Machines.Single(m => !m.IsLocal);
-        var launch = s.CreateShellAsync(studio.Id);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateSpaceAsync(mux.CurrentSnapshot.Machines.Single(m => !m.IsLocal).Id);
         var (run, args) = await p.Request("terminal.run");
         var space = args.GetProperty("labels").GetProperty("porchlight.space").GetString()!;
         await p.Reply(run, new { address = "studio/t1" });
@@ -199,7 +199,8 @@ public class LayoutReconciliationTests
         Assert.IsFalse(launch.IsCompleted);
         int bytes = await p.WriteTerminalEvent(81, "studio/t1", "created", Peer.Target("studio/t1"));
         int retry = await Probe(p, Peer.Studio + "/t2"); await p.Credit(9, bytes);
-        Assert.AreEqual("studio/t1", (await launch.WaitAsync(TimeSpan.FromSeconds(4))).Address);
+        Assert.AreEqual(new CreateResult.Created(new($"{Peer.Studio}/{space}"), new("tab/core-studio/t1")),
+            await launch.WaitAsync(TimeSpan.FromSeconds(4)));
         bytes = await p.WriteTerminalEvent(82, "studio/t1", "finished", new { reason = "killed" });
         int check = await Probe(p, Peer.Studio + "/t1"); await p.Credit(9, bytes);
         await p.Refuse(retry); await p.Reply(check, new { reason = "killed" });
@@ -392,7 +393,8 @@ public class LayoutReconciliationTests
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([], docs: true, save: true, run: true, terminalGet: true);
         int read = await p.ReadDocument();
-        var launch = s.CreateShellAsync(s.Directory.Machines.Single().Id);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateSpaceAsync(mux.CurrentSnapshot.Machines.Single().Id);
         var (run, args) = await p.Request("terminal.run");
         var space = args.GetProperty("labels").GetProperty("porchlight.space").GetString()!;
         await p.Reply(run, new { address = "t1" });
@@ -404,7 +406,7 @@ public class LayoutReconciliationTests
             p.Clock.Advance(TimeSpan.FromSeconds(30));
             await Task.Delay(1, deadline.Token);
         }
-        await Assert.ThrowsExactlyAsync<CoreException>(() => launch);
+        Assert.IsInstanceOfType<CreateResult.Failed>(await launch);
         // No intervening document or terminal change is needed to wake reconciliation.
         await p.Refuse(await Probe(p, "t1").WaitAsync(TimeSpan.FromSeconds(4)), "not_found");
         await Save(p, 1, []); await p.Fence();

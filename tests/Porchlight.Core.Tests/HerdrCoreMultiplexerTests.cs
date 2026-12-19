@@ -78,6 +78,9 @@ public class HerdrCoreMultiplexerTests
         Assert.AreEqual(1L, initial.Revision);
         Assert.IsNull(initial.Status);
         Assert.IsNull(mux.ReadCatalog().Session);
+        Assert.AreEqual(new CreateResult.Disconnected(), await mux.CreateSpaceAsync(new("peer")));
+        Assert.AreEqual(new CreateResult.Disconnected(), await mux.CreateTabAsync(new("peer/work")));
+        Assert.AreSame(initial, mux.CurrentSnapshot);
         absent.SetResult(null);
         var progress = await changes();
         Assert.AreEqual(ConnectionState.Connecting, progress.Connection);
@@ -510,8 +513,6 @@ public class HerdrCoreMultiplexerTests
         Assert.AreEqual("tab/core-studio/t1", tab.Id.Value);
         Assert.AreEqual("session/core-studio/t1", pane.SessionId.Value);
         await peer.PollRemote(Peer.Studio, "lab");
-        Assert.AreSame(machine, HerdrCoreMultiplexer.FindMachine(directory, remote.Id));
-        Assert.AreEqual(terminal.Space, HerdrCoreMultiplexer.FindSpace(directory, space.Id));
         Assert.AreEqual(terminal.Target, HerdrCoreMultiplexer.TargetOf(tab.Id));
         Assert.AreEqual(terminal.Target, HerdrCoreMultiplexer.TargetOf(pane.SessionId));
         Assert.AreEqual(directory.Backstage.Single().Target, HerdrCoreMultiplexer.TargetOf(snapshot.Backstage.Single().SessionId));
@@ -528,11 +529,16 @@ public class HerdrCoreMultiplexerTests
         await using var session = await peer.OpenSnapshot([
             new { address = "t1", state = "live", labels = Peer.Labels, status = new { app = "pi", state = "working" } },
             new { address = "t2", state = "live", parent = "t1", name = "private title" }
-        ], docs: false);
+        ], docs: false, run: true);
         var mux = new HerdrCoreMultiplexer(session);
         await peer.TerminalEvent(81, "t1", "status", new { status = new { app = "pi", state = "idle" } });
+        var launch = mux.CreateTabAsync(new("peer/work"));
+        await peer.Reply((await peer.Request("terminal.run")).Id, new { address = "t3" });
+        await peer.Fence();
         DuplicateChild(session);
         peer.Clock.Advance(TimeSpan.FromMilliseconds(250));
+        Assert.AreEqual(new CreateResult.Disconnected(), await launch.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
         var end = await session.GatewayEnded.WaitAsync(TimeSpan.FromSeconds(4));
         Assert.AreEqual(EndKind.Disconnected, end.Kind);
         Assert.AreEqual("Invalid herdr-core catalog. Reconnect to refresh the terminal list.", end.Message);
@@ -673,6 +679,51 @@ public class HerdrCoreMultiplexerTests
     {
         var child = session.Directory.Backstage.Single();
         session.Directory.Backstage = [child, child];
+    }
+
+    [TestMethod]
+    public async Task LaunchWaitsForAPlacementSignalEvenWithConcurrentWatchPublication()
+    {
+        using var peer = new Peer();
+        var session = await peer.OpenSnapshot([Unread()], docs: false, run: true);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(session);
+        var pane = await peer.Attach(mux, address: "t1");
+        var launch = mux.CreateTabAsync(new("peer/work"));
+        await peer.Reply((await peer.Request("terminal.run")).Id, new { address = "t2" });
+        await peer.Fence();
+        using var release = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(4);
+        var placement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseWatch = new ManualResetEventSlim();
+        var watch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool signaled = false;
+        mux.SnapshotChanged += () => {
+            var live = mux.CurrentSnapshot;
+            if (live.FindTab(new("tab/peer/t2")) == null) return;
+            bool watched = live.Agents.Single().Status == Status.Idle;
+            (watched ? watch : placement).TrySetResult();
+            (watched ? releaseWatch : release).Wait(timeout + timeout);
+            Volatile.Write(ref signaled, true);
+        };
+        var arrival = peer.TerminalEvent(81, "t2", "created", Peer.Owned("t2"));
+        try
+        {
+            await placement.Task.WaitAsync(timeout);
+            session.Watch(new("peer", "t1"));
+            await watch.Task.WaitAsync(timeout);
+            Assert.IsFalse(launch.IsCompleted);
+            // Either publisher can signal this placement. The reader is still in its callback.
+            releaseWatch.Set();
+            Assert.AreEqual(new CreateResult.Created(new("peer/work"), new("tab/peer/t2")), await launch.WaitAsync(timeout));
+            Assert.IsTrue(Volatile.Read(ref signaled));
+        }
+        finally
+        {
+            releaseWatch.Set();
+            release.Set();
+            await arrival;
+            await peer.Detach(pane, 4);
+        }
     }
 
     [TestMethod]
