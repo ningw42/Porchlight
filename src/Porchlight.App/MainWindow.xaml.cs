@@ -38,8 +38,7 @@ public sealed partial class MainWindow : Window
         ? shown.Snapshot.FindSpace(HerdrCoreMultiplexer.SpaceIdOf(machine, space)) : null;
     TerminalSessionId? RequestedSession => requested == null ? null : HerdrCoreMultiplexer.SessionIdOf(requested);
     Task<SettingsStore>? loadingSettings;
-    bool everConnected;
-    bool closing, mayClose, updatingSelection, showWorkspaceStatus;
+    bool closing, mayClose, updatingSelection, showingDisconnect;
     long selectionIntent;
     long? createIntent;
     string? viewerNotice;
@@ -217,12 +216,12 @@ public sealed partial class MainWindow : Window
     {
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        showWorkspaceStatus = disconnected || !everConnected && message.Length != 0;
+        showingDisconnect = disconnected;
         UpdateWorkspaceStatus();
     }
 
     void UpdateWorkspaceStatus() => WorkspaceStatusHost.Visibility =
-        showWorkspaceStatus && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
+        showingDisconnect && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
 
     void ShowLayoutWarning(string? warning)
     {
@@ -335,17 +334,17 @@ public sealed partial class MainWindow : Window
         }
         if (snapshot.Connection == ConnectionState.Ended)
         {
+            bool wasConnected = shown.Snapshot.Connection == ConnectionState.Connected;
             StopRefreshes();
             ClearSelection();
             selection.Enter(next.Directory, null, null);
             notifications?.Clear();
             ShowScope(next);
-            ShowStatus(snapshot.Status!, disconnected: everConnected);
+            ShowStatus(snapshot.Status!, disconnected: wasConnected);
             return;
         }
-        if (!everConnected)
+        if (shown.Snapshot.Connection == ConnectionState.Connecting)
         {
-            everConnected = true;
             ShowStatus();
             selection.Start(next.Directory, options.Machine, options.Select, options.Browse);
         }
