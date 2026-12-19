@@ -85,8 +85,12 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
 
     internal Machine? FindAlias(string? alias) => Machines.FirstOrDefault(m => m.RouteAlias == alias);
 
-    internal bool Contains(TerminalRef target, AttachmentRole role) => Terminals.Any(t => t.Target == target) ||
-        role == AttachmentRole.Auxiliary && Backstage.Any(t => t.Target == target);
+    internal BackstageTerminal? FindBackstage(TerminalRef target) => Backstage.FirstOrDefault(t => t.Target == target);
+    internal bool Contains(TerminalRef target, AttachmentRole role) => role switch {
+        AttachmentRole.Workspace => Terminals.Any(t => t.Target == target),
+        AttachmentRole.Auxiliary => FindBackstage(target) != null,
+        _ => false
+    };
     public string? LayoutWarning { get; internal init; }
     internal bool ExpectsLayouts { get; init; }
     internal IReadOnlySet<(string MachineId, string SpaceId)> PendingPrunes { get; init; } = new HashSet<(string, string)>();
@@ -106,6 +110,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     // A mirrored terminal can depend on another machine's layout, never on
     // an unrelated outstanding read. Only live, rooted targets enter this set.
     internal HashSet<TerminalRef> PendingPlacements { get; } = [];
+    internal HashSet<TerminalRef> OfflineSessions { get; } = [];
     public bool AwaitingLayout(Machine machine, TerminalRef? target = null) => target != null
         ? PendingPlacements.Contains(target)
         : IsAvailable(machine.Id) && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);

@@ -149,6 +149,9 @@ internal sealed partial class TerminalCatalog
             LayoutSpaces = layoutSpaces, ExpectsLayouts = layouts != null, LayoutWarning = layoutWarning,
             PendingPrunes = pendingPrunes ?? new HashSet<(string, string)>()
         };
+        if (Routes.Machines.Any(m => !m.Available))
+            foreach (var (target, record) in resolvedLineage)
+                if (record.Live != null && !directory.IsAvailable(target.MachineId)) directory.OfflineSessions.Add(target);
         directory.Backstage = ProjectBackstage(directory, layouts, resolvedLineage);
         return directory;
     }

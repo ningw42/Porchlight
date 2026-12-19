@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
@@ -27,7 +28,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     long writeOrder;
     readonly TaskCompletionSource<SessionEnd> gatewayEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    readonly List<TerminalAttachment> attachments = [];
+    readonly List<AttachmentLease> attachments = [];
     uint events;
     string? fault;
     bool helloAuto, closing, finished;
@@ -130,8 +131,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             if (Stopping) return;
             // A queued activation can outlive both CLOSE and the lease it was watching.
-            bool eligible = watched != null && !attachments.Exists(a => a.Role == AttachmentRole.Auxiliary && !a.Detaching) &&
-                attachments.Exists(a => a.Role == AttachmentRole.Workspace && a.Channel != 0 && !a.Detaching && a.Target == watched);
+            bool eligible = watched != null && !attachments.Exists(a => a.Role == AttachmentRole.Auxiliary && !a.IsEnding) &&
+                attachments.Exists(a => a.Role == AttachmentRole.Workspace && a.Channel != 0 && !a.IsEnding && a.Target == watched);
             if (ledger.Watch(eligible ? watched : null)) WatchChanged();
         }
     }
@@ -317,28 +318,40 @@ public sealed partial class CoreSession : IAsyncDisposable
         catch (OperationCanceledException) { throw new CoreException("Connection closed before terminal.kill was confirmed."); }
     }
 
-    public TerminalAttachment Attach(TerminalRef target, int rows, int cols, Action<char[]> consume,
-        AttachmentRole role = AttachmentRole.Workspace)
+    internal ITerminalAttachment Attach(TerminalRef target, TerminalSize size, ITerminalOutput output)
     {
-        TerminalAttachment.CheckSize(rows, cols);
-        ArgumentNullException.ThrowIfNull(consume);
-        ArgumentNullException.ThrowIfNull(target);
         lock (gate)
         {
-            CheckConnected();
-            if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role));
-            if (attachments.Exists(a => a.Role == role && (role == AttachmentRole.Auxiliary || a.Target == target)))
-                throw new CoreException("Detach the current viewer before replacing it.");
-            var machine = RequireTerminalMachine(target, role);
-            string route = machine.RouteOf(target.LocalId);
-            int id = NextActionId();
-            var lease = new TerminalAttachment(this, gate, id, target, machine.AddressOf(target.LocalId), consume, role);
-            attachments.Add(lease);
-            if (role == AttachmentRole.Auxiliary && ledger.Watch(null)) WatchChanged();
-            ArmDeadline(lease, detach: false);
-            Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.attach", new { terminal = route, rows, cols, history = 2000, observe = false })));
-            return lease;
+            if (Stopping) return RejectedAttachment.Disconnected;
+            var card = directory.FindBackstage(target);
+            if (card == null && !directory.Contains(target, AttachmentRole.Workspace))
+                return directory.OfflineSessions.Contains(target) || droppedRoutes.ContainsKey(target)
+                    ? RejectedAttachment.Offline : RejectedAttachment.Unavailable;
+
+            var machine = AvailableMachine(target.MachineId);
+            if (machine == null || card != null && AvailableMachine(card.Origin.Id) == null) return RejectedAttachment.Offline;
+            var role = card == null ? AttachmentRole.Workspace : AttachmentRole.Auxiliary;
+            if (Occupied(target, role)) return RejectedAttachment.Occupied;
+            return StartAttachment(target, size, output, role, machine, card?.Origin.Id);
         }
+    }
+
+    bool Occupied(TerminalRef target, AttachmentRole role) =>
+        attachments.Exists(a => a.Target == target || role == AttachmentRole.Auxiliary && a.Role == role);
+
+    // Validate the route, claim the slot and enqueue the request under one gate.
+    AttachmentLease StartAttachment(TerminalRef target, TerminalSize size, ITerminalOutput output,
+        AttachmentRole role, Machine machine, string? originId)
+    {
+        int id = NextActionId();
+        var lease = new AttachmentLease(this, gate, id, target, machine.AddressOf(target.LocalId), output, role, originId);
+        attachments.Add(lease);
+        if (role == AttachmentRole.Auxiliary && ledger.Watch(null)) WatchChanged();
+        ArmDeadline(lease, detach: false);
+        Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.attach", new {
+            terminal = machine.RouteOf(target.LocalId), rows = size.Rows, cols = size.Columns, history = 2000, observe = false
+        })));
+        return lease;
     }
 
     internal sealed class Outbox
@@ -354,27 +367,27 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     // All outbox operations run under gate. No control callback waits for pipe I/O.
     // Check lease identity and capacity before copying caller-owned input.
-    internal void Send(TerminalAttachment lease, Kind kind, ReadOnlySpan<byte> bytes)
+    internal void Send(AttachmentLease lease, Kind kind, ReadOnlySpan<byte> bytes)
     {
         lock (gate)
         {
-            if (!attachments.Contains(lease) || lease.Detaching || Stopping) return;
+            if (!attachments.Contains(lease) || lease.IsEnding || Stopping) return;
             if (!FitsOrRetire(lease, bytes.Length)) return;
             Queue(lease.Writes, new(0, kind, bytes.ToArray()));
         }
     }
 
     // Under gate: only live DATA earns credit. The exit flush runs after wire CLOSE.
-    internal void Credit(TerminalAttachment lease, Frame frame)
+    internal void Credit(AttachmentLease lease, Frame frame)
     {
-        if (!lease.Detaching && !Stopping && FitsOrRetire(lease, sizeof(uint))) Queue(lease.Writes, Wire.Credit(frame));
+        if (!lease.IsEnding && !Stopping && FitsOrRetire(lease, sizeof(uint))) Queue(lease.Writes, Wire.Credit(frame));
     }
 
-    bool FitsOrRetire(TerminalAttachment lease, int size)
+    bool FitsOrRetire(AttachmentLease lease, int size)
     {
         if (lease.Writes.Fits(size)) return true;
         lease.Writes.Clear();
-        BeginDetach(lease, new(EndKind.Disconnected, "Output to the terminal backed up. Reselect it to reconnect."));
+        BeginDetach(lease, new(AttachmentEndKind.Disconnected, "Output to the terminal backed up. Reselect it to reconnect."));
         return false;
     }
 
@@ -400,14 +413,14 @@ public sealed partial class CoreSession : IAsyncDisposable
                 Frame f;
                 lock (gate)
                 {
-                    TerminalAttachment? next = null;
+                    AttachmentLease? next = null;
                     foreach (var a in attachments)
                         if (a.Channel != 0 && a.Writes.NextOrder < (next?.Writes.NextOrder ?? control.NextOrder)) next = a;
                     if (next != null)
                     {
                         f = next.TakeWrite();
                         // Keep pre-detach input ordered, but don't grant more output after detach.
-                        if (f.Kind == Kind.Credit && next.Detaching) continue;
+                        if (f.Kind == Kind.Credit && next.IsEnding) continue;
                     }
                     else if (control.NextOrder != long.MaxValue) f = control.Take();
                     else break;
@@ -441,10 +454,13 @@ public sealed partial class CoreSession : IAsyncDisposable
             machineWatch?.Stop();
             foreach (var call in mutations.Values) call.Reply.SetCanceled();
             mutations.Clear();
+            var attachmentEnd = end.Kind == EndKind.Disconnected
+                ? new AttachmentEnd(AttachmentEndKind.Disconnected, end.Message)
+                : new AttachmentEnd(AttachmentEndKind.Detached, null);
             foreach (var lease in attachments)
             {
                 ClearDeadline(lease);
-                if (lease.SealTransport(end) is { } renderer) renderers.Add(renderer);
+                if (lease.SealTransport(attachmentEnd) is { } renderer) renderers.Add(renderer);
             }
             writable.Writer.TryComplete(); stop.Cancel();
         }
@@ -523,7 +539,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 continue;
             }
 
-            SessionEnd end;
+            AttachmentEnd end;
             bool detached;
             Action? publish;
             lock (gate)
@@ -537,15 +553,15 @@ public sealed partial class CoreSession : IAsyncDisposable
                 if (f.Kind != Kind.Close) throw new InvalidDataException();
                 ClearDeadline(lease);
                 end = lease.ParseClose(f.Bytes);
-                if (end.Kind == EndKind.Exited) ledger.PaneExited(lease.Target);
-                bool unwatch = !lease.Detaching && ledger.Unwatch(lease.Target);
-                publish = unwatch || end.Kind == EndKind.Exited ? CaptureCatalog() : null;
+                if (end.Kind == AttachmentEndKind.Exited) ledger.PaneExited(lease.Target);
+                bool unwatch = !lease.IsEnding && ledger.Unwatch(lease.Target);
+                publish = unwatch || end.Kind == AttachmentEndKind.Exited ? CaptureCatalog() : null;
                 lease.EndWire(end);
                 detached = closing && !PipeNeeded();
             }
             publish?.Invoke();
             if (detached) return new(EndKind.Detached, "Detached.");
-            if (end.Kind == EndKind.Exited) CatalogChanged?.Invoke();
+            if (end.Kind == AttachmentEndKind.Exited) CatalogChanged?.Invoke();
         }
     }
 
@@ -602,7 +618,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         reply.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data)
             ? Wire.Text(data, "kind") : null;
 
-    TerminalAttachment? OnChannel(uint channel)
+    AttachmentLease? OnChannel(uint channel)
     {
         if (channel != 0)
             foreach (var lease in attachments)
@@ -627,7 +643,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             stop.Token.ThrowIfCancellationRequested();
             if (response is not { } result)
             {
-                lease.EndWire(new(EndKind.Detached, "Core refused the attachment. Select a live program."));
+                lease.EndWire(new(AttachmentEndKind.Unavailable, "Core refused the attachment. Select a live program."));
                 return false;
             }
             var ch = Wire.Channel(result);
@@ -637,10 +653,10 @@ public sealed partial class CoreSession : IAsyncDisposable
             bool matches = address == lease.RequestAddress || machine != null && address == machine.AddressOf(lease.Target.LocalId);
             // A pinned grant can arrive after a drop. Validate it for CLOSE only;
             // the directory subscription must survive even when this was the sole viewer.
-            if (ch == events || OnChannel(ch) != null || !matches || !available && !lease.Detaching)
+            if (ch == events || OnChannel(ch) != null || !matches || !available && !lease.IsEnding)
                 throw new CoreException("Unexpected attach channel or terminal identity. Reconnect and reselect.");
             lease.Grant(ch, available, helloAuto && Wire.Flag(result, "automatic_input"));
-            if (lease.Detaching)
+            if (lease.IsEnding)
             {
                 // Preserve an in-flight detach deadline. A grant after timeout has none.
                 if (lease.Deadline == null) ArmDeadline(lease, detach: true);
@@ -652,7 +668,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     }
 
     // Release only after both the wire and the last renderer callback are done.
-    internal void Release(TerminalAttachment lease)
+    internal void Release(AttachmentLease lease)
     {
         ClearDeadline(lease);
         attachments.Remove(lease);
@@ -665,8 +681,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
     }
 
-    static void ClearDeadline(TerminalAttachment lease) { lease.Deadline?.Dispose(); lease.Deadline = null; }
-    void ArmDeadline(TerminalAttachment lease, bool detach)
+    static void ClearDeadline(AttachmentLease lease) { lease.Deadline?.Dispose(); lease.Deadline = null; }
+    void ArmDeadline(AttachmentLease lease, bool detach)
     {
         ClearDeadline(lease);
         ITimer? timer = null;
@@ -680,7 +696,7 @@ public sealed partial class CoreSession : IAsyncDisposable
                 // Record the timeout before cancelling the pipe: even a crossing CLOSE
                 // cannot replace it. Keep an uncertain slot while a sibling needs it.
                 if (lease.Channel == 0) lease.Writes.Clear();
-                lease.Retire(closing ? new(EndKind.Detached, "Viewer closed; no program exit confirmed.") : new(EndKind.Disconnected, message));
+                lease.Retire(closing ? new(AttachmentEndKind.Detached, null) : new(AttachmentEndKind.Disconnected, message));
                 if (!PipeNeeded())
                 {
                     if (!closing) fault = message;
@@ -690,9 +706,13 @@ public sealed partial class CoreSession : IAsyncDisposable
         }, null, TimeSpan.FromSeconds(detach ? 2 : 10), Timeout.InfiniteTimeSpan);
     }
 
-    internal bool BeginDetach(TerminalAttachment lease, SessionEnd? retirement = null, bool publishingCatalog = false)
+    internal bool BeginDetach(AttachmentLease lease, AttachmentEnd? cause = null, bool publishingCatalog = false)
     {
-        if (finished || stop.IsCancellationRequested || !lease.TryBeginDetach(retirement)) return false;
+        if (finished) return false;
+        // Cancellation can precede SealTransport. Revoke callbacks synchronously
+        // even in that gap; the transport already owns the result and the pipe.
+        if (stop.IsCancellationRequested) return lease.TryBeginDetach(null);
+        if (!lease.TryBeginDetach(cause)) return false;
         if (ledger.Unwatch(lease.Target) && !publishingCatalog) WatchChanged();
         ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
@@ -700,7 +720,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         return true;
     }
 
-    internal ValueTask Detach(TerminalAttachment lease)
+    internal ValueTask Detach(AttachmentLease lease)
     {
         lock (gate) if (attachments.Contains(lease)) BeginDetach(lease);
         return new(lease.Completion);

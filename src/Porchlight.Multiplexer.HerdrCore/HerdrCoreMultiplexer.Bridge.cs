@@ -48,7 +48,6 @@ public sealed partial class HerdrCoreMultiplexer
     // M7: remove with Core watch.
     public static TerminalRef TargetOf(TerminalSessionId id) => Target(id.Value, "session");
 
-    // M7: only the adapter knows how to decode its tokens.
-    static TerminalRef Target(string token, string kind) => token.Split('/') is [var prefix, var machine, var local] && prefix == kind
-        ? new(machine, local) : throw new ArgumentException("Expected a herdr-core identifier.", nameof(token));
+    static TerminalRef Target(string token, string kind) => TryTarget(token, kind) ??
+        throw new ArgumentException("Expected a herdr-core identifier.", nameof(token));
 }
