@@ -46,7 +46,7 @@ public class LayoutRpcTests
             await p.Refuse(await p.ReadDocument()); await p.Fence();
         }
         Assert.IsFalse(s.Directory.AwaitingLayout(machine));
-        Assert.AreEqual("work", s.Directory.StartupSpace(machine, null)?.Id);
+        Assert.AreEqual("work", s.Directory.SpacesFor(machine).Single().Id);
     }
 
     [TestMethod]

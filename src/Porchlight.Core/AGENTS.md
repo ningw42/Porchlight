@@ -51,10 +51,15 @@
 - Append live Roots before pruning confirmed dead IDs (`exited`, `killed`, `not_found` via `terminal.get`), keep `holder_lost` and offline tabs retained until cleared by `doc.get`, `Resync`, or machine catalog activity, and protect pending launches.
 - Reject UNC folders, save `""` (never local `%USERPROFILE%`) when a remote space’s initial folder is unknown, and run `git -C` via `machine.exec` as an `argv` vector without a shell or target `cwd` (skipping Local `home`).
 - Use OSC terminal titles only for active agents whose tab is unnamed or named after their program.
-- Carry membership and drop revisions across directory snapshots: one repaint can span an entire outage or removal and re-add.
-- Keep workspace selection per window and per stable machine ID. Suspend the space and remembered Root across drops. A live timeout fallback settles recovery: late layouts follow its placement without redirecting input. Navigation supersedes recovery; removal forgets the machine.
 - Publish placements from the reader under `CoreSession.gate` via volatile references and decide handoffs on the window thread: follow only after catalog removal **and** a confirmed exit or accepted `terminal.kill`, preferring the vacated slot, last tab, then surviving spaces below/above on the same machine.
 - Revoke pending handoffs on navigation, gateway loss, pending creation, space move, live disownment (even after an accepted kill), or unaccepted stream loss, and cancel space handoff if a pending-prune space settles before repaint.
+
+# Window navigation
+
+- Drive each window’s `WorkspaceSelection` only from multiplexer snapshots. Remember tabs by space and focused pane sessions by tab, scoped to the owning machine. A new machine incarnation forgets both.
+- Wait on the pinned launch target, not unrelated machines. An exact miss never chooses a substitute. Browse enters the scope without a pane or card.
+- Suspend the destination across drops. Renew a viewer across a coalesced reconnect. A live timeout fallback ends recovery: follow its placement without redirecting input. Navigation supersedes recovery.
+- Own one settling deadline per window. Its callback only requests a refresh; recheck elapsed time and the latest snapshot on the window thread.
 
 # Agents and notifications
 

@@ -14,7 +14,8 @@
 # Terminal views, selection, and focus
 
 - Keep `TerminalRef` for Core attachments, handoffs and notifications until their migrations.
-- Let Core’s per-window `WorkspaceSelection` suspend the space on drop, re-enter after layout or timeout, and clear it on removal. Only refresh for the current wait. A local detach must not replace offline guidance; report a disowned Root on a connected machine.
+- Route space, tab, agent and breadcrumb navigation through [WorkspaceSelection](../Porchlight.Core/AGENTS.md#window-navigation) with opaque IDs. Post its wakes to the snapshot queue and dispose it when stopping refreshes.
+- Leave the viewer alone on a null entry, clear it on a null pane, and evict even a matching warm view on `Renew`. A local detach must not replace offline guidance; report a disowned Root on a connected machine.
 - Reuse machine groups by ID. Move a renamed group only when it crosses another surviving group so focus and expansion survive in-place updates. Renames update mounted Root and Backstage labels without replacing their views.
 - Mount one `ViewerHost` per visited Root on first selection and switch warm views synchronously in one XAML turn. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
 - Keep a removed displayed Root mounted for trailing output until `CLOSE`, kill handoff, space prune, or navigation; evict unplaced hidden Roots silently.

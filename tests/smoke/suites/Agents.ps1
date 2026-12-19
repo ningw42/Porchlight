@@ -98,7 +98,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 1' -and (VisibleBadge).Current.Name -ceq '1'
     })
     SelectMode AgentsMode
-    $agent = FindId AgentRow-session/core-local/t76
+    $agent = WaitFor 'initial agent row after switching modes' { FindId AgentRow-session/core-local/t76 }
     if ($agent.Current.Name -cne 'Needs input, work sibling, Pi, Local · Work') { throw 'Wrong initial agent context' }
     SendCatalogEdit move-t76 -NoWait
     [void](WaitFor 'agent move to Tools' { $agent.Current.Name -ceq 'Needs input, work sibling, Pi, Local · Tools' } -FastPoll)

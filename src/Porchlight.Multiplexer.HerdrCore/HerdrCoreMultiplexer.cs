@@ -146,7 +146,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
                 if (failed) continue;
                 try
                 {
-                    published = new(SnapshotProjection.Project(CurrentSnapshot, state, launch), state.Directory, session);
+                    published = new(Project(CurrentSnapshot, state, launch), state.Directory, session);
                 }
                 catch (Exception)
                 {

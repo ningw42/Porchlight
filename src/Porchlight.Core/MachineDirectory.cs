@@ -75,25 +75,6 @@ internal sealed class GatewayRoutes
 
 public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyList<LiveTerminal> terminals)
 {
-    // The window can coalesce several listings into one repaint. Carry just the last
-    // membership and availability breaks for each current ID, not old directories.
-    internal long RosterVersion { get; private set; }
-    readonly Dictionary<string, (long Added, long Dropped)> transitions = [];
-    internal (long Added, long Dropped) LastTransition(string id) => transitions.GetValueOrDefault(id);
-
-    internal void ContinueRoster(MachineDirectory previous)
-    {
-        RosterVersion = previous.RosterVersion + 1;
-        foreach (var machine in Machines)
-        {
-            var last = previous.LastTransition(machine.Id);
-            var old = previous.FindMachine(machine.Id);
-            if (old == null) last.Added = RosterVersion;
-            else if (old.Available && !machine.Available) last.Dropped = RosterVersion;
-            transitions[machine.Id] = last;
-        }
-    }
-
     public IReadOnlyList<Machine> Machines { get; } = machines;
     public IReadOnlyList<LiveTerminal> Terminals { get; } = terminals;
     public IReadOnlyList<BackstageTerminal> Backstage { get; internal set; } = [];
@@ -103,14 +84,6 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     public string AddressOf(TerminalRef target) => FindMachine(target.MachineId)?.AddressOf(target.LocalId) ?? target.LocalId;
 
     internal Machine? FindAlias(string? alias) => Machines.FirstOrDefault(m => m.RouteAlias == alias);
-
-    // Startup addresses use only the current alias (or a bare local ID).
-    public TerminalRef? ResolveAddress(string? address)
-    {
-        if (address == null) return null;
-        var alias = LiveTerminal.AliasOf(address);
-        return FindAlias(alias)?.ResolveAddress(address);
-    }
 
     internal bool Contains(TerminalRef target, AttachmentRole role) => Terminals.Any(t => t.Target == target) ||
         role == AttachmentRole.Auxiliary && Backstage.Any(t => t.Target == target);
@@ -139,16 +112,8 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
 
     public (Machine? Owner, TerminalSpace? Space) LocateRoot(TerminalRef target)
     {
-        return FindMachine(target.MachineId) is { Available: true } owner ? (owner, StartupSpace(owner, target)) : (null, null);
-    }
-
-    public TerminalSpace? StartupSpace(Machine machine, TerminalRef? target)
-    {
-        var live = On(machine);
-        if (target != null) return live.FirstOrDefault(t => t.Target == target)?.Space;
-        var spaces = SpacesFor(machine);
-        var occupied = live.Select(t => t.Space.Id).ToHashSet(StringComparer.Ordinal);
-        return spaces.FirstOrDefault(s => occupied.Contains(s.Id)) ?? spaces.FirstOrDefault();
+        if (FindMachine(target.MachineId) is not { Available: true } owner) return (null, null);
+        return (owner, On(owner).FirstOrDefault(t => t.Target == target)?.Space);
     }
 
     public IReadOnlyList<LiveTerminal> TerminalsIn(Machine machine, TerminalSpace space) => TabsInSpace(machine, space.Id);

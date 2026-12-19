@@ -39,6 +39,7 @@ public sealed partial class MainWindow
     {
         var snapshot = shown.Snapshot;
         if (closing || picker != null || !snapshot.Backstage.Any(scope.Contains)) return;
+        selection.CancelStartup();
         picker = new(scope, card?.Session.Id, target =>
         {
             picker = null;

@@ -1,6 +1,7 @@
 # Test isolation
 
-- Default unit, transport, and desktop smoke suites run against private fake gateways and must pass without `herdr-core` running.
+- Drive contract and window navigation tests without a gateway. Use unrelated opaque IDs, `Next` snapshots and fake time; skip intermediate repaints to exercise coalescing.
+- Run transport and desktop smoke suites against private fake gateways without requiring `herdr-core`.
 - Isolate fake-gateway desktop launchers (and `RealColdStart.ps1`) from live settings with `--no-settings` or a fixture-owned `--settings=<path>`, pass `--no-notifications` or `--notification-log=<path>` in every automated launcher, and wrap `MachineSpaces.ps1` runs in the `HKCU` notification-registration check.
 - Exercise notification settings (including sound previews) through UI Automation with the silent diagnostic channels; reserve real audio and toast activation for manual checks.
 - Never inject global desktop input, mutate live Windows settings, or save screenshots to disk.

@@ -75,19 +75,18 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 
-    void FollowExitedTab(MachineDirectory catalog, TabHandoff handoff)
+    WorkspaceEntry? FollowExitedTab(MultiplexerSnapshot snapshot, TabHandoff handoff)
     {
-        if (handoff.Neighbor is { } next && selection.Machine?.Id == next.MachineId && selection.Space is { } space)
+        if (selection.Machine is { } machine)
         {
-            viewerNotice = null;
-            selection.Enter(catalog, selection.Machine, space, next);
-            SelectTerminal(next, space.Id, handoff.Focus);
+            var (space, pane) = HerdrCoreMultiplexer.ExitBridge.Destination(machine, handoff);
+            if (space is { } neighbor) return selection.EnterSpace(snapshot, machine, neighbor);
+            if (pane is { } next && snapshot.FindPlacement(next) is { } live && live.Space.Id == selection.Space)
+                return selection.FocusPane(snapshot, next);
         }
-        else
-        {
-            if (!handoff.Pending) TrackSelection(null);
-            ReleaseSelection();
-        }
+        if (!handoff.Pending) TrackSelection(null);
+        ReleaseSelection();
+        return null;
     }
 
     void TrackSelection(SelectedTabExit? next)
@@ -99,10 +98,11 @@ public sealed partial class MainWindow
 
     // Explicit navigation starts a new selection lifetime. A stream end only releases the viewer;
     // its selection can still hand off when the catalog catches up.
-    void SelectTerminal(TerminalRef target, string spaceId, HandoffFocus focus = HandoffFocus.FromSelection)
+    void SelectTerminal(TerminalSessionId pane, HandoffFocus focus = HandoffFocus.FromSelection, bool renew = false)
     {
-        TrackSelection(new(target, spaceId));
-        RequestViewer(target, focus);
+        var (exit, target) = HerdrCoreMultiplexer.ExitBridge.Create(shown.Directory, pane, selection.Space!.Value);
+        TrackSelection(exit);
+        RequestViewer(target, focus, renew);
     }
 
     void ClearSelection()
@@ -147,9 +147,11 @@ public sealed partial class MainWindow
             }
             if (closing || session != gateway || intent != selectionIntent) return;
             var next = readCatalog();
-            if (next.Directory.LocateRoot(created.Target) is not ({ } machine, { } space) || space.Id != created.Space.Id) return;
+            var pane = HerdrCoreMultiplexer.SessionIdOf(created.Target);
+            if (next.Snapshot.FindPlacement(pane) is not { } live || live.Machine.Id != machineId ||
+                HerdrCoreMultiplexer.FindSpace(next.Directory, live.Space.Id)?.Id != created.Space.Id) return;
             if (spaceId == null) ExpandMachine(machineId);
-            ShowScope(next, selection.Enter(next.Directory, machine, space, created.Target));
+            ShowScope(next, selection.FocusPane(next.Snapshot, pane));
         }
         catch (CoreException ex)
         {
