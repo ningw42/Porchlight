@@ -12,13 +12,9 @@ public sealed partial class HerdrCoreMultiplexer
         return (current.Snapshot, current.Directory, current.Session);
     }
 
-    // M2: make private when window selection uses opaque machine IDs.
-    public static MachineId MachineIdOf(Machine machine) => new(machine.Id);
     // M5: remove when shell creation no longer routes through Core.
     public static Machine? FindMachine(MachineDirectory directory, MachineId id) => directory.FindMachine(id.Value);
 
-    // M2: make private when window selection uses opaque space IDs.
-    public static SpaceId SpaceIdOf(Machine machine, TerminalSpace space) => new($"{machine.Id}/{space.Id}");
     // M5: remove with Core space creation.
     public static TerminalSpace? FindSpace(MachineDirectory directory, SpaceId id)
     {
@@ -26,6 +22,20 @@ public sealed partial class HerdrCoreMultiplexer
         if (slash < 0 || directory.FindMachine(id.Value[..slash]) is not { } machine) return null;
         string localId = id.Value[(slash + 1)..];
         return directory.SpacesFor(machine).FirstOrDefault(s => s.Id == localId);
+    }
+
+    // M6: remove with the two-signal exit handoff. Space IDs can contain slashes.
+    public static class ExitBridge
+    {
+        public static (SelectedTabExit Exit, TerminalRef Target) Create(MachineDirectory directory, TerminalSessionId pane, SpaceId space)
+        {
+            var target = TargetOf(pane);
+            return (new(target, FindSpace(directory, space)!.Id), target);
+        }
+
+        public static (SpaceId? Space, TerminalSessionId? Pane) Destination(MachineId machine, TabHandoff handoff) =>
+            (handoff.EnterSpace is { } space ? SpaceIdOf(machine, space) : null,
+             handoff.Neighbor is { } target ? SessionIdOf(target) : null);
     }
 
     // M6: make private with the migration of selected-tab exit.

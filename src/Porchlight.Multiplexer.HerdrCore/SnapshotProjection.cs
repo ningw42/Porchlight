@@ -1,19 +1,21 @@
 using Porchlight.Core;
-using static Porchlight.Multiplexer.HerdrCore.HerdrCoreMultiplexer;
 
 namespace Porchlight.Multiplexer.HerdrCore;
 
-internal static class SnapshotProjection
+public sealed partial class HerdrCoreMultiplexer
 {
-    public static MultiplexerSnapshot Project(MultiplexerSnapshot previous, CoreSession.CatalogState state, HerdrCoreLaunch launch)
+    static MachineId MachineIdOf(Machine machine) => new(machine.Id);
+    static SpaceId SpaceIdOf(MachineId machine, TerminalSpace space) => new($"{machine.Value}/{space.Id}");
+
+    static MultiplexerSnapshot Project(MultiplexerSnapshot previous, CoreSession.CatalogState state, HerdrCoreLaunch launch)
     {
         var (directory, agents, create, kill, _) = state;
         var sessions = directory.Terminals.Select(t => Session(t.Target, t.Title, t.Program, t.Folder, t.Address));
         var children = directory.Backstage.Select(t => Session(t.Target, t.Title, t.Program, t.Folder, t.Address));
         var backstage = directory.Backstage.Select(t => new BackstageEntry(SessionIdOf(t.Target), MachineIdOf(t.Origin),
-            t.Space == null ? null : SpaceIdOf(t.Origin, t.Space), t.Root == null ? null : SessionIdOf(t.Root.Target),
+            t.Space == null ? null : SpaceIdOf(MachineIdOf(t.Origin), t.Space), t.Root == null ? null : SessionIdOf(t.Root.Target),
             t.Parent == null ? null : SessionIdOf(t.Parent.Target)));
-        var target = previous.Connection == ConnectionState.Connecting ? Bind(directory, launch) : previous.Launch;
+        var target = previous.Connection == ConnectionState.Connecting ? BindLaunch(directory, launch) : previous.Launch;
         if (target?.Machine is { } machineId)
         {
             var machine = FindMachine(directory, machineId);
@@ -29,7 +31,7 @@ internal static class SnapshotProjection
             var id = MachineIdOf(machine);
             var tabs = directory.On(machine).ToLookup(t => t.Space.Id);
             var spaces = directory.SpacesFor(machine).Select(space => {
-                var spaceId = SpaceIdOf(machine, space);
+                var spaceId = SpaceIdOf(id, space);
                 return new SpaceSnapshot(spaceId, id, space.DisplayName, [.. tabs[space.Id].Select(t =>
                     new TabSnapshot(TabIdOf(t.Target), spaceId, t.Title, t.Label, new PaneNode(SessionIdOf(t.Target))))],
                     directory.PendingPrunes.Contains((machine.Id, space.Id)));
@@ -45,7 +47,7 @@ internal static class SnapshotProjection
         }
     }
 
-    static LaunchTarget? Bind(MachineDirectory directory, HerdrCoreLaunch launch)
+    static LaunchTarget? BindLaunch(MachineDirectory directory, HerdrCoreLaunch launch)
     {
         if (launch.Machine == null && launch.Select == null) return null;
         var alias = launch.Machine ?? LiveTerminal.AliasOf(launch.Select!);

@@ -498,8 +498,13 @@ public class HerdrCoreMultiplexerTests
         var pane = (PaneNode)tab.Layout;
         var machine = directory.Machines.Last();
         var terminal = directory.Terminals.Single();
-        Assert.AreEqual(remote.Id, HerdrCoreMultiplexer.MachineIdOf(machine));
-        Assert.AreEqual(space.Id, HerdrCoreMultiplexer.SpaceIdOf(machine, terminal.Space));
+        var (exit, target) = HerdrCoreMultiplexer.ExitBridge.Create(directory, pane.SessionId, space.Id);
+        Assert.AreEqual(terminal.Target, target);
+        Assert.AreEqual(terminal.Target, exit.Target);
+        var neighbor = HerdrCoreMultiplexer.ExitBridge.Destination(remote.Id, new TabHandoff(terminal.Target));
+        Assert.AreEqual(pane.SessionId, neighbor.Pane);
+        var nextSpace = HerdrCoreMultiplexer.ExitBridge.Destination(remote.Id, new TabHandoff(null, EnterSpace: terminal.Space));
+        Assert.AreEqual(space.Id, nextSpace.Space);
         Assert.AreEqual(tab.Id, HerdrCoreMultiplexer.TabIdOf(terminal.Target));
         Assert.AreEqual(pane.SessionId, HerdrCoreMultiplexer.SessionIdOf(terminal.Target));
         Assert.AreEqual("core-studio/work/plan", space.Id.Value);

@@ -18,7 +18,7 @@ public sealed partial class MainWindow : Window
     readonly CancellationTokenSource lifetime = new();
     readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
-    readonly WorkspaceSelection selection = new(TimeProvider.System);
+    WorkspaceSelection selection = null!;
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
@@ -32,10 +32,8 @@ public sealed partial class MainWindow : Window
     Func<Catalog> readCatalog = null!; // Temporary M3–M7 bridge on the same adapter.
     CatalogRefreshQueue? refreshes;
     Catalog shown = (MultiplexerSnapshot.Connecting(0), new([], []), null);
-    MachineSnapshot? SelectedMachine => selection.Machine is { } machine
-        ? shown.Snapshot.FindMachine(HerdrCoreMultiplexer.MachineIdOf(machine)) : null;
-    SpaceSnapshot? SelectedSpace => selection.Machine is { } machine && selection.Space is { } space
-        ? shown.Snapshot.FindSpace(HerdrCoreMultiplexer.SpaceIdOf(machine, space)) : null;
+    MachineSnapshot? SelectedMachine => selection?.Machine is { } machine ? shown.Snapshot.FindMachine(machine) : null;
+    SpaceSnapshot? SelectedSpace => selection?.Space is { } space ? shown.Snapshot.FindSpace(space) : null;
     TerminalSessionId? RequestedSession => requested == null ? null : HerdrCoreMultiplexer.SessionIdOf(requested);
     Task<SettingsStore>? loadingSettings;
     bool closing, mayClose, updatingSelection, showingDisconnect;
@@ -137,6 +135,7 @@ public sealed partial class MainWindow : Window
         var dispatcher = DispatcherQueue;
         DispatcherQueueHandler? handler = null;
         refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
+        selection = new(TimeProvider.System, refreshes.Post, options.Browse);
         multiplexer.SnapshotChanged += refreshes.Post;
         RefreshSnapshot();
         StartHyperlinkFixture();
@@ -233,6 +232,7 @@ public sealed partial class MainWindow : Window
     {
         if (refreshes == null) return;
         multiplexer!.SnapshotChanged -= refreshes.Post;
+        selection.Dispose();
         refreshes = null;
     }
 
@@ -335,30 +335,18 @@ public sealed partial class MainWindow : Window
         if (snapshot.Connection == ConnectionState.Ended)
         {
             bool wasConnected = shown.Snapshot.Connection == ConnectionState.Connected;
+            selection.Refresh(snapshot);
             StopRefreshes();
             ClearSelection();
-            selection.Enter(next.Directory, null, null);
             notifications?.Clear();
             ShowScope(next);
             ShowStatus(snapshot.Status!, disconnected: wasConnected);
             return;
         }
-        if (shown.Snapshot.Connection == ConnectionState.Connecting)
-        {
-            ShowStatus();
-            selection.Start(next.Directory, options.Machine, options.Select, options.Browse);
-        }
-        var previous = selection.LayoutTimeout;
-        var entry = selection.Refresh(next.Directory, requested);
-        if (selection.LayoutTimeout is { } timeout && timeout != previous) _ = FinishLateLayout(timeout);
+        if (shown.Snapshot.Connection == ConnectionState.Connecting) ShowStatus();
+        var entry = selection.Refresh(snapshot, RequestedSession);
         ShowScope(next, entry);
-        if (entry?.Card is { } child) OpenCard(HerdrCoreMultiplexer.SessionIdOf(child.Target));
-    }
-
-    async Task FinishLateLayout(Task timeout)
-    {
-        await timeout;
-        if (selection.LayoutTimeout == timeout) refreshes?.Post();
+        if (entry?.Card is { } child) OpenCard(child);
     }
 
     void ShowScope(Catalog next, WorkspaceEntry? entry = null)
@@ -370,20 +358,17 @@ public sealed partial class MainWindow : Window
         try
         {
             var (snapshot, catalog, _) = next;
-            var machine = selection.Machine;
             var handoff = entry == null ? ReconcileExit(catalog) : null;
             shown = next;
-            if (handoff?.EnterSpace is { } neighbor) entry = selection.Enter(catalog, machine, neighbor);
-            var space = selection.Space;
+            if (handoff != null) entry = FollowExitedTab(snapshot, handoff);
             ShowLayoutWarning(snapshot.DiagnosticWarning);
             if (entry != null)
             {
                 viewerNotice = entry.Notice;
-                if (space != null && entry.Root is { } target)
-                    SelectTerminal(target, space.Id, handoff?.Focus ?? HandoffFocus.FromSelection);
+                if (entry.Pane is { } pane)
+                    SelectTerminal(pane, handoff?.Focus ?? HandoffFocus.FromSelection, entry.Renew);
                 else ClearSelection();
             }
-            else if (handoff != null) FollowExitedTab(catalog, handoff);
             EvictRoots(catalog);
             var selected = SelectedSpace;
             ShowTerminalTabs(selected?.Tabs ?? []);
@@ -453,10 +438,8 @@ public sealed partial class MainWindow : Window
     void SpaceChanged(MachineSpaceGroup group)
     {
         if (updatingSelection || session == null || closing) return;
-        var machine = HerdrCoreMultiplexer.FindMachine(shown.Directory, group.Machine.Id);
-        var space = group.SelectedSpaceId is { } id ? HerdrCoreMultiplexer.FindSpace(shown.Directory, id) : null;
         ++selectionIntent;
-        ShowScope(shown, selection.Enter(shown.Directory, machine, space));
+        ShowScope(shown, selection.EnterSpace(shown.Snapshot, group.Machine.Id, group.SelectedSpaceId));
         DismissCard();
     }
 
@@ -496,24 +479,22 @@ public sealed partial class MainWindow : Window
 
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingSelection || closing || session == null || selection.Machine is not { } machine ||
-            selection.Space is not { } space || SelectedSpace is not { } selectedSpace ||
-            TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.Snapshot.FindTab(id)?.SpaceId != selectedSpace.Id) return;
-        ChooseTab(shown.Directory, machine, space, HerdrCoreMultiplexer.TargetOf(id));
+        if (updatingSelection || closing || session == null || SelectedSpace is not { } space ||
+            TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.Snapshot.FindTab(id)?.SpaceId != space.Id) return;
+        if (selection.ChooseTab(shown.Snapshot, id)?.Pane is { } pane) ChoosePane(pane);
     }
 
-    void ChooseTab(MachineDirectory catalog, Machine machine, TerminalSpace space, TerminalRef target)
+    void ChoosePane(TerminalSessionId pane)
     {
         ++selectionIntent;
-        selection.Enter(catalog, machine, space, target);
-        if (requested == target)
+        if (RequestedSession == pane)
         {
             if (selectedExit != null) selectedExit.CreatingShell = false;
         }
         else
         {
             viewerNotice = null;
-            SelectTerminal(target, space.Id);
+            SelectTerminal(pane);
         }
         // Hide the outgoing selection before uncovering so navigation can't
         // acknowledge a covered turn on the tab we're leaving.

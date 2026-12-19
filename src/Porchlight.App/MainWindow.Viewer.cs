@@ -38,10 +38,10 @@ public sealed partial class MainWindow
         else if (changed && Status.Text == failure) ShowStatus();
     }
 
-    void RequestViewer(TerminalRef? target, HandoffFocus focus = HandoffFocus.None)
+    void RequestViewer(TerminalRef? target, HandoffFocus focus = HandoffFocus.None, bool renew = false)
     {
         // A drop and reconnect can share a repaint. The same Root then needs a fresh attachment.
-        if (requested == target && (target == null || viewerHost?.Mounted?.Retiring != true)) return;
+        if (!renew && requested == target && (target == null || viewerHost?.Mounted?.Retiring != true)) return;
         var outgoing = requested;
         requested = target;
         long version = ++revision;
@@ -53,6 +53,7 @@ public sealed partial class MainWindow
         if (outgoing != null && shown.Snapshot.FindPlacement(HerdrCoreMultiplexer.SessionIdOf(outgoing)) == null) EvictRoot(outgoing);
         AutomationProperties.SetName(PaneHost, "");
         if (target == null || session == null) { SyncWatch(); return; }
+        if (renew) EvictRoot(target);
         ShowStatus();
         // Both visibility changes for a warm switch belong to this XAML turn.
         _ = ShowRoot(session, target, version, focus);

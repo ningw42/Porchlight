@@ -49,7 +49,7 @@ public sealed partial class MainWindow
     void JumpTo(TerminalSessionId id)
     {
         if (closing) return;
-        if (session == null || shown.Snapshot.FindPlacement(id) is not { } placement)
+        if (session == null || selection.FocusPane(shown.Snapshot, id)?.Pane is not { } pane)
         {
             ShowStatus(viewerNotice = StaleAgentNotice);
             if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
@@ -57,14 +57,10 @@ public sealed partial class MainWindow
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();
         if (viewerNotice == StaleAgentNotice) viewerNotice = null;
-        var catalog = shown.Directory;
-        var machine = HerdrCoreMultiplexer.FindMachine(catalog, placement.Machine.Id)!;
-        var space = HerdrCoreMultiplexer.FindSpace(catalog, placement.Space.Id)!;
-        var target = HerdrCoreMultiplexer.TargetOf(id);
-        ChooseTab(catalog, machine, space, target);
-        ExpandMachine(placement.Machine.Id);
+        ChoosePane(pane);
+        ExpandMachine(selection.Machine!.Value);
         ShowScope(shown);
-        if (viewed == target && mainActive) RestorePaneFocus(viewerHost?.Mounted);
+        if (viewed != null && HerdrCoreMultiplexer.SessionIdOf(viewed) == pane && mainActive) RestorePaneFocus(viewerHost?.Mounted);
     }
 
     void ActivationChanged(bool activated)
