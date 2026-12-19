@@ -514,24 +514,18 @@ public sealed partial class MainWindow : Window
         ChooseTab(id);
     }
 
-    void ChooseTab(TabId id)
-    {
-        if (selection.ChooseTab(shown.Snapshot, id).Viewer is ViewerTransition.Select select) ChoosePane(select.Pane);
-    }
+    void ChooseTab(TabId id) => ChoosePane(selection.ChooseTab(shown.Snapshot, id));
 
-    void ChoosePane(TerminalSessionId pane)
+    bool ChoosePane(WorkspaceTransition change)
     {
-        if (requested == pane)
-            ApplyNotice(new NoticeTransition.Clear(WorkspaceSelection.CreationSlowNotice));
-        else
-        {
-            viewerNotice = default;
-            SelectTerminal(pane);
-        }
+        if (change.Viewer is not ViewerTransition.Select select) return false;
+        if (requested != select.Pane) SelectTerminal(select.Pane);
+        ApplyNotice(change.Notice);
         SyncCreationState();
         // Hide the outgoing selection before uncovering so navigation can't
         // acknowledge a covered turn on the tab we're leaving.
         DismissCard();
+        return true;
     }
 
     void SelectionStatus()

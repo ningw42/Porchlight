@@ -789,6 +789,30 @@ public class WorkspaceSelectionTests
         Assert.AreEqual(WorkspaceTransition.Select(First, expandMachine: Remote), window.Refresh(returned));
     }
 
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void RefocusingTheSamePaneClearsOnlyLaunchFeedback(bool viaTab)
+    {
+        using var window = OpenWindow();
+        var (live, mux) = WritableWorkspace();
+        window.FocusPane(live, Left);
+        WorkspaceTransition Refocus() => viaTab ? window.ChooseTab(live, Editor) : window.FocusPane(live, Left);
+
+        // A close refusal or a pending kill belongs to the existing selection.
+        Assert.AreEqual(new NoticeTransition.Keep(), Refocus().Notice);
+        window.BeginCreateTab(mux, live, Work);
+        mux.Launch.SetResult(new CreateResult.Failed("Launch refused."));
+        Assert.AreEqual(new NoticeTransition.Show("Launch refused."), window.Refresh(live, Left).Notice);
+        Assert.AreEqual(new NoticeTransition.Clear("Launch refused."), Refocus().Notice);
+        Assert.AreEqual(new NoticeTransition.Keep(), Refocus().Notice);
+
+        window.BeginCreateTab(new FakeMultiplexer(live), live, Work);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.AreEqual(new NoticeTransition.Show(Slow), window.Refresh(live, Left).Notice);
+        Assert.AreEqual(new NoticeTransition.Clear(Slow), Refocus().Notice);
+        Assert.IsFalse(window.AwaitingCreatedSelection);
+        Assert.AreEqual(Left, window.Focus);
+    }
+
     // Timer granularity can differ from the timestamp clock used to check a deadline.
     sealed class EarlyTimerClock(FakeTimeProvider inner) : TimeProvider
     {

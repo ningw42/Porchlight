@@ -35,7 +35,7 @@ public sealed partial class HerdrCoreMultiplexer
     async Task<CreateResult> Create(MachineId? machine, SpaceId? space, TerminalSessionId? source)
     {
         if (published.Session is not { } connected) return new CreateResult.Disconnected();
-        if (!connected.SupportsCreate) return new CreateResult.Failed(ShellLaunch.Unsupported);
+        if (!connected.SupportsCreate) return new CreateResult.Failed("This core does not support terminal.run.");
         string machineId;
         string? localId = null;
         if (space is { } id)

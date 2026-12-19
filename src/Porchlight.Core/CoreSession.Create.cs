@@ -8,7 +8,6 @@ internal abstract record ShellLaunch
     public sealed record Failed(string Message) : ShellLaunch;
     public sealed record Disconnected : ShellLaunch;
 
-    internal const string Unsupported = "This core does not support terminal.run.";
     internal const string MissingMachine = "The selected machine is no longer available.";
     internal const string MissingSpace = "The selected space is no longer available.";
 }
@@ -24,7 +23,6 @@ public sealed partial class CoreSession
         lock (gate)
         {
             if (Stopping) return Task.FromResult<ShellLaunch>(new ShellLaunch.Disconnected());
-            if (!SupportsCreate) return Task.FromResult<ShellLaunch>(new ShellLaunch.Failed(ShellLaunch.Unsupported));
             if (creation is { Task.IsCompleted: false })
                 return Task.FromResult<ShellLaunch>(new ShellLaunch.Failed("A shell launch is still awaiting confirmation."));
             var task = CreateShell(machineId, spaceId, source);
@@ -76,7 +74,7 @@ public sealed partial class CoreSession
                 }
                 if (!reply.TryGetProperty("result", out var result))
                     return new ShellLaunch.Failed("The core did not confirm the launch. Check the machine before trying again.");
-                var address = LaunchAddress(result);
+                var address = Wire.Text(result, "address");
                 var target = requested.ResolveAddress(address) ?? Directory.FindMachine(machineId)?.ResolveAddress(address);
                 if (target == null || snapshot.Terminals.Any(t => t.Target == target))
                     return new ShellLaunch.Failed("The core returned an unexpected terminal address. Check the machine before trying again.");
@@ -129,21 +127,7 @@ public sealed partial class CoreSession
         finally { lock (gate) checkPlacement = null; }
     }
 
-    // GetString can reject malformed Unicode even after JSON parsing. Probe protection
-    // runs before the reader releases the reply, so decoding must never strand that RPC.
-    static string? LaunchAddress(JsonElement result)
-    {
-        try { return Wire.Text(result, "address"); }
-        catch (InvalidOperationException) { return null; }
-    }
-
-    static bool DefinitelyFailedToSpawn(JsonElement reply)
-    {
-        try
-        {
-            return ErrorKind(reply) == "spawn_failed" && Wire.Text(reply.GetProperty("error"), "message") is { } message &&
-                !message.Contains("the holder did not answer", StringComparison.Ordinal);
-        }
-        catch (InvalidOperationException) { return false; }
-    }
+    static bool DefinitelyFailedToSpawn(JsonElement reply) =>
+        ErrorKind(reply) == "spawn_failed" && Wire.Text(reply.GetProperty("error"), "message") is { } message &&
+        !message.Contains("the holder did not answer", StringComparison.Ordinal);
 }

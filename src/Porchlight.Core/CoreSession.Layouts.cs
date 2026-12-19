@@ -126,7 +126,7 @@ public sealed partial class CoreSession
     void ProtectPendingPlacement(JsonElement run)
     {
         if (supportsTerminalGet && supportsLayoutWrites && creation is { } launch &&
-            LaunchAddress(run) is { } address && LiveTerminal.IsAddress(address))
+            Wire.Text(run, "address") is { } address && LiveTerminal.IsAddress(address))
             pendingPlacement = (new(launch.MachineId, LiveTerminal.LocalIdOf(address)), launch.Task);
     }
 

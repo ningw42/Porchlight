@@ -154,6 +154,25 @@ public class CreateShellTests
         await p.Fence();
     }
 
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task MalformedSpawnErrorTextNeverAuthorizesARetry(bool malformedKind)
+    {
+        using var p = new Peer();
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(await ConnectToEmptySavedSpace(p));
+        var launch = mux.CreateTabAsync(new("peer/sp-empty"));
+        var (id, args) = await p.Request("terminal.run");
+        Assert.AreEqual(@"C:\work", args.GetProperty("cwd").GetString());
+        var kind = malformedKind ? @"spawn_failed\ud800" : "spawn_failed";
+        var message = malformedKind ? "missing folder" : @"private-\ud800";
+        var reply = $$"""
+            {"jsonrpc":"2.0","id":{{id}},"error":{"code":-32000,"message":"{{message}}","data":{"kind":"{{kind}}"} } }
+            """;
+        await p.Write(0, 0, System.Text.Encoding.UTF8.GetBytes(reply));
+        Assert.AreEqual(new CreateResult.Failed("The core did not confirm the launch. Check the machine before trying again."),
+            await launch.WaitAsync(Limit));
+        await p.Fence();
+    }
+
     [TestMethod]
     public async Task WrongRouteRefusalAndStaleTargetsNeverLaunchAnotherShell()
     {

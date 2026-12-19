@@ -68,7 +68,8 @@ public sealed class WorkspaceSelection : IDisposable
         if (!disposed) wake();
     }
 
-    bool slowNotice;
+    string? creationNotice;
+    bool ShowingSlowNotice => creationNotice == CreationSlowNotice;
     readonly Dictionary<MachineId, Memory> memory = [];
     long observed;
     bool startup = true;
@@ -89,14 +90,14 @@ public sealed class WorkspaceSelection : IDisposable
     public bool AwaitingCreatedSelection { get; private set; }
     public long NavigationGeneration { get; private set; }
 
-    bool Available(MultiplexerSnapshot snapshot, MachineId machine) =>
+    bool CanCreateOn(MultiplexerSnapshot snapshot, MachineId machine) =>
         !disposed && !IsCreating && snapshot.Connection == ConnectionState.Connected && snapshot.FindMachine(machine)?.State == MachineState.Connected;
 
     public bool CanCreateSpace(MultiplexerSnapshot snapshot, MachineId machine) =>
-        snapshot.Capabilities.CanCreateSpace && Available(snapshot, machine);
+        snapshot.Capabilities.CanCreateSpace && CanCreateOn(snapshot, machine);
 
     public bool CanCreateTab(MultiplexerSnapshot snapshot, SpaceId space) =>
-        snapshot.Capabilities.CanCreateTab && snapshot.FindSpace(space) is { } target && Available(snapshot, target.MachineId);
+        snapshot.Capabilities.CanCreateTab && snapshot.FindSpace(space) is { } target && CanCreateOn(snapshot, target.MachineId);
 
     public bool BeginCreateSpace(IMultiplexer mux, MultiplexerSnapshot snapshot, MachineId machine) =>
         CanCreateSpace(snapshot, machine) && Begin(mux, new(machine, null));
@@ -138,13 +139,13 @@ public sealed class WorkspaceSelection : IDisposable
         var change = Reconcile(snapshot, requested);
         if (creation is not { Launch: not null } pending) return change;
         // An automatic viewer change must not dismiss a launch notice we already emitted.
-        if (slowNotice && change.Notice is NoticeTransition.Clear)
+        if (ShowingSlowNotice && change.Notice is NoticeTransition.Clear)
             change = new(change.Viewer, new NoticeTransition.Keep());
         if (!pending.Launch.IsCompleted)
         {
-            if (!AwaitingCreatedSelection || slowNotice || creationFeedbackDeadline.TryArm(CreationWait)) return change;
+            if (!AwaitingCreatedSelection || ShowingSlowNotice || creationFeedbackDeadline.TryArm(CreationWait)) return change;
             creationFeedbackDeadline.Cancel();
-            slowNotice = true;
+            creationNotice = CreationSlowNotice;
             return new(change.Viewer, new NoticeTransition.Show(CreationSlowNotice));
         }
         if (snapshot.Revision < Volatile.Read(ref pending.PublishedRevision)) return change;
@@ -152,7 +153,11 @@ public sealed class WorkspaceSelection : IDisposable
         if (!AwaitingCreatedSelection) return change;
         DisarmCreation();
         var result = pending.Launch.Result;
-        if (result is CreateResult.Failed failed) return new(change.Viewer, new NoticeTransition.Show(failed.Message));
+        if (result is CreateResult.Failed failed)
+        {
+            creationNotice = failed.Message;
+            return new(change.Viewer, new NoticeTransition.Show(failed.Message));
+        }
         if (result is not CreateResult.Created created) return change;
         if (snapshot.FindTab(created.TabId) is not { } tab || tab.SpaceId != created.SpaceId ||
             snapshot.FindSpace(created.SpaceId) is not { } space ||
@@ -258,7 +263,7 @@ public sealed class WorkspaceSelection : IDisposable
     void DisarmCreation()
     {
         creationFeedbackDeadline.Cancel();
-        slowNotice = false;
+        creationNotice = null;
         AwaitingCreatedSelection = false;
     }
 
@@ -272,7 +277,7 @@ public sealed class WorkspaceSelection : IDisposable
     {
         CancelStartup();
         if (!AwaitingCreatedSelection) return new NoticeTransition.Keep();
-        bool clear = slowNotice;
+        bool clear = ShowingSlowNotice;
         Navigate();
         return clear ? new NoticeTransition.Clear(CreationSlowNotice) : new NoticeTransition.Keep();
     }
@@ -288,16 +293,24 @@ public sealed class WorkspaceSelection : IDisposable
     public WorkspaceTransition ChooseTab(MultiplexerSnapshot snapshot, TabId tab)
     {
         if (snapshot.FindTab(tab) is not { } page) return WorkspaceTransition.Keep();
-        Navigate();
-        var space = snapshot.FindSpace(page.SpaceId)!;
-        return Enter(snapshot, space.MachineId, space, page);
+        return ChoosePane(snapshot, snapshot.FindSpace(page.SpaceId)!, page);
     }
 
     public WorkspaceTransition FocusPane(MultiplexerSnapshot snapshot, TerminalSessionId pane)
     {
         if (snapshot.FindPlacement(pane) is not { } live) return WorkspaceTransition.Keep();
+        return ChoosePane(snapshot, live.Space, live.Tab, pane);
+    }
+
+    WorkspaceTransition ChoosePane(MultiplexerSnapshot snapshot, SpaceSnapshot space, TabSnapshot tab, TerminalSessionId? pane = null)
+    {
+        var previous = Focus;
+        var notice = creationNotice;
         Navigate();
-        return EnterPane(snapshot, live);
+        var change = Enter(snapshot, space.MachineId, space, tab, pane);
+        // Refocusing revokes launch feedback but preserves unrelated feedback such as a pending close.
+        if (Focus != previous) return change;
+        return new(change.Viewer, notice == null ? new NoticeTransition.Keep() : new NoticeTransition.Clear(notice));
     }
 
     WorkspaceTransition EnterPane(MultiplexerSnapshot snapshot, PanePlacement live, bool browseOnly = false) =>
