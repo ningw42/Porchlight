@@ -4,10 +4,18 @@ namespace Porchlight.Multiplexer;
 
 public readonly record struct MultiplexerCapabilities(bool CanCreateSpace, bool CanCreateTab, bool CanCloseTab);
 
+public sealed record LaunchTarget(MachineId? Machine, TerminalSessionId? Session = null, bool Exact = false, bool Settling = false);
+
 public enum MachineState { Connected, Connecting, NeedsAttention, Unavailable }
 public sealed record MachineSnapshot(MachineId Id, string DisplayName, bool IsLocal, MachineState State,
-    string StatusLabel, string? OfflineGuidance, ImmutableArray<SpaceSnapshot> Spaces);
-public sealed record SpaceSnapshot(SpaceId Id, MachineId MachineId, string DisplayName, ImmutableArray<TabSnapshot> Tabs);
+    string StatusLabel, string? OfflineGuidance, ImmutableArray<SpaceSnapshot> Spaces, bool Settling = false)
+{
+    public long AddedRevision { get; internal init; }
+    public long DroppedRevision { get; internal init; }
+}
+
+public sealed record SpaceSnapshot(SpaceId Id, MachineId MachineId, string DisplayName, ImmutableArray<TabSnapshot> Tabs,
+    bool Settling = false);
 public sealed record TabSnapshot(TabId Id, SpaceId SpaceId, string Title, string AccessibleLabel, LayoutNode Layout);
 
 public abstract class LayoutNode

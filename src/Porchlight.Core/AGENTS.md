@@ -6,6 +6,7 @@
 
 # Gateway startup and routing
 
+- Keep startup deadlines independent of teardown. Register configuration reads, helpers, process acquisition and probe readers for the adapter to join on disposal. Bind the initial catalog before the session reader starts.
 - Cold-start `herdr-core` only when a discovered same-user local pipe (`\\.\pipe\`, `CurrentUserOnly`) is confirmed absent. Explicit pipes, busy pipes (after a short retry), invalid `HC_SESSION` or consulted `config.toml` files (including duplicate keys), and any failure after connecting fail closed.
 - Probe only fully-qualified candidates. Own the entire `--version` tree in a private kill-on-close job from process creation through completion, even if a shim exits first or the start is abandoned.
 - Start `connect` outside the probe job with the unmodified environment and immediate stdin EOF. On abort, stop only the direct starter so detached daemons survive. For both commands, inherit only their standard handles and never wait for inherited stdio on cancellation (`OperationCanceledException`).
@@ -37,7 +38,7 @@
 - Bind at most one adapter per live session. Capture directory, agents and capabilities together under `gate`, including every watch reversal. Publish outside the gate.
 - During catalog replacement, suppress detach-driven captures until the ledger matches the new directory. Never pair new placements with old agents.
 - With an adapter bound, confirm shell creation only after publishing the matching directory. A launch reply can race an intermediate placement inside a batch.
-- Clear the subscriber under `gate` at teardown. Flush pending captures and finish the empty-catalog signal before `GatewayEnded`. A projection fault during the flush overrides a graceful detach.
+- Run every captured publisher outside the gate, including on final detach. Clear the subscriber and capture the disconnect diagnostic with the empty catalog before `GatewayEnded`. A projection fault during the flush overrides a graceful detach.
 
 # Catalog, layouts, and handoff
 

@@ -231,7 +231,7 @@ public class WindowsLaunchTests
     [TestMethod, DataRow(true), DataRow(false)]
     public async Task ReservedAnonymousPipeFailsClosedThroughRealProductionAdapter(bool explicitTarget)
     {
-        var io = WindowsLaunch.Io with
+        var io = WindowsLaunch.CreateIo() with
         {
             ReadEnvironment = key => key == "HC_SOCKET" ? @"\\.\pipe\ANONYMOUS" : null,
             ReadConfig = _ => null
@@ -461,7 +461,7 @@ public class WindowsLaunchTests
 
     static Task<CoreSession> StartDiscovery(string path, FakeTimeProvider clock, CancellationToken token, bool exhaustLookupBudget = false)
     {
-        var io = WindowsLaunch.Io with
+        var io = WindowsLaunch.CreateIo() with
         {
             ReadEnvironment = key =>
             {
@@ -529,7 +529,7 @@ public class WindowsLaunchTests
     {
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        var acquireCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? acquireWorker = null;
         using var cts = new CancellationTokenSource();
         bool spawnCalled = false;
 
@@ -548,7 +548,7 @@ public class WindowsLaunchTests
                 spawnCalled = true;
                 throw new AssertFailedException("Spawn after preflight cancellation.");
             },
-            acquireCompleted: acquireCompleted);
+            trackWorker: task => acquireWorker = task);
 
         try
         {
@@ -559,7 +559,7 @@ public class WindowsLaunchTests
             // Release the stalled preflight and await completion of the entire acquire worker (including
             // the post-preflight cancellation gate and any spawn path) before asserting zero spawn.
             release.Set();
-            await acquireCompleted.Task.WaitAsync(Limit);
+            await acquireWorker!.WaitAsync(Limit);
             Assert.IsFalse(spawnCalled, "Stalled preflight unblocking after cancel must never spawn a process.");
         }
         finally
@@ -574,7 +574,7 @@ public class WindowsLaunchTests
         using var sandbox = new FakeHcSandbox("version-hang-tree");
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        var acquireCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? acquireWorker = null;
         using var cts = new CancellationTokenSource();
         using var handoff = new ManualResetEventSlim(false);
 
@@ -593,7 +593,7 @@ public class WindowsLaunchTests
                 handoff.Wait(TimeSpan.FromSeconds(10));
                 return process;
             },
-            acquireCompleted: acquireCompleted);
+            trackWorker: task => acquireWorker = task);
 
         try
         {
@@ -611,7 +611,7 @@ public class WindowsLaunchTests
             {
                 // The abandoned acquisition worker must dispose a late start itself.
                 handoff.Set();
-                await acquireCompleted.Task.WaitAsync(Limit);
+                await acquireWorker!.WaitAsync(Limit);
             }
             else
             {
@@ -621,13 +621,13 @@ public class WindowsLaunchTests
             }
             await parent.WaitForExitAsync(TimeSpan.FromSeconds(2));
             await child.WaitForExitAsync(TimeSpan.FromSeconds(2));
-            if (!cancelBeforeStart) Assert.IsFalse(acquireCompleted.Task.IsCompleted, "Handoff was released too early.");
+            if (!cancelBeforeStart) Assert.IsFalse(acquireWorker!.IsCompleted, "Handoff was released too early.");
         }
         finally
         {
             release.Set();
             handoff.Set();
-            await acquireCompleted.Task.WaitAsync(Limit);
+            await acquireWorker!.WaitAsync(Limit);
         }
     }
 

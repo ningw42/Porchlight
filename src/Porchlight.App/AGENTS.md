@@ -23,12 +23,12 @@
 - Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the Backstage terminal when the picker is closed. Allow nested synchronous VT replies on hidden and covered views while dropping user input.
 - Treat our own local detach during space prune as non-disconnecting, and snapshot focus before async close/prune/attach awaits so XAML focus fallback is not mistaken for user navigation.
 - Revoke pending creation selection on navigation, and use 10-second launch/close waits for status feedback only without cancelling the RPC.
-- On `GatewayEnded`, clear the workspace, Backstage and notifications and show the disconnect without awaiting renderers.
-- Retire views in parallel. Close each native `TermControl` on the UI thread only after its own attachment and blink callbacks finish. Window shutdown joins all retiring views and `CoreSession.DisposeAsync()` even after gateway loss.
+- Render startup, live state and disconnects from the same snapshot queue. On `Ended`, clear the workspace, Backstage and notifications and show the adapter status without awaiting renderers.
+- Retire views in parallel. Close each native `TermControl` on the UI thread only after its own attachment and blink callbacks finish. Window shutdown joins all retiring views and `IMultiplexer.DisposeAsync()` even after gateway loss.
 
 # Startup, windows, and WinUI chrome
 
-- Validate launch syntax, font/scheme imports, and storage configuration synchronously before connecting.
+- Validate launch syntax, font/scheme imports, and storage configuration synchronously before opening one adapter per window.
 - Allow catalog browsing immediately while awaiting settings resolution before enabling Settings or mounting views, marshal Core callbacks onto `DispatcherQueue` (dropping late callbacks after settle or close), and keep sticky settings and layout warnings separate from transient status.
 - Size `MainWindow` in physical pixels before `InitializeComponent()` to avoid spurious initial narrow-window sidebar collapse, then configure title bar and `AppTheme` before `Activate()`.
 - Keep `SettingsWindow` modeless and unowned: preserve focus to a previously focused pane on open, never raise `MainWindow` when Settings closes, and close Settings explicitly during async `MainWindow` shutdown while flushing settings independently of the cancelled window lifetime.

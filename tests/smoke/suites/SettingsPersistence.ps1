@@ -79,6 +79,11 @@ try {
         if (!$gatewayStatus.Contains('selected pipe')) {
             throw "Expected explicit --pipe Status mentioning selected pipe, got: $gatewayStatus"
         }
+        $toggle.Toggle()
+        [void](WaitFor 'connection failure stays visible with the sidebar collapsed' {
+            $notice = FindId WorkspaceStatus
+            $notice -and !$notice.Current.IsOffscreen -and $notice.Current.Name -ceq $gatewayStatus
+        })
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     if (Test-Path -LiteralPath (Split-Path $noopFile)) {

@@ -65,7 +65,9 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     // Capture under gate, including the first read. Only immutable inputs cross to the publisher;
     // projection and observer callbacks run outside the gate.
-    internal sealed record CatalogState(MachineDirectory Directory, IReadOnlyList<Agent> Agents, bool CanCreate, bool CanKill);
+    internal sealed record CatalogState(MachineDirectory Directory, IReadOnlyList<Agent> Agents, bool CanCreate, bool CanKill,
+        string? EndMessage);
+    string? catalogEnd;
     Func<CatalogState, Action>? catalogSubscriber;
     bool awaitingPublication;
 
@@ -85,8 +87,8 @@ public sealed partial class CoreSession : IAsyncDisposable
     Action? CaptureCatalog()
     {
         if (catalogSubscriber is not { } capture) return null;
-        if (directory.Machines.Count == 0) catalogSubscriber = null;
-        return capture(new(directory, ledger.Agents(directory), SupportsCreate, SupportsKill));
+        if (catalogEnd != null) catalogSubscriber = null;
+        return capture(new(directory, ledger.Agents(directory), SupportsCreate, SupportsKill, catalogEnd));
     }
 
     // Unlike a general catalog invalidation, an unwatch can reverse a watch before the caller
@@ -153,7 +155,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         }, null, TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan), SendSeen);
     }
 
-    internal static async Task<CoreSession> FromConnectedPipeAsync(Stream pipe, CancellationToken token, TimeProvider time)
+    internal static async Task<CoreSession> FromConnectedPipeAsync(Stream pipe, CancellationToken token, TimeProvider time,
+        Action<CoreSession>? onConnected = null)
     {
         ArgumentNullException.ThrowIfNull(pipe);
         CoreSession? session = null;
@@ -164,6 +167,8 @@ public sealed partial class CoreSession : IAsyncDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10), session.time);
             using var setup = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
             await session.Negotiate(setup.Token).ConfigureAwait(false);
+            // Publish the negotiated baseline before the reader can consume an immediate disconnect.
+            onConnected?.Invoke(session);
             _ = Task.Run(session.Run);
             return session;
         }
@@ -454,6 +459,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             foreach (var lease in attachments.ToArray()) lease.CompleteAndReleaseIfReady();
             directory = new([], []);
             ledger.Close();
+            catalogEnd = fault ?? end.Message;
             flush = CaptureCatalog();
         }
         try
@@ -518,6 +524,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
 
             SessionEnd end;
+            bool detached;
             Action? publish;
             lock (gate)
             {
@@ -534,9 +541,10 @@ public sealed partial class CoreSession : IAsyncDisposable
                 bool unwatch = !lease.Detaching && ledger.Unwatch(lease.Target);
                 publish = unwatch || end.Kind == EndKind.Exited ? CaptureCatalog() : null;
                 lease.EndWire(end);
-                if (closing && !PipeNeeded()) return new(EndKind.Detached, "Detached.");
+                detached = closing && !PipeNeeded();
             }
             publish?.Invoke();
+            if (detached) return new(EndKind.Detached, "Detached.");
             if (end.Kind == EndKind.Exited) CatalogChanged?.Invoke();
         }
     }

@@ -193,7 +193,12 @@ public class SnapshotTests
         CollectionAssert.AreEqual(new[] { "review", "first" }, live.FindSpace(Desk)!.Tabs.Select(t => t.Id.Value).ToArray());
         Assert.AreSame(Editor, live.Sessions[live.Backstage.Single().SessionId]);
         Assert.AreEqual(Shell.Id, live.Agents[0].SessionId);
-        var disconnected = MultiplexerSnapshot.Empty;
+        Assert.AreEqual(ConnectionState.Connected, live.Connection);
+        Assert.IsNull(live.Status);
+        var disconnected = MultiplexerSnapshot.Ended("Lost connection");
+        Assert.AreEqual(ConnectionState.Ended, disconnected.Connection);
+        Assert.AreEqual("Lost connection", disconnected.Status);
+        Assert.AreEqual(long.MaxValue, disconnected.Revision);
         Assert.IsTrue(disconnected.Revision > live.Revision);
         Assert.IsEmpty(disconnected.Machines);
         Assert.IsEmpty(disconnected.Sessions);
@@ -204,8 +209,93 @@ public class SnapshotTests
     }
 
     [TestMethod]
-    public void LiveRevisionsCannotUseTheDisconnectionSentinel()
+    public void NextRemembersDropsAndReplacementsAcrossCoalescedReads()
     {
+        var remote = Machine(Remote);
+        var waiting = remote with { State = MachineState.Connecting };
+        var initial = MultiplexerSnapshot.Connecting(1).Next(default, [waiting, Machine(Owner)], [], [], []);
+        Assert.AreEqual(ConnectionState.Connected, initial.Connection);
+        Assert.AreEqual(2L, initial.Revision);
+        Check(initial, 2, 0);
+        var connected = initial.Next(default, [remote], [], [], []);
+        Check(connected, 2, 0);
+        var renamed = connected.Next(default, [remote with { DisplayName = "Moved" }], [], [], []);
+        Check(renamed, 2, 0);
+        var down = renamed.Next(default, [waiting], [], [], []);
+        Check(down, 2, 5);
+        var offline = down.Next(default, [remote with { State = MachineState.Unavailable }], [], [], []);
+        var recovered = offline.Next(default, [remote], [], [], []);
+        Check(recovered, 2, 5);
+        var removed = recovered.Next(default, [], [], [], []);
+        Check(removed.Next(default, [recovered.Machines.Single()], [], [], []), 9, 0);
+        Check(connected, 2, 0);
+        Check(new MultiplexerSnapshot(1, default, [remote], [], [], []), 0, 0);
+        Assert.Throws<InvalidOperationException>(() => MultiplexerSnapshot.Ended("Done").Next(default, [], [], [], []));
+        Assert.Throws<InvalidOperationException>(() =>
+            MultiplexerSnapshot.Connecting(long.MaxValue - 1).Next(default, [], [], [], []));
+
+        static void Check(MultiplexerSnapshot snapshot, long added, long dropped)
+        {
+            var machine = snapshot.FindMachine(Remote)!;
+            Assert.AreEqual(added, machine.AddedRevision);
+            Assert.AreEqual(dropped, machine.DroppedRevision);
+        }
+    }
+
+    [TestMethod]
+    public void OnlyConnectedMachinesAndEmptySpacesCanBeSettling()
+    {
+        var space = Space();
+        var machine = Machine(Owner, space);
+        Assert.IsFalse(space.Settling);
+        Assert.IsFalse(machine.Settling);
+        var pending = Machine(Owner, space with { Settling = true }) with { Settling = true };
+        var snapshot = new MultiplexerSnapshot(1, default, [pending], [], [], []);
+        Assert.IsTrue(snapshot.FindMachine(Owner)!.Settling);
+        Assert.IsTrue(snapshot.FindSpace(Desk)!.Settling);
+        Assert.Throws<ArgumentException>(() => snapshot.Next(default,
+            [Machine(Owner) with { State = MachineState.Connecting, Settling = true }], [], [], []));
+        Assert.Throws<ArgumentException>(() => snapshot.Next(default,
+            [Machine(Owner, Space(Tab(Pane(Shell))) with { Settling = true })], [Shell], [], []));
+    }
+
+    [TestMethod]
+    public void LaunchDescribesTheRequestEvenWhenItsTargetIsAbsent()
+    {
+        var startup = MultiplexerSnapshot.Connecting(1);
+        Assert.IsNull(startup.Launch);
+        Assert.IsNull(MultiplexerSnapshot.Ended("Failed").Launch);
+        var live = startup.Next(default, [Machine(Owner)], [], [], []);
+        Assert.IsNull(live.Launch);
+        var exact = new LaunchTarget(Owner, Shell.Id, Exact: true, Settling: true);
+        Assert.AreEqual(exact, WithLaunch(exact).Launch);
+        Assert.AreEqual(Shell.Id, WithLaunch(exact with { Settling = false }).Launch!.Session);
+        Assert.AreEqual(Owner, WithLaunch(new(Owner)).Launch!.Machine);
+        Assert.IsNull(WithLaunch(new(null, Exact: true)).Launch!.Machine);
+        Assert.Throws<ArgumentException>(() => WithLaunch(new(null, Shell.Id, Exact: true)));
+        Assert.Throws<ArgumentException>(() => WithLaunch(new(Owner, Shell.Id)));
+        Assert.Throws<ArgumentException>(() => WithLaunch(new(null, Settling: true)));
+
+        MultiplexerSnapshot WithLaunch(LaunchTarget target) => live.Next(default, [], [], [], [], launch: target);
+    }
+
+    [TestMethod]
+    public void StartupProgressAndFailureHaveNoLiveCatalog()
+    {
+        Assert.IsNull(MultiplexerSnapshot.Connecting(1).Status);
+        var progress = MultiplexerSnapshot.Connecting(2, "Starting");
+        Assert.AreEqual(ConnectionState.Connecting, progress.Connection);
+        Assert.AreEqual(2L, progress.Revision);
+        Assert.AreEqual("Starting", progress.Status);
+        Assert.IsEmpty(progress.Machines);
+        Assert.IsEmpty(progress.Sessions);
+        Assert.IsEmpty(progress.Backstage);
+        Assert.IsEmpty(progress.Agents);
+        Assert.AreEqual(default, progress.Capabilities);
+        Assert.IsNull(progress.DiagnosticWarning);
+        Assert.Throws<ArgumentException>(() => MultiplexerSnapshot.Ended(""));
+        Assert.Throws<ArgumentException>(() => MultiplexerSnapshot.Ended(null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MultiplexerSnapshot.Connecting(long.MaxValue));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new MultiplexerSnapshot(long.MaxValue, default, [Machine(Owner)], [], [], []));
     }

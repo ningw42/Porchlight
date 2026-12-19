@@ -13,11 +13,11 @@ namespace Porchlight.Core;
 [SupportedOSPlatform("windows6.0.6000")]
 internal static class WindowsLaunch
 {
-    internal static readonly LaunchIo Io = new(
+    internal static LaunchIo CreateIo(Action<Task>? trackWorker = null) => new(
         Environment.GetEnvironmentVariable,
         File.ReadAllText,
         OpenPipeAsync,
-        (path, cmd, ct) => RunHcAsync(path, cmd, ct));
+        (path, cmd, ct) => RunHcAsync(path, cmd, ct, CheckExecutableExists, HcProcess.Start, trackWorker));
 
     static bool IsMissingWin32Error(WIN32_ERROR error) =>
         error is ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND or ERROR_INVALID_NAME;
@@ -81,14 +81,14 @@ internal static class WindowsLaunch
         CancellationToken cancellationToken,
         Func<string, bool> preflightPath,
         Func<string, HcCommand, CancellationToken, HcProcess> startProcess,
-        TaskCompletionSource? acquireCompleted = null)
+        Action<Task>? trackWorker = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var process = await AcquireProcessAsync(
-            executablePath, command, cancellationToken, preflightPath, startProcess, acquireCompleted).ConfigureAwait(false);
+            executablePath, command, cancellationToken, preflightPath, startProcess, trackWorker).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (process is null) return HcRunResult.NotFound.Value;
-        return await process.WaitForResultAsync(cancellationToken).ConfigureAwait(false);
+        return await process.WaitForResultAsync(cancellationToken, trackWorker).ConfigureAwait(false);
     }
 
     static async Task<HcProcess?> AcquireProcessAsync(
@@ -97,13 +97,13 @@ internal static class WindowsLaunch
         CancellationToken cancellationToken,
         Func<string, bool> preflightPath,
         Func<string, HcCommand, CancellationToken, HcProcess> startProcess,
-        TaskCompletionSource? acquireCompleted)
+        Action<Task>? trackWorker)
     {
         // Both the path check and CreateProcess can block. Cancellation and the worker race
         // to complete the handoff; a late start is still owned and disposed by the worker.
         var acquired = new TaskCompletionSource<HcProcess?>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = cancellationToken.Register(() => acquired.TrySetCanceled(cancellationToken));
-        _ = Task.Run(() =>
+        var worker = Task.Run(() =>
         {
             try
             {
@@ -129,11 +129,8 @@ internal static class WindowsLaunch
             {
                 acquired.TrySetException(ex);
             }
-            finally
-            {
-                acquireCompleted?.TrySetResult();
-            }
         });
+        trackWorker?.Invoke(worker);
         return await acquired.Task.ConfigureAwait(false);
     }
 

@@ -146,7 +146,7 @@ public sealed partial class MainWindow
                 created = await launch;
             }
             if (closing || session != gateway || intent != selectionIntent) return;
-            var next = multiplexer!.ReadCatalog();
+            var next = readCatalog();
             if (next.Directory.LocateRoot(created.Target) is not ({ } machine, { } space) || space.Id != created.Space.Id) return;
             if (spaceId == null) ExpandMachine(machineId);
             ShowScope(next, selection.Enter(next.Directory, machine, space, created.Target));
@@ -204,7 +204,7 @@ public sealed partial class MainWindow
             if (close != null && selectedExit == close)
             {
                 close.KillAccepted();
-                RefreshList(gateway);
+                RefreshSnapshot();
             }
         }
         catch (CoreException ex)
@@ -212,7 +212,7 @@ public sealed partial class MainWindow
             if (closing || session != gateway) return;
             if (close != null && selectedExit == close)
             {
-                RefreshList(gateway); // Capture a removal already published by the gateway before handling refusal.
+                RefreshSnapshot(); // Capture a removal already published by the gateway before handling refusal.
                 close.KillRefused();
             }
             if (CanShowFeedback())

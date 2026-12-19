@@ -92,7 +92,7 @@ public sealed partial class MainWindow
                 host.SetInteractive(card == null);
                 var execution = snapshot.FindMachine(placement.Session.ExecutionMachineId)!;
                 var connection = MountViewer(host, gateway, target, execution.IsLocal, AttachmentRole.Workspace);
-                _ = ObserveRoot(gateway, target, host, connection);
+                _ = ObserveRoot(target, host, connection);
             }
             else
             {
@@ -171,7 +171,7 @@ public sealed partial class MainWindow
     }
 
     // One completion observer per mounted control, independent of how often it is selected.
-    async Task ObserveRoot(CoreSession gateway, TerminalRef target, ViewerHost host, PaneConnection bridge)
+    async Task ObserveRoot(TerminalRef target, ViewerHost host, PaneConnection bridge)
     {
         var end = await bridge.Completion;
         if (closing || !roots.TryGetValue(target, out var current) || current != host) return;
@@ -181,7 +181,7 @@ public sealed partial class MainWindow
         EvictRoot(target);
         // The directory owns the notice when it detaches a dropped or removed route.
         if (!end.IsLocalDetach || shown.Directory.IsAvailable(target.MachineId)) ClearTerminalSelection(end.Message);
-        RefreshList(gateway);
+        RefreshSnapshot();
     }
 
     void ReleaseSelection()
@@ -237,7 +237,7 @@ public sealed partial class MainWindow
         if (card == null) ShowStatus(viewerNotice);
         if (selectedExit == null) return;
         selectedExit.StreamEnded(end.Kind, focused);
-        RefreshList(session);
+        RefreshSnapshot();
     }
 
     partial void ObserveFixtureDelivery(string text, Task delivery);

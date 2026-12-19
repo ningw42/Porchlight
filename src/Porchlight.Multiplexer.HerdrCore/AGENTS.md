@@ -5,10 +5,11 @@
 
 # Publication
 
-- Bind one adapter to one Core session. Subscribe before the initial pull. Capture directory, agents and capabilities under the Core gate, including each watch reversal. Drain in capture order on workers and signal outside both gates.
-- Fail closed with a client-authored diagnostic on invalid projection. Only teardown publishes and signals the empty snapshot, after draining live captures and before gateway completion.
+- Own discovery, cold-start progress, safe startup failures and one Core session per adapter. Bind launch names once against the first capture. Recheck exact placement against its origin, not every pending layout.
+- Subscribe before the initial pull. Capture directory, agents and capabilities under the Core gate, including each watch reversal. Drain in capture order on workers and signal outside both gates.
+- Drain live captures through `Next` before signaling `Ended` and completing the gateway. A projection failure overrides graceful detach. Join publishers and renderers on disposal, not on disconnect.
 
 # Temporary bridge
 
-- Keep the paired read and translations on the concrete adapter only. Use the directory paired with the rendered snapshot, never a second live read.
+- Keep the paired read and translations on the concrete adapter only. Read the directory and live session paired with the rendered snapshot, never a second live read.
 - Retire public selection mappings in M2, creation routes in M5, tab routes in M6, and session routes and the paired read in M7. Move Core internals here and drop the Core reference in M8. See the [roadmap](../../docs/roadmaps/multiplexer.md).
