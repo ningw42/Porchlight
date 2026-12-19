@@ -9,14 +9,14 @@ public enum AttachmentRole { Workspace, Auxiliary }
 /// One viewer lease. Keeping an old lease (for example, in a late UI callback) never
 /// grants access to the session's next terminal, even if the core reuses a channel.
 internal sealed class AttachmentLease(CoreSession session, object gate, int requestId, TerminalRef target,
-    string requestAddress, ITerminalOutput sink, AttachmentRole role, string? originId) : ITerminalAttachment
+    string requestAddress, ITerminalOutput output, AttachmentRole role, string? originId) : ITerminalAttachment
 {
     readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<AttachmentEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    readonly Queue<Frame> output = new();
+    readonly Queue<Frame> frames = new();
     int pendingBytes;
     Task? worker;
-    ITerminalOutput? consume = sink;
+    ITerminalOutput? sink = output;
     AttachmentEnd? wireEnd;
     AttachmentEnd detachEnd = new(AttachmentEndKind.Detached, null);
     volatile bool ending;
@@ -28,7 +28,7 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
     internal ITimer? Deadline { get; set; }
     internal AttachmentEnd? Retirement { get; private set; }
     internal bool WireClosed => wireEnd != null;
-    bool OutputRevoked => consume == null;
+    bool OutputRevoked => sink == null;
     internal int RequestId { get; } = requestId;
     internal TerminalRef Target { get; } = target;
     internal string RequestAddress { get; } = requestAddress;
@@ -91,7 +91,7 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
 
     void Enqueue(Frame frame)
     {
-        output.Enqueue(frame);
+        frames.Enqueue(frame);
         worker ??= Task.Run(Drain);
     }
 
@@ -100,10 +100,10 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
         while (true)
         {
             Frame frame;
-            ITerminalOutput callback;
+            ITerminalOutput admittedSink;
             lock (gate)
             {
-                if (!output.TryDequeue(out frame))
+                if (!frames.TryDequeue(out frame))
                 {
                     worker = null;
                     CompleteAndReleaseIfReady();
@@ -111,13 +111,13 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
                 }
                 // Revocation clears the queue under this same gate. Once admitted,
                 // the callback belongs to the worker that Completion joins.
-                callback = consume!;
+                admittedSink = sink!;
             }
             bool delivered;
             try
             {
-                if (frame.Kind == Kind.Close) callback.EndOfStream();
-                else callback.Write(frame.Bytes);
+                if (frame.Kind == Kind.Close) admittedSink.EndOfStream();
+                else admittedSink.Write(frame.Bytes);
                 delivered = true;
             }
             catch (Exception) { delivered = false; }
@@ -165,8 +165,8 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
     void RevokeOutput()
     {
         ending = true;
-        consume = null;
-        output.Clear();
+        sink = null;
+        frames.Clear();
         pendingBytes = 0;
     }
 
@@ -221,7 +221,7 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
         if (worker != null) return;
         if (wireEnd != null) session.Release(this);
         if ((Retirement ?? wireEnd) is not { } end) return;
-        consume = null;
+        sink = null;
         ready.TrySetResult(false);
         ended.TrySetResult(end);
     }

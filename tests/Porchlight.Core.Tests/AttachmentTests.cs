@@ -436,6 +436,29 @@ public class AttachmentTests
         await Rejected(mux.Attach(target, new(24, 80), new TestOutput()), AttachmentEndKind.Detached);
     }
 
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task ConnectedDisownmentAfterReparentingForgetsTheOfflineOrigin(bool backstage)
+    {
+        using var p = new Peer();
+        const string remote = "studio/t74";
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(), Peer.Owned(remote), AttachmentPeer.Child("t8", remote)], remote: true);
+        var target = mux.SessionId("t8");
+        await p.PollRemote(Peer.Studio, "studio", "unreachable");
+        await Rejected(mux.Attach(target, new(24, 80), new TestOutput()), AttachmentEndKind.Detached);
+
+        // The old origin stays offline. Only the placement changes, not the machine roster.
+        await p.Missed(81, Peer.Owned(), Peer.Owned(remote), backstage ? AttachmentPeer.Child() : Peer.Owned("t8"));
+        await p.ListMachines(Peer.Machine(state: "unreachable"));
+        await p.Fence();
+        var lease = await p.Attach(mux, address: "t8");
+        int bytes = await p.WriteTerminalEvent(82, backstage ? Peer.Address : "t8", "labels", new { labels = new { } });
+        Assert.IsEmpty(await p.Expect(4, 2));
+        await p.Credit(9, bytes);
+        await p.Write(4, 2, []);
+        Assert.AreEqual(new AttachmentEnd(AttachmentEndKind.Unavailable, "Detached."), await lease.Completion.WaitAsync(Limit));
+        await Rejected(mux.Attach(target, new(24, 80), new TestOutput()), AttachmentEndKind.Unavailable);
+    }
+
     public enum Route { Pane, Execution, Origin }
     public enum Loss { Offline, Reassigned, Unplaced }
 

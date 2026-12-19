@@ -250,6 +250,12 @@ public sealed partial class CoreSession
         lock (gate)
         {
             if (directory.Machines != next.Machines) RememberDroppedRoutes(next);
+            // A resync can restore a session under a new origin without a roster change.
+            if (droppedRoutes.Count != 0)
+            {
+                foreach (var pane in next.Terminals) droppedRoutes.Remove(pane.Target);
+                foreach (var card in next.Backstage) droppedRoutes.Remove(card.Target);
+            }
             directory = next;
             awaitingPublication = catalogSubscriber != null;
             // Track the displayed selection independently of the cached leases.
@@ -269,7 +275,7 @@ public sealed partial class CoreSession
                 if (!directory.IsAvailable(lease.Target.MachineId) || lease.OriginId != null &&
                     (!directory.IsAvailable(lease.OriginId) || directory.OfflineSessions.Contains(lease.Target)))
                     BeginDetach(lease, publishingCatalog: true);
-                else if (Disowned(lease.Target, lease.OriginId == null ? AttachmentRole.Workspace : AttachmentRole.Auxiliary))
+                else if (lease.OriginId != null ? catalog.IsLive(lease.Target) : Disowned(lease.Target))
                     BeginDetach(lease, new(AttachmentEndKind.Unavailable, "Detached."), publishingCatalog: true);
             }
             ledger.Publish(next, change);
@@ -291,6 +297,5 @@ public sealed partial class CoreSession
     }
 
     // Reader under gate. A still-live tab losing ownership isn't an exit, even after an accepted kill.
-    bool Disowned(TerminalRef target, AttachmentRole role = AttachmentRole.Workspace) =>
-        !directory.IsAvailable(target.MachineId) || catalog.IsLive(target) && !directory.Contains(target, role);
+    bool Disowned(TerminalRef target) => catalog.IsLive(target) && !directory.Contains(target, AttachmentRole.Workspace);
 }
