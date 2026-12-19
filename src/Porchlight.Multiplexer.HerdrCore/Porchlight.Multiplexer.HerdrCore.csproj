@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Porchlight.Core.Tests" />
     <ProjectReference Include="../Porchlight.Multiplexer/Porchlight.Multiplexer.csproj" />
     <ProjectReference Include="../Porchlight.Core/Porchlight.Core.csproj" />
   </ItemGroup>

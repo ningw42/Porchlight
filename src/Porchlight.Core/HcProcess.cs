@@ -109,7 +109,7 @@ internal sealed class HcProcess : IDisposable
         }
     }
 
-    internal async Task<HcRunResult.Exited> WaitForResultAsync(CancellationToken cancellationToken)
+    internal async Task<HcRunResult.Exited> WaitForResultAsync(CancellationToken cancellationToken, Action<Task>? trackWorker)
     {
         var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var wait = ThreadPool.RegisterWaitForSingleObject(processHandle, (_, _) => exited.TrySetResult(), null,
@@ -117,6 +117,7 @@ internal sealed class HcProcess : IDisposable
         try
         {
             var output = stdout is null ? null : Task.Run(() => ReadVersion(stdout));
+            if (output != null) trackWorker?.Invoke(output);
             await exited.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             if (!PInvoke.GetExitCodeProcess(processHandle.SafeWaitHandle, out uint code)) throw new Win32Exception();
             var prefix = output is null ? "" : await output.WaitAsync(cancellationToken).ConfigureAwait(false);

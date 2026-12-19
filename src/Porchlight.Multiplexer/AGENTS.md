@@ -7,4 +7,6 @@
 # Observation
 
 - Treat `SnapshotChanged` as invalidation only. Pull `CurrentSnapshot` once per repaint, including capabilities and diagnostics.
-- Revisions increase within one connection. Reserve `MultiplexerSnapshot.Empty` (the maximum revision) for its terminal state.
+- Advance from optional startup progress to live revisions to terminal `Ended` (maximum revision). Startup can fail directly. Only live snapshots carry a catalog; only non-live snapshots carry adapter status.
+- Chain live publications with `Next` so machine replacements and drops survive coalesced reads. A pinned launch target need not be present in the catalog.
+- Complete disposal only after startup, workers, callbacks and renderers have stopped.

@@ -1,6 +1,6 @@
 namespace Porchlight.Multiplexer;
 
-public interface IMultiplexer
+public interface IMultiplexer : IAsyncDisposable
 {
     MultiplexerSnapshot CurrentSnapshot { get; }
 

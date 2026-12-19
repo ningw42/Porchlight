@@ -6,10 +6,10 @@ namespace Porchlight.Multiplexer.HerdrCore;
 public sealed partial class HerdrCoreMultiplexer
 {
     // Remove in M7 with the last Core consumers.
-    public (MultiplexerSnapshot Snapshot, MachineDirectory Directory) ReadCatalog()
+    public (MultiplexerSnapshot Snapshot, MachineDirectory Directory, CoreSession? Session) ReadCatalog()
     {
         var current = published;
-        return (current.Snapshot, current.Directory);
+        return (current.Snapshot, current.Directory, current.Session);
     }
 
     // M2: make private when window selection uses opaque machine IDs.

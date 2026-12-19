@@ -2,6 +2,8 @@ using System.Collections.Immutable;
 
 namespace Porchlight.Multiplexer;
 
+public enum ConnectionState { Connecting, Connected, Ended }
+
 public sealed class MultiplexerSnapshot
 {
     readonly Dictionary<MachineId, MachineSnapshot> machinesById = [];
@@ -10,9 +12,33 @@ public sealed class MultiplexerSnapshot
     readonly Dictionary<TerminalSessionId, PanePlacement> placements = [];
     readonly Dictionary<TerminalSessionId, BackstageEntry> backstageById;
 
-    // A disconnected multiplexer never publishes again. Its sentinel sorts after all live revisions.
-    public static MultiplexerSnapshot Empty { get; } = new();
-    private MultiplexerSnapshot() : this(0, default, [], [], [], []) => Revision = long.MaxValue;
+    public static MultiplexerSnapshot Connecting(long revision, string? status = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(revision, long.MaxValue);
+        return new(revision, ConnectionState.Connecting, status);
+    }
+
+    public static MultiplexerSnapshot Ended(string status)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(status);
+        return new(long.MaxValue, ConnectionState.Ended, status);
+    }
+
+    MultiplexerSnapshot(long revision, ConnectionState connection, string? status)
+    {
+        Revision = revision;
+        Connection = connection;
+        Status = status;
+        Machines = [];
+        Sessions = ImmutableDictionary<TerminalSessionId, TerminalSessionSnapshot>.Empty;
+        Backstage = [];
+        backstageById = [];
+        Agents = [];
+    }
+
+    public ConnectionState Connection { get; }
+    public string? Status { get; }
+    public LaunchTarget? Launch { get; }
     public long Revision { get; }
     public MultiplexerCapabilities Capabilities { get; }
     public ImmutableArray<MachineSnapshot> Machines { get; }
@@ -30,10 +56,17 @@ public sealed class MultiplexerSnapshot
 
     public MultiplexerSnapshot(long revision, MultiplexerCapabilities capabilities, IEnumerable<MachineSnapshot> machines,
         IEnumerable<TerminalSessionSnapshot> sessions, IEnumerable<BackstageEntry> backstage, IEnumerable<AgentSnapshot> agents,
-        string? diagnosticWarning = null)
+        string? diagnosticWarning = null, LaunchTarget? launch = null)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(revision, long.MaxValue);
+        if (launch is { Session: not null } && (launch.Machine == null || !launch.Exact) ||
+            launch is { Machine: null, Settling: true })
+            throw new ArgumentException("Invalid launch target.", nameof(launch));
+        if (launch?.Machine is { } machine) Identifier.Require(machine.Value);
+        if (launch?.Session is { } target) Identifier.Require(target.Value);
+        Launch = launch;
         Revision = revision;
+        Connection = ConnectionState.Connected;
         Capabilities = capabilities;
         Machines = [.. machines];
         Sessions = sessions.ToDictionary(s => s.Id).AsReadOnly();
@@ -52,6 +85,23 @@ public sealed class MultiplexerSnapshot
         ValidateAgents();
         if (Sessions.Count != placements.Count + Backstage.Length)
             throw new ArgumentException("Every session must occupy a pane or be in Backstage.");
+    }
+
+    public MultiplexerSnapshot Next(MultiplexerCapabilities capabilities, IEnumerable<MachineSnapshot> machines,
+        IEnumerable<TerminalSessionSnapshot> sessions, IEnumerable<BackstageEntry> backstage, IEnumerable<AgentSnapshot> agents,
+        string? diagnosticWarning = null, LaunchTarget? launch = null)
+    {
+        if (Revision >= long.MaxValue - 1) throw new InvalidOperationException("No live revision remains.");
+        long next = Revision + 1;
+        return new(next, capabilities, machines.Select(Stamp), sessions, backstage, agents, diagnosticWarning, launch);
+
+        MachineSnapshot Stamp(MachineSnapshot machine)
+        {
+            if (FindMachine(machine.Id) is not { } old)
+                return machine with { AddedRevision = next, DroppedRevision = 0 };
+            bool dropped = old.State == MachineState.Connected && machine.State != MachineState.Connected;
+            return machine with { AddedRevision = old.AddedRevision, DroppedRevision = dropped ? next : old.DroppedRevision };
+        }
     }
 
     void ValidateAgents()
@@ -101,14 +151,16 @@ public sealed class MultiplexerSnapshot
             Identifier.Require(machine.Id.Value);
             machinesById.Add(machine.Id, machine);
             if (!Enum.IsDefined(machine.State) || machine.Spaces.IsDefault ||
-                machine.State != MachineState.Connected && !machine.Spaces.IsEmpty)
-                throw new ArgumentException("Only connected machines can own spaces.");
+                machine.State != MachineState.Connected && (!machine.Spaces.IsEmpty || machine.Settling))
+                throw new ArgumentException("Only connected machines can own spaces or be settling.");
             foreach (var space in machine.Spaces)
             {
                 Identifier.Require(space.Id.Value);
                 spacesById.Add(space.Id, space);
                 if (space.MachineId != machine.Id || space.Tabs.IsDefault)
                     throw new ArgumentException("Invalid space or owning machine.");
+                if (space.Settling && !space.Tabs.IsEmpty)
+                    throw new ArgumentException("Only empty spaces can be settling.");
                 foreach (var tab in space.Tabs)
                 {
                     Identifier.Require(tab.Id.Value);

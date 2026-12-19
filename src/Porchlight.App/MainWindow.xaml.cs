@@ -9,14 +9,13 @@ using Porchlight.Core.Configuration;
 using Porchlight.Multiplexer;
 using Porchlight.Multiplexer.HerdrCore;
 using Windows.Graphics;
-using Catalog = (Porchlight.Multiplexer.MultiplexerSnapshot Snapshot, Porchlight.Core.MachineDirectory Directory);
+using Catalog = (Porchlight.Multiplexer.MultiplexerSnapshot Snapshot, Porchlight.Core.MachineDirectory Directory, Porchlight.Core.CoreSession? Session);
 
 namespace Porchlight.App;
 
 public sealed partial class MainWindow : Window
 {
     readonly CancellationTokenSource lifetime = new();
-    readonly CoreConnector connector = new();
     readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
     readonly WorkspaceSelection selection = new(TimeProvider.System);
@@ -24,21 +23,21 @@ public sealed partial class MainWindow : Window
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
-    CoreSession? session;
+    CoreSession? session => shown.Session;
     internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     PaneConnection? paneBeforeSettingsFocus;
-    HerdrCoreMultiplexer? multiplexer;
+    IMultiplexer? multiplexer;
+    Func<Catalog> readCatalog = null!; // Temporary M3–M7 bridge on the same adapter.
     CatalogRefreshQueue? refreshes;
-    Catalog shown = (MultiplexerSnapshot.Empty, new([], []));
+    Catalog shown = (MultiplexerSnapshot.Connecting(0), new([], []), null);
     MachineSnapshot? SelectedMachine => selection.Machine is { } machine
         ? shown.Snapshot.FindMachine(HerdrCoreMultiplexer.MachineIdOf(machine)) : null;
     SpaceSnapshot? SelectedSpace => selection.Machine is { } machine && selection.Space is { } space
         ? shown.Snapshot.FindSpace(HerdrCoreMultiplexer.SpaceIdOf(machine, space)) : null;
     TerminalSessionId? RequestedSession => requested == null ? null : HerdrCoreMultiplexer.SessionIdOf(requested);
     Task<SettingsStore>? loadingSettings;
-    Task? connecting, retiringSession;
     bool closing, mayClose, updatingSelection, showingDisconnect;
     long selectionIntent;
     long? createIntent;
@@ -91,17 +90,17 @@ public sealed partial class MainWindow : Window
             e.Cancel = true;
             if (closing) return;
             closing = true;
+            StopRefreshes();
+            var stop = multiplexer?.DisposeAsync() ?? ValueTask.CompletedTask;
             var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             var stopCard = RetireCardView();
             ClearSelection();
             EvictRoots(new([], []));
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
-            var stop = session?.DisposeAsync().AsTask() ?? retiringSession;
             var flush = FlushSettingsOnCloseAsync();
-            if (connecting != null) await connecting;
             await Task.WhenAll(retiringViews.Values.Append(stopCard));
-            if (stop != null) await stop;
+            await stop;
             await stopNotifications;
             var flushError = await flush;
             if (flushError != null) await NotifySettingsSaveFailureAsync(flushError);
@@ -132,7 +131,14 @@ public sealed partial class MainWindow : Window
             Title = "Porchlight · Windows Terminal font";
 
         loadingSettings = LoadSettingsAsync(storageRoot, system);
-        connecting = ConnectAsync(options.Pipe);
+        var adapter = DesktopApp.OpenMultiplexer(options);
+        multiplexer = adapter;
+        readCatalog = adapter.ReadCatalog;
+        var dispatcher = DispatcherQueue;
+        DispatcherQueueHandler? handler = null;
+        refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
+        multiplexer.SnapshotChanged += refreshes.Post;
+        RefreshSnapshot();
         StartHyperlinkFixture();
     }
 
@@ -223,42 +229,11 @@ public sealed partial class MainWindow : Window
         LayoutStatus.Visibility = warning == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    async Task ConnectAsync(string? explicitPipe)
+    void StopRefreshes()
     {
-        bool pending = true;
-        ShowStatus();
-        try
-        {
-            var s = await connector.ConnectAsync(
-                explicitPipe,
-                onStarting: () => DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (pending && !closing) ShowStatus("Starting herdr-core…");
-                }),
-                cancellationToken: lifetime.Token);
-            pending = false;
-            // Subscribing projects the first catalog synchronously, just like a reader update.
-            var adapter = await Task.Run(() => new HerdrCoreMultiplexer(s));
-            if (closing) { await s.DisposeAsync(); return; }
-            session = s;
-            multiplexer = adapter;
-            ShowStatus();
-            var dispatcher = DispatcherQueue;
-            DispatcherQueueHandler? handler = null;
-            refreshes = new CatalogRefreshQueue(
-                drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), () => RefreshList(s));
-            multiplexer.SnapshotChanged += refreshes.Post;
-            RefreshList(s, initial: true);
-            _ = WatchGateway(s);
-        }
-        catch (OperationCanceledException) when (closing) { }
-        catch (CoreException ex) { ShowStatus(ex.Message); }
-        catch { ShowStatus("Cannot connect to the configured gateway."); }
-        finally
-        {
-            pending = false;
-            if (!closing) Controls();
-        }
+        if (refreshes == null) return;
+        multiplexer!.SnapshotChanged -= refreshes.Post;
+        refreshes = null;
     }
 
     readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
@@ -345,22 +320,45 @@ public sealed partial class MainWindow : Window
         if (sender is Storyboard finished && finished == sidebarAnimation) UpdateSidebar();
     }
 
-    void RefreshList(CoreSession s, bool initial = false)
+    void RefreshSnapshot()
     {
-        if (session != s || closing) return;
-        var next = multiplexer!.ReadCatalog();
-        if (initial) selection.Start(next.Directory, options.Machine, options.Select, options.Browse);
+        if (closing || refreshes == null) return;
+        var next = readCatalog();
+        var snapshot = next.Snapshot;
+        if (snapshot.Connection == ConnectionState.Connecting)
+        {
+            shown = next;
+            ShowStatus(snapshot.Status ?? "");
+            Controls();
+            return;
+        }
+        if (snapshot.Connection == ConnectionState.Ended)
+        {
+            bool wasConnected = shown.Snapshot.Connection == ConnectionState.Connected;
+            StopRefreshes();
+            ClearSelection();
+            selection.Enter(next.Directory, null, null);
+            notifications?.Clear();
+            ShowScope(next);
+            ShowStatus(snapshot.Status!, disconnected: wasConnected);
+            return;
+        }
+        if (shown.Snapshot.Connection == ConnectionState.Connecting)
+        {
+            ShowStatus();
+            selection.Start(next.Directory, options.Machine, options.Select, options.Browse);
+        }
         var previous = selection.LayoutTimeout;
         var entry = selection.Refresh(next.Directory, requested);
-        if (selection.LayoutTimeout is { } timeout && timeout != previous) _ = FinishLateLayout(s, timeout);
+        if (selection.LayoutTimeout is { } timeout && timeout != previous) _ = FinishLateLayout(timeout);
         ShowScope(next, entry);
         if (entry?.Card is { } child) OpenCard(HerdrCoreMultiplexer.SessionIdOf(child.Target));
     }
 
-    async Task FinishLateLayout(CoreSession s, Task timeout)
+    async Task FinishLateLayout(Task timeout)
     {
         await timeout;
-        if (selection.LayoutTimeout == timeout) RefreshList(s);
+        if (selection.LayoutTimeout == timeout) refreshes?.Post();
     }
 
     void ShowScope(Catalog next, WorkspaceEntry? entry = null)
@@ -371,7 +369,7 @@ public sealed partial class MainWindow : Window
         updatingSelection = true;
         try
         {
-            var (snapshot, catalog) = next;
+            var (snapshot, catalog, _) = next;
             var machine = selection.Machine;
             var handoff = entry == null ? ReconcileExit(catalog) : null;
             shown = next;
@@ -533,30 +531,12 @@ public sealed partial class MainWindow : Window
         if (TerminalTabs == null || SettingsButton == null) return;
         SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
         SidebarMode.IsEnabled = !closing;
-        MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && session != null;
+        MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && shown.Snapshot.Connection == ConnectionState.Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
         var capabilities = shown.Snapshot.Capabilities;
         bool canCreate = !closing && !createIntent.HasValue;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
             group.CanCreateSpace = canCreate && capabilities.CanCreateSpace && group.Machine.State == MachineState.Connected;
         TerminalTabs.IsAddTabButtonVisible = canCreate && capabilities.CanCreateTab && SelectedSpace != null;
-    }
-
-    async Task WatchGateway(CoreSession s)
-    {
-        var end = await s.GatewayEnded;
-        if (session != s || closing) return;
-        // Clear the UI now, but keep the full teardown barrier for AppWindow.Closing.
-        retiringSession = s.DisposeAsync().AsTask();
-        ClearSelection();
-        session = null;
-        var empty = multiplexer!.ReadCatalog();
-        multiplexer.SnapshotChanged -= refreshes!.Post;
-        refreshes = null;
-        multiplexer = null;
-        selection.Enter(empty.Directory, null, null);
-        notifications?.Clear();
-        ShowScope(empty);
-        ShowStatus(end.Message, disconnected: true);
     }
 }

@@ -1,11 +1,12 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.Versioning;
 
 namespace Porchlight.Core;
 
-/// Stateless local gateway connector: resolves the target pipe, connects directly when listening,
+/// One local gateway connection attempt: resolves the target pipe, connects directly when listening,
 /// or starts a local herdr-core daemon on confirmed discovered-pipe absence before negotiating a session.
-public sealed class CoreConnector
+internal sealed class CoreConnector
 {
     const int DiscoveredInitialOpenTimeoutMs = 150;
     const int DirectBusyRetryTimeoutMs = 1850;
@@ -28,9 +29,14 @@ public sealed class CoreConnector
 
     readonly LaunchIo io;
     readonly TimeProvider time;
+    readonly ConcurrentQueue<Task> workers = new();
 
     [SupportedOSPlatform("windows6.0.6000")]
-    public CoreConnector() : this(WindowsLaunch.Io, TimeProvider.System) { }
+    public CoreConnector()
+    {
+        io = WindowsLaunch.CreateIo(workers.Enqueue);
+        time = TimeProvider.System;
+    }
 
     internal CoreConnector(LaunchIo io, TimeProvider time)
     {
@@ -43,20 +49,22 @@ public sealed class CoreConnector
     public Task<CoreSession> ConnectAsync(
         string? explicitPipe = null,
         Action? onStarting = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<CoreSession>? onConnected = null)
     {
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<CoreSession>(cancellationToken);
 
         // Always dispatch off the caller's thread/SynchronizationContext so config reads cannot
         // block the UI dispatcher and onStarting never runs on the UI thread.
-        return Task.Run(() => ConnectCoreAsync(explicitPipe, onStarting, cancellationToken), cancellationToken);
+        return Task.Run(() => ConnectCoreAsync(explicitPipe, onStarting, cancellationToken, onConnected), cancellationToken);
     }
 
     async Task<CoreSession> ConnectCoreAsync(
         string? explicitPipe,
         Action? onStarting,
-        CancellationToken callerToken)
+        CancellationToken callerToken,
+        Action<CoreSession>? onConnected)
     {
         callerToken.ThrowIfCancellationRequested();
         using var overallBudget = new CancellationTokenSource(OverallAttemptBudget, time);
@@ -77,7 +85,7 @@ public sealed class CoreConnector
         {
             var stream = await TryInitialOpenAsync(endpoint, ct).ConfigureAwait(false);
             if (stream != null)
-                return await CoreSession.FromConnectedPipeAsync(stream, ct, time).ConfigureAwait(false);
+                return await CoreSession.FromConnectedPipeAsync(stream, ct, time, onConnected).ConfigureAwait(false);
 
             ct.ThrowIfCancellationRequested();
             if (endpoint.IsExplicit)
@@ -90,7 +98,7 @@ public sealed class CoreConnector
 
             var reopened = await OpenRequiredPipeAsync(
                 endpoint, PostStartOpenTimeoutMs, PostStartNoAnswerMessage, PostStartNoAnswerMessage, ct).ConfigureAwait(false);
-            return await CoreSession.FromConnectedPipeAsync(reopened, ct, time).ConfigureAwait(false);
+            return await CoreSession.FromConnectedPipeAsync(reopened, ct, time, onConnected).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
         {
@@ -101,7 +109,7 @@ public sealed class CoreConnector
     async Task<CoreEndpoint> ResolveEndpointAsync(string? explicitPipe, CancellationToken ct)
     {
         var resolveTask = Task.Run(() => ResolveEndpoint(explicitPipe), CancellationToken.None);
-        ObserveInBackground(resolveTask);
+        workers.Enqueue(resolveTask);
         var endpoint = await resolveTask.WaitAsync(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         return endpoint;
@@ -203,7 +211,7 @@ public sealed class CoreConnector
             try
             {
                 var runTask = io.RunHc(candidate, HcCommand.Version, probeLinked.Token);
-                ObserveInBackground(runTask);
+                workers.Enqueue(runTask);
                 result = await runTask.WaitAsync(probeLinked.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -257,7 +265,7 @@ public sealed class CoreConnector
         try
         {
             var runTask = io.RunHc(executable, HcCommand.Connect, starterLinked.Token);
-            ObserveInBackground(runTask);
+            workers.Enqueue(runTask);
             result = await runTask.WaitAsync(starterLinked.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -283,8 +291,15 @@ public sealed class CoreConnector
             throw new CoreException("herdr-core failed to start. Check the core logs and reopen Porchlight.");
     }
 
-    static void ObserveInBackground(Task task) =>
-        _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+    // A phase deadline stops waiting for its result, not necessarily the underlying work.
+    // ConnectAsync stays bounded; the adapter joins the remaining work separately on close.
+    internal async Task JoinWorkersAsync()
+    {
+        // A helper can register its output reader before it finishes. Its result or timeout
+        // was already handled by ConnectAsync; late errors must not replace that diagnostic.
+        while (workers.TryDequeue(out var worker))
+            await worker.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
 
     static IEnumerable<string> EnumerateCandidates(Func<string, string?> readEnvironment, Action onLookupEnvironmentError)
     {
