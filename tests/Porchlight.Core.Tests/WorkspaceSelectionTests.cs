@@ -20,7 +20,7 @@ public class WorkspaceSelectionTests
     static readonly TabSnapshot Edit = new(Editor, Work, "Edit", "Edit", new PaneNode(Left));
     static readonly TabSnapshot Run = new(Shell, Work, "Run", "Run", new PaneNode(Prompt));
     static readonly SpaceSnapshot Project = new(Work, Remote, "Project", [Edit, Run]);
-    static readonly MachineSnapshot Server = new(Remote, "Server", false, MachineState.Connected, "", null, [Project]);
+    static readonly MachineSnapshot RemoteMachine = new(Remote, "Remote", false, MachineState.Connected, "", null, [Project]);
     static readonly MachineSnapshot Local = new(Home, "Home", true, MachineState.Connected, "", null,
         [new(Other, Home, "Other", [new(new("chart"), Other, "Map", "Map", new PaneNode(Map))])]);
     static readonly TerminalSessionSnapshot[] BothMachines = [new(Left, Remote, ""), new(Prompt, Remote, ""), new(Map, Home, "")];
@@ -30,17 +30,27 @@ public class WorkspaceSelectionTests
     {
         using var window = OpenWindow();
         Assert.IsNull(window.Refresh(Connecting));
-        var snapshot = Connecting.Next(default, [Server, Local with { IsLocal = hasLocal }], BothMachines, [], []);
+        var snapshot = Connecting.Next(default, [RemoteMachine, Local with { IsLocal = hasLocal }], BothMachines, [], []);
         Assert.AreEqual(hasLocal ? Map : Left, window.Refresh(snapshot)?.Pane);
         Assert.AreEqual(hasLocal ? Home : Remote, window.Machine);
         Assert.AreEqual(hasLocal ? Other : Work, window.Space);
         Assert.IsNull(window.Refresh(snapshot, window.Focus));
     }
 
+    [TestMethod]
+    public void DefaultLaunchWithNoMachinesDoesNotReportARequestedMachine()
+    {
+        using var window = OpenWindow();
+        var empty = Connecting.Next(default, [], [], [], []);
+        Assert.AreEqual(new WorkspaceEntry(), window.Refresh(empty));
+        Assert.IsNull(window.Machine);
+        Assert.IsNull(window.Refresh(empty));
+    }
+
     static readonly TabSnapshot Split = Edit with {
         Layout = new SplitNode(SplitDirection.Horizontal, .4, new PaneNode(Left), new PaneNode(Right))
     };
-    static readonly MachineSnapshot Tiled = Server with { Spaces = [Project with { Tabs = [Run, Split] }] };
+    static readonly MachineSnapshot Tiled = RemoteMachine with { Spaces = [Project with { Tabs = [Run, Split] }] };
     static MultiplexerSnapshot WithSplit(MultiplexerSnapshot previous, LaunchTarget? launch = null) =>
         previous.Next(default, [Tiled], [new(Left, Remote, ""), new(Right, Remote, ""), new(Prompt, Remote, "")], [], [], launch: launch);
 
@@ -64,7 +74,7 @@ public class WorkspaceSelectionTests
         Assert.AreEqual(Prompt, second.EnterSpace(live, Remote, Work).Pane);
         Assert.AreEqual(Left, second.ChooseTab(live, Editor)?.Pane);
 
-        var closed = live.Next(default, [Server with { Spaces = [Project with { Tabs = [Run, Edit] }] }],
+        var closed = live.Next(default, [RemoteMachine with { Spaces = [Project with { Tabs = [Run, Edit] }] }],
             [new(Left, Remote, ""), new(Prompt, Remote, "")], [], []);
         Assert.AreEqual(Left, window.EnterSpace(closed, Remote, Work).Pane);
     }
@@ -73,7 +83,7 @@ public class WorkspaceSelectionTests
     public void MachineAndExactLaunchRespectBrowseAndPlaceTheExactSplitPane(bool browse)
     {
         using var normal = OpenWindow(browse);
-        var machine = Connecting.Next(default, [Local, Server], BothMachines, [], [], launch: new(Remote));
+        var machine = Connecting.Next(default, [Local, RemoteMachine], BothMachines, [], [], launch: new(Remote));
         Assert.AreEqual(browse ? null : Left, normal.Refresh(machine)?.Pane);
         Assert.AreEqual(Remote, normal.Machine);
         Assert.AreEqual(Work, normal.Space);
@@ -86,12 +96,26 @@ public class WorkspaceSelectionTests
         Assert.AreEqual(browse ? null : Right, exact.Focus);
     }
 
+    [TestMethod, DataRow(MachineState.Connecting), DataRow(MachineState.Unavailable)]
+    public void ExactLaunchOnAnOfflineMachineLeavesNoStaleNoticeWhenItConnects(MachineState state)
+    {
+        using var window = OpenWindow();
+        var launch = new LaunchTarget(Remote, Right, Exact: true);
+        var offline = Connecting.Next(default, [RemoteMachine with { State = state, Spaces = [], OfflineGuidance = "Offline" }],
+            [], [], [], launch: launch);
+        Assert.AreEqual(new WorkspaceEntry(), window.Refresh(offline));
+        Assert.AreEqual(Remote, window.Machine);
+        Assert.IsNull(window.Refresh(WithSplit(offline, launch)));
+        Assert.IsNull(window.Space);
+        Assert.IsNull(window.Focus);
+    }
+
     [TestMethod, DataRow(false, false), DataRow(false, true), DataRow(true, true)]
     public void MissingOrMismatchedLaunchFailsImmediatelyDespiteUnrelatedPendingLayouts(bool unknownMachine, bool mismatch)
     {
         using var window = OpenWindow();
         var launch = new LaunchTarget(unknownMachine ? null : Remote, mismatch ? null : Child, Exact: true);
-        var missing = Connecting.Next(default, [Server with { Settling = true }],
+        var missing = Connecting.Next(default, [RemoteMachine with { Settling = true }],
             [new(Left, Remote, ""), new(Prompt, Remote, "")], [], [], launch: launch);
         Assert.AreEqual(new WorkspaceEntry(Notice: unknownMachine ? "The requested machine is not available."
             : "The requested terminal is not live on this machine."), window.Refresh(missing));
@@ -104,7 +128,7 @@ public class WorkspaceSelectionTests
     }
 
     static MultiplexerSnapshot CrossMachine(MultiplexerSnapshot previous, bool settling) =>
-        previous.Next(default, [Server, Local with { Settling = settling }],
+        previous.Next(default, [RemoteMachine, Local with { Settling = settling }],
             settling ? BothMachines : [.. BothMachines, new(Child, Remote, "")],
             settling ? [] : [new(Child, Home, Other, Map)], [], launch: new(Remote, Child, Exact: true, Settling: settling));
 
@@ -131,7 +155,7 @@ public class WorkspaceSelectionTests
     {
         using var window = OpenWindow();
         var pending = exact ? CrossMachine(Connecting, settling: true) : Connecting.Next(default,
-            [Server with { Settling = true }], [new(Left, Remote, ""), new(Prompt, Remote, "")], [], []);
+            [RemoteMachine with { Settling = true }], [new(Left, Remote, ""), new(Prompt, Remote, "")], [], []);
         Assert.IsNull(window.Refresh(pending));
         clock.Advance(TimeSpan.FromMilliseconds(exact ? 4999 : 2999));
         Assert.IsNull(window.Refresh(pending));
@@ -189,7 +213,7 @@ public class WorkspaceSelectionTests
     }
 
     static MultiplexerSnapshot Drop(MultiplexerSnapshot live) => live.Next(default,
-        [Server with { State = MachineState.Unavailable, Spaces = [], OfflineGuidance = "Try again later" }], [], [], []);
+        [RemoteMachine with { State = MachineState.Unavailable, Spaces = [], OfflineGuidance = "Try again later" }], [], [], []);
 
     [TestMethod, DataRow(true), DataRow(false)]
     public void ReconnectRestoresTheSplitPaneAndRenewsAViewerAcrossACoalescedDrop(bool coalesced)
@@ -220,7 +244,7 @@ public class WorkspaceSelectionTests
         window.Refresh(live);
         var offline = Drop(live);
         window.Refresh(offline, window.Focus);
-        var pending = offline.Next(default, [Server with { Settling = true }, Local], BothMachines, [], []);
+        var pending = offline.Next(default, [RemoteMachine with { Settling = true }, Local], BothMachines, [], []);
         Assert.IsNull(window.Refresh(pending));
         Assert.IsNull(window.Space);
         window.CancelStartup(); // Opening a card is not workspace navigation.
@@ -246,8 +270,8 @@ public class WorkspaceSelectionTests
         var offline = Drop(live);
         var empty = Project with { Tabs = [], Settling = pendingSpace };
         var temporary = new SpaceSnapshot(Other, Remote, "Temporary", [Run with { SpaceId = Other }]);
-        var server = Server with { Settling = !pendingSpace, Spaces = fallback ? [empty, temporary] : [empty] };
-        var pending = offline.Next(default, [server], fallback ? [new(Prompt, Remote, "")] : [], [], []);
+        var remote = RemoteMachine with { Settling = !pendingSpace, Spaces = fallback ? [empty, temporary] : [empty] };
+        var pending = offline.Next(default, [remote], fallback ? [new(Prompt, Remote, "")] : [], [], []);
         Assert.AreEqual(new WorkspaceEntry(), window.Refresh(pending, Right)); // Clear the dead viewer immediately.
         clock.Advance(TimeSpan.FromMilliseconds(2999));
         Assert.IsNull(window.Refresh(pending));
@@ -274,21 +298,21 @@ public class WorkspaceSelectionTests
         window.FocusPane(live, Right);
         var renamedTab = Split with { Title = "New label" };
         var renamedSpace = Project with { DisplayName = "Renamed", Tabs = [renamedTab, Run] };
-        var renamed = live.Next(default, [Server with { DisplayName = "New name", Spaces = [renamedSpace] }],
+        var renamed = live.Next(default, [RemoteMachine with { DisplayName = "New name", Spaces = [renamedSpace] }],
             live.Sessions.Values, [], []);
         Assert.IsNull(window.Refresh(renamed, Right));
         Assert.AreEqual(Editor, window.Tab);
         Assert.AreEqual(Right, window.Focus);
         Assert.AreEqual(Right, window.EnterSpace(renamed, Remote, Work).Pane);
 
-        var sibling = renamed.Next(default, [Server], [new(Left, Remote, ""), new(Prompt, Remote, "")], [], []);
+        var sibling = renamed.Next(default, [RemoteMachine], [new(Left, Remote, ""), new(Prompt, Remote, "")], [], []);
         Assert.AreEqual(new WorkspaceEntry(Left), window.Refresh(sibling, Right));
-        var exited = sibling.Next(default, [Server with { Spaces = [Project with { Tabs = [Run] }] }],
+        var exited = sibling.Next(default, [RemoteMachine with { Spaces = [Project with { Tabs = [Run] }] }],
             [new(Prompt, Remote, "")], [], []);
         Assert.IsNull(window.Refresh(exited, Left)); // A tab exit belongs to the two-signal handoff.
         Assert.IsNull(window.Tab);
         Assert.IsNull(window.Focus);
-        var pruned = exited.Next(default, [Server with { Spaces = [] }], [], [], []);
+        var pruned = exited.Next(default, [RemoteMachine with { Spaces = [] }], [], [], []);
         Assert.IsNull(window.Refresh(pruned));
         Assert.IsNull(window.Space);
     }
@@ -299,7 +323,7 @@ public class WorkspaceSelectionTests
         using var window = OpenWindow();
         var archive = new SpaceSnapshot(Other, Remote, "Archive", []);
         var project = occupied ? Project : Project with { Tabs = [] };
-        var live = Connecting.Next(default, [Server with { Spaces = [archive, project] }],
+        var live = Connecting.Next(default, [RemoteMachine with { Spaces = [archive, project] }],
             occupied ? [new(Left, Remote, ""), new(Prompt, Remote, "")] : [], [], []);
         Assert.AreEqual(new WorkspaceEntry(occupied ? Left : null), window.Refresh(live));
         Assert.AreEqual(occupied ? Work : Other, window.Space);
@@ -327,22 +351,24 @@ public class WorkspaceSelectionTests
         var nested = new SplitNode(SplitDirection.Vertical, .5, new PaneNode(Map), new PaneNode(Left));
         var changed = Edit with { Layout = new SplitNode(SplitDirection.Horizontal, .5, nested, new PaneNode(Prompt)) };
         var moved = Project with { Tabs = [Run with { Layout = new PaneNode(Right) }, changed] };
-        var next = live.Next(default, [Server with { Spaces = [moved] }, Local with { Spaces = [] }],
+        var next = live.Next(default, [RemoteMachine with { Spaces = [moved] }, Local with { Spaces = [] }],
             [.. BothMachines, new(Right, Remote, "")], [], []);
         Assert.AreEqual(Map, window.ChooseTab(next, Editor)?.Pane);
         Assert.AreEqual(Remote, window.Machine); // Space owner, not the pane’s execution machine.
     }
 
-    [TestMethod]
-    public void ACoalescedExecutionMachineDropRenewsThePaneWithoutChangingItsOwner()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void CoalescedExecutionMachineDropOrReplacementRenewsThePaneOnce(bool removed)
     {
         using var window = OpenWindow();
-        var host = Local with { Spaces = [] };
-        var owner = Server with { Spaces = [Project with { Tabs = [Edit] }] };
-        var live = Connecting.Next(default, [host, owner], [new(Left, Home, "")], [], []);
+        var executor = Local with { Spaces = [] };
+        var owner = RemoteMachine with { Spaces = [Project with { Tabs = [Edit] }] };
+        var live = Connecting.Next(default, [executor, owner], [new(Left, Home, "")], [], []);
         window.FocusPane(live, Left);
-        var offline = live.Next(default, [host with { State = MachineState.Unavailable }, Server with { Spaces = [] }], [], [], []);
-        var returned = offline.Next(default, live.Machines, live.Sessions.Values, [], []);
+        var emptyOwner = owner with { Spaces = [] };
+        var interrupted = live.Next(default, removed ? [emptyOwner] : [executor with { State = MachineState.Unavailable }, emptyOwner],
+            [], [], []);
+        var returned = interrupted.Next(default, live.Machines, live.Sessions.Values, [], []);
         Assert.AreEqual(new WorkspaceEntry(Left, Renew: true), window.Refresh(returned, Left));
         Assert.AreEqual(Remote, window.Machine);
         Assert.AreEqual(Work, window.Space);
@@ -357,7 +383,7 @@ public class WorkspaceSelectionTests
         Assert.IsNull(window.Refresh(pending));
         clock.Advance(TimeSpan.FromMilliseconds(5001));
         // The UI pulls only the latest snapshot, even if the deadline wake was first.
-        var late = pending.Next(default, [Server, Local with { Settling = !settled }],
+        var late = pending.Next(default, [RemoteMachine, Local with { Settling = !settled }],
             [.. BothMachines, new(Child, Remote, "")], [new(Child, Home, Other, Map)], [],
             launch: new(Remote, Child, Exact: true, Settling: !settled));
         Assert.AreEqual(new WorkspaceEntry(Notice: "The requested terminal is not live on this machine."), window.Refresh(late));

@@ -8,6 +8,9 @@ public sealed record WorkspaceEntry(TerminalSessionId? Pane = null, TerminalSess
 
 public sealed class WorkspaceSelection(TimeProvider time, Action wake, bool browse) : IDisposable
 {
+    static readonly TimeSpan LayoutWait = TimeSpan.FromSeconds(3);
+    static readonly TimeSpan ExactLaunchWait = TimeSpan.FromSeconds(5);
+
     sealed class Memory
     {
         public readonly Dictionary<SpaceId, TabId> Tabs = [];
@@ -24,11 +27,11 @@ public sealed class WorkspaceSelection(TimeProvider time, Action wake, bool brow
         TimeSpan Remaining => duration - time.GetElapsedTime(started);
         public bool Expired => timer != null && Remaining <= TimeSpan.Zero;
 
-        public bool Waiting(int seconds)
+        public bool TryArm(TimeSpan timeout)
         {
             if (timer == null)
             {
-                duration = TimeSpan.FromSeconds(seconds);
+                duration = timeout;
                 started = time.GetTimestamp();
                 timer = time.CreateTimer(_ => wake(), null, duration, Timeout.InfiniteTimeSpan);
             }
@@ -54,6 +57,7 @@ public sealed class WorkspaceSelection(TimeProvider time, Action wake, bool brow
     readonly Dictionary<MachineId, Memory> memory = [];
     long observed;
     bool startup = true;
+    bool browsing = browse;
     SpaceId? suspended;
     public MachineId? Machine { get; private set; }
     public SpaceId? Space { get; private set; }
@@ -86,9 +90,10 @@ public sealed class WorkspaceSelection(TimeProvider time, Action wake, bool brow
         // Follow the live viewer, not a previously saved tab, when a late layout moves it.
         if ((requested ?? Focus) is { } pane && snapshot.FindPlacement(pane) is { } live && live.Machine.Id == Machine)
         {
-            bool renew = snapshot.FindMachine(live.Session.ExecutionMachineId)!.DroppedRevision > since;
-            if (renew || live.Space.Id != Space || live.Tab.Id != Tab || pane != Focus)
+            if (live.Space.Id != Space || live.Tab.Id != Tab || pane != Focus)
                 EnterPane(snapshot, live);
+            var executor = snapshot.FindMachine(live.Session.ExecutionMachineId)!;
+            bool renew = executor.DroppedRevision > since || executor.AddedRevision > since;
             return renew ? new(pane, Renew: true) : null;
         }
         // A surviving split can lose a leaf. A missing tab instead waits for exit handoff.
@@ -107,11 +112,11 @@ public sealed class WorkspaceSelection(TimeProvider time, Action wake, bool brow
     {
         var space = machine.Spaces.FirstOrDefault(s => s.Id == desired);
         bool pending = machine.Settling || space?.Settling == true;
-        if (pending && deadline.Waiting(3)) return dropped ? new() : null;
+        if (pending && deadline.TryArm(LayoutWait)) return dropped ? new() : null;
         if (space == null || pending && space.Tabs.IsEmpty) space = FirstSpace(machine);
         // A live fallback ends recovery. Without one, wait for a real placement or confirmation.
         if (pending && (space == null || space.Tabs.IsEmpty)) return null;
-        var entry = Enter(snapshot, machine.Id, space, browsing: browse);
+        var entry = Enter(snapshot, machine.Id, space, browseOnly: browsing);
         return entry with { Renew = dropped };
     }
 
@@ -122,26 +127,28 @@ public sealed class WorkspaceSelection(TimeProvider time, Action wake, bool brow
             ? snapshot.Machines.FirstOrDefault(m => m.IsLocal) ?? snapshot.Machines.FirstOrDefault()
             : launch.Machine is { } pinned ? snapshot.FindMachine(pinned) : null;
         if (machine == null)
-            return Enter(snapshot, null, null) with { Notice = "The requested machine is not available." };
+            return Enter(snapshot, null, null) with { Notice = launch == null ? null : "The requested machine is not available." };
+        if (machine.State != MachineState.Connected) return Enter(snapshot, machine.Id, null);
         Machine = machine.Id;
-        if ((launch?.Settling ?? machine.Settling) && deadline.Waiting(launch?.Exact == true ? 5 : 3)) return null;
+        var wait = launch?.Exact == true ? ExactLaunchWait : LayoutWait;
+        if ((launch?.Settling ?? machine.Settling) && deadline.TryArm(wait)) return null;
         if (launch is { Exact: true })
         {
             if (launch.Session is { } target)
             {
                 // An optional layout can still be late when the exact pane is already live.
                 if (snapshot.FindPlacement(target) is { } live)
-                    return EnterPane(snapshot, live, browse);
+                    return EnterPane(snapshot, live, browsing);
                 // The timer and a late origin can arrive in the same repaint.
                 if (!deadline.Expired && snapshot.FindBackstage(target) is { } card)
                 {
                     var origin = card.OriginSpaceId is { } key ? snapshot.FindSpace(key) : null;
-                    return Enter(snapshot, card.OriginMachineId, origin, browsing: browse) with { Card = browse ? null : target };
+                    return Enter(snapshot, card.OriginMachineId, origin, browseOnly: browsing) with { Card = browsing ? null : target };
                 }
             }
             return Enter(snapshot, machine.Id, null) with { Notice = "The requested terminal is not live on this machine." };
         }
-        return Enter(snapshot, machine.Id, FirstSpace(machine), browsing: browse);
+        return Enter(snapshot, machine.Id, FirstSpace(machine), browseOnly: browsing);
     }
 
     void Observe(MultiplexerSnapshot snapshot)
@@ -169,8 +176,8 @@ public sealed class WorkspaceSelection(TimeProvider time, Action wake, bool brow
     public WorkspaceEntry? FocusPane(MultiplexerSnapshot snapshot, TerminalSessionId pane) =>
         snapshot.FindPlacement(pane) is { } live ? EnterPane(snapshot, live) : null;
 
-    WorkspaceEntry EnterPane(MultiplexerSnapshot snapshot, PanePlacement live, bool browsing = false) =>
-        Enter(snapshot, live.Machine.Id, live.Space, live.Tab, live.Session.Id, browsing);
+    WorkspaceEntry EnterPane(MultiplexerSnapshot snapshot, PanePlacement live, bool browseOnly = false) =>
+        Enter(snapshot, live.Machine.Id, live.Space, live.Tab, live.Session.Id, browseOnly);
 
     static TerminalSessionId FirstPane(LayoutNode layout)
     {
@@ -179,13 +186,13 @@ public sealed class WorkspaceSelection(TimeProvider time, Action wake, bool brow
     }
 
     WorkspaceEntry Enter(MultiplexerSnapshot snapshot, MachineId? machine, SpaceSnapshot? space,
-        TabSnapshot? tab = null, TerminalSessionId? pane = null, bool browsing = false)
+        TabSnapshot? tab = null, TerminalSessionId? pane = null, bool browseOnly = false)
     {
         Observe(snapshot);
         deadline.Cancel();
         startup = false;
         suspended = null;
-        browse = browsing;
+        browsing = browseOnly;
         Machine = machine;
         Space = space?.Id;
         Tab = null;

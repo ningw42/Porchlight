@@ -137,6 +137,10 @@ Invoke-SmokeFixture -BeforeConnect {
 } -Test {
     SelectSpace core-local Personal $personal t75
     $settings = OpenSettings -WaitForActivation
+    # Foreground activation can precede the keyboard focus transition out of t75.
+    [void](WaitFor 'Settings owns focus before space handoff' {
+        (FindId AppearanceCategory $settings).Current.HasKeyboardFocus -and !$state.focusedAddress
+    })
     StreamFirst $personal t75 3
     AuthorizeAttach t77
     SendCatalogEdit finish-terminal t75
