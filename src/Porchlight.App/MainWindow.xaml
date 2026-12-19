@@ -229,7 +229,7 @@
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
             <TextBlock x:Name="WorkspaceStatus" Text="{x:Bind Status.Text, Mode=OneWay}" TextWrapping="Wrap"
                        VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
-            <Button x:Name="DismissWorkspaceStatus" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Click="DismissStaleFeedback"
+            <Button x:Name="DismissWorkspaceStatus" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Click="DismissWorkspaceStatusClicked"
                     Width="24" Height="24" Padding="0" Content="×" AutomationProperties.Name="Dismiss status" ToolTipService.ToolTip="Dismiss status"
                     AllowFocusOnInteraction="False" IsTabStop="False" />
           </Grid>

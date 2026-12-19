@@ -31,13 +31,16 @@ public sealed partial class MainWindow : Window
     Func<Catalog> readCatalog = null!; // Temporary M5–M7 bridge on the same adapter.
     CatalogRefreshQueue? refreshes;
     Catalog shown = (MultiplexerSnapshot.Connecting(0), new([], []), null);
+    bool Connected => shown.Snapshot.Connection == ConnectionState.Connected;
     MachineSnapshot? SelectedMachine => selection?.Machine is { } machine ? shown.Snapshot.FindMachine(machine) : null;
     SpaceSnapshot? SelectedSpace => selection?.Space is { } space ? shown.Snapshot.FindSpace(space) : null;
     Task<SettingsStore>? loadingSettings;
-    bool closing, mayClose, updatingSelection, showInWorkspace;
+    bool closing, mayClose, updatingSelection;
     long selectionIntent;
     long? createIntent;
-    string? viewerNotice;
+    enum StatusScope { Sidebar, Workspace, Backstage }
+    StatusScope statusScope;
+    (string? Text, StatusScope Scope) viewerNotice;
 
     public MainWindow()
     {
@@ -209,16 +212,28 @@ public sealed partial class MainWindow : Window
         SettingsStatus.Visibility = Visibility.Visible;
     }
 
-    void ShowStatus(string message = "", bool inWorkspace = false)
+    void ShowViewerNotice(string message)
+    {
+        viewerNotice = (message, StatusScope.Sidebar);
+        ShowStatus(message);
+    }
+
+    void ShowStatus(string message = "", StatusScope scope = StatusScope.Sidebar)
     {
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        showInWorkspace = inWorkspace;
+        statusScope = scope;
         UpdateWorkspaceStatus();
     }
 
+    void DismissWorkspaceStatusClicked(object sender, RoutedEventArgs e)
+    {
+        if (viewerNotice.Text == Status.Text) viewerNotice = default;
+        ShowStatus();
+    }
+
     void UpdateWorkspaceStatus() => WorkspaceStatusHost.Visibility =
-        showInWorkspace && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
+        statusScope != StatusScope.Sidebar && SidebarToggle.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
 
     void ShowLayoutWarning(string? warning)
     {
@@ -332,13 +347,13 @@ public sealed partial class MainWindow : Window
         }
         if (snapshot.Connection == ConnectionState.Ended)
         {
-            bool wasConnected = shown.Snapshot.Connection == ConnectionState.Connected;
+            bool wasConnected = Connected;
             selection.Refresh(snapshot);
             StopRefreshes();
             ClearSelection();
             notifications?.Clear();
             ShowScope(next);
-            ShowStatus(snapshot.Status!, inWorkspace: wasConnected);
+            ShowStatus(snapshot.Status!, wasConnected ? StatusScope.Workspace : StatusScope.Sidebar);
             return;
         }
         if (shown.Snapshot.Connection == ConnectionState.Connecting) ShowStatus();
@@ -362,7 +377,7 @@ public sealed partial class MainWindow : Window
             ShowLayoutWarning(snapshot.DiagnosticWarning);
             if (entry != null)
             {
-                viewerNotice = entry.Notice;
+                viewerNotice = (entry.Notice, StatusScope.Sidebar);
                 if (entry.Pane is { } pane)
                     SelectTerminal(pane, handoff?.Focus ?? HandoffFocus.FromSelection, entry.Renew);
                 else ClearSelection();
@@ -435,7 +450,7 @@ public sealed partial class MainWindow : Window
 
     void SpaceChanged(MachineSpaceGroup group)
     {
-        if (updatingSelection || shown.Snapshot.Connection != ConnectionState.Connected || closing) return;
+        if (updatingSelection || !Connected || closing) return;
         ++selectionIntent;
         ShowScope(shown, selection.EnterSpace(shown.Snapshot, group.Machine.Id, group.SelectedSpaceId));
         DismissCard();
@@ -477,7 +492,7 @@ public sealed partial class MainWindow : Window
 
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (updatingSelection || closing || shown.Snapshot.Connection != ConnectionState.Connected || SelectedSpace is not { } space ||
+        if (updatingSelection || closing || !Connected || SelectedSpace is not { } space ||
             TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.Snapshot.FindTab(id)?.SpaceId != space.Id) return;
         if (selection.ChooseTab(shown.Snapshot, id)?.Pane is { } pane) ChoosePane(pane);
     }
@@ -491,7 +506,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            viewerNotice = null;
+            viewerNotice = default;
             SelectTerminal(pane);
         }
         // Hide the outgoing selection before uncovering so navigation can't
@@ -501,16 +516,16 @@ public sealed partial class MainWindow : Window
 
     void SelectionStatus()
     {
-        if (requested != null || card != null || shown.Snapshot.Connection != ConnectionState.Connected || closing) return;
-        var offline = SelectedMachine?.OfflineGuidance;
-        ShowStatus(offline ?? viewerNotice ?? "", inWorkspace: offline != null || viewerNotice != null);
+        if (requested != null || card != null || !Connected || closing) return;
+        if (SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Workspace);
+        else ShowStatus(viewerNotice.Text ?? "", viewerNotice.Scope);
     }
     void Controls()
     {
         if (TerminalTabs == null || SettingsButton == null) return;
         SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
         SidebarMode.IsEnabled = !closing;
-        MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && shown.Snapshot.Connection == ConnectionState.Connected;
+        MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
         var capabilities = shown.Snapshot.Capabilities;
         bool canCreate = !closing && !createIntent.HasValue;

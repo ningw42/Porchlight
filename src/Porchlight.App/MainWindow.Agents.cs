@@ -29,12 +29,6 @@ public sealed partial class MainWindow
         BadgeSlot.Margin = new(gap, 0, -Math.Max(gap, trailingSpace - gap), 0);
     }
 
-    void DismissStaleFeedback(object sender, RoutedEventArgs e)
-    {
-        if (viewerNotice == Status.Text) viewerNotice = null;
-        ShowStatus();
-    }
-
     void ActivateNotification(TerminalRef target, bool fromBackground)
     {
         if (closing) return;
@@ -51,14 +45,14 @@ public sealed partial class MainWindow
     void JumpTo(TerminalSessionId id)
     {
         if (closing) return;
-        if (shown.Snapshot.Connection != ConnectionState.Connected || selection.FocusPane(shown.Snapshot, id)?.Pane is not { } pane)
+        if (!Connected || selection.FocusPane(shown.Snapshot, id)?.Pane is not { } pane)
         {
-            ShowStatus(viewerNotice = StaleAgentNotice);
+            ShowViewerNotice(StaleAgentNotice);
             if (SidebarToggle.IsChecked != true) WorkspaceStatusHost.Visibility = Visibility.Visible;
             return;
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();
-        if (viewerNotice == StaleAgentNotice) viewerNotice = null;
+        if (viewerNotice.Text == StaleAgentNotice) viewerNotice = default;
         ChoosePane(pane);
         ExpandMachine(selection.Machine!.Value);
         ShowScope(shown);

@@ -267,7 +267,7 @@ public sealed partial class CoreSession
             foreach (var lease in attachments)
             {
                 // A resync may move a live card under a different root without changing its stream.
-                if (lease.OriginId != null && directory.FindBackstage(lease.Target) is { } card)
+                if (lease.IsBackstage && directory.FindBackstage(lease.Target) is { } card)
                 {
                     lease.OriginId = card.Origin.Id;
                     continue;
@@ -275,7 +275,7 @@ public sealed partial class CoreSession
                 if (!directory.IsAvailable(lease.Target.MachineId) || lease.OriginId != null &&
                     (!directory.IsAvailable(lease.OriginId) || directory.OfflineSessions.Contains(lease.Target)))
                     BeginDetach(lease, publishingCatalog: true);
-                else if (lease.OriginId != null ? catalog.IsLive(lease.Target) : Disowned(lease.Target))
+                else if (lease.IsBackstage ? catalog.IsLive(lease.Target) : Disowned(lease.Target))
                     BeginDetach(lease, new(AttachmentEndKind.Unavailable, "Detached."), publishingCatalog: true);
             }
             ledger.Publish(next, change);
@@ -297,5 +297,5 @@ public sealed partial class CoreSession
     }
 
     // Reader under gate. A still-live tab losing ownership isn't an exit, even after an accepted kill.
-    bool Disowned(TerminalRef target) => catalog.IsLive(target) && !directory.Contains(target, AttachmentRole.Workspace);
+    bool Disowned(TerminalRef target) => catalog.IsLive(target) && !directory.ContainsRoot(target);
 }

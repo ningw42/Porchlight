@@ -4,12 +4,10 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-internal enum AttachmentRole { Workspace, Auxiliary }
-
 /// One viewer lease. Keeping an old lease (for example, in a late UI callback) never
 /// grants access to the session's next terminal, even if the core reuses a channel.
 internal sealed class AttachmentLease(CoreSession session, object gate, int requestId, TerminalRef target,
-    string requestAddress, ITerminalOutput output, AttachmentRole role, string? originId) : ITerminalAttachment
+    string requestAddress, ITerminalOutput output, string? originId) : ITerminalAttachment
 {
     readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<AttachmentEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -23,8 +21,8 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
 
     // Mutated under the session gate. A timeout can retire the renderer, but its
     // request/channel stays reserved until the reader sees refusal or CLOSE.
-    internal AttachmentRole Role { get; } = role;
     internal string? OriginId { get; set; } = originId;
+    internal bool IsBackstage => OriginId != null;
     internal ITimer? Deadline { get; set; }
     internal AttachmentEnd? Retirement { get; private set; }
     internal bool WireClosed => wireEnd != null;

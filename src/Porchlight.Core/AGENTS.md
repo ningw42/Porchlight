@@ -22,7 +22,7 @@
 
 # Attachments, streams, and hyperlinks
 
-- Infer one `Workspace` slot per placed terminal and one shared `Auxiliary` slot for Backstage under the session gate. Pin the execution route by ID and track the current Backstage origin across resyncs. Losing either route is silent, even on a stale attach; disowning a live session on connected machines is unavailable.
+- Reserve one attachment slot per placed terminal and one shared Backstage slot under the session gate. Only Backstage attachments have an origin machine ID. Pin the execution route by ID and track the current Backstage origin across resyncs. Losing either route is silent, even on a stale attach; disowning a live session on connected machines is unavailable.
 - Preserve per-attachment command order across grants. Send `automatic_input` only when both `hello` and `terminal.attach` negotiated it.
 - Serialize output admission and revocation under the session gate. Drain raw VT off `ReadLoop`; count the in-flight frame against the 256 KiB window until `Write` returns.
 - On gateway loss, discard queued output, clear the live catalog and retract alerts before signaling `GatewayEnded`. Only `CoreSession.Completion` and `DisposeAsync()` join all renderers.
@@ -65,7 +65,7 @@
 
 - Classify continuity in `TerminalCatalog` and publish all confirmed `TerminalRef` outcomes with the directory under one gate. A restart breaks continuity even with an identical report; only a changed rename mirror needs a silent resync. Keep turn timers, alerts and read history in `AgentLedger`. If a turn expires during a hold, deliver it only after continuity is confirmed.
 - Supervise only placed Root (`parent == null`) reporting terminals for `Agents`, attention, notifications, and coalesced per-terminal `porchlight.seen` writes (respecting lower shared watermarks as unread and falling back to local read history when absent).
-- Treat snapshots, resyncs, replacements, and newly connected routes as silent baselines, hold `working -> idle` briefly for the matching `turn` event, and re-validate `Watch` under `gate` against an uncovered, live `Workspace` lease.
+- Treat snapshots, resyncs, replacements, and newly connected routes as silent baselines, hold `working -> idle` briefly for the matching `turn` event, and re-validate `Watch` under `gate` against an uncovered, live workspace lease.
 - Keep notification rules out of the ledger, attention and `porchlight.seen`. Drain deliveries and edits FIFO on the owner thread across re-entrant callbacks and failures. Track cards (including hidden ones) and toasts until the channel accepts removal; tightening withdraws affected notices, enabling never replays.
 - Mirror background arrivals including the ready pane. Chime once per foreground batch (audible `NeedsInput` over audible `Done`; silent on activation backlogs and tab switches). `None` mutes audio only.
 

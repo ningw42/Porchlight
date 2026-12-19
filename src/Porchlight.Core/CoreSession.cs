@@ -126,8 +126,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             if (Stopping) return;
             // A queued activation can outlive both CLOSE and the lease it was watching.
-            bool eligible = watched != null && !attachments.Exists(a => a.Role == AttachmentRole.Auxiliary && !a.IsEnding) &&
-                attachments.Exists(a => a.Role == AttachmentRole.Workspace && a.Channel != 0 && !a.IsEnding && a.Target == watched);
+            bool eligible = watched != null && !attachments.Exists(a => a.IsBackstage && !a.IsEnding) &&
+                attachments.Exists(a => !a.IsBackstage && a.Channel != 0 && !a.IsEnding && a.Target == watched);
             if (ledger.Watch(eligible ? watched : null)) WatchChanged();
         }
     }
@@ -266,11 +266,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     Machine? AvailableMachine(string machineId) => catalog.Routes.Machines.FirstOrDefault(m => m.Id == machineId && m.Available);
 
     Machine? TerminalMachine(TerminalRef target) =>
-        directory.Contains(target, AttachmentRole.Workspace) ? AvailableMachine(target.MachineId) : null;
-
-    Machine RequireTerminalMachine(TerminalRef target) =>
-        TerminalMachine(target) ??
-        throw new CoreException("That program or machine is no longer available. Select a live terminal on the intended machine.");
+        directory.ContainsRoot(target) ? AvailableMachine(target.MachineId) : null;
 
     int? SendSeen(TerminalRef target, ulong turn)
     {
@@ -303,7 +299,9 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             CheckConnected();
             if (!SupportsKill) throw new CoreException("This core does not support terminal.kill.");
-            reply = SendMutation("terminal.kill", new { terminal = RequireTerminalMachine(target).RouteOf(target.LocalId) });
+            var machine = TerminalMachine(target) ??
+                throw new CoreException("That program or machine is no longer available. Select a live terminal on the intended machine.");
+            reply = SendMutation("terminal.kill", new { terminal = machine.RouteOf(target.LocalId) });
         }
         try
         {
@@ -318,35 +316,26 @@ public sealed partial class CoreSession : IAsyncDisposable
         lock (gate)
         {
             if (Stopping) return RejectedAttachment.Disconnected;
-            var card = directory.FindBackstage(target);
-            if (card == null && !directory.Contains(target, AttachmentRole.Workspace))
+            var originId = directory.FindBackstage(target)?.Origin.Id;
+            if (originId == null && !directory.ContainsRoot(target))
                 return directory.OfflineSessions.Contains(target) || droppedRoutes.ContainsKey(target)
                     ? RejectedAttachment.Offline : RejectedAttachment.Unavailable;
 
             var machine = AvailableMachine(target.MachineId);
-            if (machine == null || card != null && AvailableMachine(card.Origin.Id) == null) return RejectedAttachment.Offline;
-            var role = card == null ? AttachmentRole.Workspace : AttachmentRole.Auxiliary;
-            if (Occupied(target, role)) return RejectedAttachment.Occupied;
-            return StartAttachment(target, size, output, role, machine, card?.Origin.Id);
+            if (machine == null || originId != null && AvailableMachine(originId) == null) return RejectedAttachment.Offline;
+            if (attachments.Exists(a => a.Target == target || originId != null && a.IsBackstage))
+                return RejectedAttachment.Occupied;
+
+            int id = NextActionId();
+            var lease = new AttachmentLease(this, gate, id, target, machine.AddressOf(target.LocalId), output, originId);
+            attachments.Add(lease);
+            if (lease.IsBackstage && ledger.Watch(null)) WatchChanged();
+            ArmDeadline(lease, detach: false);
+            Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.attach", new {
+                terminal = machine.RouteOf(target.LocalId), rows = size.Rows, cols = size.Columns, history = 2000, observe = false
+            })));
+            return lease;
         }
-    }
-
-    bool Occupied(TerminalRef target, AttachmentRole role) =>
-        attachments.Exists(a => a.Target == target || role == AttachmentRole.Auxiliary && a.Role == role);
-
-    // Validate the route, claim the slot and enqueue the request under one gate.
-    AttachmentLease StartAttachment(TerminalRef target, TerminalSize size, ITerminalOutput output,
-        AttachmentRole role, Machine machine, string? originId)
-    {
-        int id = NextActionId();
-        var lease = new AttachmentLease(this, gate, id, target, machine.AddressOf(target.LocalId), output, role, originId);
-        attachments.Add(lease);
-        if (role == AttachmentRole.Auxiliary && ledger.Watch(null)) WatchChanged();
-        ArmDeadline(lease, detach: false);
-        Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.attach", new {
-            terminal = machine.RouteOf(target.LocalId), rows = size.Rows, cols = size.Columns, history = 2000, observe = false
-        })));
-        return lease;
     }
 
     internal sealed class Outbox

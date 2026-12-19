@@ -18,7 +18,11 @@ function CloseTab($terminals, $route, [string[]]$Now = @('finished','stream','ac
 }
 
 # Displace the pending background header from both cached strips before the refusal.
-Invoke-SmokeFixture -Test {
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{ t85 = @{ address='t85'; name='Review'; state='live'; parent='t74' } }
+    $state.auxiliary = [hashtable]::Synchronized(@{ nextTerminal='t85'; resizeCount=0 })
+    ActivateFixtureWindow
+} -Test {
     if (!$startupTerminal) { CommitTerminal $localWork t74 }
     $current = $startupTerminal ?? 't74'
     $background = if ($current -ceq 't74') { 't76' } else { 't74' }
@@ -31,6 +35,15 @@ Invoke-SmokeFixture -Test {
     [void](WaitFor 'recreated background header supports retry without changing selection' {
         (SidebarStatus) -like "Could not confirm closing $background.*" -and (PaneMatches $current $localWork[$current])
     })
+    $notice = SidebarStatus
+    (Pattern SpaceBackstage ([InvokePattern]::Pattern)).Invoke()
+    [void](WaitFor 'Backstage search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    SendFixtureKey $root Enter
+    [void](WaitForTerminalText BackstageCard $root 'Fixture t85')
+    if ((SidebarStatus) -cne $notice) { throw 'Opening a card cleared an unrelated close refusal' }
+    $toggle.Toggle()
+    [void](WaitFor 'collapsed sidebar after close refusal' { !(FindId MachineBrowser) })
+    if (FindId WorkspaceStatus) { throw 'A close refusal was replayed as an attachment failure' }
 }
 
 Invoke-SmokeFixture -BeforeConnect {

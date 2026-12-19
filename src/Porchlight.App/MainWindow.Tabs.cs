@@ -31,7 +31,7 @@ public sealed partial class MainWindow
     // A title change must not replace the native tab or steal keyboard focus.
     void ShowTerminalTabs(IReadOnlyList<TabSnapshot> tabs)
     {
-        if (shown.Snapshot.Connection != ConnectionState.Connected) previousStrip = [];
+        if (!Connected) previousStrip = [];
         var existing = shownTabs.ToDictionary(tab => (TabId)tab.Tag);
         foreach (var tab in previousStrip) existing.TryAdd((TabId)tab.Tag, tab);
         var next = new TabViewItem[tabs.Count];
@@ -59,7 +59,7 @@ public sealed partial class MainWindow
         // Publish a changed strip once, not one WinUI removal/insertion per terminal.
         if (!shownTabs.AsSpan().SequenceEqual(next))
         {
-            previousStrip = shown.Snapshot.Connection == ConnectionState.Connected ? shownTabs : [];
+            previousStrip = Connected ? shownTabs : [];
             TerminalTabs.TabItemsSource = shownTabs = next;
         }
         // Only reflect the requested viewer. A refresh (including the selected terminal's exit) never picks one here.
@@ -142,7 +142,7 @@ public sealed partial class MainWindow
             catch (TimeoutException)
             {
                 if (!closing && session == gateway && intent == selectionIntent)
-                    ShowStatus(viewerNotice = "Still waiting for the new shell. Check the machine before trying again.");
+                    ShowViewerNotice("Still waiting for the new shell. Check the machine before trying again.");
                 created = await launch;
             }
             if (closing || session != gateway || intent != selectionIntent) return;
@@ -155,7 +155,7 @@ public sealed partial class MainWindow
         }
         catch (CoreException ex)
         {
-            if (!closing && session == gateway && intent == selectionIntent) ShowStatus(viewerNotice = ex.Message);
+            if (!closing && session == gateway && intent == selectionIntent) ShowViewerNotice(ex.Message);
         }
         finally
         {
@@ -193,11 +193,11 @@ public sealed partial class MainWindow
             catch (TimeoutException)
             {
                 var waiting = $"Still waiting to close {CurrentLocator() ?? locator}. Check herdr-core on that machine.";
-                if (CanShowFeedback()) ShowStatus(viewerNotice = waiting);
+                if (CanShowFeedback()) ShowViewerNotice(waiting);
                 try { await kill; }
                 finally
                 {
-                    if (viewerNotice == waiting) viewerNotice = null;
+                    if (viewerNotice.Text == waiting) viewerNotice = default;
                     if (!closing && Status.Text == waiting) ShowStatus();
                 }
             }
@@ -219,8 +219,7 @@ public sealed partial class MainWindow
             }
             if (CanShowFeedback())
             {
-                viewerNotice = $"Could not confirm closing {CurrentLocator() ?? locator}. {ex.Message}";
-                ShowStatus(viewerNotice);
+                ShowViewerNotice($"Could not confirm closing {CurrentLocator() ?? locator}. {ex.Message}");
             }
         }
         finally

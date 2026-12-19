@@ -86,11 +86,7 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
     internal Machine? FindAlias(string? alias) => Machines.FirstOrDefault(m => m.RouteAlias == alias);
 
     internal BackstageTerminal? FindBackstage(TerminalRef target) => Backstage.FirstOrDefault(t => t.Target == target);
-    internal bool Contains(TerminalRef target, AttachmentRole role) => role switch {
-        AttachmentRole.Workspace => Terminals.Any(t => t.Target == target),
-        AttachmentRole.Auxiliary => FindBackstage(target) != null,
-        _ => false
-    };
+    internal bool ContainsRoot(TerminalRef target) => Terminals.Any(t => t.Target == target);
     public string? LayoutWarning { get; internal init; }
     internal bool ExpectsLayouts { get; init; }
     internal IReadOnlySet<(string MachineId, string SpaceId)> PendingPrunes { get; init; } = new HashSet<(string, string)>();

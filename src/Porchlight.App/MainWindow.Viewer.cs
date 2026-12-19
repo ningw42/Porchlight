@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         // A removed tab may stay on screen pending its stream result, but never in the hidden cache.
         if (outgoing is { } previous && shown.Snapshot.FindPlacement(previous) == null) EvictRoot(previous);
         AutomationProperties.SetName(PaneHost, "");
-        if (target is not { } id || multiplexer == null || shown.Snapshot.Connection != ConnectionState.Connected)
+        if (target is not { } id || !Connected)
         {
             SyncWatch();
             return;
@@ -60,13 +60,13 @@ public sealed partial class MainWindow
         if (renew) EvictRoot(id);
         ShowStatus();
         // Both visibility changes for a warm switch belong to this XAML turn.
-        _ = ShowRoot(multiplexer, id, version, focus);
+        _ = ShowRoot(id, version, focus);
         if (viewed == null) SyncWatch();
     }
 
-    async Task ShowRoot(IMultiplexer mux, TerminalSessionId target, long version, HandoffFocus focus)
+    async Task ShowRoot(TerminalSessionId target, long version, HandoffFocus focus)
     {
-        bool Current() => !closing && multiplexer == mux && revision == version && shown.Snapshot.Connection == ConnectionState.Connected;
+        bool Current() => !closing && Connected && revision == version;
         try
         {
             var expectedFocus = releasedPaneFocus;
@@ -99,7 +99,7 @@ public sealed partial class MainWindow
                 WorkspaceViews.Children.Add(host.Host);
                 host.Activate(mainActive);
                 host.SetInteractive(card == null);
-                bridge = MountViewer(host, mux, placement.Session);
+                bridge = MountViewer(host, placement.Session);
                 viewerHost = host; // An immediately rejected handle may already have completed.
                 _ = ObserveRoot(target, host, bridge);
             }
@@ -137,7 +137,7 @@ public sealed partial class MainWindow
         }
     }
 
-    PaneConnection MountViewer(ViewerHost host, IMultiplexer mux, TerminalSessionSnapshot terminal)
+    PaneConnection MountViewer(ViewerHost host, TerminalSessionSnapshot terminal)
     {
         bool isLocal = shown.Snapshot.FindMachine(terminal.ExecutionMachineId)!.IsLocal;
         // Settle any transition started while waiting for settings or the outgoing renderer.
@@ -145,7 +145,7 @@ public sealed partial class MainWindow
         // TermControl requires native settings at construction. Give the same snapshot to the
         // connection before Start, so its initial blink precedes the program's first DATA.
         var initial = terminalOptions.Current;
-        var bridge = new PaneConnection(mux, terminal.Id, initial);
+        var bridge = new PaneConnection(multiplexer!, terminal.Id, initial);
         bool Current() => !closing && host.AcceptsGestures(bridge);
         var dispatcher = DispatcherQueue;
         var copies = new PaneClipboardWrites(drain => dispatcher.TryEnqueue(drain.Invoke),
@@ -189,7 +189,7 @@ public sealed partial class MainWindow
         selectedExit?.StreamEnded(end.Kind, mainActive && FocusedViewer() == bridge);
         RequestViewer(null);
         EvictRoot(target);
-        if (end.Message is { } notice) ClearTerminalSelection(notice);
+        if (end.Message is { } notice) ClearTerminalSelection(notice, StatusScope.Workspace);
         RefreshSnapshot();
     }
 
@@ -232,9 +232,8 @@ public sealed partial class MainWindow
     {
         await Task.Yield(); // Finish publishing the empty strip even if CLOSE already arrived.
         var end = await retiring.Completion;
-        if (version != revision || intent != selectionIntent || closing || createIntent == intent ||
-            shown.Snapshot.Connection != ConnectionState.Connected || end.Message == null) return;
-        viewerNotice = end.Message;
+        if (closing || !Connected || version != revision || intent != selectionIntent || createIntent == intent || end.Message == null) return;
+        viewerNotice = (end.Message, StatusScope.Workspace);
         SelectionStatus();
         if (selectedExit == null) return;
         selectedExit.StreamEnded(end.Kind, focused);
@@ -253,9 +252,9 @@ public sealed partial class MainWindow
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(destination) { UseShellExecute = true, ErrorDialog = false })?.Dispose();
 #endif
 
-    void ClearTerminalSelection(string notice)
+    void ClearTerminalSelection(string notice, StatusScope scope = StatusScope.Sidebar)
     {
-        viewerNotice = notice;
+        viewerNotice = (notice, scope);
         updatingSelection = true;
         try { TerminalTabs.SelectedItem = null; }
         finally { updatingSelection = false; }

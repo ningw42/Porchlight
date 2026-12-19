@@ -52,7 +52,7 @@ public sealed partial class MainWindow
 
     async void OpenCard(TerminalSessionId id, TerminalSessionId? agent = null)
     {
-        if (closing || multiplexer is not { } mux || shown.Snapshot.Connection != ConnectionState.Connected) return;
+        if (closing || !Connected) return;
         var snapshot = shown.Snapshot;
         if (snapshot.FindBackstage(id) is not { } item) return;
         selection.CancelStartup();
@@ -77,7 +77,7 @@ public sealed partial class MainWindow
         string? failure;
         try
         {
-            ShowStatus(); // A new card request supersedes the previous attachment notice.
+            if (statusScope == StatusScope.Backstage) ShowStatus();
             CardLoading.IsActive = true;
             SyncWatch();
             viewerHost?.SetInteractive(false);
@@ -87,14 +87,14 @@ public sealed partial class MainWindow
             if (loadingSettings != null) await loadingSettings;
             if (!Current()) return;
             snapshot = shown.Snapshot;
-            if (multiplexer != mux || snapshot.Connection != ConnectionState.Connected || snapshot.FindBackstage(id) == null)
+            if (snapshot.FindBackstage(id) == null)
             {
                 DismissCard(automatic: true);
-                ShowStatus("That terminal or machine is no longer available.", inWorkspace: true);
+                ShowStatus("That terminal or machine is no longer available.", StatusScope.Backstage);
                 return;
             }
             view.Activate(mainActive);
-            var bridge = MountViewer(view, mux, snapshot.Sessions[id]);
+            var bridge = MountViewer(view, snapshot.Sessions[id]);
             bool ready = await bridge.Ready;
             if (!Current()) return;
             CardLoading.IsActive = false;
@@ -117,7 +117,7 @@ public sealed partial class MainWindow
         }
         DismissCard(automatic: true);
         // Dismissal restores the workspace status, which can be empty while browsing.
-        if (failure != null) ShowStatus(failure, inWorkspace: true);
+        if (failure != null) ShowStatus(failure, StatusScope.Backstage);
     }
 
     void RefreshBackstage(MultiplexerSnapshot snapshot)
