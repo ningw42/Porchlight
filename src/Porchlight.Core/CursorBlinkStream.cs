@@ -1,7 +1,7 @@
 namespace Porchlight.Core;
 
 /// Adds one-shot renderer-local cursor blink edits at safe VT boundaries.
-/// Start after the renderer is installed, before giving Render to the attachment reader.
+/// Start after the renderer is installed, before attaching TermControlOutput.
 /// A plain-text prompt may defer a blink request: the program can still repeat its last graphic (REP).
 /// An explicit program blink mode or cursor style takes precedence at dispatch.
 public sealed class CursorBlinkStream(Action<char[]> render, bool? initialCursorBlink)

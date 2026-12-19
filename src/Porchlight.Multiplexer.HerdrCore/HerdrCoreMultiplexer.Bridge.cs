@@ -27,11 +27,8 @@ public sealed partial class HerdrCoreMultiplexer
     // M6: remove with the two-signal exit handoff. Space IDs can contain slashes.
     public static class ExitBridge
     {
-        public static (SelectedTabExit Exit, TerminalRef Target) Create(MachineDirectory directory, TerminalSessionId pane, SpaceId space)
-        {
-            var target = TargetOf(pane);
-            return (new(target, FindSpace(directory, space)!.Id), target);
-        }
+        public static SelectedTabExit Create(MachineDirectory directory, TerminalSessionId pane, SpaceId space) =>
+            new(TargetOf(pane), FindSpace(directory, space)!.Id);
 
         public static (SpaceId? Space, TerminalSessionId? Pane) Destination(MachineId machine, TabHandoff handoff) =>
             (handoff.EnterSpace is { } space ? SpaceIdOf(machine, space) : null,

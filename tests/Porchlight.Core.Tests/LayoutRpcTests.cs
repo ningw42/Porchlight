@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -118,11 +119,12 @@ public class LayoutRpcTests
             byte[] missed = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "missed", @params = new { seq, terminals = new[] { Peer.Owned() } } }), 10];
             await p.Write(9, 0, missed); await p.Credit(9, missed.Length); // no duplicate request before reply
         }
-        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 24, 80, _ => {});
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput());
         var (attachId, _) = await p.Request("terminal.attach"); Assert.AreNotEqual(first, attachId);
         await p.Write(0, 0, JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id = first, error = new { code = -32601, message = "unsupported" } }));
         int retry = await p.ReadDocument(); Assert.AreNotEqual(first, retry); Assert.AreNotEqual(attachId, retry);
-        await p.Attached(attachId); Assert.IsTrue(await lease.Accepted.WaitAsync(TimeSpan.FromSeconds(4)));
+        await p.Attached(attachId); Assert.IsTrue(await lease.Ready.WaitAsync(TimeSpan.FromSeconds(4)));
         await p.Reply(retry, Layout("Work")); await p.Fence();
         Assert.AreEqual("Work", s.Terminals.Single().Space.DisplayName);
         await p.Detach(lease,4); await p.Fence();

@@ -704,7 +704,7 @@ public class AttachmentTests
         await closing.AsTask().WaitAsync(Limit);
         Assert.AreEqual(accepted, await lease.Ready);
         Assert.AreEqual(AttachmentEndKind.Disconnected, (await lease.Completion).Kind);
-        Assert.AreNotEqual(EndKind.Exited, (await session.Completion.WaitAsync(Limit)).Kind);
+        Assert.AreEqual(EndKind.Disconnected, (await session.Completion.WaitAsync(Limit)).Kind);
         await Rejected(mux.Attach(target, new(24, 80), new TestOutput()), AttachmentEndKind.Disconnected);
     }
 

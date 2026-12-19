@@ -117,6 +117,10 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'stream loss never follows the surviving tab' {
         (TabsMatch $localWork.Values '') -and (PaneMatches $null '') -and (FindId Status).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
     })
+    $toggle.Toggle()
+    [void](WaitFor 'stream loss remains visible without the sidebar' {
+        (FindId WorkspaceStatus).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
+    })
 }
 
 # A missing displayed tab can still receive final output. Navigating away without

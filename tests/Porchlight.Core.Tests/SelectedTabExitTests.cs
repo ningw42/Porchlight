@@ -1,4 +1,5 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core.Tests;
 
@@ -48,7 +49,7 @@ public class SelectedTabExitTests
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         if (createFirst) exit.CreatingShell = true;
         else exit.BeginKill();
-        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
         if (!createFirst) exit.CreatingShell = true;
         exit.CreatingShell = false; // Even if launch failed, do not resurrect that handoff.
         Assert.AreEqual(new TabHandoff(null), exit.Reconcile(Catalog("t2"), Catalog("t1", "t2")));
@@ -66,9 +67,9 @@ public class SelectedTabExitTests
     }
 
     [TestMethod]
-    [DataRow(EndKind.Disconnected)]
-    [DataRow(EndKind.Detached)]
-    public void OnlyAnAlreadyAcceptedKillSurvivesStreamLoss(EndKind kind)
+    [DataRow(AttachmentEndKind.Disconnected)]
+    [DataRow(AttachmentEndKind.Unavailable)]
+    public void OnlyAnAlreadyAcceptedKillSurvivesStreamLoss(AttachmentEndKind kind)
     {
         foreach (bool accepted in new[] { false, true })
         {
@@ -84,10 +85,10 @@ public class SelectedTabExitTests
     }
 
     [TestMethod]
-    [DataRow(false, EndKind.Exited)]
-    [DataRow(true, EndKind.Exited)]
-    [DataRow(true, EndKind.Disconnected)]
-    public void RefusalIsNotAnExitAndDoesNotDiscardACapturedSlot(bool removedFirst, EndKind kind)
+    [DataRow(false, AttachmentEndKind.Exited)]
+    [DataRow(true, AttachmentEndKind.Exited)]
+    [DataRow(true, AttachmentEndKind.Disconnected)]
+    public void RefusalIsNotAnExitAndDoesNotDiscardACapturedSlot(bool removedFirst, AttachmentEndKind kind)
     {
         var exit = new SelectedTabExit(Tab("t2"), Work.Id);
         var before = Catalog("t1", "t2", "t3");
@@ -98,7 +99,7 @@ public class SelectedTabExitTests
         if (removedFirst) before = remaining;
         Assert.IsNull(exit.Reconcile(remaining, before));
         exit.StreamEnded(kind, paneFocused: false);
-        Assert.AreEqual(kind == EndKind.Exited ? new TabHandoff(Tab("t3")) : null, exit.Reconcile(remaining, remaining));
+        Assert.AreEqual(kind == AttachmentEndKind.Exited ? new TabHandoff(Tab("t3")) : null, exit.Reconcile(remaining, remaining));
     }
 
     [TestMethod]
@@ -110,7 +111,7 @@ public class SelectedTabExitTests
     {
         var exit = new SelectedTabExit(Tab(departing), Work.Id);
         var strip = Catalog("t1", "t2", "t3");
-        exit.StreamEnded(EndKind.Exited, paneFocused: focused);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: focused);
         Assert.IsNull(exit.Reconcile(Catalog("t1", "t2", "t3"), strip));
         var remaining = Catalog(strip.Terminals.Where(tab => tab.Target.LocalId != departing).Select(tab => tab.Target.LocalId).ToArray());
         Assert.AreEqual(new TabHandoff(Tab(neighbor), expectedFocus), exit.Reconcile(remaining, strip));
@@ -126,7 +127,7 @@ public class SelectedTabExitTests
         var before = Layout([above, new("gone", "Gone"), new("old", "Old"), Work, empty, Other, last], [.. live, new(Host, "t1", null, Work)]);
         var after = Layout([above, empty, Other, last], live);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
         Assert.IsNull(exit.Reconcile(before, before));
         Assert.AreEqual(new TabHandoff(null, HandoffFocus.FromPane, Other), exit.Reconcile(after, before));
     }
@@ -142,7 +143,7 @@ public class SelectedTabExitTests
         if (kill) exit.BeginKill();
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(after, before));
         if (kill) exit.KillAccepted();
-        else exit.StreamEnded(EndKind.Exited, paneFocused: false);
+        else exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: false);
         Assert.AreEqual(new TabHandoff(null, kill ? HandoffFocus.FromSelection : HandoffFocus.None, Other),
             exit.Reconcile(after, after));
         Assert.IsNull(exit.Reconcile(after, after));
@@ -161,7 +162,7 @@ public class SelectedTabExitTests
         var (before, checking) = LastTabUnderReview();
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         if (kill) { exit.BeginKill(); exit.KillAccepted(); }
-        else exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        else exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(checking, before));
         var pruned = new MachineDirectory([Host], checking.Terminals);
         Assert.AreEqual(new TabHandoff(null, kill ? HandoffFocus.FromSelection : HandoffFocus.FromPane, Other),
@@ -173,7 +174,7 @@ public class SelectedTabExitTests
     {
         var (before, checking) = LastTabUnderReview();
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(checking, before));
         var settled = new MachineDirectory([Host], recovered ? [new(Host, "t3", null, Work), .. checking.Terminals] : checking.Terminals) {
             LayoutSpaces = checking.LayoutSpaces
@@ -187,7 +188,7 @@ public class SelectedTabExitTests
     {
         var (before, checking) = LastTabUnderReview();
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
         exit.ObservePlacement(checking);
         Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(checking, before));
         exit.ObservePlacement(new([Host], recovered ? [new(Host, "t3", null, Work), .. checking.Terminals] : checking.Terminals) {
@@ -205,12 +206,12 @@ public class SelectedTabExitTests
         var before = Layout([Work, Other], [new(Host, "t1", null, Work), new(remote, "t2", null, Other)], remote: remote);
         var after = Layout([Other], [new(remote, "t2", null, Other)], remote: remote);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
         Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(after, before));
     }
 
-    [TestMethod, DataRow(EndKind.Disconnected), DataRow(EndKind.Detached)]
-    public void StreamLossAfterPruningNeverCompletesARefusedClose(EndKind kind)
+    [TestMethod, DataRow(AttachmentEndKind.Disconnected), DataRow(AttachmentEndKind.Unavailable)]
+    public void StreamLossAfterPruningNeverCompletesARefusedClose(AttachmentEndKind kind)
     {
         var before = new MachineDirectory([Host], [new(Host, "t1", null, Work), new(Host, "t2", null, Other)]);
         var after = new MachineDirectory([Host], [new(Host, "t2", null, Other)]);
@@ -220,6 +221,20 @@ public class SelectedTabExitTests
         exit.KillRefused();
         exit.StreamEnded(kind, paneFocused: true);
         Assert.IsNull(exit.Reconcile(after, after));
+    }
+
+    [TestMethod, DataRow(AttachmentEndKind.Detached, true), DataRow(AttachmentEndKind.Unavailable, false),
+        DataRow(AttachmentEndKind.Disconnected, false)]
+    public void OnlySilentDetachPreservesAPendingCloseAfterSpacePrune(AttachmentEndKind kind, bool follows)
+    {
+        var before = Layout([Work, Other], [new(Host, "t1", null, Work), new(Host, "t2", null, Other)]);
+        var after = Layout([Other], [new(Host, "t2", null, Other)]);
+        var exit = new SelectedTabExit(Tab("t1"), Work.Id);
+        exit.BeginKill();
+        Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(after, before));
+        exit.StreamEnded(kind, paneFocused: true);
+        exit.KillAccepted();
+        Assert.AreEqual(follows ? new TabHandoff(null, HandoffFocus.FromSelection, Other) : null, exit.Reconcile(after, after));
     }
 
     [TestMethod]
@@ -245,7 +260,7 @@ public class SelectedTabExitTests
         var pruned = new MachineDirectory([Host], checking.Terminals);
         var exit = new SelectedTabExit(Tab("t1"), Work.Id);
         exit.ObservePlacement(before);
-        exit.StreamEnded(EndKind.Exited, paneFocused: false);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: false);
         exit.ObservePlacement(checking);
         exit.ObservePlacement(pruned);
         Assert.AreEqual(new TabHandoff(null, HandoffFocus.None, Other), exit.Reconcile(pruned, before));
@@ -284,7 +299,7 @@ public class SelectedTabExitTests
         foreach (var other in new[] { Host with { State = "unreachable" }, Host with { Id = "core-b" } })
         {
             var exit = new SelectedTabExit(Tab("t1"), Work.Id);
-            exit.StreamEnded(EndKind.Exited, paneFocused: false);
+            exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: false);
             var handoff = exit.Reconcile(new([other], Catalog("t1", "t2").Terminals), Catalog("t1", "t2"));
             Assert.AreEqual(new TabHandoff(null), handoff);
             Assert.IsNull(exit.Reconcile(Catalog("t2"), Catalog("t1", "t2")));
@@ -303,7 +318,7 @@ public class SelectedTabExitTests
         Assert.IsNull(exit.Reconcile(moved, Catalog("t1", "t2"))); // Refusal handler refreshes the strip first.
         exit.KillRefused();
         if (retry) { exit.BeginKill(); exit.KillAccepted(); }
-        else exit.StreamEnded(EndKind.Exited, paneFocused: false);
+        else exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: false);
         var removed = new MachineDirectory([Host], moved.Terminals.Skip(1).ToArray());
         exit.ObservePlacement(removed); // No intervening live repaint.
         Assert.AreEqual(new TabHandoff(Tab("t3"), retry ? HandoffFocus.FromSelection : HandoffFocus.None),
@@ -320,7 +335,7 @@ public class SelectedTabExitTests
         exit.ObservePlacement(settled);
         Assert.IsNull(exit.Reconcile(moving, Catalog("t1"))); // UI is one revision behind.
         Assert.IsNull(exit.Reconcile(settled, moving));
-        exit.StreamEnded(EndKind.Exited, paneFocused: false);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: false);
         Assert.AreEqual(new TabHandoff(Tab("t2")), exit.Reconcile(Catalog("t2"), Catalog("t1", "t2")));
     }
 
@@ -342,7 +357,7 @@ public class SelectedTabExitTests
         var exit = new SelectedTabExit(Tab("t2"), Work.Id);
         var remaining = Catalog("t1", "t3");
         Assert.IsNull(exit.Reconcile(remaining, Catalog("t1", "t2", "t3")));
-        exit.StreamEnded(EndKind.Exited, paneFocused: true);
+        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
         Assert.AreEqual(new TabHandoff(Tab("t3"), HandoffFocus.FromPane), exit.Reconcile(remaining, remaining));
         Assert.IsNull(exit.Reconcile(remaining, remaining));
     }

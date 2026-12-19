@@ -1,5 +1,6 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
 
@@ -105,6 +106,36 @@ Invoke-SmokeFixture -BeforeConnect {
 }
 
 $Startup = 'Default'
+# A workspace diagnostic belongs behind the card, including its retained exit banner.
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t74'} }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t85'; resizeCount=0})
+    ActivateFixtureWindow
+} -Test {
+    $notice = 'Terminal stream lost; no program exit confirmed.'
+    SendCatalogEdit stream-end t74 @{reason='holder_lost'}
+    [void](WaitFor 'workspace stream loss' { (FindId Status).Current.Name -ceq $notice })
+    $toggle.Toggle()
+    [void](WaitFor 'workspace notice before card open' { (FindId WorkspaceStatus).Current.Name -ceq $notice })
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'picker over disconnected pane' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    SendFixtureKey $root Enter
+    [void](WaitForTerminalText BackstageCard $root 'Fixture t85')
+    if (FindId WorkspaceStatus) { throw 'Workspace notice overlaps the Backstage terminal' }
+    $toggle.Toggle()
+    [void](WaitFor 'sidebar retains the workspace notice' { (FindId Status).Current.Name -ceq $notice })
+    $toggle.Toggle()
+    [void](WaitFor 'sidebar collapsed over live card' { !(FindId MachineBrowser) })
+    if (FindId WorkspaceStatus) { throw 'Collapsing the sidebar put the workspace notice over the card' }
+    SendCatalogEdit stream-end t85 @{reason='exited'; exit_code=0}
+    [void](WaitFor 'card exit banner' { FindId DismissExit })
+    if (FindId WorkspaceStatus) { throw 'Workspace notice overlaps the exit banner' }
+    InvokeButton DismissExit
+    [void](WaitFor 'workspace notice restored on dismissal' {
+        !(FindId BackstageCard) -and (FindId WorkspaceStatus).Current.Name -ceq $notice
+    })
+}
+
 # Invoking the active space raises ItemClick without changing the selection.
 Invoke-SmokeFixture -BeforeConnect {
     $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t74'} }
@@ -269,9 +300,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     InvokeButton Crumb-session/core-local/t83
     CheckCard t83
     SendCatalogEdit finish-terminal t83
+    CursorProbe t83 ([byte[]]([Text.Encoding]::UTF8.GetBytes('Final: ') + 0xe2)) '' 'to credit a partial UTF-8 scalar before exit'
     SendCatalogEdit stream-end t83 @{reason='exited'; exit_code=7}
     [void](WaitFor 'exit banner' { (FindId ExitMessage).Current.Name -eq 'Program exited (code 7).' })
-    [void](WaitForTerminalText BackstageCard $root 'Fixture t83')
+    [void](WaitForTerminalText BackstageCard $root @('Fixture t83', "Final: `u{FFFD}"))
     if ($original.Current.IsEnabled -or $state.focusedAddress) { throw 'Exit redirected input to the workspace' }
     InvokeButton DismissExit
     CheckTerminalFocus t74

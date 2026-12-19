@@ -12,10 +12,10 @@ public class HerdrCoreMultiplexerTests
     public async Task DisconnectPublishesBeforeRenderersButDisposalJoinsThem()
     {
         using var peer = new Peer();
-        using var renderer = new BlockedRenderer();
+        using var renderer = new BlockedOutput();
         var session = await peer.Connect();
         await using IMultiplexer mux = new HerdrCoreMultiplexer(session);
-        await peer.Attach(session, renderer.Render);
+        await peer.Attach(mux, renderer);
         var timeout = TimeSpan.FromSeconds(4);
         Task closing;
         try
@@ -42,7 +42,7 @@ public class HerdrCoreMultiplexerTests
         var session = await peer.OpenSnapshot([Unread()], docs: false);
         await using var mux = new HerdrCoreMultiplexer(session);
         var target = new TerminalRef("peer", "t1");
-        await peer.Attach(session, _ => { }, target);
+        await peer.Attach(mux, address: "t1");
         using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var timeout = TimeSpan.FromSeconds(4);
@@ -457,7 +457,7 @@ public class HerdrCoreMultiplexerTests
             new { address = "t2", state = "live", parent = "t1" }
         ], docs: false);
         var mux = new HerdrCoreMultiplexer(session);
-        var pane = await peer.Attach(session, _ => { }, target);
+        var pane = await peer.Attach(mux, address: "t1");
         var initial = mux.CurrentSnapshot;
         Assert.AreEqual(Status.Done, initial.Agents.Single().Status);
         var changes = Observe(mux);
@@ -468,7 +468,7 @@ public class HerdrCoreMultiplexerTests
         var unwatched = await changes();
         session.Watch(target);
         var restored = await changes();
-        var card = await peer.Attach(session, _ => { }, new("peer", "t2"), 7, AttachmentRole.Auxiliary);
+        var card = await peer.Attach(mux, address: "t2", channel: 7);
         var covered = await changes();
         await peer.Detach(card, 7);
         session.Watch(target);
@@ -498,8 +498,7 @@ public class HerdrCoreMultiplexerTests
         var pane = (PaneNode)tab.Layout;
         var machine = directory.Machines.Last();
         var terminal = directory.Terminals.Single();
-        var (exit, target) = HerdrCoreMultiplexer.ExitBridge.Create(directory, pane.SessionId, space.Id);
-        Assert.AreEqual(terminal.Target, target);
+        var exit = HerdrCoreMultiplexer.ExitBridge.Create(directory, pane.SessionId, space.Id);
         Assert.AreEqual(terminal.Target, exit.Target);
         var neighbor = HerdrCoreMultiplexer.ExitBridge.Destination(remote.Id, new TabHandoff(terminal.Target));
         Assert.AreEqual(pane.SessionId, neighbor.Pane);
@@ -569,7 +568,7 @@ public class HerdrCoreMultiplexerTests
         await using var session = await peer.OpenSnapshot([Unread()], docs: false);
         var mux = new HerdrCoreMultiplexer(session);
         var target = new TerminalRef("peer", "t1");
-        await peer.Attach(session, _ => { }, target);
+        await peer.Attach(mux, address: "t1");
         var changes = Observe(mux);
         session.Watch(target);
         var watched = await changes();
@@ -595,7 +594,7 @@ public class HerdrCoreMultiplexerTests
         await using var session = await peer.OpenSnapshot([Unread()], docs: false);
         var mux = new HerdrCoreMultiplexer(session);
         var target = new TerminalRef("peer", "t1");
-        await peer.Attach(session, _ => { }, target);
+        await peer.Attach(mux, address: "t1");
         var entered = new TaskCompletionSource<MultiplexerSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var resume = new ManualResetEventSlim();
         var timeout = TimeSpan.FromSeconds(4);
@@ -639,7 +638,7 @@ public class HerdrCoreMultiplexerTests
             new { address = "t2", state = "live", parent = "t1" }], docs: false);
         var mux = new HerdrCoreMultiplexer(session);
         var target = new TerminalRef("peer", "t1");
-        await peer.Attach(session, _ => { }, target);
+        await peer.Attach(mux, address: "t1");
         var changes = Observe(mux);
         session.Watch(target);
         await changes();
@@ -684,7 +683,7 @@ public class HerdrCoreMultiplexerTests
         await using var session = await peer.OpenSnapshot(roots, docs: false);
         var mux = new HerdrCoreMultiplexer(session);
         var target = new TerminalRef("peer", "t1");
-        var sessionPane = await peer.Attach(session, _ => { }, target);
+        var sessionPane = await peer.Attach(mux, address: "t1");
         var initial = mux.CurrentSnapshot.Revision;
         const int pairs = 20;
         var changes = Observe(mux);
@@ -714,7 +713,7 @@ public class HerdrCoreMultiplexerTests
         await using var session = await peer.OpenSnapshot(roots, docs: false);
         var mux = new HerdrCoreMultiplexer(session);
         var target = new TerminalRef("peer", "t1");
-        await peer.Attach(session, _ => { }, target);
+        await peer.Attach(mux, address: "t1");
         bool emptySignalFinished = false;
         mux.SnapshotChanged += () => {
             if (mux.CurrentSnapshot.Connection != ConnectionState.Ended) return;

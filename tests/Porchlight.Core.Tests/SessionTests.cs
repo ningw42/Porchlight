@@ -1,6 +1,7 @@
-using System.Text;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -12,31 +13,31 @@ public class SessionTests
     {
         using var p = new Peer(); await using var s = await p.Connect(hello);
         Assert.AreEqual(Peer.Address,s.Terminals.Single().Address);
-        using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
-        var rendered = new StringBuilder();
-        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 27, 92, chars => {
-            rendered.Append(chars); entered.Set(); if (!release.Wait(5000)) throw new TimeoutException();
-        });
+        await using var mux = new HerdrCoreMultiplexer(s);
+        using var rendered = new BlockedOutput();
+        var lease = mux.Attach(mux.SessionId(), new(27, 92), rendered);
         var (id,q) = await p.Request("terminal.attach");
         Assert.AreEqual(Peer.Address,q.GetProperty("terminal").GetString()); Assert.AreEqual(92,q.GetProperty("cols").GetInt32());
         Assert.AreEqual(27,q.GetProperty("rows").GetInt32()); Assert.AreEqual(2000,q.GetProperty("history").GetInt32());
         Assert.IsFalse(q.GetProperty("observe").GetBoolean());
-        byte[] input = [27, 91, 99]; lease.Input(input); input[0] = 0;
-        lease.Resize(0x103,0x201); await p.Attached(id,auto:attach); Assert.IsTrue(await lease.Accepted);
+        byte[] input = [27, 91, 99]; lease.SendInput(input); input[0] = 0;
+        lease.Resize(new(0x103,0x201)); await p.Attached(id,auto:attach); Assert.IsTrue(await lease.Ready);
         CollectionAssert.AreEqual(new byte[]{27,91,99}, await p.Expect(4,0));
         CollectionAssert.AreEqual(new byte[]{1,2,3,1},await p.Expect(4,3));
-        await p.Write(4,0,[0xe2]); await p.Credit(4,1); // decoder accepted a partial scalar
-        await p.Write(4,0,[0x82,0xac]); Assert.IsTrue(entered.Wait(4000));
+        await p.Write(4,0,[0xe2]);
+        await rendered.Entered.WaitAsync(TimeSpan.FromSeconds(4));
         try {
-            lease.Input([27,91,99],synchronousReply:true); lease.Focus(false); // fence: no credit yet
+            lease.SendAutomaticReply([27,91,99]); lease.Focus(false); // fence: no credit yet
             CollectionAssert.AreEqual(new byte[]{27,91,99},await p.Expect(4,hello && attach ? (byte)6 : (byte)0));
             CollectionAssert.AreEqual(new byte[]{0},await p.Expect(4,4));
-        } finally { release.Set(); }
-        await p.Credit(4,2); Assert.AreEqual("€",rendered.ToString());
-        lease.Input([1]); var dispose = s.DisposeAsync().AsTask(); lease.Input([2]);
+        } finally { rendered.Release(); }
+        await p.Credit(4,1);
+        await p.Write(4,0,[0x82,0xac]); await p.Credit(4,2);
+        CollectionAssert.AreEqual("€"u8.ToArray(), rendered.Bytes);
+        lease.SendInput([1]); var dispose = s.DisposeAsync().AsTask(); lease.SendInput([2]);
         CollectionAssert.AreEqual(new byte[]{1},await p.Expect(4,0)); Assert.IsEmpty(await p.Expect(4,2));
         await p.Write(4,2,[]); await dispose.WaitAsync(TimeSpan.FromSeconds(4));
-        Assert.AreEqual(EndKind.Detached,(await lease.Completion).Kind); Assert.AreEqual(EndKind.Detached,(await s.Completion).Kind);
+        Assert.AreEqual(AttachmentEndKind.Detached,(await lease.Completion).Kind); Assert.AreEqual(EndKind.Detached,(await s.Completion).Kind);
     }
 
     [TestMethod]
@@ -47,7 +48,9 @@ public class SessionTests
         var stale = Line("event",new {seq=80, type="removed", terminal=Peer.Address});
         await p.Write(9,0,stale[..8]); await p.Subscribe(); await p.Credit(9,8);
         await using var s = await connecting;
-        Assert.ThrowsExactly<CoreException>(() => s.Attach(new("other", "t10"), 20, 80, _ => { }));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var missing = mux.Attach(new("session/other/t10"), new(20, 80), new TestOutput());
+        Assert.AreEqual(AttachmentEndKind.Unavailable, (await missing.Completion).Kind);
         var created = Line("event",new {seq=81,type="created",terminal="t8",data=Peer.Owned("t8")});
         byte[] rest = [..stale[8..],..created]; await p.Write(9,0,rest); await p.Credit(9,rest.Length);
         Assert.AreEqual(2,s.Terminals.Count);
@@ -60,12 +63,14 @@ public class SessionTests
     }
     static byte[] Line(string method,object args) => [..JsonSerializer.SerializeToUtf8Bytes(new {jsonrpc="2.0",method,@params=args}),10];
 
-    [TestMethod, DataRow("exit",EndKind.Exited), DataRow("killed",EndKind.Exited), DataRow("holder_lost",EndKind.Disconnected),
-     DataRow("server_stop",EndKind.Disconnected), DataRow("eof",EndKind.Disconnected), DataRow("empty",EndKind.Disconnected),
-     DataRow("malformed",EndKind.Disconnected), DataRow("oversize",EndKind.Disconnected)]
-    public async Task OnlyExplicitProcessCloseMeansExit(string mode, EndKind expected)
+    [TestMethod, DataRow("exit",AttachmentEndKind.Exited), DataRow("killed",AttachmentEndKind.Exited), DataRow("holder_lost",AttachmentEndKind.Disconnected),
+     DataRow("server_stop",AttachmentEndKind.Disconnected), DataRow("eof",AttachmentEndKind.Disconnected), DataRow("empty",AttachmentEndKind.Disconnected),
+     DataRow("malformed",AttachmentEndKind.Disconnected), DataRow("oversize",AttachmentEndKind.Disconnected)]
+    public async Task OnlyExplicitProcessCloseMeansExit(string mode, AttachmentEndKind expected)
     {
-        using var p = new Peer(); await using var s = await p.Connect(); var lease = await p.Attach(s,_=>{});
+        using var p = new Peer(); await using var s = await p.Connect();
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = await p.Attach(mux);
         switch(mode) {
             case "exit": await p.Write(4,2,"{\"reason\":\"exited\",\"exit_code\":7}"u8.ToArray()); break;
             case "killed": await p.Write(4,2,"{\"reason\":\"killed\"}"u8.ToArray()); break;
@@ -77,7 +82,7 @@ public class SessionTests
         }
         var result = await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4)); Assert.AreEqual(expected,result.Kind);
         if (mode == "exit") StringAssert.Contains(result.Message,"7");
-        if (expected == EndKind.Exited || mode is "holder_lost" or "server_stop") await p.Fence();
+        if (expected == AttachmentEndKind.Exited || mode is "holder_lost" or "server_stop") await p.Fence();
         else Assert.AreEqual(EndKind.Disconnected,(await s.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
     }
 
@@ -85,29 +90,33 @@ public class SessionTests
     public async Task ClosingDuringAttachDoesNotWaitForRpcOrReportExit()
     {
         using var p = new Peer(); await using var s = await p.Connect();
-        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 24, 80, _ => { }); await p.Call("terminal.attach");
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput()); await p.Call("terminal.attach");
         await s.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
-        Assert.IsFalse(await lease.Accepted); Assert.AreEqual(EndKind.Detached,(await lease.Completion).Kind);
+        Assert.IsFalse(await lease.Ready); Assert.AreEqual(AttachmentEndKind.Detached,(await lease.Completion).Kind);
         Assert.AreEqual(EndKind.Detached,(await s.Completion).Kind);
     }
     [TestMethod]
     public async Task MissingDetachAckIsBoundedAndNotProgramExit()
     {
-        using var p = new Peer(); await using var s = await p.Connect(); var lease = await p.Attach(s,_=>{});
+        using var p = new Peer(); await using var s = await p.Connect();
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = await p.Attach(mux);
         var close = s.DisposeAsync(); await p.Expect(4,2); p.Clock.Advance(TimeSpan.FromSeconds(2));
         await close.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.AreEqual(EndKind.Detached,(await lease.Completion).Kind); Assert.AreEqual(EndKind.Detached,(await s.Completion).Kind);
+        Assert.AreEqual(AttachmentEndKind.Detached,(await lease.Completion).Kind); Assert.AreEqual(EndKind.Detached,(await s.Completion).Kind);
     }
     [TestMethod, DataRow(4,"t99",false), DataRow(0,Peer.Address,false), DataRow(9,Peer.Address,false), DataRow(9,Peer.Address,true)]
     public async Task InvalidAttachIdentityOrChannelFailsClosed(int channel, string address, bool disposeBeforeReply)
     {
         using var p = new Peer(); await using var s = await p.Connect();
-        var lease = s.Attach(new(s.Identity.Id, Peer.Address), 24, 80, _ => { }); lease.Input([65]);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput()); lease.SendInput([65]);
         int id = (await p.Request("terminal.attach")).Id;
         var closing = disposeBeforeReply ? lease.DisposeAsync().AsTask() : Task.CompletedTask;
         await p.Attached(id,(uint)channel,address);
-        Assert.IsFalse(await lease.Accepted.WaitAsync(TimeSpan.FromSeconds(4)));
-        Assert.AreEqual(EndKind.Disconnected,(await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
+        Assert.IsFalse(await lease.Ready.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.AreEqual(AttachmentEndKind.Disconnected,(await lease.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
         Assert.AreEqual(EndKind.Disconnected,(await s.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
         await closing.WaitAsync(TimeSpan.FromSeconds(4));
         await p.ExpectEnd(); // neither the queued byte nor even CLOSE may be sent on this unvalidated channel

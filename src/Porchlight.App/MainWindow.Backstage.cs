@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
-using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.App;
 
@@ -47,13 +46,13 @@ public sealed partial class MainWindow
             if (target is { } id) OpenCard(id, scope.AgentTarget);
             else RestorePaneFocus((cardView ?? viewerHost)?.Mounted);
         });
-        picker.Update(snapshot, RequestedSession);
+        picker.Update(snapshot, requested);
         picker.Show(anchor, placement);
     }
 
     async void OpenCard(TerminalSessionId id, TerminalSessionId? agent = null)
     {
-        if (closing || session is not { } gateway) return;
+        if (closing || !Connected) return;
         var snapshot = shown.Snapshot;
         if (snapshot.FindBackstage(id) is not { } item) return;
         selection.CancelStartup();
@@ -63,6 +62,7 @@ public sealed partial class MainWindow
         cardScope = new(item.OriginMachineId, item.OriginSpaceId, agent);
         ExitBanner.Visibility = Visibility.Collapsed;
         BackstageLayer.Visibility = Visibility.Visible;
+        UpdateWorkspaceStatus();
         RefreshBackstage(snapshot);
         if (same)
         {
@@ -75,9 +75,10 @@ public sealed partial class MainWindow
         var previous = RetireCardView();
         var view = cardView = new ViewerHost(BackstageHost, 0.88);
         bool Current() => !closing && view == cardView;
-        string? failure = null;
+        string? failure;
         try
         {
+            if (statusScope == StatusScope.Backstage) ShowStatus();
             CardLoading.IsActive = true;
             SyncWatch();
             viewerHost?.SetInteractive(false);
@@ -86,38 +87,43 @@ public sealed partial class MainWindow
             await previous;
             if (loadingSettings != null) await loadingSettings;
             if (!Current()) return;
-            if (session != gateway || shown.Snapshot.FindBackstage(id) == null)
-                throw new CoreException("That terminal or machine is no longer available.");
-            var execution = shown.Snapshot.FindMachine(shown.Snapshot.Sessions[id].ExecutionMachineId)!;
+            snapshot = shown.Snapshot;
+            if (snapshot.FindBackstage(id) == null)
+            {
+                DismissCard(automatic: true);
+                ShowStatus("That terminal or machine is no longer available.", StatusScope.Backstage);
+                return;
+            }
             view.Activate(mainActive);
-            var bridge = MountViewer(view, gateway, HerdrCoreMultiplexer.TargetOf(id), execution.IsLocal, AttachmentRole.Auxiliary);
+            var bridge = MountViewer(view, snapshot.Sessions[id]);
             bool ready = await bridge.Ready;
             if (!Current()) return;
             CardLoading.IsActive = false;
-            if (ready && mainActive && !bridge.Completion.IsCompleted && view.SafeFocusMarker() == loadingFocus) view.Focus();
+            if (ready && mainActive && !bridge.Retiring && view.SafeFocusMarker() == loadingFocus) view.Focus();
 
             var end = await bridge.Completion;
             if (!Current()) return;
-            if (end.Kind == EndKind.Exited)
+            if (end.Kind == AttachmentEndKind.Exited)
             {
                 ExitMessage.Text = end.Message;
                 ExitBanner.Visibility = Visibility.Visible;
                 return;
             }
+            failure = end.Message;
         }
-        catch (Exception ex) when (ex is CoreException || TerminalHost.IsNativeFailure(ex))
+        catch (Exception ex) when (TerminalHost.IsNativeFailure(ex))
         {
             if (!Current()) return;
-            failure = ex is CoreException ? ex.Message : "Could not host the Backstage terminal.";
+            failure = "Could not host the Backstage terminal.";
         }
         DismissCard(automatic: true);
         // Dismissal restores the workspace status, which can be empty while browsing.
-        if (failure != null) ShowStatus(failure);
+        if (failure != null) ShowStatus(failure, StatusScope.Backstage);
     }
 
     void RefreshBackstage(MultiplexerSnapshot snapshot)
     {
-        picker?.Update(snapshot, RequestedSession);
+        picker?.Update(snapshot, requested);
         if (card == null || cardScope == null) return;
         if (snapshot.FindBackstage(card.Session.Id) is { } live) card = CardState.From(snapshot, live);
         var (entry, terminal, ancestors) = card;
@@ -197,6 +203,7 @@ public sealed partial class MainWindow
         card = null;
         cardScope = null;
         BackstageLayer.Visibility = Visibility.Collapsed;
+        UpdateWorkspaceStatus();
         CardLoading.IsActive = false;
         _ = RetireCardView();
         viewerHost?.SetInteractive(true);

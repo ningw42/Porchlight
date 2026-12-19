@@ -53,7 +53,10 @@ foreach ($instant in $false,$true) {
             RequestCard -Hold
             $button.SetFocus()
             SendCatalogEdit refuse-attach
-            [void](WaitFor 'refused card is gone' { $original.Current.IsEnabled -and !(FindId BackstageCard) })
+            [void](WaitFor 'refused card dismissed with its notice' {
+                $original.Current.IsEnabled -and !(FindId BackstageCard) -and
+                    (FindId Status).Current.Name -ceq 'Core refused the attachment. Select a live program.'
+            })
             if (!$button.Current.HasKeyboardFocus) { throw 'An attach refusal stole Settings focus' }
 
             RequestCard
@@ -61,6 +64,7 @@ foreach ($instant in $false,$true) {
             [void](WaitFor 'only the auxiliary terminal to accept focus' {
                 !$state.focusedAddress -and !$original.Current.IsEnabled -and $second.Current.HasKeyboardFocus -and $aux.focusedAddress -ceq $remote
             })
+            if (!(StatusHidden)) { throw 'A successful card retry left the previous refusal visible' }
             [void](WaitFor 'two cached Roots and one Backstage renderer' { [ViewerRendererThreads]::Count($viewer) -eq 3 })
             $aux.expectInputByte = [byte][char]'v'
             SendFixtureKey $root V
@@ -122,6 +126,12 @@ foreach ($instant in $false,$true) {
             RequestCard -Hold
             SendCatalogEdit refuse-attach
             CheckTerminalFocus t74
+            $toggle.Toggle()
+            [void](WaitFor 'refused card notice with sidebar collapsed' {
+                (FindId WorkspaceStatus).Current.Name -ceq 'Core refused the attachment. Select a live program.'
+            })
+            $toggle.Toggle()
+            [void](WaitFor 'sidebar restored after refusal' { FindId MachineBrowser })
 
             RequestCard
             [void](WaitForTerminalText BackstageCard $root "Fixture $remote")
@@ -129,7 +139,10 @@ foreach ($instant in $false,$true) {
             $button.SetFocus()
             [void](WaitFor 'focus-out on the live card channel' { $button.Current.HasKeyboardFocus -and !$aux.focusedAddress })
             SendCatalogEdit stream-end $remote @{reason='holder_lost'}
-            [void](WaitFor 'disconnected card is gone' { $original.Current.IsEnabled -and !(FindId BackstageCard) })
+            [void](WaitFor 'disconnected card dismissed with its diagnostic' {
+                $original.Current.IsEnabled -and !(FindId BackstageCard) -and
+                    (FindId Status).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
+            })
             if (!$button.Current.HasKeyboardFocus) { throw 'A disconnected card stole Settings focus' }
 
             # Explicit dismissal reclaims the workspace even from outside the card.
@@ -146,7 +159,6 @@ foreach ($instant in $false,$true) {
             SendCatalogEdit grant-attach
             [void](WaitForTerminalText BackstageCard $root "Fixture $remote")
             if (!$button.Current.HasKeyboardFocus) { throw 'Late card grant stole Settings focus' }
-            # Keep all grants open for ordinary window shutdown in the animated run.
             if ($instant) {
                 Drive hold-hidden armed
                 [void](StartCursorProbe t76 'held output' '')
@@ -160,6 +172,19 @@ foreach ($instant in $false,$true) {
                     })
                 } finally { $writer.WriteLine('release') }
                 [void](WaitFor 'last renderer released after callback return' { [ViewerRendererThreads]::Count($viewer) -eq 0 })
+            } else {
+                # Hold the last DATA while the catalog and CLOSE retire the displayed pane behind the card.
+                Drive hold-exit armed
+                [void](StartCursorProbe t74 ([byte[]](65, 0xe2)) '')
+                $blocked = $reader.ReadLineAsync()
+                [void](WaitFor 'last pane write held' { $blocked.IsCompletedSuccessfully -and $blocked.Result -ceq 'blocked' })
+                try {
+                    SendCatalogEdit finish-terminal t74
+                    [void](WaitFor 'removed tab with pane still mounted' { (TabsMatch @($localWork.t76) '') -and (PaneMatches t74 $localWork.t74) })
+                    SendCatalogEdit stream-end t74 @{reason='exited'; exit_code=0}
+                    [void](WaitFor 'pane retirement during exit drain' { PaneMatches $null '' })
+                } finally { Drive release flushed }
+                [void](WaitFor 'exit follows to the warm sibling behind the card' { PaneMatches t76 $localWork.t76 })
             }
         }
     } finally { $control.Dispose() }

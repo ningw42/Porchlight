@@ -1,4 +1,6 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -415,16 +417,14 @@ public class TerminalOwnershipTests
         string parent = remoteOrigin ? "studio/t8" : "t8", child = remoteOrigin ? "t9" : "studio/t9";
         await using var s = await p.OpenSnapshot([Peer.Owned(), Agent(parent, labels: Peer.Labels), Agent(child, parent)],
             docs: false, remote: true);
-        var workspace = await p.Attach(s, _ => { });
-        var target = s.Directory.Backstage.Single().Target;
-        var card = s.Attach(target, 24, 80, _ => { }, AttachmentRole.Auxiliary);
-        await p.Attached((await p.Request("terminal.attach")).Id, channel: 5, address: child);
-        Assert.IsTrue(await card.Accepted);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var workspace = await p.Attach(mux);
+        var card = await p.Attach(mux, address: child, channel: 5);
         p.AdvancePoll();
         await p.ListMachines(Peer.Machine(state: "unreachable"));
         Assert.IsEmpty(await p.Expect(5, 2));
         await p.Write(5, 2, []);
-        Assert.AreEqual(EndKind.Detached, (await card.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
+        Assert.AreEqual(AttachmentEndKind.Detached, (await card.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
         Assert.IsEmpty(s.Directory.Backstage);
         await p.Detach(workspace, 4);
     }
@@ -472,7 +472,8 @@ public class TerminalOwnershipTests
         await p.TerminalEvent(81, "studio/t5", "finished", new { reason = "exited" });
         await p.Reply(await p.ChangedDocument(82, remote: true), Peer.Layout(Peer.Space("work", ""))); await p.Fence();
         await p.TerminalEvent(83, "studio/t1", "created", Peer.Owned("studio/t1"));
-        var root = await p.Attach(s, _ => { }, new(Peer.Studio, "t9"));
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var root = await p.Attach(mux, address: "studio/t9");
         await p.TerminalEvent(84, "studio/t9", "removed", null);
         await p.ListMachines(Peer.Machine("office")); await p.Fence();
         void Check()
@@ -485,7 +486,7 @@ public class TerminalOwnershipTests
         Check();
         await p.TerminalEvent(85, "office/t9", "created", Peer.Owned("office/t9")); await p.Fence();
         await p.PollRemote(Peer.Studio, "office"); Check();
-        root.Input([1]); CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(4, 0));
+        root.SendInput([1]); CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(4, 0));
         await p.Detach(root, 4);
     }
 

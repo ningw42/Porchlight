@@ -1,3 +1,5 @@
+using Porchlight.Multiplexer;
+
 namespace Porchlight.Core;
 
 public enum HandoffFocus { None, FromPane, FromSelection }
@@ -81,9 +83,11 @@ public sealed class SelectedTabExit
         if (!Pending) follow = true;
     }
 
-    public void StreamEnded(EndKind kind, bool paneFocused)
+    public void StreamEnded(AttachmentEndKind kind, bool paneFocused)
     {
-        streamExited = kind == EndKind.Exited;
+        // Pruning a space can detach its viewer before the pending kill reply.
+        if (kind == AttachmentEndKind.Detached) return;
+        streamExited = kind == AttachmentEndKind.Exited;
         SuppressFollowForCreation();
         this.paneFocused = paneFocused;
         if (!streamExited && !killAccepted) done = true;

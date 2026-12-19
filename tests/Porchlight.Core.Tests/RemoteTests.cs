@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -204,7 +206,8 @@ public class RemoteTests
     {
         using var p = new Peer();
         await using var s = await OpenRoster(p, terminals: [Peer.Owned()]);
-        await p.Attach(s, _ => { });
+        await using var mux = new HerdrCoreMultiplexer(s);
+        await p.Attach(mux);
         if (pending) await ExpectMachinePoll(p);
         var close = s.DisposeAsync(); await p.Expect(4, 2);
         if (pending) await p.ReplyMachines(Peer.Machine(state: "connecting"));
@@ -257,8 +260,14 @@ public class RemoteTests
         Assert.AreEqual(4, s.Directory.Machines.Count); Assert.IsTrue(s.Directory.Machines[0].IsLocal);
         Assert.IsFalse(s.Directory.Machines.Single(m => m.Name == "away").Available);
         CollectionAssert.AreEquivalent(new[]{Local,Remote}, s.Terminals.Select(t => t.Address).ToArray());
+        await using var mux = new HerdrCoreMultiplexer(s);
         foreach (var invalid in new TerminalRef[] { new("absent", "t1"), new("ghost", "t1"), new(Id, "t99"), new("wrong-core", Local) })
-            Assert.ThrowsExactly<CoreException>(() => s.Attach(invalid, 24, 80, _ => { }));
+        {
+            var lease = mux.Attach(HerdrCoreMultiplexer.SessionIdOf(invalid), new(24, 80), new TestOutput());
+            Assert.IsFalse(await lease.Ready);
+            Assert.AreEqual(invalid.MachineId == "absent" ? AttachmentEndKind.Detached : AttachmentEndKind.Unavailable,
+                (await lease.Completion).Kind);
+        }
         Assert.AreEqual(new TerminalRef(Id, Local), s.Terminals.Single(t => t.Address == Remote).Target);
     }
 
@@ -268,21 +277,22 @@ public class RemoteTests
         using var p = new Peer(); await using var s = await Open(p);
         // Refreshing the machine directory can race a click on Attach. Replies may be interleaved.
         p.AdvancePoll();
-        var lease = s.Attach(new(Id, Local), 26, 89, _ => { });
-        lease.Input([65]); await p.Call("machine.list");
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var lease = mux.Attach(mux.SessionId(Remote), new(26, 89), new TestOutput());
+        lease.SendInput([65]); await p.Call("machine.list");
         var (id,q) = await p.Request("terminal.attach"); Assert.AreEqual(Id + "/" + Local, q.GetProperty("terminal").GetString());
         await p.ReplyMachines(Peer.Machine(id: refreshedId)); // even a matching alias can now refer to a different machine
         await p.Attached(id,address:replyAddress,auto:false);
-        Assert.AreEqual(valid,await lease.Accepted.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.AreEqual(valid,await lease.Ready.WaitAsync(TimeSpan.FromSeconds(4)));
         if (refreshedId != Id)
         {
             Assert.IsEmpty(await p.Expect(4, 2)); await p.Write(4, 2, []);
-            Assert.IsTrue((await lease.Completion).IsLocalDetach); await p.Fence();
+            Assert.AreEqual(AttachmentEndKind.Detached, (await lease.Completion).Kind); await p.Fence();
             return;
         }
         if (!valid) { Assert.AreEqual(EndKind.Disconnected,(await s.Completion.WaitAsync(TimeSpan.FromSeconds(4))).Kind); await p.ExpectEnd(); return; }
         CollectionAssert.AreEqual(new byte[]{65},await p.Expect(4,0));
-        lease.Input([27,91,99], synchronousReply:true); // older remote path: must still send DATA
+        lease.SendAutomaticReply([27,91,99]); // older remote path: must still send DATA
         CollectionAssert.AreEqual(new byte[]{27,91,99},await p.Expect(4,0));
         await p.Write(4,0,"remote paint"u8.ToArray()); await p.Credit(4,12);
         await p.Detach(lease,4); await p.Fence();
@@ -477,7 +487,8 @@ public class RemoteTests
             } finally { s.CatalogChanged -= Notify; }
         }
         // A local viewer does not freeze the remote picker or its machine.list subscription.
-        var local = await p.Attach(s, _ => {});
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var local = await p.Attach(mux);
         await Refresh("unreachable"); Assert.AreEqual(Local,s.Terminals.Single().Address);
         await Refresh("connected"); Assert.AreEqual(2,s.Terminals.Count);
         var evt = JsonSerializer.SerializeToUtf8Bytes(new { method="event", @params=new {seq=81, type="removed", terminal=Remote} });
