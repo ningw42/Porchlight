@@ -813,6 +813,43 @@ public class WorkspaceSelectionTests
         Assert.AreEqual(Left, window.Focus);
     }
 
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void FailureMatchingTheSlowNoticeDoesNotCountAsFeedbackForTheNextLaunch(bool openCard)
+    {
+        using var window = OpenWindow();
+        var (live, mux) = WritableWorkspace();
+        window.FocusPane(live, Left);
+        window.BeginCreateTab(mux, live, Work);
+        mux.Launch.SetResult(new CreateResult.Failed(WorkspaceSelection.CreationSlowNotice));
+        Assert.AreEqual(new NoticeTransition.Show(Slow), window.Refresh(live, Left).Notice);
+
+        Assert.IsTrue(window.BeginCreateTab(new FakeMultiplexer(live), live, Work));
+        clock.Advance(TimeSpan.FromSeconds(9));
+        Assert.AreEqual(new NoticeTransition.Keep(), window.Refresh(live, Left).Notice);
+        if (openCard) Assert.AreEqual(new NoticeTransition.Keep(), window.EnterBackstage());
+        clock.Advance(TimeSpan.FromSeconds(1));
+        NoticeTransition expected = openCard ? new NoticeTransition.Keep() : new NoticeTransition.Show(Slow);
+        Assert.AreEqual(expected, window.Refresh(live, Left).Notice);
+        Assert.AreEqual(new NoticeTransition.Keep(), window.Refresh(live, Left).Notice);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void SplitFallbackForgetsTheLaunchFailureItCleared(bool anotherLaunchPending)
+    {
+        using var window = OpenWindow();
+        var live = Connecting.Next(Writable, [Tiled, Local], [.. BothMachines, new(Right, Remote, "")], [], []);
+        var mux = new FakeMultiplexer(live);
+        window.FocusPane(live, Right);
+        window.BeginCreateTab(mux, live, Work);
+        mux.Launch.SetResult(new CreateResult.Failed("Launch refused."));
+        Assert.AreEqual(new NoticeTransition.Show("Launch refused."), window.Refresh(live, Right).Notice);
+        if (anotherLaunchPending) Assert.IsTrue(window.BeginCreateTab(new FakeMultiplexer(live), live, Work));
+
+        var sibling = live.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
+        Assert.AreEqual(WorkspaceTransition.Select(Left), window.Refresh(sibling, Right));
+        Assert.AreEqual(new NoticeTransition.Keep(), window.FocusPane(sibling, Left).Notice);
+    }
+
     // Timer granularity can differ from the timestamp clock used to check a deadline.
     sealed class EarlyTimerClock(FakeTimeProvider inner) : TimeProvider
     {

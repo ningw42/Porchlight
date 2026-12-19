@@ -69,7 +69,7 @@ public sealed class WorkspaceSelection : IDisposable
     }
 
     string? creationNotice;
-    bool ShowingSlowNotice => creationNotice == CreationSlowNotice;
+    bool slowNotice;
     readonly Dictionary<MachineId, Memory> memory = [];
     long observed;
     bool startup = true;
@@ -137,14 +137,16 @@ public sealed class WorkspaceSelection : IDisposable
         }
         if (snapshot.Connection != ConnectionState.Connected) return WorkspaceTransition.Keep();
         var change = Reconcile(snapshot, requested);
+        if (!slowNotice && change.Notice is not NoticeTransition.Keep) creationNotice = null;
         if (creation is not { Launch: not null } pending) return change;
         // An automatic viewer change must not dismiss a launch notice we already emitted.
-        if (ShowingSlowNotice && change.Notice is NoticeTransition.Clear)
+        if (slowNotice && change.Notice is NoticeTransition.Clear)
             change = new(change.Viewer, new NoticeTransition.Keep());
         if (!pending.Launch.IsCompleted)
         {
-            if (!AwaitingCreatedSelection || ShowingSlowNotice || creationFeedbackDeadline.TryArm(CreationWait)) return change;
+            if (!AwaitingCreatedSelection || slowNotice || creationFeedbackDeadline.TryArm(CreationWait)) return change;
             creationFeedbackDeadline.Cancel();
+            slowNotice = true;
             creationNotice = CreationSlowNotice;
             return new(change.Viewer, new NoticeTransition.Show(CreationSlowNotice));
         }
@@ -263,6 +265,7 @@ public sealed class WorkspaceSelection : IDisposable
     void DisarmCreation()
     {
         creationFeedbackDeadline.Cancel();
+        slowNotice = false;
         creationNotice = null;
         AwaitingCreatedSelection = false;
     }
@@ -277,7 +280,7 @@ public sealed class WorkspaceSelection : IDisposable
     {
         CancelStartup();
         if (!AwaitingCreatedSelection) return new NoticeTransition.Keep();
-        bool clear = ShowingSlowNotice;
+        bool clear = slowNotice;
         Navigate();
         return clear ? new NoticeTransition.Clear(CreationSlowNotice) : new NoticeTransition.Keep();
     }
