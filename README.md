@@ -1,6 +1,6 @@
 # Porchlight for Windows
 
-Porchlight is a Windows desktop client for [`herdr-core`](https://herdr.dev/core/), which keeps terminal sessions running on local and remote machines. Root terminals live in spaces and tabs per machine, child commands and sub-agents stay out of the tab strip in **Backstage**, and reporting coding agents appear across machines in **Agents** with notifications when they need input or finish a turn.
+Porchlight is a Windows desktop client for persistent terminal multiplexers. It ships with [`herdr-core`](https://herdr.dev/core/), which keeps terminal sessions running on local and remote machines. Organize your terminals into spaces and tabs per machine, open child commands and sub-agents in **Backstage**, and use **Agents** to see which coding agents need input or have finished a turn.
 
 Switching tabs or closing the window leaves programs running. **Closing a tab is different:** its × asks the owning core to end that terminal.
 
@@ -12,10 +12,11 @@ Use [Settings → Notifications](build-and-run.md#agent-notifications) to pause 
 
 ## Architecture
 
-- [Porchlight.App](src/Porchlight.App) is the WinUI 3 window. It retains a terminal view for each visited workspace tab, hosts a single overlay view for Backstage, and routes agent notifications and Settings.
-- Porchlight currently uses Windows Terminal’s `TermControl` (via `XamlToolkit.WinUI.Terminal`) for terminal emulation and rendering in both terminal views and the Settings preview.
-- [Porchlight.Core](src/Porchlight.Core) resolves and starts the local `herdr-core` gateway, multiplexes the catalog and terminal attachments over one pipe, stores space layouts and agent read status on each core, and manages local settings.
-- `herdr-core` owns terminal sessions and relays connections to its configured remote machines; Porchlight never opens SSH connections itself.
+- [Porchlight.App](src/Porchlight.App) is the WinUI 3 shell. Startup selects one multiplexer per window. The shell renders its catalog, keeps visited pane views warm, and hosts Backstage, Settings, and Windows notifications.
+- [Porchlight.Core](src/Porchlight.Core) manages window-local selection, agent notification rules, terminal stream helpers, and local settings. It has no dependency on a specific backend.
+- [Porchlight.Multiplexer](src/Porchlight.Multiplexer) defines the [contract](docs/adr/0002-multiplexer.md): immutable snapshots of machines, spaces, tabs, panes, sessions, Backstage and agents, plus capabilities, operations and attachments.
+- [Porchlight.Multiplexer.HerdrCore](src/Porchlight.Multiplexer.HerdrCore) finds or starts the local gateway, carries catalog updates and terminal streams over one pipe, and stores layouts and agent read status on each core. The gateway relays remote connections; Porchlight never opens SSH connections itself.
+- The shell connects each attachment to Windows Terminal’s `TermControl` (via `XamlToolkit.WinUI.Terminal`) for emulation and rendering. The Settings preview uses the same control with sample output.
 
 ## Credits
 

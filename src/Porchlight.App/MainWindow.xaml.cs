@@ -19,7 +19,7 @@ public sealed partial class MainWindow : Window
     WorkspaceSelection selection = null!;
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
-    LaunchOptions options = new();
+    readonly LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
     internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
@@ -106,11 +106,14 @@ public sealed partial class MainWindow : Window
 
     internal void Initialize(IEnumerable<string> args)
     {
+        Func<IMultiplexer> openMultiplexer;
         StorageRoot? storageRoot;
         ISystemNotificationChannel? system;
         try
         {
-            options = LaunchOptions.Parse(args);
+            var clientError = options.Parse(args);
+            openMultiplexer = DesktopApp.ParseMultiplexer(options, options.BackendArguments);
+            if (clientError != null) throw new FormatException(clientError);
             storageRoot = SettingsHost.Resolve(options);
             system = options.NoNotifications ? null : options.NotificationLog is { } path
                 ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
@@ -125,7 +128,7 @@ public sealed partial class MainWindow : Window
             Title = "Porchlight · Windows Terminal font";
 
         var dispatcher = DispatcherQueue;
-        multiplexer = DesktopApp.OpenMultiplexer(options);
+        multiplexer = openMultiplexer();
         notifications = NotificationCenter.Deferred(multiplexer, inApp, system, action => dispatcher.TryEnqueue(action.Invoke));
         notifications.Activated += ActivateNotification;
         SyncNotifications();

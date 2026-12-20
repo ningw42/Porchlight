@@ -1,0 +1,263 @@
+using namespace System.IO.Pipes
+using namespace System.Windows.Automation
+
+. "$PSScriptRoot/../fixture/NotificationLog.ps1"
+
+# A shipping executable launched without an explicit gateway could discover a live core.
+if (Test-Path -LiteralPath (Join-Path (Split-Path $exePath) 'Porchlight.Multiplexer.HerdrCore.dll')) {
+    throw 'BackendIndependence requires the MultiplexerFixture build.'
+}
+
+function Receive-Step($expected) {
+    $reply = $reader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+    if ($reply -cne $expected) { throw "Expected '$expected', received '$reply'" }
+}
+function Step($name) {
+    Write-Verbose "Multiplexer step: $name"
+    $writer.WriteLine($name)
+    Receive-Step 'ok'
+}
+function InvokeButton($id) { (Pattern $id ([InvokePattern]::Pattern)).Invoke() }
+function SelectItem($id) { (Pattern $id ([SelectionItemPattern]::Pattern)).Select() }
+function Selected($id) { (Pattern $id ([SelectionItemPattern]::Pattern)).Current.IsSelected }
+function CheckPane($tab, $session) {
+    [void](WaitFor "selected tab $tab" { Selected "TerminalTab-$tab" })
+    [void](WaitForTerminalText PaneHost $root "VT $session")
+}
+function CheckOrder($container, $prefix, $expected) {
+    $ids = (FindId $container).FindAll('Descendants', [Condition]::TrueCondition) |
+        ForEach-Object { $_.Current.AutomationId } | Where-Object { $_.StartsWith($prefix) }
+    if (($ids -join ',') -cne $expected) { throw "Wrong order in $container : $ids" }
+}
+
+function CloseGlyph($tab) {
+    $item = FindId "TerminalTab-$tab"
+    if ($item) { $item.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) }
+}
+function Available($button) { $button -and $button.Current.IsEnabled -and !$button.Current.IsOffscreen }
+function CreationMatches($button, $expected) {
+    if ($expected) { return (Available $button) }
+    !$button -or $button.Current.IsOffscreen
+}
+function CheckControls($space, $tab, $close) {
+    [void](WaitFor "create space=$space, add tab=$tab, close=$close" {
+        (CreationMatches (SpaceButton Zephyr) $space) -and (CreationMatches (SpaceButton Alpine) $space) -and
+            (CreationMatches (SpaceButton Mesa) $false) -and (CreationMatches (FindId AddButton (FindId TerminalTabs)) $tab) -and
+            (Available (CloseGlyph 'z@nine')) -eq $close -and (Available (CloseGlyph 'a@two')) -eq $close
+    })
+}
+function AddTab {
+    InvokeButton AddButton
+    [void](WaitFor 'pending creation' { !(Available (FindId AddButton (FindId TerminalTabs))) })
+}
+function CloseTab($tab) {
+    (WaitFor "close glyph for $tab" { CloseGlyph $tab }).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor "pending close of $tab" { !(Available (CloseGlyph $tab)) })
+}
+
+function OpenBackstage {
+    [void](WaitFor 'both Backstage sessions counted on their origin' {
+        (FindId MachineBackstage-z:9).Current.Name -ceq 'Machine Backstage, 2' -and !(FindId MachineBackstage-a:1)
+    })
+    InvokeButton MachineBackstage-z:9
+    [void](WaitFor 'flat picker in adapter order' {
+        $list = FindId Results
+        if (!$list -or !(FindId BackstageSearch).Current.HasKeyboardFocus) { return }
+        $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
+        $rows.Count -eq 2 -and $rows[0].Current.Name -ceq 'Zinc' -and $rows[1].Current.Name -ceq 'Argon'
+    })
+    SendFixtureKey $root Enter
+    [void](WaitForTerminalText BackstageCard $root 'VT zinc:6')
+    [void](WaitFor 'execution machine badge on the card' {
+        (FindId CardSwitcher).Current.Name -ceq 'Alpine · Zinc' -and (FindId ExecutionHost).Current.Name -ceq 'Alpine'
+    })
+}
+
+function Invoke-MultiplexerFixture([scriptblock]$test) {
+    $name = 'porchlight-mux-' + [guid]::NewGuid().ToString('N')
+    $pipe = [NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
+    $log = Join-Path $env:TEMP "$name.jsonl"
+    $viewer = $root = $peer = $null
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new($exePath)
+        $start.UseShellExecute = $false
+        $start.Environment['PORCHLIGHT_MUX_FIXTURE'] = $name
+        foreach ($arg in '--no-settings',"--notification-log=$log",'--no-sidebar-animation') { $start.ArgumentList.Add($arg) }
+        $connected = $pipe.WaitForConnectionAsync()
+        $viewer = [Diagnostics.Process]::Start($start)
+        . InitializeFixtureWindow
+        ActivateFixtureWindow
+        [void]$connected.WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+        $reader = [IO.StreamReader]::new($pipe)
+        $writer = [IO.StreamWriter]::new($pipe); $writer.AutoFlush = $true; $writer.NewLine = "`n"
+        [void](WaitFor 'adapter startup status' { (FindId Status).Current.Name -ceq 'Opening test catalog…' })
+        & $test
+        InvokeButton Close
+        Receive-Step 'disposed ok'
+        if (!$viewer.WaitForExit(5000) -or $viewer.ExitCode) { throw 'MultiplexerFixture did not close normally' }
+    } finally {
+        $pipe.Dispose()
+        if ($viewer) {
+            if (!$viewer.HasExited) { $viewer.Kill(); $viewer.WaitForExit() }
+            $viewer.Dispose()
+        }
+        if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
+    }
+}
+
+Invoke-MultiplexerFixture {
+    Step catalog
+    CheckPane 'z@nine' 'olive:7'
+    [void](WaitFor 'connected catalog and adapter copy' {
+        (StatusHidden) -and (FindId LayoutStatus).Current.Name -ceq 'Test catalog warning.' -and
+            (FindId MachineGroup-k:0).Current.Name -ceq 'Mesa, Behind schedule'
+    })
+    CheckOrder MachineBrowser 'MachineGroup-' 'MachineGroup-z:9,MachineGroup-a:1,MachineGroup-k:0'
+    CheckOrder Spaces-z:9 'Space-' 'Space-z:work,Space-a:lab'
+    CheckOrder TerminalTabs 'TerminalTab-' 'TerminalTab-z@nine,TerminalTab-a@two'
+
+    $original = (WaitForTerminalText PaneHost $root 'DSR ok').DocumentRange.GetEnclosingElement()
+    $original.SetFocus()
+    [void](WaitFor 'focused workspace' { $original.Current.HasKeyboardFocus })
+    ResizeFixtureInDips 1010 660
+    SendFixtureKey $root Enter
+    [void](WaitForTerminalText PaneHost $root 'Enter 1')
+    SelectItem 'TerminalTab-a@two'
+    CheckPane 'a@two' 'amber:4'
+    SelectItem 'TerminalTab-z@nine'
+    CheckPane 'z@nine' 'olive:7'
+    [void](WaitForTerminalText PaneHost $root 'Enter 1')
+    Step warm
+
+    CheckControls $false $false $false
+    Step tab-only
+    CheckControls $false $true $false
+    AddTab
+    Step refuse-tab
+    [void](WaitFor 'safe create error' { (FindId Status).Current.Name -ceq 'No capacity.' })
+    CheckPane 'z@nine' 'olive:7'
+    Step space-close
+    CheckControls $true $false $true
+    (SpaceButton Zephyr).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor 'pending space' { !(SpaceButton Zephyr) })
+    Step refuse-space
+    [void](WaitFor 'safe space refusal' { (FindId Status).Current.Name -ceq 'Space quota reached.' })
+    CheckPane 'z@nine' 'olive:7'
+    CloseTab 'a@two'
+    CheckPane 'z@nine' 'olive:7'
+    Step refuse-close
+    [void](WaitFor 'background refusal without a locator' {
+        (FindId Status).Current.Name -ceq 'Could not confirm closing this tab. Still busy.'
+    })
+    CheckPane 'z@nine' 'olive:7'
+    Step full
+    CheckControls $true $true $true
+
+    AddTab
+    Step place-tab
+    [void](WaitFor 'placement before confirmation' { FindId 'TerminalTab-b@new' })
+    CheckPane 'z@nine' 'olive:7'
+    Step confirm-tab
+    CheckPane 'b@new' 'iris:2'
+    CloseTab 'b@new'
+    Step remove-tab
+    [void](WaitFor 'removed tab awaiting close acceptance' {
+        !(FindId 'TerminalTab-b@new') -and !(Selected 'TerminalTab-a@two') -and !(Selected 'TerminalTab-z@nine')
+    })
+    Step accept-close
+    CheckPane 'a@two' 'amber:4'
+
+    $group = Pattern MachineGroup-a:1 ([ExpandCollapsePattern]::Pattern)
+    $group.Collapse()
+    [void](WaitFor 'collapsed Alpine' { $group.Current.ExpandCollapseState -eq 'Collapsed' })
+    (SpaceButton Alpine).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor 'pending Alpine space' { !(SpaceButton Alpine) })
+    Step create-space
+    CheckPane 's@first' 'fern:3'
+    [void](WaitFor 'confirmed Alpine space expanded and selected' {
+        $group.Current.ExpandCollapseState -eq 'Expanded' -and (Selected Space-b:garden)
+    })
+    SelectItem Space-z:work
+    CheckPane 'a@two' 'amber:4'
+    $covered = (WaitForTerminalText PaneHost $root 'VT amber:4').DocumentRange.GetEnclosingElement()
+    OpenBackstage
+    if ($covered.Current.IsEnabled) { throw 'Backstage did not disable the workspace' }
+    SendFixtureKey $root Enter
+    [void](WaitForTerminalText BackstageCard $root 'Enter 1')
+    Step exit-card
+    [void](WaitFor 'Backstage exit banner' { (FindId ExitMessage).Current.Name -ceq 'Zinc finished.' })
+    [void](WaitForTerminalText BackstageCard $root @('VT zinc:6', "Final: `u{FFFD}"))
+    if ($covered.Current.IsEnabled) { throw 'Exit unblocked the workspace' }
+    InvokeButton DismissExit
+    [void](WaitFor 'same pane ready after dismissal' { $covered.Current.IsEnabled -and $covered.Current.HasKeyboardFocus })
+    SendFixtureKey $root Enter
+    [void](WaitForTerminalText PaneHost $root 'Enter 1')
+
+    SelectItem Space-a:lab
+    CheckPane 'p@pair' 'west:5'
+    SelectItem AgentsMode
+    InvokeButton AgentRow-east:9
+    CheckPane 'p@pair' 'east:9'
+    SelectItem SpacesMode
+    $east = (WaitForTerminalText PaneHost $root 'VT east:9').DocumentRange.GetEnclosingElement()
+    $east.SetFocus()
+    [void](WaitFor 'focused departing pane' { $east.Current.HasKeyboardFocus })
+    Step remove-sibling
+    CheckPane 'p@pair' 'west:5'
+    $west = (WaitForTerminalText PaneHost $root 'VT west:5').DocumentRange.GetEnclosingElement()
+    [void](WaitFor 'keyboard focus handed to surviving sibling' { $west.Current.HasKeyboardFocus })
+    Step remove-last
+    [void](WaitFor 'empty Lab after last pane exits' {
+        (Selected Space-a:lab) -and (TabsMatch @() '') -and !(FindId PaneHost).Current.Name
+    })
+    SelectItem Space-z:work
+    CheckPane 'a@two' 'amber:4'
+
+    Step foreground
+    [void](WaitFor 'foreground attention for Zulu' { (FindId NoticeTitle).Current.Name -ceq 'private-Zulu' })
+    InvokeButton ActivateNotice
+    CheckPane 'z@nine' 'olive:7'
+    [void](WaitFor 'watch retracts the notice' { !(FindId ActivateNotice) })
+    Step watched
+
+    $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
+    $window.SetWindowVisualState('Minimized')
+    [void](WaitFor 'minimized window' {
+        $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -ne $hwnd
+    })
+    Step background
+    [void](WaitFor 'title-free background alert for the opaque session' {
+        Read-NotificationLog $log | Where-Object { $_.action -ceq 'show' -and $_.sessionId -ceq 'amber:4' }
+    })
+    $window.SetWindowVisualState('Normal')
+    ActivateFixtureWindow
+    [void](WaitFor 'restored Atlas card' { (FindId NoticeTitle).Current.Name -ceq 'private-Atlas' })
+    $stale = Pattern ActivateNotice ([InvokePattern]::Pattern)
+    Step vanish
+    [void](WaitFor 'vanished session and notice' { !(FindId ActivateNotice) -and !(FindId 'TerminalTab-a@two') })
+    $stale.Invoke()
+    [void](WaitFor 'stale click feedback' { (FindId Status).Current.Name -ceq 'That terminal is no longer available.' })
+    CheckPane 'z@nine' 'olive:7'
+}
+
+Invoke-MultiplexerFixture {
+    Step offline
+    [void](WaitFor 'adapter guidance for offline launch target' {
+        (FindId Status).Current.Name -ceq 'Wait for Mesa.' -and !(FindId TerminalTabs).Current.IsEnabled -and
+            !(Available (SpaceButton Mesa)) -and !(FindId AddButton (FindId TerminalTabs))
+    })
+    SelectItem Space-z:work
+    CheckPane 'z@nine' 'olive:7'
+    AddTab
+    CloseTab 'a@two'
+    OpenBackstage
+    Step alert
+    [void](WaitFor 'notice over Backstage' { (FindId NoticeTitle).Current.Name -ceq 'private-Atlas' })
+    Step disconnect
+    [void](WaitFor 'disconnect clears pending operations, catalog, views and notices' {
+        (FindId Status).Current.Name -ceq 'Test multiplexer offline.' -and !(FindId LayoutStatus) -and
+            !(FindId MachineGroup-z:9) -and !(FindId MachineBrowser).Current.IsEnabled -and
+            !(FindId TerminalTabs).Current.IsEnabled -and !(FindId 'TerminalTab-z@nine') -and
+            !(FindId PaneHost).Current.Name -and !(FindId BackstageCard) -and !(FindId ActivateNotice)
+    })
+}

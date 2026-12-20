@@ -56,7 +56,9 @@ function WaitForTerminalText($hostId, $within, [string[]]$expected) {
         $pane = $frame.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
         $text = $null
         if (!$pane -or !$pane.TryGetCurrentPattern([TextPattern]::Pattern, [ref]$text)) { return }
-        $screen = $text.DocumentRange.GetText(-1)
+        $range = $text.DocumentRange # A newly mounted renderer may not have its first buffer yet.
+        if (!$range) { return }
+        $screen = $range.GetText(-1)
         foreach ($line in $expected) { if (!$screen.Contains($line)) { return } }
         $text
     }
@@ -100,6 +102,11 @@ function ActivateFixtureWindow {
 }
 function Pattern($id, $pattern) {
     (WaitFor $id { FindId $id }).GetCurrentPattern($pattern)
+}
+function SpaceButton($machine) {
+    $root.FindFirst('Descendants', [AndCondition]::new(
+        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button),
+        [PropertyCondition]::new([AutomationElement]::NameProperty, "Create space on $machine")))
 }
 function SpaceItem($machine, $space) {
     $list = FindId "Spaces-$machine"

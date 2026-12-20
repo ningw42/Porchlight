@@ -40,11 +40,6 @@ function CheckNoAttachButtons {
     }
 }
 
-function SpaceButton($machine) {
-    $root.FindFirst('Descendants', [AndCondition]::new(
-        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button),
-        [PropertyCondition]::new([AutomationElement]::NameProperty, "Create space on $machine")))
-}
 function CheckUnavailable($button) {
     if (!$button -or $button.Current.IsOffscreen) { return }
     if ($button.Current.IsEnabled) { throw "Unexpected available button: $($button.Current.Name)" }

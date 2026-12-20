@@ -44,6 +44,15 @@ Omit `-Suite` when changing startup, window lifecycle, or shared fixture code. S
 
 ### Special opt-in desktop suites
 
+**Backend independence (`MultiplexerFixture` build):** Build the real shell without the shipping adapter. Run this suite alone in the foreground. The runner opens two windows in succession against an in-process test multiplexer, with a private step pipe, isolated settings and a notification log. No gateway is needed. It checks remote-only catalogs, independent capabilities, split-pane navigation, terminal I/O, Backstage, creation, closure, attention, shutdown and disconnect during pending requests.
+
+```powershell
+$project = './src/Porchlight.App/Porchlight.App.csproj'
+dotnet build $project -c MultiplexerFixture
+$out = dotnet msbuild $project -nologo -p:Configuration=MultiplexerFixture -getProperty:TargetDir
+.\tests\smoke\MachineSpaces.ps1 -Exe (Join-Path $out 'Porchlight.exe') -Suite BackendIndependence
+```
+
 **Hyperlinks and multi-view isolation (`HyperlinkFixture` build):** Replaces shell launches with digests and clipboard/OSC 52 writes with a counter at compile time (`Hyperlinks` exercises Mark-mode activation rather than physical `Ctrl+click`, needing no WSL distro; `MultiView` requires a foreground window):
 
 ```powershell
