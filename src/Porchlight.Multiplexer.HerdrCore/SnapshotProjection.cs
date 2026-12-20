@@ -9,7 +9,7 @@ public sealed partial class HerdrCoreMultiplexer
 
     static MultiplexerSnapshot Project(MultiplexerSnapshot previous, CoreSession.CatalogState state, HerdrCoreLaunch launch)
     {
-        var (directory, agents, create, kill, _) = state;
+        var (directory, agents, create, kill, _, disowned) = state;
         var sessions = directory.Terminals.Select(t => Session(t.Target, t.Title, t.Program, t.Folder, t.Address));
         var children = directory.Backstage.Select(t => Session(t.Target, t.Title, t.Program, t.Folder, t.Address));
         var backstage = directory.Backstage.Select(t => new BackstageEntry(SessionIdOf(t.Target), MachineIdOf(t.Origin),
@@ -24,7 +24,7 @@ public sealed partial class HerdrCoreMultiplexer
             target = target with { Settling = settling };
         }
         return previous.Next(new(create, create, kill), directory.Machines.Select(ProjectMachine), sessions.Concat(children),
-            backstage, agents.Select(ProjectAgent), directory.LayoutWarning, target);
+            backstage, agents.Select(ProjectAgent), directory.LayoutWarning, target, disowned.Select(SessionIdOf));
 
         MachineSnapshot ProjectMachine(Machine machine)
         {

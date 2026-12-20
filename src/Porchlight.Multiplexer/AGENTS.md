@@ -9,6 +9,11 @@
 - Gate new spaces and tabs independently. Target the machine or space, respectively; a source session is only a context hint.
 - Reject default IDs synchronously. Return runtime failures as safe messages. Publish and signal placement before confirming space and tab IDs, and `Ended` before reporting connection loss. Only the snapshot carries disconnect status.
 
+# Tab closure
+
+- Gate on close capability and target the tab, not a pane. Acceptance confirms intent only; leave selection, attachments and layout removal independent. Feedback deadlines never cancel the request.
+- Reject default IDs synchronously. Return safe refusals; on connection loss or disposal publish and signal `Ended` before returning `Disconnected`.
+
 # Attachments
 
 - Target a terminal session, never its tab, space or placement role. Reject invalid arguments synchronously; report runtime failures through the same non-faulting handle regardless of timing.
@@ -17,7 +22,8 @@
 
 # Observation
 
-- Treat `SnapshotChanged` as invalidation only. Pull `CurrentSnapshot` once per repaint, including capabilities and diagnostics.
+- Treat `SnapshotChanged` as invalidation only. Pull the latest snapshot for repaint; use one single-consumer cursor per ordered fold. Serialize timeline publications, linking each revision before exposing it as current.
+- Report disowned live sessions absent from the catalog on the losing revision only. Backstage moves remain in the catalog; route loss is not disownment.
 - Advance from optional startup progress to live revisions to terminal `Ended` (maximum revision). Startup can fail directly. Only live snapshots carry a catalog; only non-live snapshots carry adapter status.
 - Chain live publications with `Next` so machine replacements and drops survive coalesced reads. A pinned launch target need not be present in the catalog.
 - Complete disposal only after startup, workers, callbacks and renderers have stopped.
