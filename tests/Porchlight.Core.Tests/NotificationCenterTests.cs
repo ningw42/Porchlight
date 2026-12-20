@@ -1,591 +1,682 @@
+using System.Collections.Immutable;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core.Tests;
 
 [TestClass]
 public class NotificationCenterTests
 {
-    static readonly AgentNotification Local = new(new("local", "t1"), NotificationKind.Done, null, "Agent", "Local", "Work", "Terminal");
-    static readonly AgentNotification Remote = Local with { Target = new("remote", "t1") };
-    static NotificationChange Arrival(AgentNotification n) => new(n.Target, n);
-    readonly Card card = new();
-    readonly SystemChannel system = new();
-    readonly NotificationCenter center;
+    static readonly TerminalSessionId Left = new("amber"), Right = new("violet");
+    static readonly AgentAttention Done = Notice(Left, AttentionKind.Done);
+    static readonly AgentAttention Prompt = Notice(Right, AttentionKind.NeedsInput);
+    static AgentAttention Notice(TerminalSessionId id, AttentionKind kind) =>
+        new(id, kind, kind == AttentionKind.NeedsInput ? InputRequest.Auth : null, "Agent", "Home", "Work", "Private");
+    static readonly WindowPresence Main = new(true, false, false, false, null);
+    static readonly WindowPresence Settings = new(false, true, false, false, Left);
+    static readonly WindowPresence Away = new(false, false, true, false, null);
+    readonly FakeMultiplexer mux = new(Split());
+    readonly FakeInAppChannel card = new();
+    readonly FakeSystemChannel system = new();
 
-    public NotificationCenterTests() => center = new(card, system);
-
-    [TestMethod]
-    public void SilentPromptsStayVisibleAndLetAnAudibleCompletionChime()
+    static MultiplexerSnapshot Split()
     {
-        var prompt = Remote with { Kind = NotificationKind.NeedsInput };
-        center.SetOptions(new(true, new(true, NotificationSound.None), new(true, NotificationSound.Mail)));
-        center.SetPresence(true, null, [Arrival(prompt)]);
-        Assert.IsEmpty(system.Chimes);
-        Assert.AreEqual((prompt, true), card.Shown.Single());
-        center.SetPresence(true, null, [Arrival(Local), Arrival(prompt)]);
-        Assert.AreEqual(NotificationSound.Mail, system.Chimes.Single());
-        center.SetPresence(false, null, [Arrival(prompt), Arrival(Local)]);
-        CollectionAssert.AreEqual(new[] { NotificationSound.None, NotificationSound.Mail }, system.Sounds);
-        CollectionAssert.AreEqual(new[] { prompt, Local }, system.Shown);
+        MachineId machine = new("oak");
+        SpaceId space = new("grove");
+        var layout = new SplitNode(SplitDirection.Horizontal, .5, new PaneNode(Left), new PaneNode(Right));
+        TabSnapshot tab = new(new("workbench"), space, "Edit", "Edit", layout);
+        return MultiplexerSnapshot.Connecting(1).Next(default,
+            [new(machine, "Home", true, MachineState.Connected, "", null, [new(space, machine, "Work", [tab])])],
+            [new(Left, machine, "Left"), new(Right, machine, "Right")], [], []);
+    }
+
+    void Raise(params AgentAttention[] arrivals)
+    {
+        foreach (var notice in arrivals) mux.Queue(new AttentionChange.Raised(notice));
     }
 
     [TestMethod]
-    [DataRow(true, true, false, false)]
-    [DataRow(true, false, true, false)]
-    [DataRow(false, true, false, true)]
-    [DataRow(false, false, true, true)]
-    public void ArrivalRoutesByForegroundAndExactViewedTerminal(bool foreground, bool viewed, bool showCard, bool showToast)
+    public void WatchSuppressesPendingAttentionBeforeDrainAndNeverTargetsTheSplitSibling()
     {
-        var pane = viewed ? Local.Target : Remote.Target;
-        center.SetPresence(foreground, pane, [Arrival(Local)]);
-        if (showCard) Assert.AreEqual((Local, foreground), card.Shown.Single()); else Assert.IsEmpty(card.Shown);
-        if (showToast) Assert.AreEqual(Local, system.Shown.Single()); else Assert.IsEmpty(system.Shown);
-
-        center.SetPresence(foreground, pane); // A repaint is not navigation to the already rendered pane.
-        Assert.AreEqual(showToast, system.Visible.Contains(Local.Target));
-        center.SetPresence(true, pane);
-        Assert.IsEmpty(system.Visible);
-        Assert.AreEqual(showToast ? 1 : 0, system.Clears);
-        Assert.HasCount(showCard ? 1 : 0, card.Shown);
-        if (foreground && showCard) Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
-        else Assert.IsEmpty(system.Chimes);
-    }
-
-    [TestMethod]
-    [DataRow(NotificationKind.Done, NotificationKind.Done, NotificationSound.Default)]
-    [DataRow(NotificationKind.Done, NotificationKind.NeedsInput, NotificationSound.Reminder)]
-    [DataRow(NotificationKind.NeedsInput, NotificationKind.Done, NotificationSound.Reminder)]
-    [DataRow(NotificationKind.NeedsInput, NotificationKind.NeedsInput, NotificationSound.Reminder)]
-    public void ForegroundBatchChimesOnceWithPromptsFirst(NotificationKind first, NotificationKind second, NotificationSound expected)
-    {
-        center.SetPresence(true, null, [Arrival(Local with { Kind = first }), Arrival(Remote with { Kind = second })]);
-        Assert.AreEqual(expected, system.Chimes.Single());
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Done, Prompt);
+        center.Sync(new(true, false, false, false, Left));
+        Assert.AreEqual(Left, mux.Watched);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 0), card.View);
+        Assert.AreSame(Prompt, card.Announcements.Single());
+        Assert.AreEqual(NotificationSound.Reminder, system.Chimes.Single());
+        center.Sync(new(true, false, false, false, Right));
+        Assert.AreEqual(Right, mux.Watched);
+        Assert.IsNull(card.View);
         Assert.IsEmpty(system.Shown);
     }
 
     [TestMethod]
-    public void ViewedPromptDoesNotUpgradeACompletionOrChimeWhenRevealed()
+    [DataRow(NotificationSound.Reminder, NotificationSound.Default, NotificationSound.Reminder)]
+    [DataRow(NotificationSound.None, NotificationSound.Mail, NotificationSound.Mail)]
+    [DataRow(NotificationSound.None, NotificationSound.None, NotificationSound.None)]
+    public void AForegroundBatchRendersOnePriorityCardAndChimesAtMostOnce(NotificationSound input,
+        NotificationSound done, NotificationSound expected)
     {
-        var prompt = Remote with { Kind = NotificationKind.NeedsInput };
-        center.SetPresence(true, Remote.Target, [Arrival(Local), Arrival(prompt)]);
-        Assert.AreEqual((Local, true), card.Shown.Single());
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
+        var center = new NotificationCenter(mux, card, system, new(true, new(true, input), new(true, done)));
+        Raise(Prompt, Done);
+        center.Sync(Main);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 1), card.Views.Single());
+        CollectionAssert.AreEqual(new[] { Prompt, Done }, card.Announcements);
+        if (expected == NotificationSound.None) Assert.IsEmpty(system.Chimes);
+        else Assert.AreEqual(expected, system.Chimes.Single());
 
-        center.SetPresence(true, null, [new(Local.Target, null)]);
-        Assert.AreEqual((prompt, false), card.Shown.Last());
-        card.Dismiss(prompt.Target);
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
+        var newer = Notice(Left, AttentionKind.NeedsInput);
+        Raise(newer);
+        center.Sync(Main);
+        Assert.AreSame(newer, card.View!.Top);
+        Assert.AreEqual(1, card.View.OverflowCount);
+        mux.Queue(new AttentionChange.Retracted(Left));
+        center.Sync(Main);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 0), card.View);
     }
 
     [TestMethod]
-    public void ReturningLeavesTheLiveCardAloneAndOnlyClearsActiveToastsOnce()
+    public void SettingsKeepsTheReadyPaneViewedButOnlyMinimizingMirrorsItsAlert()
     {
-        var prompt = Local with { Kind = NotificationKind.NeedsInput };
-        center.SetPresence(true, null, [Arrival(Local)]);
-        center.SetPresence(false, null);
-        center.SetPresence(false, null, [Arrival(Remote), Arrival(prompt)]);
-        center.SetPresence(true, null);
-        center.SetPresence(false, null);
-        center.SetPresence(true, null);
-
-        CollectionAssert.AreEqual(new[] { (Local, true), (Remote, false), (prompt, false) }, card.Shown);
-        Assert.IsEmpty(card.Withdrawals);
-        CollectionAssert.AreEqual(new[] { Remote, prompt }, system.Shown);
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
-        Assert.IsEmpty(system.Withdrawals);
-        Assert.AreEqual(1, system.Clears);
-    }
-
-    [TestMethod]
-    public void AnArrivalAlreadyWaitingWhenActivationOvertakesTheCatalogRefreshStaysSilent()
-    {
-        center.SetPresence(false, null);
-        center.SetPresence(true, null, [Arrival(Local)]);
-        Assert.AreEqual((Local, false), card.Shown.Single());
+        var center = new NotificationCenter(mux, card, system);
+        center.Sync(new(true, false, false, false, Left));
+        Raise(Done);
+        center.Sync(Settings);
+        Assert.IsNull(mux.Watched);
+        Assert.IsNull(card.View);
         Assert.IsEmpty(system.Shown);
         Assert.IsEmpty(system.Chimes);
-        center.SetPresence(true, null, [Arrival(Remote)]);
-        Assert.AreEqual((Remote, true), card.Shown.Last());
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
-    }
 
-    [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public void FailedCardViewIsRetriedWithoutWithdrawingTheViewedPanesNewToast(bool retryFromCallback)
-    {
-        card.OnSetViewed = () =>
-        {
-            card.OnSetViewed = null;
-            if (retryFromCallback) center.SetPresence(false, Local.Target);
-            throw new InvalidOperationException("card busy");
-        };
-        Assert.ThrowsExactly<InvalidOperationException>(() => center.SetPresence(false, Local.Target, [Arrival(Local)]));
-        if (retryFromCallback) Assert.IsEmpty(card.Visible);
-        center.SetPresence(false, Local.Target);
-        center.SetPresence(false, Local.Target);
-        Assert.IsEmpty(card.Visible);
-        CollectionAssert.AreEqual(new[] { Local.Target, Local.Target }, card.Views);
-        Assert.AreEqual(Local.Target, system.Visible.Single());
-    }
-
-    [TestMethod]
-    public void LeavingAReadyPaneRevealsItsHiddenAlertSilentlyUnlessRetractedInTheSameBatch()
-    {
-        center.SetPresence(false, Local.Target, [Arrival(Local)]);
-        center.SetPresence(false, Local.Target);
-        Assert.IsEmpty(card.Shown);
-        center.SetPresence(false, Remote.Target);
-        Assert.AreEqual((Local, false), card.Shown.Single());
-        center.SetPresence(false, Remote.Target, [Arrival(Remote)]);
-        center.SetPresence(false, null, [new(Remote.Target, null)]);
-        center.SetPresence(false, null);
-        Assert.AreEqual((Local, false), card.Shown.Single()); // Remote must never have been visible, even transiently.
-        CollectionAssert.AreEqual(new TerminalRef?[] { Local.Target, Remote.Target, null }, card.Views);
-        Assert.AreEqual(Local.Target, system.Visible.Single());
-    }
-
-    [TestMethod]
-    public void BecomingViewedInTheBackgroundRetractsOnlyThatTerminalFromBothChannels()
-    {
-        center.SetPresence(false, null, [Arrival(Local), Arrival(Remote)]);
-        center.SetPresence(false, Remote.Target);
-        center.SetPresence(false, Remote.Target);
-        Assert.AreEqual(Local.Target, card.Visible.Single());
-        Assert.AreEqual(Local.Target, system.Visible.Single());
-        Assert.AreEqual(Remote.Target, system.Withdrawals.Single());
-        Assert.AreEqual(0, system.Clears);
-    }
-
-    [TestMethod]
-    public void DismissalAndRetractionDoNotNavigateOrWithdrawAnInactiveToast()
-    {
-        center.Activated += (_, _) => Assert.Fail("Only a click navigates.");
-        center.SetPresence(false, null, [Arrival(Local), Arrival(Remote)]);
-        card.Dismiss(Local.Target);
-        Assert.AreEqual(Remote.Target, card.Visible.Single());
-        Assert.AreEqual(Remote.Target, system.Visible.Single());
-        center.SetPresence(false, null, [new(Local.Target, null), new(Remote.Target, null)]);
-        center.SetPresence(true, null);
-        center.Clear();
-        CollectionAssert.AreEqual(new[] { Local.Target, Remote.Target }, system.Withdrawals);
-        Assert.IsEmpty(system.Chimes);
-        Assert.AreEqual(0, system.Clears);
-        Assert.IsEmpty(card.Visible);
-    }
-
-    [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public void ClickWithdrawsBeforeNavigatingToTheExactTerminal(bool fromBackground)
-    {
-        center.SetPresence(false, null, [Arrival(Local), Arrival(Remote)]);
-        List<(TerminalRef, bool)> clicks = [];
-        center.Activated += (target, source) =>
-        {
-            Assert.AreEqual(Local.Target, card.Visible.Single());
-            Assert.AreEqual(Local.Target, system.Visible.Single());
-            clicks.Add((target, source));
-        };
-        (fromBackground ? (Channel)system : card).Activate(Remote.Target);
-        Assert.AreEqual((Remote.Target, fromBackground), clicks.Single());
-        Assert.IsEmpty(system.Chimes);
-    }
-
-    [TestMethod]
-    public void ForegroundCardClickNavigatesWithoutAnotherChimeOrToastWithdrawal()
-    {
-        List<(TerminalRef, bool)> clicks = [];
-        center.Activated += (target, fromBackground) => clicks.Add((target, fromBackground));
-        center.SetPresence(true, Local.Target, [Arrival(Remote)]);
-        Assert.AreEqual(Remote.Target, card.Visible.Single());
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
-
-        card.Activate(Remote.Target);
-
-        Assert.AreEqual((Remote.Target, false), clicks.Single());
-        Assert.IsEmpty(card.Visible);
-        Assert.IsEmpty(system.Withdrawals);
-        Assert.AreEqual(0, system.Clears);
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
-    }
-
-    [TestMethod]
-    public void DelayedToastClickAfterReturningStillNavigatesWithoutAnotherOsWithdrawal()
-    {
-        center.SetPresence(false, null, [Arrival(Local)]);
-        center.SetPresence(true, null);
-        List<(TerminalRef, bool)> clicks = [];
-        center.Activated += (target, source) => clicks.Add((target, source));
-        system.Activate(Local.Target);
-        Assert.AreEqual((Local.Target, true), clicks.Single());
-        Assert.IsEmpty(system.Chimes);
-        Assert.IsEmpty(card.Visible);
-        Assert.IsEmpty(system.Withdrawals);
-    }
-
-    [TestMethod]
-    public void DisconnectClearsBothChannelsAndReconnectDoesNotReplay()
-    {
-        center.SetPresence(false, null, [Arrival(Local)]);
-        center.Clear();
-        center.SetPresence(true, null);
-        Assert.IsEmpty(card.Visible);
-        Assert.IsEmpty(system.Visible);
-        Assert.HasCount(1, card.Shown);
+        Raise(Done, Prompt);
+        center.Sync(Settings with { MainMinimized = true });
+        Assert.AreEqual(new InAppNoticeView(Prompt, 0), card.View);
+        Assert.IsEmpty(card.Announcements);
+        CollectionAssert.AreEqual(new[] {
+            (new SystemAgentNotice(Left, AttentionKind.Done, null, "Agent", "Home", "Work"), NotificationSound.Default),
+            (SystemAgentNotice.From(Prompt), NotificationSound.Reminder)
+        }, system.Shown);
+        Assert.IsNull(typeof(SystemAgentNotice).GetProperty("Title"));
+        center.Sync(Settings);
+        center.Sync(Settings with { CoveredByBackstage = true });
         Assert.AreEqual(1, system.Clears);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 1), card.View);
+        Assert.IsEmpty(card.Announcements);
+        Assert.IsEmpty(system.Chimes);
     }
 
     [TestMethod]
-    public async Task CardsWorkWithoutASystemChannel()
+    public void WarmSwitchSuspendsOnlyTheWatchAndRetractsBeforeRevealingHiddenCards()
     {
-        var onlyCard = new Card();
-        await using var cardsOnly = new NotificationCenter(onlyCard);
-        cardsOnly.SetPresence(false, null, [Arrival(Local)]);
-        cardsOnly.SetPresence(true, null);
-        cardsOnly.SetPresence(true, null, [Arrival(Remote)]);
-        CollectionAssert.AreEqual(new[] { (Local, false), (Remote, true) }, onlyCard.Shown);
-    }
+        var center = new NotificationCenter(mux, card, system);
+        var ready = new WindowPresence(true, false, false, false, Left);
+        center.Sync(ready);
+        int renders = card.Views.Count;
+        center.SuspendWatch();
+        Assert.IsNull(mux.Watched);
+        Assert.HasCount(renders, card.Views);
+        center.Sync(ready with { CoveredByBackstage = true });
+        Assert.IsNull(mux.Watched);
+        Raise(Done, Prompt);
+        center.Sync(Away);
+        center.Sync(Settings with { MainMinimized = true });
+        Assert.AreEqual(Left, system.Withdrawals.Single());
+        Assert.AreEqual(new InAppNoticeView(Prompt, 0), card.View);
 
-    [TestMethod]
-    public void ReentrantPresenceAndDismissalFollowTheWholeCatalogBatch()
-    {
-        card.OnShow = notice =>
-        {
-            if (notice != Local) return;
-            center.SetPresence(true, null);
-            center.SetPresence(true, null, [Arrival(Remote)]);
-            card.Dismiss(Local.Target);
-        };
-        center.SetPresence(false, null, [Arrival(Local), Arrival(Remote)]);
-        CollectionAssert.AreEqual(new[] { (Local, false), (Remote, false), (Remote, true) }, card.Shown);
-        CollectionAssert.AreEqual(new[] { Local, Remote }, system.Shown);
-        Assert.AreEqual(Remote.Target, card.Visible.Single());
-        Assert.IsEmpty(system.Visible);
-        Assert.IsEmpty(system.Withdrawals);
-    }
-
-    [TestMethod]
-    public void ChimeFollowsAllCardsAndPrecedesReentrantDelivery()
-    {
-        var prompt = Local with { Kind = NotificationKind.NeedsInput };
-        List<(int CardsShown, NotificationSound Sound)> chimes = [];
-        card.OnShow = notice =>
-        {
-            if (notice == Local) center.SetPresence(true, null, [Arrival(prompt)]);
-        };
-        system.OnChime = sound => chimes.Add((card.Shown.Count, sound));
-        center.SetPresence(true, null, [Arrival(Local), Arrival(Remote)]);
-        CollectionAssert.AreEqual(new[] { (Local, true), (Remote, true), (prompt, true) }, card.Shown);
-        CollectionAssert.AreEqual(new[] { (2, NotificationSound.Default), (3, NotificationSound.Reminder) }, chimes);
-    }
-
-    [TestMethod]
-    public void CardAndChimeFailuresStillDrainReentrantWork()
-    {
-        var cardError = new InvalidOperationException("card failed");
-        var chimeError = new InvalidOperationException("chime failed");
-        card.OnShow = notice =>
-        {
-            if (notice != Local) return;
-            center.SetPresence(true, null, [Arrival(Remote)]);
-            throw cardError;
-        };
-        system.OnChime = _ => { system.OnChime = null; throw chimeError; };
-        var errors = Assert.ThrowsExactly<AggregateException>(() => center.SetPresence(true, null, [Arrival(Local)]));
-        CollectionAssert.AreEqual(new[] { cardError, chimeError }, errors.InnerExceptions);
-        Assert.AreEqual((Remote, true), card.Shown.Last());
-        Assert.HasCount(2, system.Chimes);
-    }
-
-    [TestMethod]
-    public void ChannelFailuresDoNotSkipTheMirrorOrLaterEdges()
-    {
-        var first = new InvalidOperationException("card failed");
-        var second = new InvalidOperationException("toast failed");
-        var resolved = Local with { Target = new("local", "t2") };
-        center.SetPresence(false, null, [Arrival(resolved)]);
-        card.OnShow = n => { if (n == Local) throw first; };
-        system.OnShow = n => { if (n == Local) throw second; };
-        var errors = Assert.ThrowsExactly<AggregateException>(() => center.SetPresence(false, null,
-            [Arrival(Local), new(resolved.Target, null), Arrival(Remote)]));
-        CollectionAssert.AreEqual(new[] { first, second }, errors.InnerExceptions);
-        CollectionAssert.AreEquivalent(new[] { Local.Target, Remote.Target }, card.Visible.ToArray());
-        CollectionAssert.AreEquivalent(new[] { Local.Target, Remote.Target }, system.Visible.ToArray());
-    }
-
-    [TestMethod]
-    public async Task AFailedWithdrawalRemainsEligibleForReturnAndShutdownCleanup()
-    {
-        center.SetPresence(false, null, [Arrival(Local)]);
-        system.OnWithdraw = () => throw new InvalidOperationException("toast busy");
-        Assert.ThrowsExactly<InvalidOperationException>(() => card.Dismiss(Local.Target));
-        Assert.IsEmpty(card.Visible);
-        Assert.ThrowsExactly<InvalidOperationException>(() => center.SetPresence(true, null));
-        Assert.AreEqual(Local.Target, system.Visible.Single());
-
-        system.OnWithdraw = null;
-        await center.DisposeAsync();
-        Assert.IsEmpty(system.Visible);
-        Assert.AreEqual(1, system.Disposals);
+        Raise(Done);
+        center.Sync(Settings with { MainMinimized = true });
+        renders = card.Views.Count;
+        center.SuspendWatch();
+        Assert.HasCount(renders, card.Views);
+        mux.Queue(new AttentionChange.Retracted(Left));
+        center.Sync(new(false, false, false, false, Right));
+        Assert.IsTrue(card.Views.Skip(renders).All(v => v == null));
+        CollectionAssert.AreEqual(new[] { Left, Left, Right }, system.Withdrawals);
+        center.Sync(Away);
+        Assert.IsNull(card.View);
     }
 
     [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
-    public async Task FailedShutdownWithdrawalStillDisposesBothChannels(bool cardFails)
+    public void DeactivationStopsWatchingImmediatelyButWaitsOneTurnForSettings(bool handoff)
     {
-        center.SetPresence(false, null, [Arrival(Local)]);
-        var error = new InvalidOperationException("failed to clear");
-        (cardFails ? (Channel)card : system).OnWithdraw = () => throw error;
-        var first = center.DisposeAsync().AsTask();
-        Assert.AreSame(first, center.DisposeAsync().AsTask());
-        Assert.AreSame(error, await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => first));
-        Assert.AreEqual(1, card.Disposals);
-        Assert.AreEqual(1, system.Disposals);
-        Assert.IsEmpty((cardFails ? (Channel)system : card).Visible);
+        Queue<Action> turns = [];
+        var center = new NotificationCenter(mux, card, system, postTurn: turns.Enqueue);
+        center.Sync(new(true, false, false, false, Left));
+        Raise(Prompt);
+        center.Sync(Away);
+        center.Sync(Away);
+        Assert.IsNull(mux.Watched);
+        Assert.AreEqual(1, mux.Drains);
+        Assert.IsEmpty(system.Shown);
+        if (handoff) center.Sync(Settings);
+        turns.Dequeue()();
+        Assert.IsEmpty(turns);
+        Assert.AreEqual(2, mux.Drains);
+        Assert.AreSame(Prompt, card.View!.Top);
+        Assert.HasCount(handoff ? 0 : 1, system.Shown);
+        Assert.HasCount(handoff ? 1 : 0, card.Announcements);
+        if (handoff)
+        {
+            Raise(Done);
+            center.Sync(Settings with { MainMinimized = true });
+            Assert.IsEmpty(turns);
+            Assert.AreEqual(Left, system.Shown.Single().Notice.SessionId);
+        }
+        Raise(Done);
+        center.Sync(Main); // Activation overtook the queued refresh.
+        Assert.AreEqual(1, system.Clears);
+        Assert.HasCount(handoff ? 1 : 0, system.Chimes);
+        Assert.HasCount(handoff ? 1 : 0, card.Announcements);
+        Raise(Done);
+        center.Sync(Main);
+        Assert.AreEqual(NotificationSound.Default, system.Chimes.Last());
+    }
+
+    void Roster(params AgentAttention[] attention)
+    {
+        var current = mux.CurrentSnapshot;
+        mux.Publish(current.Next(default, current.Machines, current.Sessions.Values, [], attention.Select(n =>
+            new AgentSnapshot(n.SessionId, n.App, n.Kind == AttentionKind.Done ? AgentStatus.Done : AgentStatus.NeedsInput))));
     }
 
     [TestMethod]
-    public async Task ReentrantShutdownDiscardsQueuedWorkAndSharesOneCompletionEvenAfterAFailure()
+    [DataRow(false, false, false)]
+    [DataRow(true, false, false)]
+    [DataRow(true, true, false)]
+    [DataRow(true, true, true)]
+    public void SavedRulesDrainOnlyAfterLoadingAndSilenceOnlyUninterruptedBackgroundAttention(
+        bool enabled, bool afterReturn, bool blockedBaseline)
     {
+        Queue<Action> turns = [];
+        var center = NotificationCenter.Deferred(mux, card, system, turns.Enqueue);
+        if (blockedBaseline) Roster(Prompt);
+        center.Sync(new(true, false, false, false, Left));
+        Assert.AreEqual(Left, mux.Watched);
+        center.Sync(Away);
+        turns.Dequeue()();
+        if (afterReturn) center.Sync(Main);
+        if (blockedBaseline) Roster(); // Resolved then re-raised between two UI repaints.
+        Roster(Prompt);
+        Raise(Prompt);
+        center.Sync(Main); // No intervening refresh for an arrival while away.
+        Assert.AreEqual(0, mux.Drains);
+        Assert.IsEmpty(card.Views);
+        Assert.IsEmpty(system.Shown);
+        center.SetOptions(NotificationOptions.Default with { Enabled = enabled });
+        Assert.AreEqual(1, mux.Drains);
+        Assert.AreEqual(enabled ? Prompt : null, card.View?.Top);
+        Assert.HasCount(afterReturn ? 1 : 0, card.Announcements);
+        Assert.HasCount(afterReturn ? 1 : 0, system.Chimes);
+        Assert.IsEmpty(system.Shown);
+        GC.Collect();
+        Assert.IsFalse(mux.LastCursor!.IsAlive);
+        GC.KeepAlive(center);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void SettingsLoadedMidSettleWaitForTheHandoffAndReleaseTheCursor(bool handoff)
+    {
+        Queue<Action> turns = [];
+        var center = NotificationCenter.Deferred(mux, card, system, turns.Enqueue);
+        center.Sync(Main);
+        center.Sync(Away);
+        Raise(Done, Prompt);
+        center.SetOptions(NotificationOptions.Default with { Done = new(false, NotificationSound.Default) });
+        Assert.AreEqual(0, mux.Drains);
+        GC.Collect();
+        Assert.IsFalse(mux.LastCursor!.IsAlive);
+        if (handoff) center.Sync(Settings);
+        turns.Dequeue()();
+        Assert.AreEqual(new InAppNoticeView(Prompt, 0), card.View);
+        Assert.HasCount(handoff ? 0 : 1, system.Shown);
+        Assert.HasCount(handoff ? 1 : 0, system.Chimes);
+    }
+
+    [TestMethod]
+    public void TighteningClearsHiddenAndVisibleNoticesWithoutReplayingOnEnableOrSoundEdits()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Done, Prompt);
+        center.Sync(Settings with { MainMinimized = true });
+        center.SetOptions(NotificationOptions.Default with { Done = new(false, NotificationSound.Mail) });
+        Assert.AreEqual(Left, system.Withdrawals.Single());
+        center.Sync(Away);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 0), card.View);
+        center.SetOptions(NotificationOptions.Default with { NeedsInput = new(true, NotificationSound.IM) });
+        Assert.HasCount(2, system.Shown);
+        center.SetOptions(NotificationOptions.Default with { Enabled = false });
+        Assert.AreEqual(1, system.Clears);
+        Assert.IsNull(card.View);
+        Raise(Done);
+        center.Sync(Away);
+        center.SetOptions(NotificationOptions.Default);
+        center.Sync(Main);
+        Assert.IsNull(card.View);
+        Assert.IsEmpty(system.Chimes);
+        Assert.HasCount(2, system.Shown);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AClickWithdrawsTheExactSplitPaneEvenAfterForegroundReturn(bool delayedToast)
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Done, Prompt);
+        center.Sync(Away);
+        List<NotificationActivation> clicks = [];
+        center.Activated += click =>
+        {
+            Assert.AreSame(Done, card.View!.Top);
+            clicks.Add(click);
+        };
+        if (delayedToast)
+        {
+            center.Sync(Main);
+            system.Activate(Right);
+            Assert.AreEqual(1, system.Clears);
+            Assert.IsEmpty(system.Withdrawals);
+        }
+        else
+        {
+            card.Activate(Right);
+            Assert.AreEqual(Right, system.Withdrawals.Single());
+        }
+        Assert.AreEqual(new NotificationActivation.Navigate(Right, delayedToast), clicks.Single());
+    }
+
+    [TestMethod]
+    [DataRow("exited")]
+    [DataRow("backstage")]
+    [DataRow("offline")]
+    [DataRow("ended")]
+    [DataRow("foreign")]
+    public void AStaleClickCannotTargetTheSurvivingSiblingOrAnUnplacedSession(string cause)
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Prompt);
+        center.Sync(Away);
+        var current = mux.CurrentSnapshot;
+        var machine = current.Machines.Single();
+        var space = machine.Spaces.Single();
+        var sibling = space.Tabs.Single() with { Layout = new PaneNode(Left) };
+        var owner = machine with { Spaces = [space with { Tabs = [sibling] }] };
+        mux.Publish(cause switch {
+            "ended" => MultiplexerSnapshot.Ended("Disconnected"),
+            "offline" => current.Next(default, [machine with { State = MachineState.Unavailable, Spaces = [] }], [], [], []),
+            "backstage" => current.Next(default, [owner], current.Sessions.Values, [new(Right, machine.Id)], []),
+            _ => current.Next(default, [owner], [current.Sessions[Left]], [], [])
+        });
+        // The activation can overtake Sync. Neither channel may rely on the rendered snapshot.
+        List<NotificationActivation> clicks = [];
+        center.Activated += clicks.Add;
+        var target = cause == "foreign" ? new TerminalSessionId("another-window") : Right;
+        system.Activate(target);
+        card.Activate(target);
+        CollectionAssert.AreEqual(new[] {
+            new NotificationActivation.Unavailable("That terminal is no longer available.", true),
+            new NotificationActivation.Unavailable("That terminal is no longer available.", false)
+        }, clicks);
+        if (cause != "foreign") Assert.IsNull(card.View);
+    }
+
+    [TestMethod]
+    public void StaleDismissalCannotWithdrawAnEqualReplacement()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        center.Activated += _ => Assert.Fail("Dismissal must not navigate.");
+        Raise(Done, Prompt);
+        center.Sync(Away);
+        var replacement = Prompt with { };
+        Raise(replacement);
+        center.Sync(Away);
+        card.Dismiss(Prompt);
+        Assert.AreSame(replacement, card.View!.Top);
+        Assert.IsEmpty(system.Withdrawals);
+        card.Dismiss(replacement);
+        Assert.AreSame(Done, card.View!.Top);
+        Assert.AreEqual(Right, system.Withdrawals.Single());
+    }
+
+    [TestMethod]
+    public void FailedRenderAndChimeDoNotInterruptFifoDeliveryOfNestedBatchesOrPreviews()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        var renderError = new InvalidOperationException("render");
+        var soundError = new InvalidOperationException("chime");
+        card.OnRender = () =>
+        {
+            card.OnRender = null;
+            center.PreviewSound(NotificationSound.IM);
+            Raise(Prompt);
+            center.Sync(Main);
+            throw renderError;
+        };
+        system.OnChime = () => { system.OnChime = null; throw soundError; };
+        Raise(Done);
+        var errors = Assert.ThrowsExactly<AggregateException>(() => center.Sync(Main));
+        CollectionAssert.AreEqual(new[] { renderError, soundError }, errors.InnerExceptions);
+        CollectionAssert.AreEqual(new[] { NotificationSound.Default, NotificationSound.IM, NotificationSound.Reminder }, system.Chimes);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 1), card.View);
+        Assert.AreSame(Prompt, card.Announcements.Single());
+        center.SetOptions(NotificationOptions.Default with { Enabled = false });
+        center.Sync(Away);
+        center.PreviewSound(NotificationSound.None);
+        center.PreviewSound(NotificationSound.Mail);
+        Assert.HasCount(4, system.Chimes);
+        Assert.AreEqual(NotificationSound.Mail, system.Chimes.Last());
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => center.PreviewSound((NotificationSound)99));
+    }
+
+    [TestMethod]
+    public void FailedToastReplacementRollsBackAndAReentrantRuleEditStillSeesLaterArrivals()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Notice(Left, AttentionKind.NeedsInput));
+        center.Sync(Away);
+        var failure = new InvalidOperationException("toast");
+        system.OnShow = () =>
+        {
+            system.OnShow = null;
+            center.SetOptions(NotificationOptions.Default with { NeedsInput = new(false, NotificationSound.IM) });
+            throw failure;
+        };
+        Raise(Done, Prompt);
+        Assert.AreSame(failure, Assert.ThrowsExactly<InvalidOperationException>(() => center.Sync(Away)));
+        Assert.HasCount(3, system.Shown);
+        CollectionAssert.AreEqual(new[] { Left, Right }, system.Withdrawals);
+        Assert.AreEqual(new InAppNoticeView(Done, 0), card.View);
+    }
+
+    [TestMethod]
+    public void FailedRenderRetriesWithoutWithdrawingANewToastForTheViewedPane()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Prompt, Done);
+        center.Sync(Away);
+        var away = Settings with { MainMinimized = true };
+        card.OnRender = () => { card.OnRender = null; throw new InvalidOperationException(); };
+        Raise(Done);
+        Assert.ThrowsExactly<InvalidOperationException>(() => center.Sync(away));
+        center.Sync(away);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 0), card.View);
+        Assert.AreEqual(Left, system.Withdrawals.Single());
+        Assert.HasCount(3, system.Shown);
+        center.Sync(Away);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 1), card.View);
+        Assert.IsEmpty(card.Announcements);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void EndedSealsAgainstLateSettingsAndSettlingCallbacksButKeepsSoundPreviews(bool deferred)
+    {
+        Queue<Action> turns = [];
+        var center = deferred ? NotificationCenter.Deferred(mux, card, system, turns.Enqueue)
+            : new NotificationCenter(mux, card, system, postTurn: turns.Enqueue);
+        Raise(Prompt);
+        center.Sync(Away);
+        center.Sync(Main);
+        center.Sync(Away);
+        int drains = mux.Drains;
+        mux.Publish(MultiplexerSnapshot.Ended("Disconnected"));
+        center.Sync(new(true, false, false, false, Left));
+        turns.Dequeue()();
+        center.SetOptions(NotificationOptions.Default);
+        center.Sync(Main);
+        center.PreviewSound(NotificationSound.SMS);
+        Assert.AreEqual(NotificationSound.SMS, system.Chimes.Single());
+        Assert.IsNull(mux.Watched);
+        Assert.AreEqual(drains, mux.Drains);
+        Assert.IsNull(card.View);
+        Assert.AreEqual(deferred ? 0 : 1, system.Clears);
+        GC.Collect();
+        Assert.IsFalse(mux.LastCursor?.IsAlive == true);
+        GC.KeepAlive(center);
+    }
+
+    [TestMethod]
+    public async Task ReentrantDisposalDiscardsLaterWorkAndJoinsBothChannelsOnce()
+    {
+        var center = new NotificationCenter(mux, card, system);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var error = new InvalidOperationException("toast failed");
         Task? fromShow = null, fromCleanup = null;
-        center.Activated += (_, _) => Assert.Fail("A closing center must not navigate.");
-        system.OnShow = n =>
+        center.Activated += _ => Assert.Fail("A closing center must not navigate.");
+        system.OnShow = () =>
         {
-            card.Activate(n.Target);
+            card.Activate(Left);
             fromShow = center.DisposeAsync().AsTask();
-            throw error;
+            throw new InvalidOperationException("toast");
         };
         card.OnDispose = () => fromCleanup = center.DisposeAsync().AsTask();
         system.Cleanup = release.Task;
-        Assert.AreSame(error, Assert.ThrowsExactly<InvalidOperationException>(() => center.SetPresence(false, null,
-            [Arrival(Local), Arrival(Remote)])));
+        Raise(Done, Prompt);
+        Assert.ThrowsExactly<InvalidOperationException>(() => center.Sync(Away));
         var completion = center.DisposeAsync().AsTask();
         Assert.AreSame(completion, fromShow);
         Assert.AreSame(completion, fromCleanup);
         Assert.IsFalse(completion.IsCompleted);
-        system.Activate(Local.Target);
+        system.Activate(Left);
         release.SetResult();
         await completion;
         await center.DisposeAsync();
-        Assert.AreEqual(Local, system.Shown.Single());
-        foreach (var channel in new Channel[] { card, system })
-        {
-            Assert.IsEmpty(channel.Visible);
-            Assert.IsEmpty(channel.Withdrawals);
-            Assert.AreEqual(1, channel.Clears);
-            Assert.AreEqual(1, channel.Disposals);
-        }
-    }
-
-    [TestMethod]
-    public async Task ShutdownDuringCardDeliveryDiscardsThePendingChimeAndLaterArrivals()
-    {
-        Task? closing = null;
-        card.OnShow = _ => closing = center.DisposeAsync().AsTask();
-        center.SetPresence(true, null, [Arrival(Local)]);
-        Assert.IsNotNull(closing);
-        await closing;
-        center.SetPresence(true, null, [Arrival(Remote)]);
+        center.PreviewSound(NotificationSound.IM);
         Assert.IsEmpty(system.Chimes);
-        Assert.AreEqual((Local, true), card.Shown.Single());
-    }
-
-    [TestMethod]
-    public async Task NoBackgroundDeliveryMeansNoBackgroundWithdrawalEvenOnShutdown()
-    {
-        center.SetPresence(true, null, [Arrival(Local)]);
-        center.SetPresence(true, Local.Target);
-        center.Clear();
-        await center.DisposeAsync();
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
-        Assert.IsEmpty(system.Shown);
-        Assert.IsEmpty(system.Withdrawals);
-        Assert.AreEqual(0, system.Clears);
+        Assert.HasCount(1, system.Shown);
+        Assert.AreEqual(1, system.Clears);
+        Assert.IsNull(card.View);
+        Assert.AreEqual(1, card.Disposals);
         Assert.AreEqual(1, system.Disposals);
     }
 
     [TestMethod]
-    [DataRow(false, true, true)]
-    [DataRow(true, false, true)]
-    [DataRow(true, true, false)]
-    public async Task InitialRulesSuppressOnlyDisabledArrivalsAcrossChannels(bool master, bool prompts, bool completions)
+    public async Task FailedToastRemovalRetriesOnReturnAndShutdown()
     {
-        var prompt = Remote with { Kind = NotificationKind.NeedsInput };
-        var options = new NotificationOptions(master, new(prompts, NotificationSound.IM), new(completions, NotificationSound.SMS));
-        var cards = new Card();
-        var os = new SystemChannel();
-        await using var filtered = new NotificationCenter(cards, os, options);
-        filtered.SetPresence(true, null, [Arrival(Local), Arrival(prompt)]);
-        filtered.SetPresence(false, null, [Arrival(Local), Arrival(prompt)]);
-        filtered.SetOptions(NotificationOptions.Default);
-        filtered.SetPresence(true, null);
-        if (!master)
-        {
-            Assert.IsEmpty(cards.Shown);
-            Assert.IsEmpty(os.Shown);
-            Assert.IsEmpty(os.Chimes);
-            Assert.IsEmpty(cards.Withdrawals);
-            return;
-        }
-        var expected = prompts ? prompt : Local;
-        var sound = prompts ? NotificationSound.IM : NotificationSound.SMS;
-        CollectionAssert.AreEqual(new[] { (expected, true), (expected, false) }, cards.Shown);
-        Assert.AreEqual(expected, os.Shown.Single());
-        Assert.AreEqual(sound, os.Sounds.Single());
-        Assert.AreEqual(sound, os.Chimes.Single());
-    }
-
-    [TestMethod]
-    public void DisallowedCompletionRetractsTheSupersededPromptBeforeItCanBeRevealed()
-    {
-        center.SetOptions(NotificationOptions.Default with { Done = new(false, NotificationSound.Mail) });
-        center.SetPresence(false, Local.Target, [Arrival(Local with { Kind = NotificationKind.NeedsInput })]);
-        center.SetPresence(false, null, [Arrival(Local)]);
-        Assert.IsEmpty(card.Shown);
-        Assert.AreEqual(Local.Target, card.Withdrawals.Single());
-        Assert.AreEqual(Local.Target, system.Withdrawals.Single());
-        Assert.IsEmpty(system.Visible);
-    }
-
-    [TestMethod]
-    public void TighteningWhileAwayClearsHiddenCardsAndToastsButSoundChangesAndReenablingAreProspective()
-    {
-        var prompt = Remote with { Kind = NotificationKind.NeedsInput };
-        center.SetPresence(false, Local.Target, [Arrival(Local), Arrival(prompt)]);
-        center.SetOptions(NotificationOptions.Default with { NeedsInput = new(true, NotificationSound.Mail) });
-        center.SetOptions(NotificationOptions.Default with { Done = new(false, NotificationSound.Default) });
-        foreach (var channel in new Channel[] { card, system })
-        {
-            Assert.AreEqual(Local.Target, channel.Withdrawals.Single());
-            Assert.AreEqual(prompt.Target, channel.Visible.Single());
-        }
-        center.SetPresence(false, null);
-        center.SetOptions(NotificationOptions.Default with { Enabled = false });
-        center.SetOptions(NotificationOptions.Default);
-        center.SetPresence(true, null);
-        foreach (var channel in new Channel[] { card, system })
-        {
-            Assert.AreEqual(1, channel.Clears);
-            Assert.IsEmpty(channel.Visible);
-        }
-        Assert.AreEqual((prompt, false), card.Shown.Single());
-        Assert.HasCount(2, system.Shown);
-        Assert.IsEmpty(system.Chimes);
-        center.SetPresence(true, null, [Arrival(Local)]);
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
-    }
-
-    [TestMethod]
-    public void ReentrantTighteningSeesTheWholeBatchAndOneFailedWithdrawalDoesNotSkipTheOthers()
-    {
-        card.OnShow = _ => center.SetOptions(NotificationOptions.Default with { Done = new(false, NotificationSound.Default) });
-        system.OnWithdraw = () => { system.OnWithdraw = null; throw new InvalidOperationException("busy"); };
-        Assert.ThrowsExactly<InvalidOperationException>(() => center.SetPresence(false, null, [Arrival(Local), Arrival(Remote)]));
-        Assert.IsEmpty(card.Visible);
-        Assert.HasCount(2, card.Withdrawals);
-        Assert.HasCount(1, system.Withdrawals);
-        Assert.HasCount(1, system.Visible);
-        center.SetPresence(true, null);
-        Assert.IsEmpty(system.Visible);
-    }
-
-    [TestMethod]
-    public async Task PreviewFollowsQueuedChimesButIgnoresPresenceAndRulesUntilDisposal()
-    {
-        card.OnShow = _ => center.PreviewSound(NotificationSound.IM);
-        center.SetPresence(true, null, [Arrival(Local)]);
-        center.SetPresence(false, null);
-        center.SetOptions(new(false, new(false, NotificationSound.None), new(false, NotificationSound.None)));
-        center.PreviewSound(NotificationSound.None);
-        center.PreviewSound(NotificationSound.SMS);
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Done);
+        center.Sync(Away);
+        var error = new InvalidOperationException("withdraw");
+        system.OnWithdraw = () => throw error;
+        Assert.AreSame(error, Assert.ThrowsExactly<InvalidOperationException>(() => card.Dismiss(Done)));
+        Assert.IsNull(card.View);
+        Assert.AreSame(error, Assert.ThrowsExactly<InvalidOperationException>(() => center.Sync(Main)));
+        system.OnWithdraw = null;
         await center.DisposeAsync();
-        center.PreviewSound(NotificationSound.Mail);
-        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => center.PreviewSound((NotificationSound)99));
-        CollectionAssert.AreEqual(new[] { NotificationSound.Default, NotificationSound.IM, NotificationSound.SMS }, system.Chimes);
-        Assert.IsEmpty(system.Shown);
+        Assert.AreEqual(1, system.Clears);
     }
 
     [TestMethod]
-    public void FailedReplacementCannotLeaveThePreviousKindActive()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ShutdownStillDisposesBothChannelsWhenClearingFails(bool cardFails)
     {
-        center.SetPresence(false, null, [Arrival(Local with { Kind = NotificationKind.NeedsInput })]);
-        card.OnShow = _ => throw new InvalidOperationException("card busy");
-        system.OnShow = _ => throw new InvalidOperationException("toast busy");
-        Assert.ThrowsExactly<AggregateException>(() => center.SetPresence(false, null, [Arrival(Local)]));
-        center.SetOptions(NotificationOptions.Default with { NeedsInput = new(false, NotificationSound.Reminder) });
-        Assert.IsEmpty(card.Visible);
-        Assert.IsEmpty(system.Visible);
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Done);
+        center.Sync(Away);
+        var error = new InvalidOperationException("clear");
+        if (cardFails) card.OnRender = () => throw error;
+        else system.OnWithdraw = () => throw error;
+        var completion = center.DisposeAsync().AsTask();
+        Assert.AreSame(completion, center.DisposeAsync().AsTask());
+        Assert.AreSame(error, await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => completion));
+        Assert.AreEqual(1, card.Disposals);
+        Assert.AreEqual(1, system.Disposals);
+        if (cardFails) Assert.AreEqual(1, system.Clears);
+        else Assert.IsNull(card.View);
     }
 
     [TestMethod]
-    public void FirstDrainAnnouncesOnlyArrivalsNotAlreadyWaitingInTheBackground()
+    public async Task ClosingDuringStartupReleasesTheCursorAndNeverDrainsLateSettings()
     {
-        var waiting = Local with { Kind = NotificationKind.NeedsInput };
-        var backlog = new HashSet<(TerminalRef, NotificationKind)> {
-            (Local.Target, NotificationKind.NeedsInput), (Remote.Target, NotificationKind.NeedsInput)
-        };
-        center.SetPresence(true, null, [Arrival(waiting), Arrival(Remote)], backlog);
-        CollectionAssert.AreEqual(new[] { (waiting, false), (Remote, true) }, card.Shown);
-        Assert.AreEqual(NotificationSound.Default, system.Chimes.Single());
-        Assert.IsEmpty(system.Shown);
+        var center = NotificationCenter.Deferred(mux, card, system, action => action());
+        center.Sync(new(true, false, false, false, Left));
+        Raise(Prompt);
+        await center.DisposeAsync();
+        center.SetOptions(NotificationOptions.Default);
+        center.Sync(Main);
+        Assert.AreEqual(0, mux.Drains);
+        Assert.IsNull(mux.Watched);
+        Assert.AreEqual(0, system.Clears);
+        GC.Collect();
+        Assert.IsFalse(mux.LastCursor!.IsAlive);
+        GC.KeepAlive(center);
     }
 
-    abstract class Channel
+    [TestMethod]
+    public void NoticeValuesRejectInvalidTargetsKindsAndPresentations()
     {
-        public event Action<TerminalRef>? Activated;
-        public void Activate(TerminalRef target) => Activated?.Invoke(target);
-        public HashSet<TerminalRef> Visible { get; } = [];
-        public List<TerminalRef> Withdrawals { get; } = [];
-        public Action<AgentNotification>? OnShow { get; set; }
-        public Action? OnWithdraw { get; set; }
-        public virtual void Withdraw(TerminalRef target) { OnWithdraw?.Invoke(); Withdrawals.Add(target); Visible.Remove(target); }
-        public int Clears { get; private set; }
-        public virtual void WithdrawAll() { OnWithdraw?.Invoke(); Clears++; Visible.Clear(); }
+        Assert.ThrowsExactly<ArgumentException>(() => new WindowPresence(true, false, false, false, default(TerminalSessionId)));
+        Assert.ThrowsExactly<ArgumentException>(() => new NotificationActivation.Navigate(default, true));
+        Assert.ThrowsExactly<ArgumentException>(() => new NotificationActivation.Unavailable(" ", false));
+        Assert.ThrowsExactly<ArgumentNullException>(() => new InAppNoticeView(null!, 0));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new InAppNoticeView(Done, -1));
+        Assert.ThrowsExactly<ArgumentException>(() => new SystemAgentNotice(default, AttentionKind.Done, null, "", "", ""));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new SystemAgentNotice(Left, (AttentionKind)99, null, "", "", ""));
+        Assert.ThrowsExactly<ArgumentException>(() => new SystemAgentNotice(Left, AttentionKind.Done, InputRequest.Auth, "", "", ""));
+        Assert.ThrowsExactly<ArgumentException>(() => new SystemAgentNotice(Left, AttentionKind.NeedsInput, (InputRequest)99, "", "", ""));
+        Assert.ThrowsExactly<ArgumentNullException>(() => new SystemAgentNotice(Left, AttentionKind.Done, null, "", null!, ""));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void DisconnectDuringDeliverySealsBothTheCurrentBatchAndQueuedBatches(bool foreground)
+    {
+        var center = new NotificationCenter(mux, card, system);
+        void Disconnect()
+        {
+            card.OnRender = null;
+            system.OnShow = null;
+            Raise(Prompt);
+            center.Sync(Main);
+            mux.Publish(MultiplexerSnapshot.Ended("Disconnected"));
+            center.Sync(Main);
+        }
+        if (foreground) card.OnRender = Disconnect;
+        else system.OnShow = Disconnect;
+        Raise(Done, Prompt);
+        center.Sync(foreground ? Main : Away);
+        Assert.IsEmpty(system.Chimes);
+        Assert.HasCount(foreground ? 0 : 1, system.Shown);
+        Assert.AreEqual(foreground ? 0 : 1, system.Clears);
+        Assert.IsNull(card.View);
+        Assert.HasCount(2, card.Views);
+    }
+
+    [TestMethod]
+    public void ForegroundAfterDisconnectRetriesFailedCleanupWithoutDrainingOrReplaying()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Done);
+        center.Sync(Away);
+        mux.Publish(MultiplexerSnapshot.Ended("Disconnected"));
+        card.OnRender = () => throw new InvalidOperationException("render");
+        system.OnWithdraw = () => throw new InvalidOperationException("withdraw");
+        Assert.ThrowsExactly<AggregateException>(() => center.Sync(Away));
+        card.OnRender = system.OnWithdraw = null;
+        center.Sync(Main);
+        center.Sync(Main);
+        Assert.IsNull(card.View);
+        Assert.HasCount(2, card.Views);
+        Assert.AreEqual(1, system.Clears);
+        Assert.AreEqual(1, mux.Drains);
+        Assert.IsEmpty(system.Chimes);
+    }
+
+    [TestMethod]
+    public void AFailedSameKindReplacementRetractsThePossiblyObsoleteToast()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Prompt);
+        center.Sync(Away);
+        var newer = Prompt with { };
+        mux.Queue(new AttentionChange.Retracted(Right));
+        Raise(newer);
+        system.OnShow = () => throw new InvalidOperationException();
+        Assert.ThrowsExactly<InvalidOperationException>(() => center.Sync(Away));
+        Assert.AreEqual(Right, system.Withdrawals.Single());
+        Assert.AreSame(newer, card.View!.Top);
+        center.Sync(Main);
+        Assert.AreEqual(0, system.Clears);
+    }
+
+    [TestMethod]
+    public void SimultaneousNavigationAndRetractionAttemptOnlyOneWithdrawalEvenOnFailure()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Done);
+        center.Sync(Away);
+        mux.Queue(new AttentionChange.Retracted(Left));
+        var failure = new InvalidOperationException("toast busy");
+        system.OnWithdraw = () => throw failure;
+        var viewed = Settings with { MainMinimized = true };
+        Assert.AreSame(failure, Assert.ThrowsExactly<InvalidOperationException>(() => center.Sync(viewed)));
+        Assert.IsNull(card.View);
+        center.Sync(viewed);
+        system.OnWithdraw = null;
+        center.Sync(Main);
+        Assert.AreEqual(1, system.Clears);
+    }
+
+    [TestMethod]
+    public async Task ShutdownReportsBothCleanupFailuresAfterJoiningBothChannels()
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Raise(Done);
+        center.Sync(Away);
+        var renderError = new InvalidOperationException("card");
+        var toastError = new InvalidOperationException("toast");
+        card.OnRender = () => throw renderError;
+        system.OnWithdraw = () => throw toastError;
+        var errors = await Assert.ThrowsExactlyAsync<AggregateException>(() => center.DisposeAsync().AsTask());
+        CollectionAssert.AreEqual(new[] { renderError, toastError }, errors.InnerExceptions);
+        Assert.AreEqual(1, card.Disposals);
+        Assert.AreEqual(1, system.Disposals);
+    }
+
+    abstract class Channel : IAsyncDisposable
+    {
+        public event Action<TerminalSessionId>? Activated;
+        public void Activate(TerminalSessionId id) => Activated?.Invoke(id);
         public int Disposals { get; private set; }
         public Action? OnDispose { get; set; }
         public Task Cleanup { get; set; } = Task.CompletedTask;
         public ValueTask DisposeAsync() { Disposals++; OnDispose?.Invoke(); return new(Cleanup); }
     }
 
-    sealed class Card : Channel, IInAppNotificationChannel
+    sealed class FakeInAppChannel : Channel, IInAppNotificationChannel
     {
-        public event Action<TerminalRef>? Dismissed;
-        public void Dismiss(TerminalRef target) => Dismissed?.Invoke(target);
-        public List<(AgentNotification, bool)> Shown { get; } = [];
-        TerminalRef? viewed;
-        AgentNotification? hidden;
-        public List<TerminalRef?> Views { get; } = [];
-        public Action? OnSetViewed { get; set; }
-        public void SetViewed(TerminalRef? target)
+        public event Action<AgentAttention>? Dismissed;
+        public void Dismiss(AgentAttention notice) => Dismissed?.Invoke(notice);
+        public List<InAppNoticeView?> Views { get; } = [];
+        public InAppNoticeView? View => Views.LastOrDefault();
+        public List<AgentAttention> Announcements { get; } = [];
+        public Action? OnRender { get; set; }
+        public void Render(InAppNoticeView? view, ImmutableArray<AgentAttention> announcements)
         {
-            Views.Add(target); OnSetViewed?.Invoke();
-            viewed = target;
-            if (target != null) Visible.Remove(target);
-            if (hidden != null && hidden.Target != target)
-            {
-                Shown.Add((hidden, false)); Visible.Add(hidden.Target); hidden = null;
-            }
+            OnRender?.Invoke();
+            Views.Add(view);
+            Announcements.AddRange(announcements);
         }
-        public void Show(AgentNotification n, bool announce)
-        {
-            if (n.Target == viewed) { Assert.IsFalse(announce); hidden = n; return; }
-            Shown.Add((n, announce)); Visible.Add(n.Target); OnShow?.Invoke(n);
-        }
-        public override void Withdraw(TerminalRef target) { base.Withdraw(target); if (hidden?.Target == target) hidden = null; }
-        public override void WithdrawAll() { base.WithdrawAll(); hidden = null; }
     }
 
-    sealed class SystemChannel : Channel, ISystemNotificationChannel
+    sealed class FakeSystemChannel : Channel, ISystemNotificationChannel
     {
-        public List<AgentNotification> Shown { get; } = [];
+        public List<(SystemAgentNotice Notice, NotificationSound Sound)> Shown { get; } = [];
         public List<NotificationSound> Chimes { get; } = [];
-        public Action<NotificationSound>? OnChime { get; set; }
-        public void Chime(NotificationSound sound) { Chimes.Add(sound); OnChime?.Invoke(sound); }
-        public List<NotificationSound> Sounds { get; } = [];
-        public void Show(AgentNotification n, NotificationSound sound) { Sounds.Add(sound); Shown.Add(n); Visible.Add(n.Target); OnShow?.Invoke(n); }
+        public List<TerminalSessionId> Withdrawals { get; } = [];
+        public int Clears { get; private set; }
+        public Action? OnShow { get; set; }
+        public void Show(SystemAgentNotice notice, NotificationSound sound) { Shown.Add((notice, sound)); OnShow?.Invoke(); }
+        public Action? OnChime { get; set; }
+        public void Chime(NotificationSound sound) { Chimes.Add(sound); OnChime?.Invoke(); }
+        public Action? OnWithdraw { get; set; }
+        public void Withdraw(TerminalSessionId sessionId) { OnWithdraw?.Invoke(); Withdrawals.Add(sessionId); }
+        public void WithdrawAll() { OnWithdraw?.Invoke(); Clears++; }
     }
 }

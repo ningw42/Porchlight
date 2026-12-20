@@ -22,7 +22,7 @@
 
 # Agent attention
 
-- Read the roster from `Agents`. Pull one-shot attention separately on `SnapshotChanged`; never infer arrivals from roster differences. Keep delivery rules and sounds in the shell.
+- Read the roster from `Agents`. Pull one-shot attention separately on `SnapshotChanged`; never infer arrivals from roster differences. Keep delivery rules and sounds in the shell. A startup cursor can track uninterrupted attention while rules load, but never replaces the outbox.
 - Watch only a ready, uncovered pane by session ID, independently of terminal focus. Clear on null or an ineligible target. Cancel undrained raises or retract delivered alerts before `Watch` returns, even when roster publication lags.
 - Drain each session’s latest edge once, oldest first. Treat initial and replacement snapshots, resyncs and reconnects as silent baselines. Preserve final retractions after `Ended`.
 - Without agent supervision, still reject default watch IDs synchronously in every state and drain an empty array.

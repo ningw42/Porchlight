@@ -78,8 +78,10 @@
 - Classify continuity in `TerminalCatalog` and publish all confirmed `TerminalRef` outcomes with the directory under one gate. A restart breaks continuity even with an identical report; only a changed rename mirror needs a silent resync. Keep turn timers, alerts and read history in `AgentLedger`. If a turn expires during a hold, deliver it only after continuity is confirmed.
 - Supervise only placed Root (`parent == null`) reporting terminals for `Agents`, attention, notifications, and coalesced per-terminal `porchlight.seen` writes (respecting lower shared watermarks as unread and falling back to local read history when absent).
 - Treat snapshots, resyncs, replacements, and newly connected routes as silent baselines, hold `working -> idle` briefly for the matching `turn` event, and re-validate `Watch` under `gate` against an uncovered, live workspace lease.
-- Keep notification rules out of the ledger, attention and `porchlight.seen`. Drain deliveries and edits FIFO on the owner thread across re-entrant callbacks and failures. Track cards (including hidden ones) and toasts until the channel accepts removal; tightening withdraws affected notices, enabling never replays.
-- Mirror background arrivals including the ready pane. Chime once per foreground batch (audible `NeedsInput` over audible `Done`; silent on activation backlogs and tab switches). `None` mutes audio only.
+- Keep rules and delivery in `NotificationCenter`, not the ledger. Watch the active main window’s uncovered ready pane synchronously before draining. Settings can keep the app foreground without watching; minimizing the main window behind Settings backgrounds it. Settle deactivations for one turn.
+- Leave the outbox undrained until settings load. Fold every startup revision so only uninterrupted background attention stays silent on return. Drop the cursor on load, disconnect or disposal.
+- Apply retractions before revealing hidden cards. Mirror background arrivals even for the viewed pane. Chime once per foreground batch (audible `NeedsInput` before audible `Done`); never chime for a reveal or activation backlog.
+- Serialize batches, edits and clicks FIFO on the owner thread across re-entry and failures. Retry failed renders independently of toast withdrawal. Validate clicks against current placement, dismiss by notice instance and seal delivery on `Ended`.
 
 # Settings
 

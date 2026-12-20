@@ -1,5 +1,6 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
+using Porchlight.Multiplexer;
 using Tomlyn;
 using Tomlyn.Model;
 
@@ -52,11 +53,11 @@ public class NotificationSettingsTests
         var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
         Assert.AreEqual(NotificationOptions.Default with { Done = new(false, NotificationSound.Default) }, settings.NotificationOptions);
         Assert.IsTrue(settings.SetNotificationsEnabled(false));
-        Assert.IsTrue(settings.SetNotificationKindEnabled(NotificationKind.NeedsInput, false));
+        Assert.IsTrue(settings.SetNotificationKindEnabled(AttentionKind.NeedsInput, false));
         foreach (var sound in Enum.GetValues<NotificationSound>())
         {
-            Assert.IsTrue(settings.SetNotificationKindSound(NotificationKind.Done, sound));
-            Assert.IsFalse(settings.SetNotificationKindSound(NotificationKind.Done, sound));
+            Assert.IsTrue(settings.SetNotificationKindSound(AttentionKind.Done, sound));
+            Assert.IsFalse(settings.SetNotificationKindSound(AttentionKind.Done, sound));
             await store.FlushAsync();
             var text = await File.ReadAllTextAsync(temp.Root.SettingsPath);
             StringAssert.Contains(text, "[appearance]\nmode='Light'\n[notifications.done]\nenabled = false # quiet\nextra=42");
@@ -138,8 +139,8 @@ public class NotificationSettingsTests
         var store = await SettingsStore.OpenAsync(null);
         var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
         settings.SetNotificationsEnabled(false);
-        settings.SetNotificationKindEnabled(NotificationKind.Done, false);
-        settings.SetNotificationKindSound(NotificationKind.NeedsInput, NotificationSound.IM);
+        settings.SetNotificationKindEnabled(AttentionKind.Done, false);
+        settings.SetNotificationKindSound(AttentionKind.NeedsInput, NotificationSound.IM);
         settings.SetNotificationsEnabled(true);
         await store.FlushAsync();
         Assert.AreEqual(new NotificationOptions(true, new(true, NotificationSound.IM), new(false, NotificationSound.Default)),
@@ -155,10 +156,10 @@ public class NotificationSettingsTests
         Assert.AreEqual(new NotificationOptions(true, new(true, NotificationSound.Reminder), new(true, NotificationSound.Default)),
             settings.NotificationOptions);
         Assert.IsFalse(settings.SetNotificationsEnabled(true));
-        Assert.IsFalse(settings.SetNotificationKindEnabled(NotificationKind.Done, true));
-        Assert.IsFalse(settings.SetNotificationKindSound(NotificationKind.NeedsInput, NotificationSound.Reminder));
-        Assert.Throws<ArgumentOutOfRangeException>(() => settings.SetNotificationKindEnabled((NotificationKind)99, false));
-        Assert.Throws<ArgumentOutOfRangeException>(() => settings.SetNotificationKindSound(NotificationKind.Done, (NotificationSound)99));
+        Assert.IsFalse(settings.SetNotificationKindEnabled(AttentionKind.Done, true));
+        Assert.IsFalse(settings.SetNotificationKindSound(AttentionKind.NeedsInput, NotificationSound.Reminder));
+        Assert.Throws<ArgumentOutOfRangeException>(() => settings.SetNotificationKindEnabled((AttentionKind)99, false));
+        Assert.Throws<ArgumentOutOfRangeException>(() => settings.SetNotificationKindSound(AttentionKind.Done, (NotificationSound)99));
         await store.FlushAsync();
         Assert.IsFalse(Directory.Exists(temp.Path));
     }

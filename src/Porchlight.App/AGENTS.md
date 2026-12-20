@@ -7,19 +7,18 @@
 # Live catalog
 
 - Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WorkspaceTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.
-- Use the [temporary bridge](../Porchlight.Multiplexer.HerdrCore/AGENTS.md#temporary-bridge) only for watch and notification work. Never read `CoreSession.Directory` or `CoreSession.Agents`.
+- Select the backend only in `DesktopApp.OpenMultiplexer`. Use `IMultiplexer` and opaque IDs everywhere else.
 - Preserve adapter order and copy. Key groups, rows and tabs by opaque machine, space and tab IDs; use session IDs for agents and Backstage links. Append ID values verbatim to automation prefixes.
 - Group space pickers only if the unfiltered scope has an origin pane. Show the selected pane first, then other panes in tab order and “Closed Terminals” last. Keep flat lists in adapter order.
 
 # Terminal views, selection, and focus
 
-- Key active, warm and retiring views by opaque terminal session ID. Mount panes and Backstage cards through the same `IMultiplexer.Attach` path. Translate IDs only at the watch/notification bridge.
+- Key active, warm and retiring views by opaque terminal session ID. Mount panes and Backstage cards through the same `IMultiplexer.Attach` path.
 - Route space, tab, agent and breadcrumb navigation through [WorkspaceSelection](../Porchlight.Core/AGENTS.md#window-navigation) with opaque IDs. Post its wakes to the snapshot queue and dispose it when stopping refreshes.
 - Apply viewer and notice transitions independently. Keep the viewer mounted for sidebar feedback and evict even a matching warm view on `Renew`. A local detach must not replace offline guidance; report a disowned Root on a connected machine.
 - Reuse machine groups by ID. Move a renamed group only when it crosses another surviving group so focus and expansion survive in-place updates. Renames update mounted Root and Backstage labels without replacing their views.
 - Mount one `ViewerHost` per visited Root on first selection and switch warm views synchronously in one XAML turn. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
 - Keep a removed displayed Root mounted for trailing output until `CLOSE`, kill handoff, space prune, or navigation; evict unplaced hidden Roots silently.
-- Watch only a ready, uncovered workspace Root in the active main window: pickers keep the watch, opening the Backstage card clears it immediately, and retiring a hidden Root leaves the displayed Root watched.
 - Keep the covered workspace Root disabled behind the Backstage veil, even after exit. Step the card’s scope down (`Agent -> Space -> Machine`) in place, and finish retiring an outgoing card view before mounting the next.
 - Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the Backstage terminal when the picker is closed. Allow nested synchronous VT replies on hidden and covered views while dropping user input.
 - Trust `AttachmentEnd`: keep detach silent through space prune, report unavailable or disconnected streams without inferring exit, and retain an exited card until dismissed. Capture focus before close/prune/attach awaits so XAML fallback is not mistaken for navigation.
@@ -43,9 +42,11 @@
 # Notifications and privacy
 
 - Strip orphan COM toast activation arguments before parsing and prefer a clean relaunch so Windows App SDK’s raw command-line check does not consume the first live toast click.
-- Leave catalog edges undrained until saved notification rules load. Bind Settings without writing or previewing on navigation; only deliberate sound changes and play buttons preview.
+- Create the deferred [notification center](../Porchlight.Core/AGENTS.md#agents-and-notifications) before loading settings. Report raw window activation, minimization, Backstage card coverage (not picker visibility) and the ready, non-retiring pane. Suspend watching before hiding the displayed view, never for hidden evictions.
+- Install saved rules once. Bind Settings without writing or previewing on navigation; only deliberate sound changes and play buttons preview.
 - Register `AppNotificationManager` only on first background toast delivery. OS operations are best effort: serialize them off the UI thread and retry group cleanup on shutdown even after individual withdrawals. Play chimes and previews asynchronously on System Sounds outside the toast queue, independently of terminal bells.
-- Let multi-window activation transitions settle before routing background arrivals (an active `SettingsWindow` counts as foreground unless `MainWindow` is minimized; pane focus and clipboard follow `MainWindow` only), and freeze the displayed in-app notice card across `PointerActivated` until button release.
+- Freeze the displayed card through pointer activation until release. Send the exact displayed notice on dismissal; route activations by opaque session ID. Restore the window after navigation, never select a substitute on failure.
+- Use only title-free system notices for Windows and recorded notifications. Scope toast groups and activations to this instance.
 - Keep terminal titles, raw hyperlink targets, terminal I/O, and clipboard contents out of OS toasts, `--notification-log`, status messages, and logs.
 - Require user paste for clipboard reads; drop unfocused OSC 52 writes at arrival and re-check focus, active view eligibility, and default-off permission at UI delivery.
 - Re-verify gesture eligibility at UI delivery before opening hyperlinks against the terminal’s execution machine, and show that machine on the Backstage switcher whenever it differs from `Origin`.

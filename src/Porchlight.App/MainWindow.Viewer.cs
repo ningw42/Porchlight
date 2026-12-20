@@ -76,14 +76,14 @@ public sealed partial class MainWindow
     {
         if (requested == null && target == null) return;
         requested = target;
-        StopWatching(); // Stop attributing turns to the outgoing Root before XAML moves focus or lays out its successor.
+        notifications?.SuspendWatch(); // Stop attributing turns to the outgoing Root before XAML moves focus or lays out its successor.
         if (viewerHost != null) releasedPaneFocus = viewerHost.Hide();
         viewerHost = null;
         viewed = null;
         AutomationProperties.SetName(PaneHost, "");
         if (target is not { } id || !Connected)
         {
-            SyncWatch();
+            SyncNotifications();
             return;
         }
         // A drop and reconnect can share a repaint. The same Root then needs a fresh attachment.
@@ -91,7 +91,7 @@ public sealed partial class MainWindow
         ShowStatus(viewerNotice.Text ?? "", viewerNotice.Scope);
         // Both visibility changes for a warm switch belong to this XAML turn.
         _ = ShowRoot(id, activeToken, focus);
-        if (viewed == null) SyncWatch();
+        if (viewed == null) SyncNotifications();
     }
 
     async Task ShowRoot(TerminalSessionId target, ViewerToken token, HandoffFocus focus)
@@ -142,7 +142,7 @@ public sealed partial class MainWindow
             }
             if (!await bridge.Ready || !Current() || bridge.Retiring) return;
             viewed = target;
-            SyncWatch();
+            SyncNotifications();
             UpdatePaneName();
             // Give a ready neighbor focus before ShowTerminalTabs removes the focused
             // header. A later dispatcher turn can't distinguish XAML fallback from a user click.

@@ -2,14 +2,15 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/OfflineViewer.ps1"
+. "$PSScriptRoot/../fixture/NotificationLog.ps1"
 
 function RecordedActions {
-    Get-Content -LiteralPath $log | ConvertFrom-Json | ForEach-Object {
+    Read-NotificationLog $log | ForEach-Object {
         $entry = $_
         switch ($entry.action) {
             chime { "chime:$($entry.sound)" }
-            show { "show:$($entry.machineId):$($entry.localId):$($entry.sound)" }
-            withdraw { "withdraw:$($entry.machineId):$($entry.localId)" }
+            show { "show:$($entry.sessionId):$($entry.sound)" }
+            withdraw { "withdraw:$($entry.sessionId)" }
             default { $entry.action }
         }
     }
@@ -124,19 +125,19 @@ try {
         SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'}}
         SendCatalogEdit background-turn
         [void](WaitFor 'custom prompt and silent completion toasts' {
-            (RecordedActions) -ccontains 'show:core-local:t75:SMS' -and (RecordedActions) -ccontains 'show:core-studio:t76:None' -and (FindId NoticeOverflow).Current.Name -ceq '+2 more'
+            (RecordedActions) -ccontains 'show:session/core-local/t75:SMS' -and (RecordedActions) -ccontains 'show:session/core-studio/t76:None' -and (FindId NoticeOverflow).Current.Name -ceq '+2 more'
         })
         (SettingsToggle $settings DoneSwitch).Toggle()
         CheckNotificationRow $settings Done $true $false None
         [void](WaitFor 'only the completion withdrawn' {
-            (RecordedActions) -ccontains 'withdraw:core-studio:t76' -and (FindId NoticeOverflow).Current.Name -ceq '+1 more'
+            (RecordedActions) -ccontains 'withdraw:session/core-studio/t76' -and (FindId NoticeOverflow).Current.Name -ceq '+1 more'
         })
         SendAgentEvent status t75 @{status=@{app='pi'; state='idle'}}
         [void](WaitFor 'disabled completion retracts superseded prompt' {
-            (RecordedActions) -ccontains 'withdraw:core-local:t75' -and !(FindId NoticeOverflow) -and (FindId NoticeTitle).Current.Name -ceq 'build logs'
+            (RecordedActions) -ccontains 'withdraw:session/core-local/t75' -and !(FindId NoticeOverflow) -and (FindId NoticeTitle).Current.Name -ceq 'build logs'
         })
         SendAgentEvent status t78 @{status=@{app='pi'; state='blocked'}}
-        [void](WaitFor 'another prompt is still eligible' { (RecordedActions) -ccontains 'show:core-local:t78:SMS' })
+        [void](WaitFor 'another prompt is still eligible' { (RecordedActions) -ccontains 'show:session/core-local/t78:SMS' })
         $master.Toggle()
         [void](WaitFor 'master clears all channels without clearing attention' {
             !(FindId ActivateNotice) -and (RecordedActions) -ccontains 'withdraw_all' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 4 need attention'
@@ -155,6 +156,6 @@ try {
         CheckNotificationRow $settings Done $false $false None
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
-    $expected = 'chime:SMS,chime:SMS,chime:SMS,show:core-local:t75:SMS,show:core-studio:t76:None,withdraw:core-studio:t76,withdraw:core-local:t75,show:core-local:t78:SMS,withdraw_all'
+    $expected = 'chime:SMS,chime:SMS,chime:SMS,show:session/core-local/t75:SMS,show:session/core-studio/t76:None,withdraw:session/core-studio/t76,withdraw:session/core-local/t75,show:session/core-local/t78:SMS,withdraw_all'
     if (((RecordedActions) -join ',') -cne $expected) { throw "Unexpected deliveries: $(RecordedActions)" }
 } finally { if (Test-Path -LiteralPath $scratch) { Remove-Item -Recurse -Force -LiteralPath $scratch } }

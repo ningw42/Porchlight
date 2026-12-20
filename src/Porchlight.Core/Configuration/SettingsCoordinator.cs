@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core.Configuration;
 
@@ -95,10 +96,10 @@ public sealed class SettingsCoordinator
 
     public bool SetNotificationsEnabled(bool enabled) => SetNotifications(NotificationOptions with { Enabled = enabled });
 
-    public bool SetNotificationKindEnabled(NotificationKind kind, bool enabled) =>
+    public bool SetNotificationKindEnabled(AttentionKind kind, bool enabled) =>
         SetNotifications(NotificationOptions.WithRule(kind, rule => rule with { Enabled = enabled }));
 
-    public bool SetNotificationKindSound(NotificationKind kind, NotificationSound sound)
+    public bool SetNotificationKindSound(AttentionKind kind, NotificationSound sound)
     {
         if (!Enum.IsDefined(sound)) throw new ArgumentOutOfRangeException(nameof(sound));
         return SetNotifications(NotificationOptions.WithRule(kind, rule => rule with { Sound = sound }));

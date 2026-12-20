@@ -20,6 +20,7 @@
 
 # Agent attention
 
+- Keep session token encoding and decoding private. Project ledger arrivals from their captured machine and terminal, not a later catalog.
 - Reject default IDs before checking the connection. Forward `Watch` synchronously through `ForCommand().Session`; decode only `session` tokens and pass null for unrecognized tokens to clear the prior watch.
 - Read the bound `CoreSession` directly in `DrainAttention`. Return an empty array before binding; unlike the live command target, the bound session retains final retractions for one drain after `Ended` or disposal.
 
@@ -27,10 +28,6 @@
 
 - Own discovery, cold-start progress, safe startup failures and one Core session per adapter. Bind launch names once against the first capture. Recheck exact placement against its origin, not every pending layout.
 - Subscribe before the initial pull. Capture each directory update and watch reversal under the Core gate, even within one frame. Only the transition losing a live root on an available route can mark it disowned; exclude Backstage.
-- Drain in capture order. Serialize timeline publication and the paired bridge swap under the adapter gate, including startup and shutdown. Signal outside both gates.
+- Drain in capture order. Serialize timeline publication and the live command target swap under the adapter gate, including startup and shutdown. Signal outside both gates.
 - Return disconnected create and close results only after signaling `Ended` on failure: join startup before binding or `GatewayEnded` afterward, never renderer teardown. While connecting, reject immediately.
 - Drain live captures through `Next` before signaling `Ended` and completing the gateway. A projection failure overrides graceful detach. Join publishers and renderers on disposal, not on disconnect.
-
-# Temporary bridge
-
-- Keep tab, machine and space key construction private. Only watch and notification code may use the live session and session translations. Retire those and the paired read in M7; move Core internals here in M8. See the [roadmap](../../docs/roadmaps/multiplexer.md).

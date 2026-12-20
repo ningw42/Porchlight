@@ -79,7 +79,7 @@ public sealed partial class MainWindow
         {
             if (statusScope == StatusScope.Backstage) ShowStatus();
             CardLoading.IsActive = true;
-            SyncWatch();
+            SyncNotifications();
             viewerHost?.SetInteractive(false);
             if (mainActive) DismissBackstage.Focus(FocusState.Programmatic);
             var loadingFocus = view.SafeFocusMarker();
@@ -206,7 +206,7 @@ public sealed partial class MainWindow
         CardLoading.IsActive = false;
         _ = RetireCardView();
         viewerHost?.SetInteractive(true);
-        SyncWatch();
+        SyncNotifications();
         SelectionStatus();
         if (!restore) return;
         if (ReadyPane != null) RestorePaneFocus(viewerHost?.Mounted);

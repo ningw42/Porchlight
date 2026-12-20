@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Porchlight.Multiplexer;
 using Porchlight.Multiplexer.HerdrCore;
 using System.Diagnostics;
 
@@ -23,7 +24,7 @@ public partial class DesktopApp : Application
         window.Initialize(options);
     }
 
-    internal static HerdrCoreMultiplexer OpenMultiplexer(LaunchOptions options) =>
+    internal static IMultiplexer OpenMultiplexer(LaunchOptions options) =>
         HerdrCoreMultiplexer.Open(new(options.Pipe, options.Machine, options.Select));
 
     static bool TryRelaunch(string[] options)

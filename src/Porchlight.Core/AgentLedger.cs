@@ -1,3 +1,5 @@
+using Porchlight.Multiplexer;
+
 namespace Porchlight.Core;
 
 // All access under the session gate. Project the exact terminal and machine objects in the published directory.
@@ -11,7 +13,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         public Machine Machine = machine;
         public LiveTerminal Terminal = terminal;
         public AgentReport Report => Terminal.Report;
-        public NotificationKind? Alert;
+        public AttentionKind? Alert;
         public bool LocalSeen = true, WatchedAtEnd, LocalOnly, UnnumberedEnd;
         public ITimer? Pending;
         public Settlement SettleState;
@@ -36,7 +38,8 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         public void CancelPending() { Pending?.Dispose(); Pending = null; SettleState = Settlement.Unheld; }
     }
     readonly Dictionary<TerminalRef, Entry> entries = [];
-    readonly OrderedDictionary<TerminalRef, NotificationChange> changes = [];
+    internal sealed record Arrival(AttentionKind Kind, Machine Machine, LiveTerminal Terminal);
+    readonly OrderedDictionary<TerminalRef, Arrival?> changes = [];
     readonly Dictionary<TerminalRef, ulong> offlineViewed = []; // Only while that machine is unavailable.
 
     readonly Dictionary<int, (Entry Entry, ulong Turn)> writes = [];
@@ -104,11 +107,11 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         return true;
     }
 
-    public IReadOnlyList<NotificationChange> Drain()
+    public KeyValuePair<TerminalRef, Arrival?>[] Drain()
     {
-        var result = changes.Values.ToArray();
-        foreach (var change in result)
-            if (change.Notification == null) delivered.Remove(change.Target); else delivered.Add(change.Target);
+        var result = changes.ToArray();
+        foreach (var (target, arrival) in result)
+            if (arrival == null) delivered.Remove(target); else delivered.Add(target);
         changes.Clear();
         return result;
     }
@@ -195,10 +198,10 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             bool viewedFinish = entry.UnnumberedEnd && entry.LocalSeen;
             entry.UnnumberedEnd = false;
             if (viewedFinish && entry.Report.Turn > previous.Turn && entry.Report.Turn - previous.Turn == 1) MarkSeen(entry);
-            if (entry.Alert == NotificationKind.Done && !entry.Unread) Retract(entry);
+            if (entry.Alert == AttentionKind.Done && !entry.Unread) Retract(entry);
         }
         if (kind == CatalogEventKind.Status) Transition(entry, previous.State);
-        if (kind == CatalogEventKind.Labels && NewSharedRead(entry, previous) && (entry.Alert != NotificationKind.Done || !entry.Unread))
+        if (kind == CatalogEventKind.Labels && NewSharedRead(entry, previous) && (entry.Alert != AttentionKind.Done || !entry.Unread))
             Retract(entry);
     }
 
@@ -212,8 +215,8 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         if (report.State == null) entry.QueuedSeen = null;
         // A resync never creates an edge. Keep an existing alert only if it still describes this agent.
         bool keep = previous != null && entry.Alert switch {
-            NotificationKind.NeedsInput => report.State == AgentStatus.NeedsInput && !NewSharedRead(entry, previous),
-            NotificationKind.Done => sameTurn && report.State == AgentStatus.Idle && entry.Unread,
+            AttentionKind.NeedsInput => report.State == AgentStatus.NeedsInput && !NewSharedRead(entry, previous),
+            AttentionKind.Done => sameTurn && report.State == AgentStatus.Idle && entry.Unread,
             _ => false
         };
         if (!keep) Retract(entry, deliveredOnly: cause is CatalogEventKind.Resync or CatalogEventKind.Replacement);
@@ -238,7 +241,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         if (seen) MarkSeen(entry);
         if (endedIn != AgentStatus.Idle) return false; // The prompt is already visible; only its seen write needed settling.
         projected = null;
-        if (!seen && entry.Unread) Notify(entry, NotificationKind.Done); else Retract(entry);
+        if (!seen && entry.Unread) Notify(entry, AttentionKind.Done); else Retract(entry);
         return true;
     }
 
@@ -262,18 +265,16 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         var state = entry.Report.State;
         if (previous == state) return;
         if (previous == AgentStatus.Working) AwaitTurn(entry);
-        if (state == AgentStatus.NeedsInput) Notify(entry, NotificationKind.NeedsInput);
+        if (state == AgentStatus.NeedsInput) Notify(entry, AttentionKind.NeedsInput);
         else if (state == AgentStatus.Idle && previous == AgentStatus.NeedsInput) SettleTurn(entry, state);
         else if (state == AgentStatus.Working) { entry.UnnumberedEnd = false; Retract(entry); }
     }
 
-    void Notify(Entry entry, NotificationKind kind)
+    void Notify(Entry entry, AttentionKind kind)
     {
         if (entry.Target == watched) return;
         entry.Alert = kind;
-        var t = entry.Terminal;
-        QueueChange(entry.Target, new(entry.Target, kind, entry.Report.Kind, t.Program,
-            entry.Machine.DisplayName, t.Space.DisplayName, t.Title));
+        QueueChange(entry.Target, new(kind, entry.Machine, entry.Terminal));
     }
 
     bool Retract(Entry entry, bool deliveredOnly = false)
@@ -290,11 +291,11 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         return true;
     }
 
-    void QueueChange(TerminalRef target, AgentNotification? notification)
+    void QueueChange(TerminalRef target, Arrival? arrival)
     {
         // Raises and retractions both take their place at the latest edge, not the first.
         changes.Remove(target);
-        changes.Add(target, new(target, notification));
+        changes.Add(target, arrival);
     }
 
     MachineDirectory? projected;
@@ -303,12 +304,10 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
     public IReadOnlyList<Agent> Agents(MachineDirectory directory)
     {
         if (directory == projected) return agents;
-        var backstage = directory.Backstage.ToLookup(t => t.Root?.Target);
         var rows = from m in directory.Machines from t in directory.On(m)
                    where t.Report.State.HasValue
                    let target = t.Target
-                   select new Agent(target, m, t, t.Program, entries[target].Status(target == watched),
-                       t.Report.Kind, t.Report.StatusMs, backstage[target].ToArray());
+                   select new Agent(target, t.Program, entries[target].Status(target == watched), t.Report.Kind, t.Report.StatusMs);
         projected = directory;
         return agents = rows.OrderBy(a => a.Status)
             .ThenBy(a => a.Status <= AgentStatus.Done && !a.StatusMs.HasValue)

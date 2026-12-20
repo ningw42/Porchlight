@@ -21,13 +21,11 @@ public sealed partial class MainWindow : Window
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
-    CoreSession? session;
     internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     PaneConnection? paneBeforeSettingsFocus;
     IMultiplexer? multiplexer;
-    Func<CoreSession?> readSession = null!; // M7: watch and notification outbox only.
     CatalogRefreshQueue? refreshes;
     MultiplexerSnapshot shown = MultiplexerSnapshot.Connecting(0);
     bool Connected => shown.Connection == ConnectionState.Connected;
@@ -77,7 +75,7 @@ public sealed partial class MainWindow : Window
             mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
             viewerHost?.Activate(mainActive);
             cardView?.Activate(mainActive);
-            ActivationChanged(mainActive);
+            SyncNotifications();
         };
         AppWindow.Changed += (_, _) => { if (settingsActive) SyncNotifications(); };
         AppWindow.Closing += async (_, e) =>
@@ -87,8 +85,8 @@ public sealed partial class MainWindow : Window
             if (closing) return;
             closing = true;
             StopRefreshes();
-            var stop = multiplexer?.DisposeAsync() ?? ValueTask.CompletedTask;
             var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
+            var stop = multiplexer?.DisposeAsync() ?? ValueTask.CompletedTask;
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             var stopCard = RetireCardView();
             RequestViewer(null);
@@ -126,11 +124,12 @@ public sealed partial class MainWindow : Window
         if (options.Appearance.ImportedScheme == null && options.Appearance.ImportedFont != null)
             Title = "Porchlight · Windows Terminal font";
 
-        loadingSettings = LoadSettingsAsync(storageRoot, system);
-        var adapter = DesktopApp.OpenMultiplexer(options);
-        multiplexer = adapter;
-        readSession = () => adapter.ReadCatalog().Session;
         var dispatcher = DispatcherQueue;
+        multiplexer = DesktopApp.OpenMultiplexer(options);
+        notifications = NotificationCenter.Deferred(multiplexer, inApp, system, action => dispatcher.TryEnqueue(action.Invoke));
+        notifications.Activated += ActivateNotification;
+        SyncNotifications();
+        loadingSettings = LoadSettingsAsync(storageRoot);
         DispatcherQueueHandler? handler = null;
         refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
         selection = new(multiplexer, TimeProvider.System, refreshes.Post, options.Browse);
@@ -140,23 +139,16 @@ public sealed partial class MainWindow : Window
 
     partial void StartHyperlinkFixture();
 
-    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot, ISystemNotificationChannel? system)
+    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
     {
         var warnings = new Progress<string>(AddSettingsWarning);
         var store = await SettingsStore.OpenAsync(storageRoot, warnings);
-        if (closing)
-        {
-            if (system != null) await system.DisposeAsync();
-            return store;
-        }
+        if (closing) return store;
         var coordinator = new SettingsCoordinator(store, options.Appearance);
         settingsCoordinator = coordinator;
-        // Leave early edges in the ledger until the first drain can apply the saved rules.
-        notifications = new(inApp, system, coordinator.NotificationOptions);
-        notifications.Activated += ActivateNotification;
+        notifications!.SetOptions(coordinator.NotificationOptions);
         NotificationPreferences = new(coordinator, notifications);
         AppearancePreferences = new(coordinator, SyncTerminalOptions);
-        SyncNotifications();
         SyncTerminalOptions();
         Controls();
         return store;
@@ -238,7 +230,7 @@ public sealed partial class MainWindow : Window
     }
 
     void UpdateWorkspaceStatus(bool oneShot = false) => WorkspaceStatusHost.Visibility =
-        card == null && (oneShot || statusScope != StatusScope.Sidebar) && SidebarToggle.IsChecked != true
+        (oneShot || (card == null && statusScope != StatusScope.Sidebar)) && SidebarToggle.IsChecked != true
             ? Visibility.Visible : Visibility.Collapsed;
 
     void ShowLayoutWarning(string? warning)
@@ -354,12 +346,7 @@ public sealed partial class MainWindow : Window
             ShowStatus();
         }
         shown = snapshot;
-        session = Connected ? readSession() : null;
-        if (snapshot.Connection == ConnectionState.Ended)
-        {
-            StopRefreshes();
-            notifications?.Clear();
-        }
+        if (snapshot.Connection == ConnectionState.Ended) StopRefreshes();
         bool captureCloseFocus;
         updatingSelection = true;
         try
@@ -372,7 +359,7 @@ public sealed partial class MainWindow : Window
             ShowTerminalTabs(selected?.Tabs ?? []);
             SpaceBackstage.Display("Space", selected == null ? 0 :
                 snapshot.Backstage.Count(new BackstageScope(selected.MachineId, selected.Id).Contains));
-            SyncWatch();
+            SyncNotifications();
             ShowMachineGroups(snapshot, selected?.Id);
             if (change.Viewer is ViewerTransition.Select { ExpandMachine: { } owner }) ExpandMachine(owner);
             ShowAgents(snapshot);
@@ -466,13 +453,13 @@ public sealed partial class MainWindow : Window
             settingsWindow.Activated += (_, e) =>
             {
                 settingsActive = e.WindowActivationState != WindowActivationState.Deactivated;
-                ActivationChanged(settingsActive);
+                SyncNotifications();
             };
             settingsWindow.Closed += (_, _) =>
             {
                 settingsWindow = null;
                 settingsActive = false;
-                ActivationChanged(false);
+                SyncNotifications();
             };
         }
         settingsWindow.Activate();

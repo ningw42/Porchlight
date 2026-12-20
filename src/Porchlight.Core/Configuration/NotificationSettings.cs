@@ -14,7 +14,7 @@ public static class NotificationSettings
             Rule("needs_input", defaults.NeedsInput),
             Rule("done", defaults.Done));
 
-        NotificationKindRule Rule(string key, NotificationKindRule fallback)
+        NotificationRule Rule(string key, NotificationRule fallback)
         {
             if (!table.TryGetValue(key, out var raw)) return fallback;
             string path = $"notifications.{key}";
@@ -37,7 +37,7 @@ public static class NotificationSettings
         ["done"] = EncodeRule("done", options.Done)
     };
 
-    static TomlTable EncodeRule(string key, NotificationKindRule rule)
+    static TomlTable EncodeRule(string key, NotificationRule rule)
     {
         if (!Enum.IsDefined(rule.Sound)) throw new FormatException($"Invalid notifications.{key}.sound.");
         return new() { ["enabled"] = rule.Enabled, ["sound"] = rule.Sound.ToString() };

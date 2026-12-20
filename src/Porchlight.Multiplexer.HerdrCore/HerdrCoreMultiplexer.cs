@@ -10,7 +10,7 @@ public sealed record HerdrCoreLaunch(string? Pipe = null, string? Machine = null
 public sealed partial class HerdrCoreMultiplexer : IMultiplexer
 {
     const string InvalidCatalog = "Invalid herdr-core catalog. Reconnect to refresh the terminal list.";
-    sealed record Publication(MultiplexerSnapshot Snapshot, MachineDirectory Directory, CoreSession? Session);
+    sealed record Publication(MultiplexerSnapshot Snapshot, CoreSession? Session);
     readonly CancellationTokenSource stopping = new();
     readonly HerdrCoreLaunch launch;
     readonly Task startup = Task.CompletedTask;
@@ -21,7 +21,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
     readonly object gate = new();
     static readonly MultiplexerSnapshot Initial = MultiplexerSnapshot.Connecting(1);
     readonly SnapshotTimeline timeline = new(Initial);
-    volatile Publication published = new(Initial, new([], []), null);
+    volatile Publication published = new(Initial, null);
     bool failed;
     // Count queued publishers too. Core teardown joins the reader, but not watch or timer callbacks.
     int publishers = 1; // The final capture releases the initial count.
@@ -57,8 +57,8 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
     public ImmutableArray<AttentionChange> DrainAttention()
     {
         // Unlike the live command target, the bound session retains final retractions after Ended.
-        var changes = session?.DrainNotifications();
-        return changes is { Count: > 0 } ? [.. changes.Select(ProjectChange)] : [];
+        var changes = session?.DrainAttention();
+        return changes is { Length: > 0 } ? [.. changes.Select(ProjectChange)] : [];
     }
 
     public Task<CloseResult> CloseTabAsync(TabId tabId)
@@ -130,11 +130,11 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
 
     void PublishStatus(MultiplexerSnapshot snapshot)
     {
-        lock (gate) PublishSnapshot(new(snapshot, new([], []), null));
+        lock (gate) PublishSnapshot(new(snapshot, null));
         Signal();
     }
 
-    // Under gate. Make the revision reachable before exposing the paired bridge read.
+    // Under gate. Make the revision reachable before exposing the paired command target.
     void PublishSnapshot(Publication next)
     {
         timeline.Publish(next.Snapshot);
@@ -206,13 +206,13 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
                 {
                     if (final == null) return;
                     var ended = MultiplexerSnapshot.Ended(failed ? InvalidCatalog : final.EndMessage!);
-                    PublishSnapshot(new(ended, final.Directory, null));
+                    PublishSnapshot(new(ended, null));
                     break;
                 }
                 if (failed) continue;
                 try
                 {
-                    PublishSnapshot(new(Project(CurrentSnapshot, state, launch), state.Directory, session));
+                    PublishSnapshot(new(Project(CurrentSnapshot, state, launch), session));
                 }
                 catch (Exception)
                 {

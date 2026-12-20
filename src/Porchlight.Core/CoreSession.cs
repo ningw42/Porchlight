@@ -49,7 +49,6 @@ public sealed partial class CoreSession : IAsyncDisposable
     public MachineDirectory Directory { get { lock (gate) return directory; } }
     public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
     readonly AgentLedger ledger;
-    public IReadOnlyList<Agent> Agents { get { lock (gate) return ledger.Agents(directory); } }
 
     // Capture under gate, including the first read. Only immutable inputs cross to the publisher;
     // projection and observer callbacks run outside the gate.
@@ -128,7 +127,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         CatalogChanged?.Invoke();
     }
 
-    public void Watch(TerminalRef? watched)
+    internal void Watch(TerminalRef? watched)
     {
         lock (gate)
         {
@@ -139,7 +138,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             if (ledger.Watch(eligible ? watched : null)) WatchChanged();
         }
     }
-    public IReadOnlyList<NotificationChange> DrainNotifications() { lock (gate) return ledger.Drain(); }
+    internal KeyValuePair<TerminalRef, AgentLedger.Arrival?>[] DrainAttention() { lock (gate) return ledger.Drain(); }
     public CoreIdentity Identity { get; private set; } = null!;
     /// The pipe is closed and the live catalog is empty. Render callbacks may still be running.
     public Task<SessionEnd> GatewayEnded => gatewayEnded.Task;
