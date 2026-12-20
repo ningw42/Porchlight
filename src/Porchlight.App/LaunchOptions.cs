@@ -5,18 +5,20 @@ namespace Porchlight.App;
 
 internal sealed class LaunchOptions
 {
-    public string? Pipe, Machine, Select;
+    public string? Machine, Select;
+    public ImmutableArray<string> BackendArguments { get; private set; } = [];
     public bool Browse { get; private set; }
     public bool NoNotifications { get; private set; }
     public string? NotificationLog { get; private set; }
     public bool NoSidebarAnimation { get; private set; }
     public SettingsStorageOptions Storage { get; } = new();
-    public string LaunchDirectory { get; private set; } = Environment.CurrentDirectory;
+    public string LaunchDirectory { get; } = Environment.CurrentDirectory;
     public LaunchAppearanceOverrides Appearance { get; private set; } = LaunchAppearanceOverrides.None;
 
     public static LaunchOptions Parse(IEnumerable<string> args)
     {
-        var options = new LaunchOptions { LaunchDirectory = Environment.CurrentDirectory };
+        var options = new LaunchOptions();
+        var backend = ImmutableArray.CreateBuilder<string>();
         string? fontPath = null, schemeName = null;
         ImmutableArray<string>? families = null;
         uint? ss01 = null, calt = null;
@@ -30,7 +32,6 @@ internal sealed class LaunchOptions
             if (pair.Length != 2 || string.IsNullOrWhiteSpace(pair[1])) throw new FormatException("Expected --option=value. See README.");
             switch (pair[0])
             {
-                case "--pipe": options.Pipe = pair[1]; break;
                 case "--machine": options.Machine = pair[1]; break;
                 case "--select": options.Select = pair[1]; break;
                 case "--notification-log": options.NotificationLog = Path.GetFullPath(pair[1], options.LaunchDirectory); break;
@@ -44,7 +45,7 @@ internal sealed class LaunchOptions
                     break;
                 case "--ss01": ss01 = Bit(pair[1]); break;
                 case "--calt": calt = Bit(pair[1]); break;
-                default: throw new FormatException("Unknown launch option. See README.");
+                default: backend.Add(arg); break;
             }
         }
         if (options.NoNotifications && options.NotificationLog != null)
@@ -63,6 +64,7 @@ internal sealed class LaunchOptions
             using var input = File.OpenRead(path);
             importedScheme = TerminalScheme.Read(input, schemeName);
         }
+        options.BackendArguments = backend.ToImmutable();
         options.Appearance = new() {
             ImportedFont = importedFont,
             ImportedScheme = importedScheme,

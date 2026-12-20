@@ -47,6 +47,9 @@ public sealed partial class MainWindow
                 activeToken = default;
                 RequestViewer(null);
                 break;
+            // A removed pane can still receive trailing output. Once its stream
+            // starts ending, unmount it but keep the token until the drain finishes.
+            case ViewerTransition.Keep when requested is { } pane && shown.FindPlacement(pane) == null && viewerHost?.Mounted?.Retiring == true:
             case ViewerTransition.Release:
                 var retiring = viewerHost?.Mounted;
                 bool focused = mainActive && retiring != null && FocusedViewer() == retiring;

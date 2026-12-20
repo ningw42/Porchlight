@@ -7,7 +7,6 @@
 # Live catalog
 
 - Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WorkspaceTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.
-- Select the backend only in `DesktopApp.OpenMultiplexer`. Use `IMultiplexer` and opaque IDs everywhere else.
 - Preserve adapter order and copy. Key groups, rows and tabs by opaque machine, space and tab IDs; use session IDs for agents and Backstage links. Append ID values verbatim to automation prefixes.
 - Group space pickers only if the unfiltered scope has an origin pane. Show the selected pane first, then other panes in tab order and “Closed Terminals” last. Keep flat lists in adapter order.
 
@@ -25,11 +24,12 @@
 - Route creation and close through `WorkspaceSelection`. Expand a confirmed space after rendering machine groups. Leave keyboard focus with an open card or a control chosen during handoff.
 - Keep the active `ViewerToken` across `Release` until the retiring attachment reports its outcome. Yield before reporting it so the empty strip is published first.
 - Render startup, live state and disconnects from the same snapshot queue. On `Ended`, clear the workspace, Backstage and notifications and show the adapter status without awaiting renderers.
-- Retire views in parallel. Block gestures at retirement, but let the attachment finish admitted output and any exit flush. Close each native `TermControl` on the UI thread after attachment and blink callbacks finish. Window shutdown joins all retiring views and `IMultiplexer.DisposeAsync()` even after gateway loss.
+- Retire views in parallel. Block gestures at retirement, but let the attachment finish admitted output and any exit flush. Close each native `TermControl` on the UI thread after attachment and blink callbacks finish. Window shutdown joins all retiring views and `IMultiplexer.DisposeAsync()` even after disconnect.
 
 # Startup, windows, and WinUI chrome
 
-- Validate launch syntax, font/scheme imports, and storage configuration synchronously before opening one adapter per window.
+- Validate client options in `LaunchOptions`. Parse remaining arguments in `DesktopApp.ParseMultiplexer` before resolving storage or notifications. Invoke its opener once per window after synchronous validation succeeds.
+- Keep `--pipe` and the concrete adapter in `App.HerdrCore.cs`. Use `IMultiplexer` and opaque IDs elsewhere. The private `MultiplexerFixture` build replaces that file and omits the adapter reference; isolate its restore assets from shipping builds.
 - Allow catalog browsing immediately while awaiting settings resolution before enabling Settings or mounting views, marshal Core callbacks onto `DispatcherQueue` (dropping late callbacks after settle or close), and keep sticky settings and layout warnings separate from transient status.
 - Size `MainWindow` in physical pixels before `InitializeComponent()` to avoid spurious initial narrow-window sidebar collapse, then configure title bar and `AppTheme` before `Activate()`.
 - Keep `SettingsWindow` modeless and unowned: preserve focus to a previously focused pane on open, never raise `MainWindow` when Settings closes, and close Settings explicitly during async `MainWindow` shutdown while flushing settings independently of the cancelled window lifetime.

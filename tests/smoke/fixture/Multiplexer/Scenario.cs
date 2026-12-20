@@ -1,0 +1,158 @@
+using System.Collections.Immutable;
+using Porchlight.Multiplexer;
+
+namespace Porchlight.App;
+
+internal sealed partial class ScriptedMultiplexer
+{
+    static readonly MachineId Zephyr = new("z:9"), Alpine = new("a:1"), Mesa = new("k:0");
+    static readonly SpaceId Work = new("z:work"), Lab = new("a:lab");
+    static readonly TabId Zulu = new("z@nine"), Atlas = new("a@two");
+    static readonly TerminalSessionId Olive = new("olive:7"), Amber = new("amber:4");
+
+    static readonly SpaceId Garden = new("b:garden");
+    static readonly TabId NewTab = new("b@new"), First = new("s@first");
+    static readonly TerminalSessionId Iris = new("iris:2"), Fern = new("fern:3");
+
+    static readonly TerminalSessionId West = new("west:5"), East = new("east:9"), Zinc = new("zinc:6"), Argon = new("argon:8");
+
+    ImmutableArray<SpaceSnapshot> alpineSpaces = [];
+    SpaceSnapshot work = new(Work, Zephyr, "Work", [
+        new(Zulu, Work, "Zulu", "Zulu", new PaneNode(Olive)),
+        new(Atlas, Work, "Atlas", "Atlas", new PaneNode(Amber))]);
+    SpaceSnapshot lab = new(Lab, Zephyr, "Lab", [new(new("p@pair"), Lab, "Pair", "Pair",
+        new SplitNode(SplitDirection.Horizontal, 0.4, new PaneNode(West), new PaneNode(East)))]);
+    ImmutableArray<TerminalSessionSnapshot> backstage = [new(Zinc, Alpine, "Zinc"), new(Argon, Alpine, "Argon")];
+    ImmutableArray<AgentSnapshot> agents = [new(East, "pi", AgentStatus.Working)];
+
+    void Catalog(MultiplexerCapabilities? capabilities = null, LaunchTarget? launch = null)
+    {
+        MachineSnapshot[] machines = [
+            new(Zephyr, "Zephyr", false, MachineState.Connected, "Ready", null, [work, lab]),
+            new(Alpine, "Alpine", false, MachineState.Connected, "Ready", null, alpineSpaces),
+            new(Mesa, "Mesa", false, MachineState.Unavailable, "Behind schedule", "Wait for Mesa.", [])
+        ];
+        var sessions = from machine in machines
+                       from space in machine.Spaces
+                       from tab in space.Tabs
+                       from id in tab.Layout.Panes()
+                       select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}");
+        Publish(CurrentSnapshot.Next(capabilities ?? CurrentSnapshot.Capabilities, machines, sessions.Concat(backstage),
+            backstage.Select(s => new BackstageEntry(s.Id, Zephyr)), agents, "Test catalog warning.", launch));
+    }
+
+    void Raise(TerminalSessionId id)
+    {
+        var pane = CurrentSnapshot.FindPlacement(id)!;
+        Require(watched != id, "Unexpected watched pane");
+        agents = [new(id, "Pi", AgentStatus.NeedsInput)];
+        EnqueueAttention(new(id, AttentionKind.NeedsInput, null, "Pi",
+            pane.Machine.DisplayName, pane.Space.DisplayName, pane.Session.Title));
+        Catalog();
+    }
+
+    static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    IEnumerable<(string Name, Action Apply)> Scenario(string firstStep)
+    {
+        if (firstStep == "offline")
+        {
+            expectedCloses = 1;
+            yield return ("offline", () => Catalog(new(true, true, true), new(Mesa)));
+            yield return ("alert", () => Raise(Amber));
+            yield return ("disconnect", () =>
+            {
+                Require(creating?.Space == Work && closing?.Tab == Atlas, "Expected both operations in flight");
+                Require(watched == null && delivered.Contains(Amber), "Expected an alert over the covered workspace");
+                Disconnect();
+            });
+            yield break;
+        }
+
+        expectedCloses = 2;
+        yield return ("catalog", () => Catalog());
+        yield return ("warm", () =>
+        {
+            var attachment = attachments[Olive];
+            Require(!attachment.IsEnding && attachment.Inputs == 1 && attachment.Replies == 1,
+                "Expected one input and one automatic reply on the original attachment");
+            Require(!attachment.Sizes.IsEmpty, "Missing resize");
+            Require(attachment.FocusChanges.SkipWhile(f => !f).Contains(false), "Missing focus transition");
+        });
+        yield return ("tab-only", () => Catalog(new(false, true, false)));
+        yield return ("refuse-tab", () =>
+        {
+            Require(creating?.Space == Work, "Expected a tab in Work");
+            CompleteCreation(new CreateResult.Failed("No capacity."));
+        });
+        yield return ("space-close", () => Catalog(new(true, false, true)));
+        yield return ("refuse-space", () =>
+        {
+            Require(creating?.Machine == Zephyr, "Expected a space on Zephyr");
+            CompleteCreation(new CreateResult.Failed("Space quota reached."));
+        });
+        yield return ("refuse-close", () => CompleteClose(Atlas, new CloseResult.Failed("Still busy.")));
+        yield return ("full", () => Catalog(new(true, true, true)));
+        yield return ("place-tab", () =>
+        {
+            Require(creating?.Space == Work && !attachments[Olive].IsEnding, "Expected a tab in Work with the active attachment intact");
+            work = work with { Tabs = work.Tabs.Add(new(NewTab, Work, "Iris", "Iris", new PaneNode(Iris))) };
+            Catalog();
+        });
+        yield return ("confirm-tab", () => CompleteCreation(new CreateResult.Created(Work, NewTab)));
+        yield return ("remove-tab", () =>
+        {
+            Require(closing?.Tab == NewTab, "Missing selected tab close");
+            work = work with { Tabs = work.Tabs.RemoveAt(2) };
+            Catalog();
+        });
+        yield return ("accept-close", () => CompleteClose(NewTab, new CloseResult.Accepted()));
+        yield return ("create-space", () =>
+        {
+            Require(creating?.Machine == Alpine, "Expected a space on Alpine");
+            alpineSpaces = [new(Garden, Alpine, "Garden", [new(First, Garden, "Fern", "Fern", new PaneNode(Fern))])];
+            // Unlike the split tab checkpoints, return the reply in the same turn
+            // as placement, without waiting for the window to repaint.
+            Catalog();
+            CompleteCreation(new CreateResult.Created(Garden, First));
+        });
+        yield return ("exit-card", () =>
+        {
+            Require(attachments[Amber].Inputs == 0 && attachments[Zinc].Inputs == 1, "Input escaped the card");
+            backstage = backstage.RemoveAt(0);
+            Catalog();
+            attachments[Zinc].Exit("Zinc finished.");
+        });
+        yield return ("remove-sibling", () =>
+        {
+            lab = lab with { Tabs = [lab.Tabs[0] with { Layout = new PaneNode(West) }] };
+            agents = [];
+            Catalog();
+        });
+        yield return ("remove-last", () =>
+        {
+            lab = lab with { Tabs = [] };
+            Catalog();
+            attachments[West].Exit("West finished.");
+        });
+        yield return ("foreground", () => Raise(Olive));
+        yield return ("watched", () =>
+        {
+            Require(watched == Olive && !delivered.Contains(Olive) && outbox.Count == 0,
+                "Expected the exact watch and a drained retraction");
+            agents = [new(Olive, "Pi", AgentStatus.Idle)];
+            Catalog();
+        });
+        yield return ("background", () => Raise(Amber));
+        yield return ("vanish", () =>
+        {
+            Retract(Amber);
+            agents = [];
+            work = work with { Tabs = [work.Tabs[0]] };
+            Catalog();
+        });
+    }
+}

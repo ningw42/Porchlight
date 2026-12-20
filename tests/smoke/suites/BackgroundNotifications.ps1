@@ -98,6 +98,13 @@ try {
         })
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
+    Invoke-OfflineFixture -NotificationLog "$scratch\invalid.jsonl" -ExtraArguments '--unknown=value' -TestAndClose {
+        [void](WaitFor 'unknown backend option rejected before opening the log' {
+            (FindId Status).Current.Name -ceq 'Launch settings: Unknown launch option. See README. Correct the options and reopen Porchlight.'
+        })
+        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
+    }
+    if (Test-Path -LiteralPath "$scratch\invalid.jsonl") { throw 'Invalid backend arguments opened a notification log' }
     Invoke-OfflineFixture -NotificationLog '' -TestAndClose $expectLaunchError
     Invoke-OfflineFixture -ExtraArguments "--notification-log=$scratch\invalid.jsonl" -TestAndClose $expectLaunchError
     if (Test-Path -LiteralPath "$scratch\invalid.jsonl") { throw 'Conflicting flags opened a notification log' }

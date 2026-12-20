@@ -106,14 +106,17 @@ public sealed partial class MainWindow : Window
 
     internal void Initialize(IEnumerable<string> args)
     {
+        Func<IMultiplexer> openMultiplexer;
         StorageRoot? storageRoot;
         ISystemNotificationChannel? system;
         try
         {
-            options = LaunchOptions.Parse(args);
-            storageRoot = SettingsHost.Resolve(options);
-            system = options.NoNotifications ? null : options.NotificationLog is { } path
+            var parsed = LaunchOptions.Parse(args);
+            openMultiplexer = DesktopApp.ParseMultiplexer(parsed, parsed.BackendArguments);
+            storageRoot = SettingsHost.Resolve(parsed);
+            system = parsed.NoNotifications ? null : parsed.NotificationLog is { } path
                 ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
+            options = parsed;
         }
         catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -125,7 +128,7 @@ public sealed partial class MainWindow : Window
             Title = "Porchlight · Windows Terminal font";
 
         var dispatcher = DispatcherQueue;
-        multiplexer = DesktopApp.OpenMultiplexer(options);
+        multiplexer = openMultiplexer();
         notifications = NotificationCenter.Deferred(multiplexer, inApp, system, action => dispatcher.TryEnqueue(action.Invoke));
         notifications.Activated += ActivateNotification;
         SyncNotifications();
