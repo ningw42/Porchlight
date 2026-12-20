@@ -7,6 +7,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Porchlight.Core/Porchlight.Core.csproj" />
+    <ProjectReference Include="../../src/Porchlight.Multiplexer.HerdrCore/Porchlight.Multiplexer.HerdrCore.csproj" />
   </ItemGroup>
 </Project>

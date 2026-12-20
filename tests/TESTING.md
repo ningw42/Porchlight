@@ -4,11 +4,12 @@ Run commands from the repository root with PowerShell 7.4+ and the .NET 10 SDK f
 
 ## Unit and transport tests
 
-`Porchlight.Multiplexer.Tests` exercises the contract without a gateway. `Porchlight.Core.Tests` covers Core and the `herdr-core` adapter using private fake pipes. Neither suite requires a running `herdr-core`:
+`Porchlight.Multiplexer.Tests` exercises the contract. `Porchlight.Core.Tests` covers shell logic and settings without a gateway. `Porchlight.Multiplexer.HerdrCore.Tests` exercises the adapter using private fake pipes and `Porchlight.FakeHc`. No suite requires a running `herdr-core`:
 
 ```powershell
 dotnet test tests/Porchlight.Multiplexer.Tests/Porchlight.Multiplexer.Tests.csproj
 dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
+dotnet test tests/Porchlight.Multiplexer.HerdrCore.Tests/Porchlight.Multiplexer.HerdrCore.Tests.csproj
 ```
 
 ## Desktop smoke tests

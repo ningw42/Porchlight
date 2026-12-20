@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using Porchlight.Core;
+using Porchlight.Multiplexer.HerdrCore;
 using Windows.Win32;
 using Windows.Win32.System.JobObjects;
 

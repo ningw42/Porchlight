@@ -1,5 +1,3 @@
-using Windows.Win32.Foundation;
-
 namespace Porchlight.Core.Configuration;
 
 /// Normalized storage location for Porchlight settings and future machine-local state.
@@ -41,6 +39,9 @@ public sealed record StorageRoot
 /// Validates storage CLI switches and selects a StorageRoot from explicit flags or OS identity probes.
 public sealed class SettingsStorageOptions
 {
+    const int ERROR_INSUFFICIENT_BUFFER = 122;
+    const int APPMODEL_ERROR_NO_PACKAGE = 15700;
+
     bool disabled;
     string? explicitPath;
 
@@ -77,7 +78,7 @@ public sealed class SettingsStorageOptions
         }
 
         int status = getPackageFullNameError();
-        if (status == (int)WIN32_ERROR.ERROR_INSUFFICIENT_BUFFER)
+        if (status == ERROR_INSUFFICIENT_BUFFER)
         {
             string localPath;
             try { localPath = getPackagedLocalPath(); }
@@ -87,7 +88,7 @@ public sealed class SettingsStorageOptions
                 throw new IOException("Packaged LocalState directory is unavailable.");
             return StorageRoot.InDirectory(localPath);
         }
-        if (status == (int)WIN32_ERROR.APPMODEL_ERROR_NO_PACKAGE)
+        if (status == APPMODEL_ERROR_NO_PACKAGE)
         {
             var localAppData = getLocalApplicationData();
             if (string.IsNullOrWhiteSpace(localAppData) || !Path.IsPathFullyQualified(localAppData))
