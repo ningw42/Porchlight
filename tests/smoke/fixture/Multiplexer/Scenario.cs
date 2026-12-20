@@ -41,6 +41,16 @@ internal sealed partial class ScriptedMultiplexer
             backstage.Select(s => new BackstageEntry(s.Id, Zephyr)), agents, "Test catalog warning.", launch));
     }
 
+    void Raise(TerminalSessionId id)
+    {
+        var pane = CurrentSnapshot.FindPlacement(id)!;
+        Require(watched != id, "Unexpected watched pane");
+        agents = [new(id, "Pi", AgentStatus.NeedsInput)];
+        EnqueueAttention(new(id, AttentionKind.NeedsInput, null, "Pi",
+            pane.Machine.DisplayName, pane.Space.DisplayName, pane.Session.Title));
+        Catalog();
+    }
+
     static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
@@ -55,7 +65,7 @@ internal sealed partial class ScriptedMultiplexer
             yield return ("alert", () => Raise(Amber));
             yield return ("disconnect", () =>
             {
-                Require(creating?.Space == Work && closeTarget == Atlas, "Expected both operations in flight");
+                Require(creating?.Space == Work && closing?.Tab == Atlas, "Expected both operations in flight");
                 Require(watched == null && delivered.Contains(Amber), "Expected an alert over the covered workspace");
                 Disconnect();
             });
@@ -66,10 +76,11 @@ internal sealed partial class ScriptedMultiplexer
         yield return ("catalog", () => Catalog());
         yield return ("warm", () =>
         {
-            var stream = attachments[Olive];
-            Require(!stream.IsEnding && stream.Inputs == 1 && stream.Replies == 1, "Expected one input and one automatic reply on the original attachment");
-            Require(!stream.Sizes.IsEmpty, "Missing resize");
-            Require(stream.FocusChanges.SkipWhile(f => !f).Contains(false), "Missing focus transition");
+            var attachment = attachments[Olive];
+            Require(!attachment.IsEnding && attachment.Inputs == 1 && attachment.Replies == 1,
+                "Expected one input and one automatic reply on the original attachment");
+            Require(!attachment.Sizes.IsEmpty, "Missing resize");
+            Require(attachment.FocusChanges.SkipWhile(f => !f).Contains(false), "Missing focus transition");
         });
         yield return ("tab-only", () => Catalog(new(false, true, false)));
         yield return ("refuse-tab", () =>
@@ -87,14 +98,14 @@ internal sealed partial class ScriptedMultiplexer
         yield return ("full", () => Catalog(new(true, true, true)));
         yield return ("place-tab", () =>
         {
-            Require(creating?.Space == Work && !attachments[Olive].IsEnding, "Expected a tab in Work with the active view intact");
+            Require(creating?.Space == Work && !attachments[Olive].IsEnding, "Expected a tab in Work with the active attachment intact");
             work = work with { Tabs = work.Tabs.Add(new(NewTab, Work, "Iris", "Iris", new PaneNode(Iris))) };
             Catalog();
         });
         yield return ("confirm-tab", () => CompleteCreation(new CreateResult.Created(Work, NewTab)));
         yield return ("remove-tab", () =>
         {
-            Require(closeTarget == NewTab, "Missing selected tab close");
+            Require(closing?.Tab == NewTab, "Missing selected tab close");
             work = work with { Tabs = work.Tabs.RemoveAt(2) };
             Catalog();
         });

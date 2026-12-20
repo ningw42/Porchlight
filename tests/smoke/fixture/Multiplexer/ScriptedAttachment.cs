@@ -5,7 +5,7 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
 
-// One worker per view: rendering can synchronously enqueue a reply, even during repaint.
+// One worker per attachment: rendering can synchronously enqueue a reply, even during repaint.
 internal sealed class ScriptedAttachment : ITerminalAttachment
 {
     readonly Channel<Action> commands = Channel.CreateUnbounded<Action>(new() { SingleReader = true });

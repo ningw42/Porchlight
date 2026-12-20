@@ -19,7 +19,7 @@ public sealed partial class MainWindow : Window
     WorkspaceSelection selection = null!;
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
-    readonly LaunchOptions options = new();
+    LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
     internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
@@ -111,12 +111,12 @@ public sealed partial class MainWindow : Window
         ISystemNotificationChannel? system;
         try
         {
-            var clientError = options.Parse(args);
-            openMultiplexer = DesktopApp.ParseMultiplexer(options, options.BackendArguments);
-            if (clientError != null) throw new FormatException(clientError);
-            storageRoot = SettingsHost.Resolve(options);
-            system = options.NoNotifications ? null : options.NotificationLog is { } path
+            var parsed = LaunchOptions.Parse(args);
+            openMultiplexer = DesktopApp.ParseMultiplexer(parsed, parsed.BackendArguments);
+            storageRoot = SettingsHost.Resolve(parsed);
+            system = parsed.NoNotifications ? null : parsed.NotificationLog is { } path
                 ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
+            options = parsed;
         }
         catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
         {

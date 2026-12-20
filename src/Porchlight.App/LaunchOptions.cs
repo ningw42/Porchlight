@@ -15,39 +15,27 @@ internal sealed class LaunchOptions
     public string LaunchDirectory { get; } = Environment.CurrentDirectory;
     public LaunchAppearanceOverrides Appearance { get; private set; } = LaunchAppearanceOverrides.None;
 
-    // Stop at the first client error. Only backend arguments preceding it can
-    // take priority, so let startup validate that prefix before reporting it.
-    public string? Parse(IEnumerable<string> args)
+    public static LaunchOptions Parse(IEnumerable<string> args)
     {
+        var options = new LaunchOptions();
         var backend = ImmutableArray.CreateBuilder<string>();
-        try { ParseClient(args, backend); }
-        catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return ex.Message;
-        }
-        finally { BackendArguments = backend.ToImmutable(); }
-        return null;
-    }
-
-    void ParseClient(IEnumerable<string> args, ImmutableArray<string>.Builder backend)
-    {
         string? fontPath = null, schemeName = null;
         ImmutableArray<string>? families = null;
         uint? ss01 = null, calt = null;
         foreach (var arg in args)
         {
-            if (arg == "--browse") { Browse = true; continue; }
-            if (arg == "--no-sidebar-animation") { NoSidebarAnimation = true; continue; }
-            if (arg == "--no-notifications") { NoNotifications = true; continue; }
-            if (arg == "--no-settings") { Storage.Disable(); continue; }
+            if (arg == "--browse") { options.Browse = true; continue; }
+            if (arg == "--no-sidebar-animation") { options.NoSidebarAnimation = true; continue; }
+            if (arg == "--no-notifications") { options.NoNotifications = true; continue; }
+            if (arg == "--no-settings") { options.Storage.Disable(); continue; }
             var pair = arg.Split('=', 2);
             if (pair.Length != 2 || string.IsNullOrWhiteSpace(pair[1])) throw new FormatException("Expected --option=value. See README.");
             switch (pair[0])
             {
-                case "--machine": Machine = pair[1]; break;
-                case "--select": Select = pair[1]; break;
-                case "--notification-log": NotificationLog = Path.GetFullPath(pair[1], LaunchDirectory); break;
-                case "--settings": Storage.SetPath(pair[1]); break;
+                case "--machine": options.Machine = pair[1]; break;
+                case "--select": options.Select = pair[1]; break;
+                case "--notification-log": options.NotificationLog = Path.GetFullPath(pair[1], options.LaunchDirectory); break;
+                case "--settings": options.Storage.SetPath(pair[1]); break;
                 case "--wt-font": fontPath = pair[1]; break;
                 case "--wt-scheme": schemeName = pair[1]; break;
                 case "--face":
@@ -60,7 +48,7 @@ internal sealed class LaunchOptions
                 default: backend.Add(arg); break;
             }
         }
-        if (NoNotifications && NotificationLog != null)
+        if (options.NoNotifications && options.NotificationLog != null)
             throw new FormatException("--no-notifications and --notification-log cannot be combined.");
         TerminalFont? importedFont = null;
         if (fontPath != null)
@@ -76,13 +64,15 @@ internal sealed class LaunchOptions
             using var input = File.OpenRead(path);
             importedScheme = TerminalScheme.Read(input, schemeName);
         }
-        Appearance = new() {
+        options.BackendArguments = backend.ToImmutable();
+        options.Appearance = new() {
             ImportedFont = importedFont,
             ImportedScheme = importedScheme,
             Families = families,
             Ss01 = ss01,
             Calt = calt
         };
+        return options;
     }
 
     static uint Bit(string value) => value switch { "0" => 0u, "1" => 1u, _ => throw new FormatException("Font features accept 0 or 1.") };

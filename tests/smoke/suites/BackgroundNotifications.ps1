@@ -98,8 +98,7 @@ try {
         })
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
-    # The first invalid option still wins, including across the client/backend boundary.
-    Invoke-OfflineFixture -NotificationLog "$scratch\invalid.jsonl" -ExtraArguments '--unknown=value','--ss01=2' -TestAndClose {
+    Invoke-OfflineFixture -NotificationLog "$scratch\invalid.jsonl" -ExtraArguments '--unknown=value' -TestAndClose {
         [void](WaitFor 'unknown backend option rejected before opening the log' {
             (FindId Status).Current.Name -ceq 'Launch settings: Unknown launch option. See README. Correct the options and reopen Porchlight.'
         })

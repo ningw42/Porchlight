@@ -36,7 +36,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
                 return new ScriptedAttachment(sessionId, output, new(AttachmentEndKind.Disconnected, "Test multiplexer offline."));
             if (CurrentSnapshot.FindSession(sessionId) == null || attachments.ContainsKey(sessionId))
             {
-                failure = $"Unexpected attach: {sessionId.Value}";
+                failure ??= $"Unexpected attach: {sessionId.Value}";
                 return new ScriptedAttachment(sessionId, output, new(AttachmentEndKind.Unavailable, failure));
             }
             return attachments[sessionId] = new(sessionId, output, null);
@@ -64,15 +64,10 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         }
     }
 
-    void Raise(TerminalSessionId id)
+    void EnqueueAttention(AgentAttention attention)
     {
-        var pane = CurrentSnapshot.FindPlacement(id)!;
-        Require(watched != id, "Unexpected watched pane");
-        agents = [new(id, "Pi", AgentStatus.NeedsInput)];
-        outbox.RemoveAll(edge => edge.SessionId == id);
-        outbox.Add(new AttentionChange.Raised(new(id, AttentionKind.NeedsInput, null, "Pi",
-            pane.Machine.DisplayName, pane.Space.DisplayName, pane.Session.Title)));
-        Catalog();
+        outbox.RemoveAll(edge => edge.SessionId == attention.SessionId);
+        outbox.Add(new AttentionChange.Raised(attention));
     }
 
     void Retract(TerminalSessionId id)
@@ -99,9 +94,13 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         public readonly TaskCompletionSource<CreateResult> Reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    sealed record Closure(TabId Tab)
+    {
+        public readonly TaskCompletionSource<CloseResult> Reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     Creation? creating;
-    TaskCompletionSource<CloseResult>? closing;
-    TabId? closeTarget;
+    Closure? closing;
 
     public Task<CreateResult> CreateSpaceAsync(MachineId machineId, TerminalSessionId? sourceSessionId = null)
     {
@@ -111,7 +110,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         {
             if (CurrentSnapshot.Connection == ConnectionState.Ended) return Task.FromResult<CreateResult>(new CreateResult.Disconnected());
             if (!CurrentSnapshot.Capabilities.CanCreateSpace || CurrentSnapshot.FindMachine(machineId)?.State != MachineState.Connected || creating != null)
-                return Task.FromResult<CreateResult>(new CreateResult.Failed(failure = "Unexpected space request"));
+                return Task.FromResult<CreateResult>(new CreateResult.Failed(failure ??= "Unexpected space request"));
             creating = new(machineId, null);
             return creating.Reply.Task;
         }
@@ -124,8 +123,9 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         lock (gate)
         {
             if (CurrentSnapshot.Connection == ConnectionState.Ended) return Task.FromResult<CreateResult>(new CreateResult.Disconnected());
-            if (!CurrentSnapshot.Capabilities.CanCreateTab || spaceId != Work || creating != null)
-                return Task.FromResult<CreateResult>(new CreateResult.Failed(failure = "Unexpected tab request"));
+            if (!CurrentSnapshot.Capabilities.CanCreateTab || CurrentSnapshot.FindSpace(spaceId) is not { } space ||
+                CurrentSnapshot.FindMachine(space.MachineId)?.State != MachineState.Connected || creating != null)
+                return Task.FromResult<CreateResult>(new CreateResult.Failed(failure ??= "Unexpected tab request"));
             creating = new(null, spaceId);
             return creating.Reply.Task;
         }
@@ -139,10 +139,9 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
             closeCalls++;
             if (CurrentSnapshot.Connection == ConnectionState.Ended) return Task.FromResult<CloseResult>(new CloseResult.Disconnected());
             if (!CurrentSnapshot.Capabilities.CanCloseTab || CurrentSnapshot.FindTab(tabId) == null || closing != null)
-                return Task.FromResult<CloseResult>(new CloseResult.Failed(failure = "Unexpected close request"));
-            closeTarget = tabId;
-            closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            return closing.Task;
+                return Task.FromResult<CloseResult>(new CloseResult.Failed(failure ??= "Unexpected close request"));
+            closing = new(tabId);
+            return closing.Reply.Task;
         }
     }
 
@@ -157,9 +156,8 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
 
     void CompleteClose(TabId target, CloseResult result)
     {
-        Require(closeTarget == target, $"Expected close of {target.Value}");
-        closing!.SetResult(result);
-        closeTarget = null;
+        Require(closing?.Tab == target, $"Expected close of {target.Value}");
+        closing!.Reply.SetResult(result);
         closing = null;
     }
 
@@ -177,8 +175,8 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         foreach (var id in delivered) Retract(id);
         Publish(MultiplexerSnapshot.Ended("Test multiplexer offline."));
         if (creating != null) CompleteCreation(new CreateResult.Disconnected());
-        if (closeTarget is { } target) CompleteClose(target, new CloseResult.Disconnected());
-        foreach (var view in attachments.Values) view.End(new(AttachmentEndKind.Disconnected, "Test multiplexer offline."));
+        if (closing != null) CompleteClose(closing.Tab, new CloseResult.Disconnected());
+        foreach (var attachment in attachments.Values) attachment.End(new(AttachmentEndKind.Disconnected, "Test multiplexer offline."));
     }
 
     async Task Run(string? name)
@@ -197,26 +195,18 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         finally
         {
             lock (gate) Disconnect();
-            await Task.WhenAll(attachments.Values.Select(v => v.Completion));
+            await AttachmentCompletions();
         }
     }
 
     async Task Drive(StreamReader reader, StreamWriter writer)
     {
-        string? first;
-        try { first = await reader.ReadLineAsync(stopping.Token); }
-        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
-        {
-            await writer.WriteLineAsync("disposed fail Missing scenario");
-            return;
-        }
-        if (first == null) return;
-        using var script = Scenario(first).GetEnumerator();
-        string? step = first;
+        IEnumerator<(string Name, Action Apply)>? script = null;
         try
         {
-            while (step != null)
+            while (await reader.ReadLineAsync(stopping.Token) is { } step)
             {
+                script ??= Scenario(step).GetEnumerator();
                 if (!script.MoveNext() || step != script.Current.Name) throw new InvalidOperationException($"Unexpected step: {step}");
                 lock (gate)
                 {
@@ -224,32 +214,45 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
                     script.Current.Apply();
                 }
                 await writer.WriteLineAsync("ok");
-                step = await reader.ReadLineAsync(stopping.Token);
             }
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested)
         {
-            if (script.MoveNext()) failure = $"Missing step: {script.Current.Name}";
+            lock (gate)
+            {
+                if (script == null) failure ??= "Missing scenario";
+                else if (script.MoveNext()) failure ??= $"Missing step: {script.Current.Name}";
+            }
             await CheckShutdown();
             await writer.WriteLineAsync(failure == null ? "disposed ok" : $"disposed fail {failure}");
         }
         catch (Exception ex) { await writer.WriteLineAsync($"fail {ex.Message}"); }
+        finally { script?.Dispose(); }
+    }
+
+    Task<AttachmentEnd[]> AttachmentCompletions()
+    {
+        lock (gate) return Task.WhenAll(attachments.Values.Select(attachment => attachment.Completion));
     }
 
     async Task CheckShutdown()
     {
         // Window shutdown starts DisposeAsync before retiring the attachments. Don't
         // disconnect them ourselves: their completions must prove local detach.
-        var completions = Task.WhenAll(attachments.Values.Select(v => v.Completion));
-        try { await completions.WaitAsync(TimeSpan.FromSeconds(3)); }
-        catch (TimeoutException) { failure = "Window did not detach its attachments"; return; }
+        AttachmentEnd[] outcomes;
+        try { outcomes = await AttachmentCompletions().WaitAsync(TimeSpan.FromSeconds(3)); }
+        catch (TimeoutException)
+        {
+            lock (gate) failure ??= "Window did not detach its attachments";
+            return;
+        }
         lock (gate)
         {
-            if (closeCalls != expectedCloses) failure = "Unexpected CloseTabAsync call count";
-            if (creating != null || closing != null) failure = "Unexpected pending operation";
+            if (closeCalls != expectedCloses) failure ??= "Unexpected CloseTabAsync call count";
+            if (creating != null || closing != null) failure ??= "Unexpected pending operation";
             if (CurrentSnapshot.Connection != ConnectionState.Ended &&
-                completions.Result.Any(e => e.Kind is not (AttachmentEndKind.Detached or AttachmentEndKind.Exited)))
-                failure = "Unexpected attachment outcome";
+                outcomes.Any(e => e.Kind is not (AttachmentEndKind.Detached or AttachmentEndKind.Exited)))
+                failure ??= "Unexpected attachment outcome";
         }
     }
 }
