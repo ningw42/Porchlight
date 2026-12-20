@@ -155,12 +155,14 @@ public class SnapshotTests
     public void OnlyPlacedSessionsCanHaveOneAgentAndOnlyInputRequestsCanSpecifyAKind()
     {
         var prompt = new AgentSnapshot(Shell.Id, "Edit", AgentStatus.NeedsInput, InputRequest.Auth);
-        Assert.IsTrue(Snapshot(prompt).Agents.Single().NeedsAttention);
+        Assert.AreEqual(AttentionKind.NeedsInput, Snapshot(prompt).Agents.Single().AttentionKind);
         Assert.IsTrue(Snapshot(prompt with { RequestedInput = null }).Agents.Single().NeedsAttention);
         foreach (var status in new[] { AgentStatus.Working, AgentStatus.Idle, AgentStatus.Done })
         {
             var agent = new AgentSnapshot(Shell.Id, "Edit", status);
-            Assert.AreEqual(status == AgentStatus.Done, Snapshot(agent).Agents.Single().NeedsAttention);
+            var row = Snapshot(agent).Agents.Single();
+            Assert.AreEqual<AttentionKind?>(status == AgentStatus.Done ? AttentionKind.Done : null, row.AttentionKind);
+            Assert.AreEqual(status == AgentStatus.Done, row.NeedsAttention);
             Assert.Throws<ArgumentException>(() => Snapshot(prompt with { Status = status }));
         }
         Assert.Throws<ArgumentException>(() => Snapshot(prompt, prompt));

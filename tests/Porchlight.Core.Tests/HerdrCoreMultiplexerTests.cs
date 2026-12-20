@@ -41,7 +41,7 @@ public class HerdrCoreMultiplexerTests
         using var peer = new Peer();
         var session = await peer.OpenSnapshot([Unread()], docs: false);
         await using var mux = new HerdrCoreMultiplexer(session);
-        var target = new TerminalRef("peer", "t1");
+        var target = mux.SessionId("t1");
         await peer.Attach(mux, address: "t1");
         using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,7 +51,7 @@ public class HerdrCoreMultiplexerTests
         };
         try
         {
-            session.Watch(target);
+            mux.Watch(target);
             await entered.Task.WaitAsync(timeout);
             peer.Dispose();
             await session.GatewayEnded.WaitAsync(timeout);
@@ -60,6 +60,34 @@ public class HerdrCoreMultiplexerTests
         }
         finally { resume.Set(); }
         await mux.DisposeAsync().AsTask().WaitAsync(timeout);
+    }
+
+    [TestMethod]
+    public async Task AttentionValidatesIdsAndDrainsEmptyAcrossTheConnectionLifetime()
+    {
+        using var peer = new Peer();
+        await using IMultiplexer mux = OpenPeer(peer);
+        var changes = mux.Observe();
+        Check(ConnectionState.Connecting);
+        await peer.Hello();
+        await peer.Call("events.subscribe");
+        await peer.Subscribe();
+        await changes();
+        Check(ConnectionState.Connected);
+        peer.Dispose();
+        await changes();
+        Check(ConnectionState.Ended);
+        await mux.DisposeAsync();
+        Check(ConnectionState.Ended);
+
+        void Check(ConnectionState state)
+        {
+            Assert.AreEqual(state, mux.CurrentSnapshot.Connection);
+            Assert.ThrowsExactly<ArgumentException>(() => mux.Watch(default(TerminalSessionId)));
+            mux.Watch(new("foreign"));
+            mux.Watch(null);
+            Assert.IsTrue(mux.DrainAttention().IsEmpty);
+        }
     }
 
     [TestMethod]
@@ -72,7 +100,7 @@ public class HerdrCoreMultiplexerTests
             _ => null, async (_, _, ct) => ++attempts == 1 ? await absent.Task.WaitAsync(ct) : await peer.OpenStreamAsync(ct),
             (_, command, _) => Task.FromResult<HcRunResult>(new HcRunResult.Exited(0, "hc test")));
         await using var mux = HerdrCoreMultiplexer.Open(new(), io, peer.Clock);
-        var changes = Observe(mux);
+        var changes = mux.Observe();
         var cursor = mux.OpenCursor();
         var initial = mux.CurrentSnapshot;
         Assert.AreSame(initial, cursor.Current);
@@ -115,7 +143,7 @@ public class HerdrCoreMultiplexerTests
         var opening = new TaskCompletionSource<Stream?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var io = new LaunchIo(_ => null, _ => null, (_, _, _) => opening.Task, (_, _, _) => throw new InvalidOperationException());
         await using var mux = HerdrCoreMultiplexer.Open(new(Pipe: peer.PipePath), io, peer.Clock);
-        var changes = Observe(mux);
+        var changes = mux.Observe();
         opening.SetException(unexpected ? new InvalidOperationException("private text") : new UnauthorizedAccessException("OS text"));
         var failure = await changes();
         Assert.AreEqual(ConnectionState.Ended, failure.Connection);
@@ -263,7 +291,7 @@ public class HerdrCoreMultiplexerTests
             return new HcRunResult.Exited(0, "hc test");
         });
         await using var mux = HerdrCoreMultiplexer.Open(new(), io, peer.Clock);
-        var changes = Observe(mux);
+        var changes = mux.Observe();
         try
         {
             await entered.Task.WaitAsync(timeout);
@@ -280,7 +308,7 @@ public class HerdrCoreMultiplexerTests
     {
         using var peer = new Peer();
         await using var mux = OpenPeer(peer);
-        var changes = Observe(mux);
+        var changes = mux.Observe();
         using var resume = new ManualResetEventSlim();
         var timeout = TimeSpan.FromSeconds(4);
         mux.SnapshotChanged += () => {
@@ -308,7 +336,7 @@ public class HerdrCoreMultiplexerTests
         using var peer = new Peer();
         var mux = OpenPeer(peer);
         mux.SnapshotChanged += () => throw new InvalidOperationException("observer failed");
-        var changes = Observe(mux);
+        var changes = mux.Observe();
         await peer.Hello();
         await peer.Call("events.subscribe");
         await peer.Subscribe();
@@ -397,8 +425,7 @@ public class HerdrCoreMultiplexerTests
     public async Task OnlyTheUnlabelledRootIsDisownedAndTheNextWatchDoesNotRepeatIt()
     {
         using var peer = new Peer();
-        var session = await peer.OpenSnapshot([Unread(), Peer.Owned("t2"), Peer.Owned("t3"), Peer.Target("t4")], docs: false);
-        await using IMultiplexer mux = new HerdrCoreMultiplexer(session);
+        await using var mux = await peer.OpenMultiplexer([Unread(), Peer.Owned("t2"), Peer.Owned("t3"), Peer.Target("t4")]);
         var pane = await peer.Attach(mux, address: "t1");
         var lost = mux.SessionId("t2");
         var card = mux.SessionId("t3");
@@ -408,8 +435,8 @@ public class HerdrCoreMultiplexerTests
         Assert.IsTrue(change.IsDisowned(lost));
         Assert.IsNotNull(change.FindBackstage(card));
         Assert.IsFalse(change.IsDisowned(card));
-        var changes = Observe(mux);
-        session.Watch(new("peer", "t1"));
+        var changes = mux.Observe();
+        mux.Watch(mux.SessionId("t1"));
         var watched = await changes();
         Assert.AreEqual(Status.Idle, watched.Agents.Single().Status);
         Assert.IsEmpty(watched.DisownedSessions);
@@ -423,7 +450,7 @@ public class HerdrCoreMultiplexerTests
         await using var mux = await peer.OpenMultiplexer([Peer.Owned()]);
         var cursor = mux.OpenCursor();
         var session = mux.SessionId();
-        var changes = Observe(mux);
+        var changes = mux.Observe();
         await peer.Write(9, 0, [.. Event(81, "finished", null), .. "{\n"u8]);
         Assert.AreEqual(ConnectionState.Connected, (await changes()).Connection);
         Assert.AreEqual(ConnectionState.Ended, (await changes()).Connection);
@@ -591,27 +618,23 @@ public class HerdrCoreMultiplexerTests
     public async Task WatchUnwatchCoverAndDetachPublishEvenWithoutAnotherCatalogFrame()
     {
         using var peer = new Peer();
-        var target = new TerminalRef("peer", "t1");
-        await using var session = await peer.OpenSnapshot([
-            Unread(),
-            new { address = "t2", state = "live", parent = "t1" }
-        ], docs: false);
-        var mux = new HerdrCoreMultiplexer(session);
+        await using var mux = await peer.OpenMultiplexer([Unread(), AttachmentPeer.Child("t2", "t1")]);
         var pane = await peer.Attach(mux, address: "t1");
         var initial = mux.CurrentSnapshot;
+        var target = initial.Agents.Single().SessionId;
         Assert.AreEqual(Status.Done, initial.Agents.Single().Status);
-        var changes = Observe(mux);
-        session.Watch(target);
+        var changes = mux.Observe();
+        mux.Watch(target);
         var watched = await changes();
-        session.Watch(target); // A repaint watching the same pane cannot invalidate itself.
-        session.Watch(null);
+        mux.Watch(target); // A repaint watching the same pane cannot invalidate itself.
+        mux.Watch(null);
         var unwatched = await changes();
-        session.Watch(target);
+        mux.Watch(target);
         var restored = await changes();
         var card = await peer.Attach(mux, address: "t2", channel: 7);
         var covered = await changes();
         await peer.Detach(card, 7);
-        session.Watch(target);
+        mux.Watch(target);
         var uncovered = await changes();
         await peer.Detach(pane, 4);
         var detached = await changes();
@@ -700,12 +723,11 @@ public class HerdrCoreMultiplexerTests
     public async Task ClosingTheWindowUnwatchesBeforeWaitingForTheLastDetach()
     {
         using var peer = new Peer();
-        await using var session = await peer.OpenSnapshot([Unread()], docs: false);
-        var mux = new HerdrCoreMultiplexer(session);
-        var target = new TerminalRef("peer", "t1");
+        await using var mux = await peer.OpenMultiplexer([Unread()]);
+        var target = mux.SessionId("t1");
         await peer.Attach(mux, address: "t1");
-        var changes = Observe(mux);
-        session.Watch(target);
+        var changes = mux.Observe();
+        mux.Watch(target);
         var watched = await changes();
         var closing = mux.DisposeAsync();
         await peer.Expect(4, 2);
@@ -723,12 +745,11 @@ public class HerdrCoreMultiplexerTests
     };
 
     [TestMethod]
-    public async Task DelayedReaderSignalCannotRollBackANewerWatchOrMixItsDirectory()
+    public async Task DelayedReaderSignalCannotRollBackANewerWatchOrLoseItsUpdatedTitle()
     {
         using var peer = new Peer();
-        await using var session = await peer.OpenSnapshot([Unread()], docs: false);
-        var mux = new HerdrCoreMultiplexer(session);
-        var target = new TerminalRef("peer", "t1");
+        await using var mux = await peer.OpenMultiplexer([Unread()]);
+        var target = mux.SessionId("t1");
         await peer.Attach(mux, address: "t1");
         var cursor = mux.OpenCursor();
         var entered = new TaskCompletionSource<MultiplexerSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -739,33 +760,31 @@ public class HerdrCoreMultiplexerTests
         };
         var bytes = await peer.WriteTerminalEvent(81, "t1", "title", new { title = "Updated" });
         MultiplexerSnapshot first;
-        (MultiplexerSnapshot Snapshot, MachineDirectory Directory, CoreSession? Session) watched;
+        MultiplexerSnapshot watched;
         try
         {
             first = await entered.Task.WaitAsync(timeout);
-            var changes = Observe(mux);
-            session.Watch(target);
-            await changes();
-            watched = mux.ReadCatalog();
+            var changes = mux.Observe();
+            mux.Watch(target);
+            watched = await changes();
             Assert.IsTrue(cursor.TryAdvance(out var update));
             Assert.AreSame(first, update);
             Assert.IsTrue(cursor.TryAdvance(out update));
-            Assert.AreSame(watched.Snapshot, update);
+            Assert.AreSame(watched, update);
             Assert.AreSame(update, mux.OpenCursor().Current);
             Assert.IsFalse(cursor.TryAdvance(out _));
         }
         finally { resume.Set(); }
         await peer.Credit(9, bytes);
         var afterReader = mux.CurrentSnapshot;
-        var lost = Observe(mux);
+        var lost = mux.Observe();
         await peer.Write(4, 2, "{\"reason\":\"holder_lost\"}"u8.ToArray());
         await lost();
         Assert.AreEqual(Status.Done, first.Agents.Single().Status);
-        Assert.IsTrue(first.Revision < watched.Snapshot.Revision);
-        Assert.AreEqual(Status.Idle, watched.Snapshot.Agents.Single().Status);
-        Assert.AreEqual("Updated", watched.Directory.Terminals.Single().Title);
-        Assert.AreEqual("Updated", watched.Snapshot.Sessions.Values.Single().Title);
-        Assert.AreSame(watched.Snapshot, afterReader);
+        Assert.IsTrue(first.Revision < watched.Revision);
+        Assert.AreEqual(Status.Idle, watched.Agents.Single().Status);
+        Assert.AreEqual("Updated", watched.Sessions.Values.Single().Title);
+        Assert.AreSame(watched, afterReader);
         Assert.AreEqual(Status.Done, mux.CurrentSnapshot.Agents.Single().Status);
         Assert.IsTrue(mux.CurrentSnapshot.Revision > afterReader.Revision);
     }
@@ -779,10 +798,10 @@ public class HerdrCoreMultiplexerTests
         await using var session = await peer.OpenSnapshot([Unread(),
             new { address = "t2", state = "live", parent = "t1" }], docs: false);
         var mux = new HerdrCoreMultiplexer(session);
-        var target = new TerminalRef("peer", "t1");
+        var target = mux.SessionId("t1");
         await peer.Attach(mux, address: "t1");
-        var changes = Observe(mux);
-        session.Watch(target);
+        var changes = mux.Observe();
+        mux.Watch(target);
         await changes();
         DuplicateChild(session);
         if (shutdown)
@@ -801,13 +820,6 @@ public class HerdrCoreMultiplexerTests
     static HerdrCoreMultiplexer OpenPeer(Peer peer) => HerdrCoreMultiplexer.Open(new(Pipe: peer.PipePath),
         new LaunchIo(_ => null, _ => null, (_, _, ct) => peer.OpenStreamAsync(ct)!,
             (_, _, _) => throw new InvalidOperationException()), peer.Clock);
-
-    static Func<Task<MultiplexerSnapshot>> Observe(IMultiplexer mux)
-    {
-        var signals = System.Threading.Channels.Channel.CreateUnbounded<MultiplexerSnapshot>();
-        mux.SnapshotChanged += () => signals.Writer.TryWrite(mux.CurrentSnapshot);
-        return () => signals.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
-    }
 
     // Core normally deduplicates wire records. Inject a duplicate at its output boundary
     // to exercise the adapter's validation barrier, not a protocol parser rejection.
@@ -845,7 +857,7 @@ public class HerdrCoreMultiplexerTests
         try
         {
             await placement.Task.WaitAsync(timeout);
-            session.Watch(new("peer", "t1"));
+            mux.Watch(mux.SessionId("t1"));
             await watch.Task.WaitAsync(timeout);
             Assert.IsFalse(launch.IsCompleted);
             // Either publisher can signal this placement. The reader is still in its callback.
@@ -867,20 +879,19 @@ public class HerdrCoreMultiplexerTests
     {
         using var peer = new Peer();
         object[] roots = [Unread(), .. Enumerable.Range(2, 128).Select(n => Peer.Owned($"t{n}"))];
-        await using var session = await peer.OpenSnapshot(roots, docs: false);
-        var mux = new HerdrCoreMultiplexer(session);
-        var target = new TerminalRef("peer", "t1");
+        await using var mux = await peer.OpenMultiplexer(roots);
+        var target = mux.SessionId("t1");
         var sessionPane = await peer.Attach(mux, address: "t1");
         var cursor = mux.OpenCursor();
         var initial = cursor.Current.Revision;
         const int pairs = 20;
-        var changes = Observe(mux);
+        var changes = mux.Observe();
         // No waiting for any publisher between changes. A pull can skip intermediate rows,
         // but each reversal must have a revision and signal, even if its worker runs late.
         for (int i = 0; i < pairs; i++)
         {
-            session.Watch(target);
-            session.Watch(null);
+            mux.Watch(target);
+            mux.Watch(null);
         }
         await peer.TerminalEvent(81, "t1", "title", new { title = "After watches" });
         for (int i = 0; i < pairs * 2 + 1; i++) await changes();
@@ -908,7 +919,7 @@ public class HerdrCoreMultiplexerTests
         object[] roots = [Unread(), .. Enumerable.Range(2, 2000).Select(n => Peer.Owned($"t{n}"))];
         await using var session = await peer.OpenSnapshot(roots, docs: false);
         var mux = new HerdrCoreMultiplexer(session);
-        var target = new TerminalRef("peer", "t1");
+        var target = mux.SessionId("t1");
         await peer.Attach(mux, address: "t1");
         var cursor = mux.OpenCursor();
         bool emptySignalFinished = false;
@@ -920,10 +931,10 @@ public class HerdrCoreMultiplexerTests
         };
         for (int i = 0; i < 2; i++)
         {
-            session.Watch(target);
-            session.Watch(null);
+            mux.Watch(target);
+            mux.Watch(null);
         }
-        session.Watch(target);
+        mux.Watch(target);
         peer.Dispose();
         await session.GatewayEnded.WaitAsync(TimeSpan.FromSeconds(4));
         Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);

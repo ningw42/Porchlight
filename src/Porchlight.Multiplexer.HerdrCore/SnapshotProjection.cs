@@ -68,11 +68,26 @@ public sealed partial class HerdrCoreMultiplexer
             Core.AgentStatus.Working => AgentStatus.Working,
             Core.AgentStatus.Idle => AgentStatus.Idle,
             _ => throw new ArgumentOutOfRangeException(nameof(agent))
-        }, agent.RequestedInput switch {
-            Core.InputRequest.Permission => InputRequest.Permission,
-            Core.InputRequest.Question => InputRequest.Question,
-            Core.InputRequest.Auth => InputRequest.Auth,
-            null => null,
-            _ => throw new ArgumentOutOfRangeException(nameof(agent))
-        });
+        }, ProjectInput(agent.RequestedInput));
+
+    static AttentionChange ProjectChange(NotificationChange change)
+    {
+        var id = SessionIdOf(change.Target);
+        if (change.Notification is not { } alert) return new AttentionChange.Retracted(id);
+        var kind = alert.Kind switch {
+            NotificationKind.NeedsInput => AttentionKind.NeedsInput,
+            NotificationKind.Done => AttentionKind.Done,
+            _ => throw new ArgumentOutOfRangeException(nameof(change))
+        };
+        return new AttentionChange.Raised(new(id, kind, ProjectInput(alert.RequestedInput), alert.App,
+            alert.MachineName, alert.SpaceName, alert.Title));
+    }
+
+    static InputRequest? ProjectInput(Core.InputRequest? request) => request switch {
+        Core.InputRequest.Permission => InputRequest.Permission,
+        Core.InputRequest.Question => InputRequest.Question,
+        Core.InputRequest.Auth => InputRequest.Auth,
+        null => null,
+        _ => throw new ArgumentOutOfRangeException(nameof(request))
+    };
 }

@@ -1,18 +1,11 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Multiplexer;
-using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
 static class AttachmentPeer
 {
     internal static object Child(string address = "t8", string parent = Peer.Address) => new { address, state = "live", parent };
-
-    internal static async Task<IMultiplexer> OpenMultiplexer(this Peer peer, object[] terminals, bool remote = false) =>
-        new HerdrCoreMultiplexer(await peer.OpenSnapshot(terminals, docs: false, remote: remote));
-
-    internal static TerminalSessionId SessionId(this IMultiplexer mux, string address = Peer.Address) =>
-        mux.CurrentSnapshot.Sessions.Values.Single(t => t.DisplayLocator == address).Id;
 
     internal static async Task<ITerminalAttachment> Attach(this Peer peer, IMultiplexer mux, ITerminalOutput? output = null,
         string address = Peer.Address, uint channel = 4)

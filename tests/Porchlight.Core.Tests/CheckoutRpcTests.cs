@@ -126,17 +126,17 @@ public class CheckoutRpcTests
         await p.Reply(await p.ReadDocument("right"), Peer.Layout(Space("two", "t2")));
         await Checkout(p, await Probe(p, "/one/src", "left"), "/one");
         await Checkout(p, await Probe(p, "/two/src", "right"), "/two"); await p.Fence();
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
         void Check(string left, string right)
         {
             Assert.AreEqual(2, s.Terminals.Count);
-            Assert.AreEqual(2, s.Agents.Count);
+            Assert.AreEqual(2, mux.CurrentSnapshot.Agents.Length);
             Assert.AreEqual(left + "/t1", s.Terminals.Single(t => t.Target == new TerminalRef("left", "t1")).Address);
             Assert.AreEqual(right + "/t2", s.Terminals.Single(t => t.Target == new TerminalRef("right", "t2")).Address);
             Assert.AreEqual("one", Name(s, left + "/t1")); Assert.AreEqual("two", Name(s, right + "/t2"));
-            Assert.IsEmpty(s.DrainNotifications());
+            Assert.IsEmpty(mux.DrainAttention());
         }
         Check("a", "b");
-        await using var mux = new HerdrCoreMultiplexer(s);
         var attached = await p.Attach(mux, address: "a/t1");
         await p.TerminalEvent(81, "b/t2", "removed", null); await p.Call("machine.list");
         await p.TerminalEvent(82, rightAlias + "/t2", "created", Root(rightAlias + "/t2", "two"));

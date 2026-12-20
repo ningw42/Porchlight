@@ -159,23 +159,23 @@ public class AttachmentTests
             address = Peer.Address, state = "live", status = new { app = "pi", state = "idle" }, turn = 1,
             labels = new Dictionary<string, string> { ["porchlight.space"] = "work", ["porchlight.seen"] = "0" }
         };
-        var session = await p.OpenSnapshot([root, AttachmentPeer.Child("studio/t8")], docs: false, remote: true);
-        await using IMultiplexer mux = new HerdrCoreMultiplexer(session);
+        await using var mux = await p.OpenMultiplexer([root, AttachmentPeer.Child("studio/t8")], remote: true);
         var pane = await p.Attach(mux);
-        var target = new TerminalRef("peer", Peer.Address);
-        session.Watch(target);
-        Assert.AreEqual(AgentStatus.Idle, session.Agents.Single().Status);
+        var target = mux.SessionId();
+        var changes = mux.Observe();
+        mux.Watch(target);
+        Assert.AreEqual(Multiplexer.AgentStatus.Idle, (await changes()).Agents.Single().Status);
         var card = mux.Attach(mux.CurrentSnapshot.Backstage.Single().SessionId, new(24, 80), new TestOutput());
         var (id, _) = await p.Request("terminal.attach");
-        session.Watch(target);
-        Assert.AreEqual(AgentStatus.Done, session.Agents.Single().Status);
+        Assert.AreEqual(Multiplexer.AgentStatus.Done, (await changes()).Agents.Single().Status);
+        mux.Watch(target);
         await p.Attached(id, 7, "studio/t8");
         Assert.IsTrue(await card.Ready.WaitAsync(Limit));
-        session.Watch(target);
-        Assert.AreEqual(AgentStatus.Done, session.Agents.Single().Status);
+        mux.Watch(target);
+        Assert.AreEqual(Multiplexer.AgentStatus.Done, mux.CurrentSnapshot.Agents.Single().Status);
         await p.Detach(card, 7);
-        session.Watch(target);
-        Assert.AreEqual(AgentStatus.Idle, session.Agents.Single().Status);
+        mux.Watch(target);
+        Assert.AreEqual(Multiplexer.AgentStatus.Idle, (await changes()).Agents.Single().Status);
         await p.Detach(pane, 4);
     }
 

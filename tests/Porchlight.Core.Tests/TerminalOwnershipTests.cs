@@ -20,6 +20,7 @@ public class TerminalOwnershipTests
             Agent("t5", labels: new Dictionary<string, string> { ["porchlight.space"] = " \t" }),
             Agent("t6", labels: new Dictionary<string, string> { ["porchlight.space"] = "bad\nid" })
         ], docs: true, save: true);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
         await p.ReplyLayout();
         await p.Fence();
         foreach (var n in Enumerable.Range(1, 6))
@@ -27,8 +28,8 @@ public class TerminalOwnershipTests
 
         Assert.IsEmpty(s.Directory.Terminals);
         Assert.IsEmpty(s.Directory.SpacesFor(s.Directory.Machines.Single()));
-        Assert.IsEmpty(s.Agents);
-        Assert.IsEmpty(s.DrainNotifications());
+        Assert.IsEmpty(mux.CurrentSnapshot.Agents);
+        Assert.IsEmpty(mux.DrainAttention());
         await p.Fence();
     }
 
@@ -42,7 +43,8 @@ public class TerminalOwnershipTests
             Agent("t7", "t7", Peer.Labels), Agent("t8", " ", Peer.Labels)
         ], docs: false);
         Assert.AreEqual("t1", s.Terminals.Single().Address);
-        Assert.AreEqual("t1", s.Agents.Single().Target.LocalId);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        Assert.AreEqual(mux.SessionId("t1"), mux.CurrentSnapshot.Agents.Single().SessionId);
     }
 
     [TestMethod]
@@ -100,8 +102,11 @@ public class TerminalOwnershipTests
         Assert.AreEqual("studio/t10", leaf.Parent?.Address);
         Assert.IsNull(leaf.Parent?.Parent);
         Assert.AreSame(remote, directory.Backstage.Single(t => t.Address == "t1").Origin);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var snapshot = mux.CurrentSnapshot;
+        var agent = snapshot.Agents.Single(a => a.SessionId == mux.SessionId("t8"));
         CollectionAssert.AreEqual(new[] { "studio/t7", "studio/t10", "studio/t3" },
-            s.Agents.Single(a => a.Machine.Id == local.Id).Backstage.Select(t => t.Address).ToArray());
+            snapshot.BackstageLocators(agent.SessionId));
     }
 
     [TestMethod]
@@ -116,6 +121,7 @@ public class TerminalOwnershipTests
             Agent(Peer.Address, labels: Peer.Labels), Agent(middle, Peer.Address), Agent("t4", parent)
         ], docs: true, remote: true);
         var local = s.Directory.Machines.Single(m => m.IsLocal);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
         var hop = new TerminalRef(Peer.Studio, "t3");
         var leaf = new TerminalRef(local.Id, "t4");
         Assert.IsTrue(s.Directory.AwaitingLayout(local, hop));
@@ -135,7 +141,10 @@ public class TerminalOwnershipTests
             Assert.IsFalse(directory.AwaitingLayout(origin, leaf));
             var branch = directory.Backstage;
             CollectionAssert.AreEqual(new[] { alias + "/t3", "t4" }, branch.Select(t => t.Address).ToArray());
-            CollectionAssert.AreEqual(branch.ToArray(), s.Agents.Single().Backstage.ToArray());
+            var snapshot = mux.CurrentSnapshot;
+            var agent = snapshot.Agents.Single();
+            CollectionAssert.AreEqual(branch.Select(t => t.Address).ToArray(),
+                snapshot.BackstageLocators(agent.SessionId));
             foreach (var node in branch)
             {
                 Assert.AreSame(origin, node.Origin);
@@ -398,16 +407,19 @@ public class TerminalOwnershipTests
     {
         using var p = new Peer();
         var chain = Enumerable.Range(2, 33).Select(n => Agent($"t{n}", $"t{n - 1}"));
-        await using var s = await p.OpenSnapshot([Agent("t1", labels: Peer.Labels), .. chain], docs: false);
-        Assert.AreEqual("t34", s.Agents.Single().Backstage.Last().Address);
+        await using var mux = await p.OpenMultiplexer([Agent("t1", labels: Peer.Labels), .. chain]);
+        Assert.AreEqual(mux.SessionId("t34"), mux.CurrentSnapshot.Backstage.Last().SessionId);
         await p.TerminalEvent(81, "t2", "labels", new { labels = new Dictionary<string, string> { ["porchlight.space"] = "other" } });
         await p.TerminalEvent(82, "t2", "removed", null);
-        var children = s.Agents.Single().Backstage;
-        Assert.AreEqual(32, children.Count);
-        Assert.AreEqual("t3", children[0].Address);
-        Assert.IsNull(children[0].Parent);
-        Assert.AreEqual("work", children[^1].Space?.Id);
-        Assert.AreEqual("t1", s.Terminals.Single().Address);
+        var snapshot = mux.CurrentSnapshot;
+        var agent = snapshot.Agents.Single();
+        Assert.AreEqual(mux.SessionId("t1"), agent.SessionId);
+        var children = snapshot.Backstage;
+        Assert.AreEqual(32, children.Length);
+        Assert.IsTrue(children.All(b => b.OriginPaneSessionId == agent.SessionId));
+        Assert.AreEqual(mux.SessionId("t3"), children[0].SessionId);
+        Assert.IsNull(children[0].ParentSessionId);
+        Assert.AreEqual(snapshot.FindPlacement(agent.SessionId)!.Space.Id, children[^1].OriginSpaceId);
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
@@ -562,33 +574,39 @@ public class TerminalOwnershipTests
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")],
             docs: false, remote: true);
-        Assert.AreEqual(new TerminalRef(Peer.Studio, "t2"), s.Agents.Single().Backstage.Single().Target);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var before = mux.CurrentSnapshot;
+        var child = before.Backstage.Single();
+        Assert.AreEqual(before.Agents.Single().SessionId, child.OriginPaneSessionId);
+        Assert.AreEqual(mux.SessionId("studio/t2"), child.SessionId);
         p.AdvancePoll();
         await p.ListMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
         Assert.IsEmpty(s.Terminals);
         await p.TerminalEvent(81, "studio/t1", "created", Agent("studio/t1", labels: Peer.Labels));
         Assert.AreEqual("studio/t1", s.Terminals.Single().Address);
-        Assert.IsEmpty(s.Agents.Single().Backstage);
+        Assert.AreNotEqual(before.Agents.Single().SessionId, mux.CurrentSnapshot.Agents.Single().SessionId);
+        Assert.IsEmpty(mux.CurrentSnapshot.Backstage);
     }
 
     [TestMethod]
     public async Task LabelsCannotMakeACycleOwned()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([
+        await using var mux = await p.OpenMultiplexer([
             Agent("t1", "t3", Peer.Labels), Agent("t2", "t1"), Agent("t3", "t2")
-        ], docs: false);
-        Assert.IsEmpty(s.Agents);
-        Assert.IsEmpty(s.Directory.Backstage);
+        ]);
+        Assert.IsEmpty(mux.CurrentSnapshot.Agents);
+        Assert.IsEmpty(mux.CurrentSnapshot.Backstage);
     }
 
     [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(false, true), DataRow(true, true)]
     public async Task ReassignedAliasKeepsTheReplacementTreeThatArrivedBeforeMachineList(bool resync, bool stalePoll)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")],
-            docs: false, remote: true);
+        await using var mux = await p.OpenMultiplexer([
+            Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")
+        ], remote: true);
         p.AdvancePoll();
         await p.Call("machine.list");
         var root = Agent("studio/t1", labels: Peer.Labels, cwd: "/Replacement");
@@ -616,10 +634,16 @@ public class TerminalOwnershipTests
         if (resync && !stalePoll)
             await p.ListMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
-        var agent = s.Agents.Single();
-        Assert.AreEqual(new TerminalRef("replacement", "t1"), agent.Target);
-        Assert.AreEqual("Replacement", agent.Terminal.Space.DisplayName);
-        Assert.AreEqual(new TerminalRef("replacement", "t3"), agent.Backstage.Single().Target);
-        Assert.IsEmpty(s.DrainNotifications());
+        var snapshot = mux.CurrentSnapshot;
+        var agent = snapshot.Agents.Single();
+        var placement = snapshot.FindPlacement(agent.SessionId)!;
+        Assert.AreEqual(new MachineId("replacement"), placement.Session.ExecutionMachineId);
+        Assert.AreEqual("studio/t1", placement.Session.DisplayLocator);
+        Assert.AreEqual("Replacement", placement.Space.DisplayName);
+        var backstage = snapshot.Backstage.Single();
+        Assert.AreEqual(agent.SessionId, backstage.OriginPaneSessionId);
+        Assert.AreEqual(mux.SessionId("studio/t3"), backstage.SessionId);
+        Assert.AreEqual(new MachineId("replacement"), snapshot.Sessions[backstage.SessionId].ExecutionMachineId);
+        Assert.IsEmpty(mux.DrainAttention());
     }
 }

@@ -18,6 +18,11 @@
 - Decode opaque session tokens without throwing. Report non-live connections as disconnected and unknown tokens on live connections as unavailable.
 - Let Core infer the slot and validate the execution and Backstage origin routes under its gate. A published snapshot can already be stale.
 
+# Agent attention
+
+- Reject default IDs before checking the connection. Forward `Watch` synchronously through `ForCommand().Session`; decode only `session` tokens and pass null for unrecognized tokens to clear the prior watch.
+- Read the bound `CoreSession` directly in `DrainAttention`. Return an empty array before binding; unlike the live command target, the bound session retains final retractions for one drain after `Ended` or disposal.
+
 # Publication
 
 - Own discovery, cold-start progress, safe startup failures and one Core session per adapter. Bind launch names once against the first capture. Recheck exact placement against its origin, not every pending layout.
