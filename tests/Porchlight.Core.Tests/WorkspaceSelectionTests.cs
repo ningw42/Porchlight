@@ -406,7 +406,10 @@ public class WorkspaceSelectionTests
 
     sealed class FakeMultiplexer(MultiplexerSnapshot snapshot) : IMultiplexer
     {
-        public MultiplexerSnapshot CurrentSnapshot { get; private set; } = snapshot;
+        readonly SnapshotTimeline timeline = new(snapshot);
+        public MultiplexerSnapshot CurrentSnapshot => timeline.Current;
+        public SnapshotCursor OpenCursor() => timeline.OpenCursor();
+        public Task<CloseResult> CloseTabAsync(TabId tabId) => throw new NotSupportedException();
         public event Action? SnapshotChanged;
         public readonly TaskCompletionSource<CreateResult> Launch = new();
         public readonly List<(MachineId? Machine, SpaceId? Space, TerminalSessionId? Hint)> Requests = [];
@@ -425,7 +428,7 @@ public class WorkspaceSelectionTests
 
         public void Publish(MultiplexerSnapshot next)
         {
-            CurrentSnapshot = next;
+            timeline.Publish(next);
             SnapshotChanged?.Invoke();
         }
 

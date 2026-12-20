@@ -25,6 +25,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly List<AttachmentLease> attachments = [];
     uint events;
+    readonly Queue<Frame> earlyEventFrames = new();
     string? fault;
     bool helloAuto, closing, finished;
     bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
@@ -62,7 +63,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     // Capture under gate, including the first read. Only immutable inputs cross to the publisher;
     // projection and observer callbacks run outside the gate.
     internal sealed record CatalogState(MachineDirectory Directory, IReadOnlyList<Agent> Agents, bool CanCreate, bool CanKill,
-        string? EndMessage);
+        string? EndMessage, IReadOnlyList<TerminalRef> Disowned);
     string? catalogEnd;
     Func<CatalogState, Action>? catalogSubscriber;
     bool awaitingPublication;
@@ -80,11 +81,35 @@ public sealed partial class CoreSession : IAsyncDisposable
     }
 
     // Under gate. The returned action belongs to this capture, including the final empty catalog.
-    Action? CaptureCatalog()
+    Action? CaptureCatalog(MachineDirectory? previous = null)
     {
         if (catalogSubscriber is not { } capture) return null;
         if (catalogEnd != null) catalogSubscriber = null;
-        return capture(new(directory, ledger.Agents(directory), SupportsCreate, SupportsKill, catalogEnd));
+        // Only a directory transition can lose ownership. Subsequent watch and timer
+        // captures of the same directory must not repeat this evidence.
+        TerminalRef[] disowned = previous == null ? [] : previous.Terminals.Select(t => t.Target)
+            .Except(directory.Terminals.Select(t => t.Target).Concat(directory.Backstage.Select(t => t.Target)))
+            .Where(t => directory.IsAvailable(t.MachineId) && catalog.IsLive(t)).ToArray();
+        return capture(new(directory, ledger.Agents(directory), SupportsCreate, SupportsKill, catalogEnd, disowned));
+    }
+
+    // Reader only. Capture each transition under gate, but run the publishers in
+    // order outside it once the whole frame has been consumed.
+    readonly Queue<Action> readerPublications = new();
+    void CaptureReaderUpdate(MachineDirectory? previous = null)
+    {
+        if (CaptureCatalog(previous) is { } publish) readerPublications.Enqueue(publish);
+    }
+
+    void FlushReaderPublications()
+    {
+        while (readerPublications.TryDequeue(out var publish)) publish();
+    }
+
+    void NotifyReaderChanges()
+    {
+        FlushReaderPublications();
+        CatalogChanged?.Invoke();
     }
 
     // Unlike a general catalog invalidation, an unwatch can reverse a watch before the caller
@@ -211,12 +236,12 @@ public sealed partial class CoreSession : IAsyncDisposable
         catalog.Routes = MachineDirectory.ReadRoutes(Identity, listing);
         await Wire.WriteAsync(pipe, new(0, Kind.Data, Wire.Request(2, "events.subscribe", new { })), ct).ConfigureAwait(false);
         // Event stream (unlike attach) can beat the RPC result. Buffer at most its initial credit.
-        var early = new List<Frame>(); int bytes = 0;
+        int bytes = 0;
         Frame f;
         while ((f = await Wire.ReadAsync(reader, ct).ConfigureAwait(false)).Channel != 0)
         {
-            if (f.Kind != Kind.Data || (bytes += f.Bytes.Length) > Wire.Window || early.Count == 256) throw new InvalidDataException();
-            early.Add(f);
+            if (f.Kind != Kind.Data || (bytes += f.Bytes.Length) > Wire.Window || earlyEventFrames.Count == 256) throw new InvalidDataException();
+            earlyEventFrames.Enqueue(f);
         }
         if (f.Kind != Kind.Data) throw new InvalidDataException();
         var sub = Wire.Result(f.Bytes, 2, "events.subscribe");
@@ -230,13 +255,8 @@ public sealed partial class CoreSession : IAsyncDisposable
             catalog.Resynced += machineWatch.Missed;
         }
         if (supportsDocuments) RefreshDocuments(); // Queued until negotiation ends; covers snapshot and early events.
-        UpdateCatalog(); // Establish the subscription baseline before replaying early live events.
-        foreach (var e in early)
-        {
-            if (e.Channel != events) throw new InvalidDataException();
-            catalog.Consume(e.Bytes, ObserveCatalog);
-            if (e.Bytes.Length != 0) await Wire.WriteAsync(pipe, Wire.Credit(e), ct).ConfigureAwait(false);
-        }
+        if (earlyEventFrames.Any(e => e.Channel != events)) throw new InvalidDataException();
+        UpdateCatalog(); // Bind the subscription baseline before the reader replays early events.
         if (supportsDocuments)
         {
             catalog.DocumentChanged += alias => {
@@ -248,11 +268,6 @@ public sealed partial class CoreSession : IAsyncDisposable
     }
 
     static Frame MachineListRequest() => new(0, Kind.Data, Wire.Request(MachineListId, "machine.list", new { }));
-
-    void CheckConnected()
-    {
-        if (Stopping) throw new CoreException("Connection closed. Reconnect and select again.");
-    }
 
     // Under gate, the latest listing may already have retired a still-visible machine.
     Machine? AvailableMachine(string machineId) => catalog.Routes.Machines.FirstOrDefault(m => m.Id == machineId && m.Available);
@@ -281,26 +296,37 @@ public sealed partial class CoreSession : IAsyncDisposable
         return reply.Task;
     }
 
-    /// Requests termination, not removal. Only the event stream changes the catalog. Completes on the
-    /// core's answer or disconnect, however late; the single slot stays held until then.
+    // Delete with the M6 UI cutover. The shell still expects a throwing command.
     public async Task KillTerminalAsync(TerminalRef target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        Task<JsonElement> reply;
-        lock (gate)
+        switch (await CloseTerminalAsync(target).ConfigureAwait(false))
         {
-            CheckConnected();
-            if (!SupportsKill) throw new CoreException("This core does not support terminal.kill.");
-            var machine = TerminalMachine(target) ??
-                throw new CoreException("That program or machine is no longer available. Select a live terminal on the intended machine.");
-            reply = SendMutation("terminal.kill", new { terminal = machine.RouteOf(target.LocalId) });
+            case CloseResult.Failed failed: throw new CoreException(failed.Message);
+            case CloseResult.Disconnected: throw new CoreException("Connection closed before terminal.kill was confirmed.");
         }
+    }
+
+    // Only the event stream changes the catalog. Keep the slot until the answer or disconnect.
+    internal async Task<CloseResult> CloseTerminalAsync(TerminalRef? target)
+    {
         try
         {
-            if ((await reply.ConfigureAwait(false)).TryGetProperty("error", out _))
-                throw new CoreException("herdr-core refused terminal.kill. Check the program's state.");
+            Task<JsonElement> reply;
+            lock (gate)
+            {
+                if (Stopping) return new CloseResult.Disconnected();
+                if (!SupportsKill) return new CloseResult.Failed("This core does not support terminal.kill.");
+                if (target == null || TerminalMachine(target) is not { } machine)
+                    return new CloseResult.Failed("That program or machine is no longer available. Select a live terminal on the intended machine.");
+                reply = SendMutation("terminal.kill", new { terminal = machine.RouteOf(target.LocalId) });
+            }
+            return (await reply.ConfigureAwait(false)).TryGetProperty("error", out _)
+                ? new CloseResult.Failed("herdr-core refused terminal.kill. Check the program's state.")
+                : new CloseResult.Accepted();
         }
-        catch (OperationCanceledException) { throw new CoreException("Connection closed before terminal.kill was confirmed."); }
+        catch (CoreException ex) { return new CloseResult.Failed(ex.Message); }
+        catch (OperationCanceledException) { return new CloseResult.Disconnected(); }
     }
 
     internal ITerminalAttachment Attach(TerminalRef target, TerminalSize size, ITerminalOutput output)
@@ -456,6 +482,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         }
         try
         {
+            FlushReaderPublications(); // A malformed line can interrupt a frame after valid updates.
             flush?.Invoke(); // Includes any last unwatch queued by shutdown.
             if (fault != null) end = new(EndKind.Disconnected, fault);
             if (end.Kind == EndKind.Disconnected) CatalogChanged?.Invoke();
@@ -471,6 +498,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     void DisposePipe()
     {
+        earlyEventFrames.Clear();
         catalog.ClearPartialLine(); // An invalid or interrupted event must not outlive the reader.
         try { reader.Dispose(); } // BufferedStream owns and closes the pipe (even when Flush fails).
         catch (IOException) { }
@@ -482,9 +510,12 @@ public sealed partial class CoreSession : IAsyncDisposable
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var read = Wire.ReadAsync(reader, ct);
-            await ResumeProbesAfterLaunchAsync(read).ConfigureAwait(false);
-            var f = await read.ConfigureAwait(false);
+            if (!earlyEventFrames.TryDequeue(out var f))
+            {
+                var read = Wire.ReadAsync(reader, ct);
+                await ResumeProbesAfterLaunchAsync(read).ConfigureAwait(false);
+                f = await read.ConfigureAwait(false);
+            }
             if (f.Channel == 0 && f.Kind == Kind.Data)
             {
                 var reply = Wire.Parse(f.Bytes);
@@ -506,7 +537,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes, ObserveCatalog)) NotifyCatalogChanged();
+                if (catalog.Consume(f.Bytes, ObserveCatalog)) NotifyReaderChanges();
                 lock (gate) if (!Stopping && f.Bytes.Length != 0)
                 {
                     Enqueue(Wire.Credit(f));
@@ -553,7 +584,12 @@ public sealed partial class CoreSession : IAsyncDisposable
             UpdateCatalog(change);
             return true;
         }
-        lock (gate) return ledger.ObserveUnchanged(change.Target);
+        lock (gate)
+        {
+            if (!ledger.ObserveUnchanged(change.Target)) return false;
+            CaptureReaderUpdate();
+            return true;
+        }
     }
 
     void AcceptMachines(JsonElement reply)
@@ -576,7 +612,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             if (!Stopping) machineWatch.Confirmed(directory, catalog.HasHolds);
         }
-        if (changed) NotifyCatalogChanged();
+        if (changed) NotifyReaderChanges();
     }
 
     // Null means an ordinary JSON-RPC refusal; malformed responses still fail closed.
@@ -608,10 +644,16 @@ public sealed partial class CoreSession : IAsyncDisposable
         {
             var response = ActionResult(reply);
             if (ledger.AcceptSeen(id, response != null, out var changed)) return changed;
-            if (mutations.Remove(id, out var call))
+            if (mutations.TryGetValue(id, out var call))
             {
+                // Keep malformed replies in the pending set for disconnect to settle.
+                if (call.Method == "terminal.kill" && response is { ValueKind: not JsonValueKind.Object })
+                    throw new InvalidDataException("Invalid terminal.kill result.");
+                mutations.Remove(id);
                 if (call.Method == "terminal.run" && response is { } run) ProtectPendingPlacement(run);
-                call.Reply.SetResult(reply);
+                // Disposal can still be reading replies while waiting for attachment CLOSEs.
+                if (Stopping) call.Reply.SetCanceled();
+                else call.Reply.SetResult(reply);
                 return false;
             }
             var lease = attachments.Find(a => a.Channel == 0 && a.RequestId == id)

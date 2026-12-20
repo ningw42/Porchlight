@@ -21,6 +21,63 @@ public sealed record TabSnapshot(TabId Id, SpaceId SpaceId, string Title, string
 public abstract class LayoutNode
 {
     private protected LayoutNode() { }
+
+    public TerminalSessionId FirstPane()
+    {
+        LayoutNode node = this;
+        while (node is SplitNode split) node = split.First;
+        return ((PaneNode)node).SessionId;
+    }
+
+    public bool Contains(TerminalSessionId id) => Panes().Contains(id);
+
+    public IEnumerable<TerminalSessionId> Panes()
+    {
+        foreach (var node in Nodes())
+            if (node is PaneNode pane) yield return pane.SessionId;
+    }
+
+    public TerminalSessionId? FindSurvivingSibling(TerminalSessionId departed, LayoutNode survivingLayout)
+    {
+        var parents = new Dictionary<LayoutNode, SplitNode>();
+        foreach (var node in Nodes())
+        {
+            if (node is SplitNode split)
+            {
+                parents[split.First] = parents[split.Second] = split;
+                continue;
+            }
+            if (node is not PaneNode pane || pane.SessionId != departed) continue;
+
+            // Opposite branches are disjoint. Search each at most once, nearest first.
+            var survivors = survivingLayout.Panes().ToHashSet();
+            var child = node;
+            while (parents.TryGetValue(child, out var parent))
+            {
+                var sibling = child == parent.First ? parent.Second : parent.First;
+                foreach (var id in sibling.Panes())
+                    if (survivors.Contains(id)) return id;
+                child = parent;
+            }
+            break;
+        }
+        return null;
+    }
+
+    internal IEnumerable<LayoutNode> Nodes()
+    {
+        var pending = new Stack<LayoutNode>();
+        pending.Push(this);
+        while (pending.TryPop(out var node))
+        {
+            yield return node;
+            if (node is SplitNode split)
+            {
+                pending.Push(split.Second);
+                pending.Push(split.First);
+            }
+        }
+    }
 }
 
 public sealed class PaneNode(TerminalSessionId sessionId) : LayoutNode

@@ -209,6 +209,32 @@ public class SnapshotTests
     }
 
     [TestMethod]
+    public void DisownmentDescribesOnlyThisTransitionAndNeverACatalogSession()
+    {
+        var startup = MultiplexerSnapshot.Connecting(1);
+        Assert.IsEmpty(startup.DisownedSessions);
+        Assert.IsEmpty(MultiplexerSnapshot.Ended("Done").DisownedSessions);
+        TerminalSessionId[] lost = [Build.Id, Editor.Id];
+        var update = startup.Next(default, [], [], [], [], disownedSessions: lost);
+        Array.Clear(lost);
+        CollectionAssert.AreEqual(new[] { Build.Id, Editor.Id }, update.DisownedSessions.ToArray());
+        Assert.IsTrue(update.IsDisowned(Editor.Id));
+        Assert.IsFalse(update.IsDisowned(Shell.Id));
+        var later = update.Next(default, [], [], [], []);
+        Assert.IsEmpty(later.DisownedSessions);
+        Assert.IsFalse(later.IsDisowned(Editor.Id));
+
+        Invalid(default(TerminalSessionId));
+        Invalid(Editor.Id, Editor.Id);
+        Invalid(Shell.Id);
+        Invalid(Build.Id);
+
+        static void Invalid(params TerminalSessionId[] ids) =>
+            Assert.Throws<ArgumentException>(() => new MultiplexerSnapshot(1, default,
+                [Machine(Owner, Space(Tab(Pane(Shell))))], [Shell, Build], [new(Build.Id, Owner)], [], disownedSessions: ids));
+    }
+
+    [TestMethod]
     public void NextRemembersDropsAndReplacementsAcrossCoalescedReads()
     {
         var remote = Machine(Remote);

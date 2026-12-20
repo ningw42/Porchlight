@@ -18,14 +18,50 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
     CoreSession? session;
     readonly ConcurrentQueue<CoreSession.CatalogState> pending = new();
     readonly object gate = new();
-    volatile Publication published = new(MultiplexerSnapshot.Connecting(1), new([], []), null);
+    static readonly MultiplexerSnapshot Initial = MultiplexerSnapshot.Connecting(1);
+    readonly SnapshotTimeline timeline = new(Initial);
+    volatile Publication published = new(Initial, new([], []), null);
     bool failed;
     // Count queued publishers too. Core teardown joins the reader, but not watch or timer callbacks.
     int publishers = 1; // The final capture releases the initial count.
     readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public MultiplexerSnapshot CurrentSnapshot => published.Snapshot;
+    public SnapshotCursor OpenCursor() => timeline.OpenCursor();
     public event Action? SnapshotChanged;
+
+    // A cursor may see a freshly linked node before the paired publication swaps.
+    // Commands must use the session from at least that revision, never the old one.
+    Publication ForCommand()
+    {
+        lock (gate) return published;
+    }
+
+    async ValueTask<CoreSession?> SessionForMutationAsync()
+    {
+        var current = ForCommand();
+        // Ended is visible before its signal returns. Before Bind, Connect owns
+        // that signal; after Bind, Core finishes it before completing GatewayEnded.
+        if (current.Snapshot.Connection == ConnectionState.Ended)
+            await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
+        return current.Session;
+    }
+
+    public Task<CloseResult> CloseTabAsync(TabId tabId)
+    {
+        if (tabId == default) throw new ArgumentException("Expected a tab.", nameof(tabId));
+        return CloseTab(tabId);
+    }
+
+    async Task<CloseResult> CloseTab(TabId tabId)
+    {
+        var connected = await SessionForMutationAsync().ConfigureAwait(false);
+        if (connected == null) return new CloseResult.Disconnected();
+        var target = connected.SupportsKill ? TryTarget(tabId.Value, "tab") : null;
+        var result = await connected.CloseTerminalAsync(target).ConfigureAwait(false);
+        if (result is CloseResult.Disconnected) await connected.GatewayEnded.ConfigureAwait(false);
+        return result;
+    }
 
     public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output)
     {
@@ -33,7 +69,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         ArgumentOutOfRangeException.ThrowIfEqual(initialSize, default);
         ArgumentNullException.ThrowIfNull(output);
 
-        if (published.Session is not { } connected) return RejectedAttachment.Disconnected;
+        if (ForCommand().Session is not { } connected) return RejectedAttachment.Disconnected;
         return TryTarget(sessionId.Value, "session") is { } target
             ? connected.Attach(target, initialSize, output)
             : RejectedAttachment.Unavailable;
@@ -80,8 +116,15 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
 
     void PublishStatus(MultiplexerSnapshot snapshot)
     {
-        published = new(snapshot, new([], []), null);
+        lock (gate) PublishSnapshot(new(snapshot, new([], []), null));
         Signal();
+    }
+
+    // Under gate. Make the revision reachable before exposing the paired bridge read.
+    void PublishSnapshot(Publication next)
+    {
+        timeline.Publish(next.Snapshot);
+        published = next;
     }
 
     void Signal()
@@ -120,37 +163,23 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
 
     Action Capture(CoreSession.CatalogState state)
     {
-        if (state.EndMessage is { } message) return () => Disconnect(state.Directory, message);
+        // Only the final publisher can signal Ended. Core waits for it before completing GatewayEnded.
+        if (state.EndMessage != null) return () => Publish(state);
         Interlocked.Increment(ref publishers);
         pending.Enqueue(state);
-        return Publish;
+        return () => Publish(null);
     }
 
-    void Disconnect(MachineDirectory directory, string message)
+    void Publish(CoreSession.CatalogState? final)
     {
-        // The subscription is closed. Drain every live capture, but never let a watch worker
-        // take the final swap and signal: Core must finish both before completing GatewayEnded.
-        try
+        try { Drain(final); }
+        finally
         {
-            Drain();
-            published = new(MultiplexerSnapshot.Ended(failed ? InvalidCatalog : message), directory, null);
-            Signal();
+            if (Interlocked.Decrement(ref publishers) == 0) drained.SetResult();
         }
-        finally { PublisherFinished(); }
     }
 
-    void PublisherFinished()
-    {
-        if (Interlocked.Decrement(ref publishers) == 0) drained.SetResult();
-    }
-
-    void Publish()
-    {
-        try { Drain(); }
-        finally { PublisherFinished(); }
-    }
-
-    void Drain()
+    void Drain(CoreSession.CatalogState? final)
     {
         // Capture order is Core gate order. Any worker can drain, but a slower projection
         // must never replace a newer one. Observers can re-enter without holding either gate.
@@ -159,11 +188,17 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
             CoreSession.CatalogState? state;
             lock (gate)
             {
-                if (!pending.TryDequeue(out state)) return;
+                if (!pending.TryDequeue(out state))
+                {
+                    if (final == null) return;
+                    var ended = MultiplexerSnapshot.Ended(failed ? InvalidCatalog : final.EndMessage!);
+                    PublishSnapshot(new(ended, final.Directory, null));
+                    break;
+                }
                 if (failed) continue;
                 try
                 {
-                    published = new(Project(CurrentSnapshot, state, launch), state.Directory, session);
+                    PublishSnapshot(new(Project(CurrentSnapshot, state, launch), state.Directory, session));
                 }
                 catch (Exception)
                 {
@@ -175,5 +210,6 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
             Signal();
             session!.CatalogPublished(state.Directory);
         }
+        Signal();
     }
 }

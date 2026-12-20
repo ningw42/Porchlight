@@ -8,17 +8,21 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class KillTests
 {
-    const string Local = Peer.Address, Remote = "studio/" + Local, RemoteId = "core-studio";
+    const string Local = Peer.Address, Remote = "studio/" + Local, RemoteId = Peer.Studio;
+    const string Unavailable = "That program or machine is no longer available. Select a live terminal on the intended machine.";
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
-    static async Task<CoreSession> Open(Peer p, bool docs = false)
+    static async Task<IMultiplexer> Open(Peer p, bool docs = false)
     {
         var connecting = p.Open();
-        await p.Hello(machines: true, kill: true, docs: docs); await p.ListMachines(Peer.Machine());
+        await p.Hello(machines: true, kill: true, docs: docs, run: true);
+        await p.ListMachines(Peer.Machine());
         await p.Reply((await p.Request("events.subscribe")).Id, new { channel = 9, seq = 80,
             terminals = new[] { Peer.Owned(Local), Peer.Owned(Remote) } });
-        return await connecting.WaitAsync(Limit);
+        return new HerdrCoreMultiplexer(await connecting.WaitAsync(Limit));
     }
+
+    static TabId Tab(IMultiplexer mux, string address) => mux.CurrentSnapshot.FindPlacement(mux.SessionId(address))!.Tab.Id;
 
     static async Task<int> ExpectKill(Peer p, string route)
     {
@@ -28,125 +32,221 @@ public class KillTests
         return id;
     }
 
-    static async Task Finished(Peer p, int seq, string terminal)
+    [TestMethod]
+    public async Task ConnectingDoesNotDispatchOrChangeStartupAndDefaultThrowsSynchronously()
     {
-        byte[] line = [.. JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new { seq, type = "finished", terminal } }), 10];
-        await p.Write(9, 0, line); await p.Credit(9, line.Length);
+        using var p = new Peer();
+        await using IMultiplexer mux = HerdrCoreMultiplexer.Open(new(Pipe: p.PipePath),
+            new LaunchIo(_ => null, _ => null, (_, _, ct) => p.OpenStreamAsync(ct)!,
+                (_, _, _) => throw new InvalidOperationException()), p.Clock);
+        await p.ReadHelloRequestAsync();
+        var initial = mux.CurrentSnapshot;
+        Assert.AreEqual(ConnectionState.Connecting, initial.Connection);
+        Assert.ThrowsExactly<ArgumentException>(() => { _ = mux.CloseTabAsync(default); });
+        var close = mux.CloseTabAsync(new("unknown"));
+        Assert.IsTrue(close.IsCompletedSuccessfully);
+        Assert.AreEqual(new CloseResult.Disconnected(), await close);
+        Assert.AreSame(initial, mux.CurrentSnapshot);
     }
 
     [TestMethod]
     public async Task TwinsUseDistinctRoutesAndOnlyEventsRemoveThem()
     {
-        using var p = new Peer(); await using var s = await Open(p);
-        Assert.IsTrue(s.SupportsKill);
-        await using var mux = new HerdrCoreMultiplexer(s);
+        using var p = new Peer(); await using var mux = await Open(p);
+        Assert.IsTrue(mux.CurrentSnapshot.Capabilities.CanCloseTab);
         var viewer = await p.Attach(mux);
-        var remote = s.KillTerminalAsync(new(RemoteId, Local));
+        var localTab = Tab(mux, Local);
+        var remoteTab = Tab(mux, Remote);
+        var remote = mux.CloseTabAsync(remoteTab);
         int remoteId = await ExpectKill(p, RemoteId + "/" + Local);
-        await p.Reply(remoteId, new { address = Remote, state = "finished", reason = "killed" }); await remote.WaitAsync(Limit);
-        CollectionAssert.AreEquivalent(new[] { Local, Remote }, s.Terminals.Select(t => t.Address).ToArray());
-        await Finished(p, 81, Remote);
-        Assert.AreEqual(Local, s.Terminals.Single().Address);
+        await p.Reply(remoteId, new { address = Remote, state = "finished", reason = "killed" });
+        Assert.AreEqual(new CloseResult.Accepted(), await remote.WaitAsync(Limit));
+        Assert.IsNotNull(mux.CurrentSnapshot.FindTab(remoteTab));
+        await p.TerminalEvent(81, Remote, "finished", null);
+        Assert.IsNull(mux.CurrentSnapshot.FindTab(remoteTab));
+        Assert.IsNotNull(mux.CurrentSnapshot.FindTab(localTab));
+        Assert.IsFalse(viewer.IsEnding);
 
-        var local = s.KillTerminalAsync(new(s.Identity.Id, Local));
-        int localId = await ExpectKill(p, Local); Assert.AreNotEqual(remoteId, localId);
-        await Finished(p, 82, Local); Assert.IsEmpty(s.Terminals);
+        var local = mux.CloseTabAsync(localTab);
+        int localId = await ExpectKill(p, Local);
+        Assert.AreNotEqual(remoteId, localId);
+        await p.TerminalEvent(82, Local, "finished", null);
+        Assert.IsEmpty(mux.CurrentSnapshot.Sessions);
         Assert.IsFalse(local.IsCompleted); // A catalog event isn't an RPC reply.
-        await p.Reply(localId, new { address = Local, state = "finished", reason = "killed" }); await local.WaitAsync(Limit);
+        await p.Reply(localId, new { address = Local, state = "finished", reason = "killed" });
+        Assert.AreEqual(new CloseResult.Accepted(), await local.WaitAsync(Limit));
         Assert.IsFalse(viewer.Completion.IsCompleted); // Nor is the RPC ack a stream CLOSE.
         await p.Write(4, 2, "{\"reason\":\"killed\"}"u8.ToArray());
         Assert.AreEqual(AttachmentEndKind.Exited, (await viewer.Completion.WaitAsync(Limit)).Kind);
-        await p.Fence(); // No implicit detach, removal, or other follow-up request.
-    }
-
-    [TestMethod]
-    public async Task MissingCapabilitySendsNothing()
-    {
-        using var p = new Peer(); await using var s = await p.Connect();
-        Assert.IsFalse(s.SupportsKill);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(new(s.Identity.Id, Local)).WaitAsync(Limit));
         await p.Fence();
     }
 
     [TestMethod]
-    public async Task OfflineOrReassignedAliasDoesNotFallBackToTheLocalTwin()
+    public async Task MissingCapabilityRejectsEvenUnrecognizedTokensWithoutSending()
     {
-        using var p = new Peer(); await using var s = await Open(p);
-        async Task Reject(TerminalRef target) =>
-            await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(target).WaitAsync(Limit));
+        using var p = new Peer(); await using IMultiplexer mux = new HerdrCoreMultiplexer(await p.Connect());
+        Assert.IsFalse(mux.CurrentSnapshot.Capabilities.CanCloseTab);
+        var unsupported = new CloseResult.Failed("This core does not support terminal.kill.");
+        Assert.AreEqual(unsupported, await mux.CloseTabAsync(Tab(mux, Local)));
+        Assert.AreEqual(unsupported, await mux.CloseTabAsync(new("unknown")));
+        await p.Fence();
+    }
 
-        await Reject(new("unknown", Local)); await Reject(new(RemoteId, "t99"));
-        p.AdvancePoll(); await p.ListMachines(Peer.Machine(state: "unreachable")); await p.Fence();
-        await Reject(new(RemoteId, Local));
-        p.AdvancePoll(); await p.ListMachines(Peer.Machine(id: "replacement")); await p.Fence();
-        Assert.AreEqual(Local, s.Terminals.Single().Address);
+    [TestMethod]
+    public async Task UnknownTabsAndOfflineOrReassignedAliasesNeverFallBackToTheLocalTwin()
+    {
+        using var p = new Peer(); await using var mux = await Open(p);
+        var remote = Tab(mux, Remote);
+        async Task Reject(TabId tab) =>
+            Assert.AreEqual(new CloseResult.Failed(Unavailable), await mux.CloseTabAsync(tab).WaitAsync(Limit));
+
+        foreach (var token in new[] { "unknown", "session/peer/t74", "tab//t74", "tab/peer/t0", "tab/peer/t74/x",
+                                      "tab/unknown/t74", "tab/core-studio/t99" })
+            await Reject(new(token));
+        await p.PollRemote(RemoteId, "studio", "unreachable");
+        await Reject(remote);
+        await p.PollRemote("replacement", "studio");
+        Assert.AreEqual(Local, mux.CurrentSnapshot.Sessions.Values.Single().DisplayLocator);
         await p.TerminalEvent(81, Remote, "created", Peer.Owned(Remote));
-        Assert.IsTrue(s.Terminals.Any(t => t.Address == Remote)); // Same displayed address, different machine.
-        await Reject(new(RemoteId, Local)); await p.Fence();
+        Assert.AreNotEqual(remote, Tab(mux, Remote)); // Same displayed address, different machine.
+        await Reject(remote);
+        await p.Fence();
     }
 
     [TestMethod]
     public async Task RefusalCompletesOnlyTheKillWhileOtherRpcsInterleave()
     {
-        using var p = new Peer(); await using var s = await Open(p, docs: true);
+        using var p = new Peer(); await using var mux = await Open(p, docs: true);
         int doc1 = await p.ReadDocument(), doc2 = await p.ReadDocument(RemoteId);
-        var close = s.KillTerminalAsync(new(RemoteId, Local));
+        var close = mux.CloseTabAsync(Tab(mux, Remote));
         int killId = await ExpectKill(p, RemoteId + "/" + Local);
-        await using var mux = new HerdrCoreMultiplexer(s);
         var viewer = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput());
         int attachId = (await p.Request("terminal.attach")).Id;
-        Assert.AreEqual(4, new[] { doc1, doc2, killId, attachId }.Distinct().Count());
+        var launch = mux.CreateSpaceAsync(new("peer"));
+        int runId = (await p.Request("terminal.run")).Id;
+        Assert.AreEqual(5, new[] { doc1, doc2, killId, attachId, runId }.Distinct().Count());
         await p.Attached(attachId); await p.Refuse(doc2); await p.Reply(doc1, new { }); await p.Fence();
         Assert.IsTrue(await viewer.Ready.WaitAsync(Limit)); Assert.IsFalse(close.IsCompleted);
 
-        await p.Refuse(killId);
-        var error = await Assert.ThrowsExactlyAsync<CoreException>(() => close.WaitAsync(Limit));
-        StringAssert.Contains(error.Message, "refused terminal.kill");
-        await p.Fence(); Assert.AreEqual(2, s.Terminals.Count);
+        await p.Refuse(killId, message: "private RPC text");
+        Assert.AreEqual(new CloseResult.Failed("herdr-core refused terminal.kill. Check the program's state."),
+            await close.WaitAsync(Limit));
+        Assert.IsFalse(launch.IsCompleted);
+        await p.Refuse(runId);
+        Assert.IsInstanceOfType<CreateResult.Failed>(await launch.WaitAsync(Limit));
+        Assert.AreEqual(2, mux.CurrentSnapshot.Sessions.Count);
         viewer.Focus(true); CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(4, 4));
-        var next = s.KillTerminalAsync(new(s.Identity.Id, Local));
+        var next = mux.CloseTabAsync(Tab(mux, Local));
         int nextId = await ExpectKill(p, Local); Assert.AreNotEqual(killId, nextId);
-        await p.Reply(nextId, new { }); await next.WaitAsync(Limit);
+        await p.Reply(nextId, new { });
+        Assert.AreEqual(new CloseResult.Accepted(), await next.WaitAsync(Limit));
         await p.Detach(viewer, 4);
     }
 
-    [TestMethod, DataRow(false), DataRow(true)]
-    public async Task WrongIdOrMalformedReplyCannotAcknowledgeTheKill(bool wrongId)
+    public enum ReplyDefect { WrongId, Ambiguous, InvalidResult }
+
+    [TestMethod, DataRow(ReplyDefect.WrongId), DataRow(ReplyDefect.Ambiguous), DataRow(ReplyDefect.InvalidResult)]
+    public async Task WrongIdOrMalformedReplyCannotAcknowledgeTheKill(ReplyDefect defect)
     {
-        using var p = new Peer(); await using var s = await Open(p);
-        var close = s.KillTerminalAsync(new(s.Identity.Id, Local)); int id = await ExpectKill(p, Local);
-        if (wrongId) await p.Reply(id + 2, new { }); // No such action is in flight.
+        using var p = new Peer(); await using var mux = await Open(p);
+        var close = mux.CloseTabAsync(Tab(mux, Local));
+        int id = await ExpectKill(p, Local);
+        if (defect == ReplyDefect.WrongId) await p.Reply(id + 2, new { });
+        else if (defect == ReplyDefect.InvalidResult) await p.Reply(id, "private text");
         else await p.Write(0, 0, JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id,
             result = new { }, error = new { code = -32000, message = "ambiguous" } }));
-        await Assert.ThrowsExactlyAsync<CoreException>(() => close.WaitAsync(Limit));
-        Assert.AreEqual(EndKind.Disconnected, (await s.Completion.WaitAsync(Limit)).Kind);
+        Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(Limit));
+        Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
+        StringAssert.StartsWith(mux.CurrentSnapshot.Status!, "Connection lost");
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
-    public async Task PendingKillFailsOnLossOrSessionClose(bool closeSession)
+    public async Task PendingCloseWaitsForEndedPublicationAndSignalOnLossOrDisposal(bool dispose)
     {
-        using var p = new Peer(); await using var s = await Open(p);
-        var close = s.KillTerminalAsync(new(s.Identity.Id, Local)); await ExpectKill(p, Local);
-        if (closeSession) await s.DisposeAsync().AsTask().WaitAsync(Limit); else p.Dispose();
-        await Assert.ThrowsExactlyAsync<CoreException>(() => close.WaitAsync(Limit));
-        Assert.AreEqual(closeSession ? EndKind.Detached : EndKind.Disconnected, (await s.Completion.WaitAsync(Limit)).Kind);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(new(s.Identity.Id, Local)).WaitAsync(Limit));
+        using var p = new Peer(); await using var mux = await Open(p);
+        var tab = Tab(mux, Local);
+        var cursor = mux.OpenCursor();
+        var close = mux.CloseTabAsync(tab);
+        await ExpectKill(p, Local);
+        using var signal = new CallbackGate();
+        mux.SnapshotChanged += () => { if (mux.CurrentSnapshot.Connection == ConnectionState.Ended) signal.Block(); };
+        var closing = Task.CompletedTask;
+        Task<CloseResult> racing;
+        Task<CreateResult> create;
+        try
+        {
+            if (dispose) closing = mux.DisposeAsync().AsTask(); else p.Dispose();
+            await signal.Entered.WaitAsync(Limit);
+            Assert.IsTrue(cursor.TryAdvance(out var terminal));
+            Assert.AreSame(mux.CurrentSnapshot, terminal);
+            Assert.AreEqual(ConnectionState.Ended, terminal.Connection);
+            racing = mux.CloseTabAsync(tab);
+            create = mux.CreateSpaceAsync(new("peer"));
+            Assert.IsFalse(create.IsCompleted);
+            Assert.IsFalse(racing.IsCompleted);
+            Assert.IsFalse(close.IsCompleted);
+        }
+        finally { signal.Release(); }
+        Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(Limit));
+        Assert.AreEqual(new CloseResult.Disconnected(), await racing.WaitAsync(Limit));
+        Assert.AreEqual(new CreateResult.Disconnected(), await create.WaitAsync(Limit));
+        await closing.WaitAsync(Limit);
+        var retry = mux.CloseTabAsync(tab);
+        Assert.IsTrue(retry.IsCompletedSuccessfully);
+        Assert.AreEqual(new CloseResult.Disconnected(), await retry);
+    }
+
+    [TestMethod]
+    public async Task DisposalWinsOverAnAcknowledgmentDuringAttachmentTeardown()
+    {
+        using var p = new Peer(); await using var mux = await Open(p);
+        await p.Attach(mux);
+        var close = mux.CloseTabAsync(Tab(mux, Remote));
+        int id = await ExpectKill(p, RemoteId + "/" + Local);
+        var disposing = mux.DisposeAsync();
+        await p.Expect(4, 2);
+        await p.Reply(id, new { });
+        await p.Write(4, 2, []);
+        Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(Limit));
+        Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
+        await disposing.AsTask().WaitAsync(Limit);
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task StoppingTakesPrecedenceOverUnsupportedOrMalformedClose(bool supportsKill)
+    {
+        using var p = new Peer();
+        await using IMultiplexer mux = supportsKill ? await Open(p) : new HerdrCoreMultiplexer(await p.Connect());
+        await p.Attach(mux);
+        var disposing = mux.DisposeAsync();
+        await p.Expect(4, 2);
+        var close = mux.CloseTabAsync(new("malformed"));
+        await p.Write(4, 2, []);
+        Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(Limit));
+        Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
+        await disposing.AsTask().WaitAsync(Limit);
     }
 
     [TestMethod]
     public async Task UnansweredKillHoldsTheSingleSlotUntilALateAcceptance()
     {
-        using var p = new Peer(timeoutSeconds: 25); await using var s = await Open(p);
-        var close = s.KillTerminalAsync(new(RemoteId, Local)); int id = await ExpectKill(p, RemoteId + "/" + Local);
-        async Task NoOverlap() =>
-            await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(new(s.Identity.Id, Local)).WaitAsync(Limit));
+        using var p = new Peer(); await using var mux = await Open(p);
+        var close = mux.CloseTabAsync(Tab(mux, Remote));
+        int id = await ExpectKill(p, RemoteId + "/" + Local);
+        async Task NoOverlap() => Assert.AreEqual(new CloseResult.Failed("A terminal.kill request is already awaiting confirmation."),
+            await mux.CloseTabAsync(Tab(mux, Local)).WaitAsync(Limit));
         await NoOverlap(); await p.Fence();
-        // Past the app's 10-second feedback deadline: Core has no deadline of its own and never retries.
-        await Assert.ThrowsExactlyAsync<TimeoutException>(() => close.WaitAsync(TimeSpan.FromSeconds(11)));
+        // Cross the shell's feedback deadline. Only the usual machine poll is due.
+        p.Clock.Advance(TimeSpan.FromSeconds(11));
+        await p.ListMachines(Peer.Machine());
         await NoOverlap(); await p.Fence();
-        await p.Reply(id, new { }); await close.WaitAsync(Limit); // A late acceptance is still an acceptance.
-        await p.Fence(); Assert.AreEqual(2, s.Terminals.Count);
-        var next = s.KillTerminalAsync(new(s.Identity.Id, Local)); int nextId = await ExpectKill(p, Local);
-        Assert.AreNotEqual(id, nextId); await p.Reply(nextId, new { }); await next.WaitAsync(Limit);
+        Assert.IsFalse(close.IsCompleted);
+        await p.Reply(id, new { });
+        Assert.AreEqual(new CloseResult.Accepted(), await close.WaitAsync(Limit));
+        await p.Fence(); Assert.AreEqual(2, mux.CurrentSnapshot.Sessions.Count);
+        var next = mux.CloseTabAsync(Tab(mux, Local));
+        int nextId = await ExpectKill(p, Local);
+        Assert.AreNotEqual(id, nextId); await p.Reply(nextId, new { });
+        Assert.AreEqual(new CloseResult.Accepted(), await next.WaitAsync(Limit));
     }
 }

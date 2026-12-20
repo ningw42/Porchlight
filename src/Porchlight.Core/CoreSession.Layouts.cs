@@ -198,7 +198,7 @@ public sealed partial class CoreSession
     void PublishCatalog()
     {
         UpdateCatalog();
-        NotifyCatalogChanged();
+        NotifyReaderChanges();
     }
 
     void UpdateCatalog(CatalogChanges change = default)
@@ -256,6 +256,7 @@ public sealed partial class CoreSession
                 foreach (var pane in next.Terminals) droppedRoutes.Remove(pane.Target);
                 foreach (var card in next.Backstage) droppedRoutes.Remove(card.Target);
             }
+            var previous = directory;
             directory = next;
             awaitingPublication = catalogSubscriber != null;
             // Track the displayed selection independently of the cached leases.
@@ -279,6 +280,7 @@ public sealed partial class CoreSession
                     BeginDetach(lease, new(AttachmentEndKind.Unavailable, "Detached."), publishingCatalog: true);
             }
             ledger.Publish(next, change);
+            CaptureReaderUpdate(previous);
         }
         if (supportsCheckout) checkoutNames.FinishProjection(NextMetadataId, EnqueueMetadata);
     }

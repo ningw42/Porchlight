@@ -12,6 +12,8 @@ public sealed class MultiplexerSnapshot
     readonly Dictionary<TerminalSessionId, PanePlacement> placements = [];
     readonly Dictionary<TerminalSessionId, BackstageEntry> backstageById;
 
+    readonly HashSet<TerminalSessionId>? disowned;
+
     public static MultiplexerSnapshot Connecting(long revision, string? status = null)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(revision, long.MaxValue);
@@ -46,6 +48,9 @@ public sealed class MultiplexerSnapshot
     public ImmutableArray<BackstageEntry> Backstage { get; }
     public ImmutableArray<AgentSnapshot> Agents { get; }
     public string? DiagnosticWarning { get; }
+    public ImmutableArray<TerminalSessionId> DisownedSessions { get; } = [];
+
+    public bool IsDisowned(TerminalSessionId id) => disowned?.Contains(id) == true;
 
     public MachineSnapshot? FindMachine(MachineId id) => machinesById.GetValueOrDefault(id);
     public SpaceSnapshot? FindSpace(SpaceId id) => spacesById.GetValueOrDefault(id);
@@ -56,7 +61,7 @@ public sealed class MultiplexerSnapshot
 
     public MultiplexerSnapshot(long revision, MultiplexerCapabilities capabilities, IEnumerable<MachineSnapshot> machines,
         IEnumerable<TerminalSessionSnapshot> sessions, IEnumerable<BackstageEntry> backstage, IEnumerable<AgentSnapshot> agents,
-        string? diagnosticWarning = null, LaunchTarget? launch = null)
+        string? diagnosticWarning = null, LaunchTarget? launch = null, IEnumerable<TerminalSessionId>? disownedSessions = null)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(revision, long.MaxValue);
         if (launch is { Session: not null } && (launch.Machine == null || !launch.Exact) ||
@@ -74,6 +79,14 @@ public sealed class MultiplexerSnapshot
         backstageById = Backstage.ToDictionary(b => b.SessionId);
         Agents = [.. agents];
         DiagnosticWarning = diagnosticWarning;
+        if (disownedSessions != null) DisownedSessions = [.. disownedSessions];
+        if (!DisownedSessions.IsEmpty)
+        {
+            disowned = [];
+            foreach (var id in DisownedSessions)
+                if (id == default || Sessions.ContainsKey(id) || !disowned.Add(id))
+                    throw new ArgumentException("Disowned sessions must be distinct, valid and absent from the catalog.", nameof(disownedSessions));
+        }
         IndexHierarchy();
         foreach (var session in Sessions.Values)
         {
@@ -89,11 +102,11 @@ public sealed class MultiplexerSnapshot
 
     public MultiplexerSnapshot Next(MultiplexerCapabilities capabilities, IEnumerable<MachineSnapshot> machines,
         IEnumerable<TerminalSessionSnapshot> sessions, IEnumerable<BackstageEntry> backstage, IEnumerable<AgentSnapshot> agents,
-        string? diagnosticWarning = null, LaunchTarget? launch = null)
+        string? diagnosticWarning = null, LaunchTarget? launch = null, IEnumerable<TerminalSessionId>? disownedSessions = null)
     {
         if (Revision >= long.MaxValue - 1) throw new InvalidOperationException("No live revision remains.");
         long next = Revision + 1;
-        return new(next, capabilities, machines.Select(Stamp), sessions, backstage, agents, diagnosticWarning, launch);
+        return new(next, capabilities, machines.Select(Stamp), sessions, backstage, agents, diagnosticWarning, launch, disownedSessions);
 
         MachineSnapshot Stamp(MachineSnapshot machine)
         {
@@ -174,16 +187,13 @@ public sealed class MultiplexerSnapshot
 
     void IndexLayout(MachineSnapshot machine, SpaceSnapshot space, TabSnapshot tab)
     {
-        var pending = new Stack<LayoutNode>();
-        pending.Push(tab.Layout);
-        while (pending.TryPop(out var node))
+        ArgumentNullException.ThrowIfNull(tab.Layout);
+        foreach (var node in tab.Layout.Nodes())
         {
             if (node is SplitNode split)
             {
                 if (!Enum.IsDefined(split.Direction) || split.Ratio is not (> 0 and < 1))
                     throw new ArgumentException("A split requires a direction and a first share strictly between zero and one.");
-                pending.Push(split.Second);
-                pending.Push(split.First);
             }
             else if (node is PaneNode pane)
             {
