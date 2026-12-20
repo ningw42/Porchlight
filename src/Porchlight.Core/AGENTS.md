@@ -47,7 +47,6 @@
 - Project one record per `TerminalRef` and apply the same rule when merging rename sources: newest full record wins; a tie never promotes a child to a Root.
 - Partition owned live terminals strictly by `parent`: `parent == null` placed or `porchlight.space`-labelled terminals are Root tabs; `parent != null` is always Backstage and never persisted or supervised.
 - Keep one `terminal.kill` slot independent of launches. Check shutdown, capability, then live route under `gate`. A non-object success result disconnects with the slot still pending; cancel crossing mutation replies during shutdown.
-- Keep the throwing `KillTerminalAsync` only as a delegate to the structured close path until the M6 UI cutover.
 - Hold one launch slot through reply and up to 30s of placement confirmation. Pin the machine ID and `porchlight.space` label with `no_parent: true`; retry a followed folder at home only on definite spawn failure.
 - Project live Backstage descendants outward from placed Root origins across session-seen `lineage` (mapping malformed non-string `parent` JSON to `""`, never `null`), collapsing non-live and unavailable-machine hops into the origin’s finest surviving container (`Root -> Space -> Origin`) while routing attachments by execution machine.
 - Keep one `porchlight` document request in flight per machine without blocking close: store bare local `tN` IDs, let first saved placement win, preserve unknown JSON fields, and reject duplicate keys.
@@ -55,17 +54,23 @@
 - Append live Roots before pruning confirmed dead IDs (`exited`, `killed`, `not_found` via `terminal.get`), keep `holder_lost` and offline tabs retained until cleared by `doc.get`, `Resync`, or machine catalog activity, and protect pending launches.
 - Reject UNC folders, save `""` (never local `%USERPROFILE%`) when a remote space’s initial folder is unknown, and run `git -C` via `machine.exec` as an `argv` vector without a shell or target `cwd` (skipping Local `home`).
 - Use OSC terminal titles only for active agents whose tab is unnamed or named after their program.
-- Publish placements from the reader under `CoreSession.gate` via volatile references and decide handoffs on the window thread: follow only after catalog removal **and** a confirmed exit or accepted `terminal.kill`, preferring the vacated slot, last tab, then surviving spaces below/above on the same machine.
-- Revoke pending handoffs on navigation, gateway loss, pending creation, space move, live disownment (even after an accepted kill), or unaccepted stream loss, and cancel space handoff if a pending-prune space settles before repaint.
 
 # Window navigation
 
 - Drive each window’s `WorkspaceSelection` only from multiplexer snapshots. Remember tabs by space and focused pane sessions by tab, scoped to the owning machine. A new machine incarnation forgets both.
 - Wait on the pinned launch target, not unrelated machines. An exact miss never chooses a substitute. Browse enters the scope without a pane or card.
 - Suspend the destination across drops. Renew a viewer across a coalesced reconnect. A live timeout fallback ends recovery: follow its placement without redirecting input. Navigation supersedes recovery.
-- Keep startup/reconnect settling and 10s launch feedback on independent deadlines. Timers and launch completions only wake the window; fold outcomes before elapsed time on refresh.
+- Fold every cursor revision on the window thread. Stamp create and close replies with the current revision, apply them after that revision and evaluate deadlines last. Invalidation, timers and replies only wake the window.
+- Keep startup/reconnect settling and 10s launch and per-tab close feedback independent. Feedback never cancels a request.
 - Explicit navigation, including opening a Backstage card, disarms automatic selection and launch feedback without releasing the creation slot. A picker or catalog reconciliation does neither.
 - Recheck the confirmed tab in its requested destination. Select its first pane and expand the owning machine only for a new space.
+
+# Tab close and exit
+
+- Track closes by tab, independent of the displayed pane or strip. Use only the current or captured single-pane display locator, otherwise “this tab”. Never replace stream loss with a late refusal.
+- Follow only after tab removal and either accepted close or confirmed exit. Keep the outgoing slot, then prefer occupied spaces below or above in the last same-machine order. A settled or recovered empty space cancels the jump.
+- Revoke on navigation, route loss, a pending move, creation, live disownment or unaccepted stream loss. Preserve a released viewer’s token for a crossing exit or detach diagnostic.
+- Prefer the nearest surviving split sibling, but wait for a pending tab close before mounting it.
 
 # Agents and notifications
 

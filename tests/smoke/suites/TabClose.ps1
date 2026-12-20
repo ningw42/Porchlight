@@ -104,7 +104,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CloseTab $remoteWork core-studio/t80 -Now @()
     Start-Sleep -Seconds 10
     [void](WaitFor 'feedback while the kill is unanswered' {
-        (SidebarStatus) -ceq 'Still waiting to close studio/t80. Check herdr-core on that machine.' -and (PaneMatches core-studio/t80 $label)
+        (SidebarStatus) -ceq 'Still waiting to close studio/t80. Check the machine before trying again.' -and (PaneMatches core-studio/t80 $label)
     })
     SendCatalogEdit close-accept
     [void](WaitFor 'late acceptance clears the notice and keeps the viewer' {

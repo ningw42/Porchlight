@@ -4,6 +4,7 @@ namespace Porchlight.Multiplexer.HerdrCore;
 
 public sealed partial class HerdrCoreMultiplexer
 {
+    static TabId TabIdOf(TerminalRef target) => new($"tab/{target.MachineId}/{target.LocalId}");
     static MachineId MachineIdOf(Machine machine) => new(machine.Id);
     static SpaceId SpaceIdOf(MachineId machine, string localId) => new($"{machine.Value}/{localId}");
 

@@ -8,7 +8,6 @@ using Porchlight.Core;
 using Porchlight.Core.Configuration;
 using Porchlight.Multiplexer;
 using Windows.Graphics;
-using Catalog = (Porchlight.Multiplexer.MultiplexerSnapshot Snapshot, Porchlight.Core.MachineDirectory Directory, Porchlight.Core.CoreSession? Session);
 
 namespace Porchlight.App;
 
@@ -22,18 +21,18 @@ public sealed partial class MainWindow : Window
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
-    CoreSession? session => shown.Session;
+    CoreSession? session;
     internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
     PaneConnection? paneBeforeSettingsFocus;
     IMultiplexer? multiplexer;
-    Func<Catalog> readCatalog = null!; // Temporary M6–M7 bridge on the same adapter.
+    Func<CoreSession?> readSession = null!; // M7: watch and notification outbox only.
     CatalogRefreshQueue? refreshes;
-    Catalog shown = (MultiplexerSnapshot.Connecting(0), new([], []), null);
-    bool Connected => shown.Snapshot.Connection == ConnectionState.Connected;
-    MachineSnapshot? SelectedMachine => selection?.Machine is { } machine ? shown.Snapshot.FindMachine(machine) : null;
-    SpaceSnapshot? SelectedSpace => selection?.Space is { } space ? shown.Snapshot.FindSpace(space) : null;
+    MultiplexerSnapshot shown = MultiplexerSnapshot.Connecting(0);
+    bool Connected => shown.Connection == ConnectionState.Connected;
+    MachineSnapshot? SelectedMachine => selection?.Machine is { } machine ? shown.FindMachine(machine) : null;
+    SpaceSnapshot? SelectedSpace => selection?.Space is { } space ? shown.FindSpace(space) : null;
     Task<SettingsStore>? loadingSettings;
     bool closing, mayClose, updatingSelection;
     enum StatusScope { Sidebar, Workspace, Backstage }
@@ -92,7 +91,7 @@ public sealed partial class MainWindow : Window
             var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             var stopCard = RetireCardView();
-            ClearSelection();
+            RequestViewer(null);
             foreach (var id in roots.Keys.ToArray()) EvictRoot(id);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var flush = FlushSettingsOnCloseAsync();
@@ -130,12 +129,11 @@ public sealed partial class MainWindow : Window
         loadingSettings = LoadSettingsAsync(storageRoot, system);
         var adapter = DesktopApp.OpenMultiplexer(options);
         multiplexer = adapter;
-        readCatalog = adapter.ReadCatalog;
+        readSession = () => adapter.ReadCatalog().Session;
         var dispatcher = DispatcherQueue;
         DispatcherQueueHandler? handler = null;
         refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
-        selection = new(TimeProvider.System, refreshes.Post, options.Browse);
-        multiplexer.SnapshotChanged += refreshes.Post;
+        selection = new(multiplexer, TimeProvider.System, refreshes.Post, options.Browse);
         RefreshSnapshot();
         StartHyperlinkFixture();
     }
@@ -221,8 +219,8 @@ public sealed partial class MainWindow : Window
         switch (notice)
         {
             case NoticeTransition.Show show:
-                viewerNotice = (show.Message, StatusScope.Sidebar);
-                if (requested != null) ShowStatus(show.Message);
+                viewerNotice = (show.Message, show.Scope == NoticeScope.Workspace ? StatusScope.Workspace : StatusScope.Sidebar);
+                if (requested != null || !Connected) ShowStatus(show.Message, viewerNotice.Scope);
                 break;
             case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == viewerNotice.Text:
                 if (viewerNotice.Text == Status.Text) ShowStatus();
@@ -258,7 +256,6 @@ public sealed partial class MainWindow : Window
     void StopRefreshes()
     {
         if (refreshes == null) return;
-        multiplexer!.SnapshotChanged -= refreshes.Post;
         selection.Dispose();
         refreshes = null;
     }
@@ -349,54 +346,32 @@ public sealed partial class MainWindow : Window
 
     void RefreshSnapshot()
     {
-        if (closing || refreshes == null) return;
-        var next = readCatalog();
-        var snapshot = next.Snapshot;
-        if (snapshot.Connection == ConnectionState.Connecting)
-        {
-            shown = next;
-            ShowStatus(snapshot.Status ?? "");
-            Controls();
-            return;
-        }
-        if (snapshot.Connection == ConnectionState.Ended)
-        {
-            bool wasConnected = Connected;
-            var cleared = selection.Refresh(snapshot);
-            StopRefreshes();
-            notifications?.Clear();
-            ShowScope(next, cleared);
-            ShowStatus(snapshot.Status!, wasConnected ? StatusScope.Workspace : StatusScope.Sidebar);
-            return;
-        }
-        if (shown.Snapshot.Connection == ConnectionState.Connecting) ShowStatus();
-        var change = selection.Refresh(snapshot, requested);
-        ShowScope(next, change);
-        if (change.Card is { } child) OpenCard(child);
+        if (!closing && refreshes != null) Apply(selection.Refresh());
     }
 
-    void ShowScope(Catalog next, WorkspaceTransition change)
+    void Apply(WorkspaceTransition change)
     {
-        // Removing the tab, then hiding the add button, can move focus twice in one repaint.
-        // Carry only automatic changes across the repaint, not user focus changes between updates.
-        bool preserveCloseFocus = CloseHasFocus;
+        // Carry XAML's own focus relocation across strip and add-button removal, not a user click between repaints.
+        bool preserveCloseFocus = closeFocus != null && WorkspaceFocus() == closeFocus;
+        var snapshot = change.Snapshot;
+        if (shown.Connection == ConnectionState.Connecting && snapshot.Connection == ConnectionState.Connected)
+        {
+            viewerNotice = default;
+            ShowStatus();
+        }
+        shown = snapshot;
+        session = Connected ? readSession() : null;
+        if (snapshot.Connection == ConnectionState.Ended)
+        {
+            StopRefreshes();
+            notifications?.Clear();
+        }
+        bool captureCloseFocus;
         updatingSelection = true;
         try
         {
-            var (snapshot, catalog, _) = next;
-            // Reconcile against the outgoing strip while a just-settled launch still suppresses handoff.
-            var handoff = change.Viewer is ViewerTransition.Keep ? ReconcileExit(catalog) : null;
-            shown = next;
-            if (handoff != null) change = FollowExitedTab(snapshot, handoff) ?? change;
             ShowLayoutWarning(snapshot.DiagnosticWarning);
-            if (change.Viewer is ViewerTransition.Select select)
-            {
-                SelectTerminal(select.Pane, handoff?.Focus ?? HandoffFocus.FromSelection, select.Renew);
-                if (change.Notice is NoticeTransition.Keep && viewerNotice.Text is { } kept)
-                    ShowStatus(kept, viewerNotice.Scope);
-            }
-            else if (change.Viewer is ViewerTransition.Clear) ClearSelection();
-            SyncCreationState();
+            captureCloseFocus = ApplyViewer(change.Viewer);
             ApplyNotice(change.Notice);
             EvictRoots(snapshot);
             var selected = SelectedSpace;
@@ -411,7 +386,9 @@ public sealed partial class MainWindow : Window
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
+        if (captureCloseFocus) focusOnReady = (activeToken, WorkspaceFocus());
         if (preserveCloseFocus && closeFocus != null) closeFocus = WorkspaceFocus();
+        if (change.Card is { } child) OpenCard(child);
     }
 
     void ShowMachineGroups(MultiplexerSnapshot snapshot, SpaceId? selected)
@@ -469,7 +446,7 @@ public sealed partial class MainWindow : Window
     void SpaceChanged(MachineSpaceGroup group)
     {
         if (updatingSelection || !Connected || closing) return;
-        ShowScope(shown, selection.EnterSpace(shown.Snapshot, group.Machine.Id, group.SelectedSpaceId));
+        Apply(selection.EnterSpace(group.Machine.Id, group.SelectedSpaceId));
         DismissCard();
     }
 
@@ -510,22 +487,14 @@ public sealed partial class MainWindow : Window
     void TerminalSelected(object sender, SelectionChangedEventArgs e)
     {
         if (updatingSelection || closing || !Connected || SelectedSpace is not { } space ||
-            TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.Snapshot.FindTab(id)?.SpaceId != space.Id) return;
+            TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.FindTab(id)?.SpaceId != space.Id) return;
         ChooseTab(id);
     }
 
-    void ChooseTab(TabId id) => ChoosePane(selection.ChooseTab(shown.Snapshot, id));
-
-    bool ChoosePane(WorkspaceTransition change)
+    void ChooseTab(TabId id)
     {
-        if (change.Viewer is not ViewerTransition.Select select) return false;
-        if (requested != select.Pane) SelectTerminal(select.Pane);
-        ApplyNotice(change.Notice);
-        SyncCreationState();
-        // Hide the outgoing selection before uncovering so navigation can't
-        // acknowledge a covered turn on the tab we're leaving.
+        Apply(selection.ChooseTab(id));
         DismissCard();
-        return true;
     }
 
     void SelectionStatus()
@@ -542,7 +511,7 @@ public sealed partial class MainWindow : Window
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
-            group.CanCreateSpace = !closing && selection.CanCreateSpace(shown.Snapshot, group.Machine.Id);
-        TerminalTabs.IsAddTabButtonVisible = !closing && SelectedSpace is { } space && selection.CanCreateTab(shown.Snapshot, space.Id);
+            group.CanCreateSpace = !closing && selection.CanCreateSpace(group.Machine.Id);
+        TerminalTabs.IsAddTabButtonVisible = !closing && SelectedSpace is { } space && selection.CanCreateTab(space.Id);
     }
 }

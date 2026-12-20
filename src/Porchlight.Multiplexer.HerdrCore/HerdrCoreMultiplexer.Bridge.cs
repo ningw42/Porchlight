@@ -2,7 +2,7 @@ using Porchlight.Core;
 
 namespace Porchlight.Multiplexer.HerdrCore;
 
-// Temporary shell bridge. Use the directory from the rendered publication, not a later CoreSession read.
+// Temporary bridge for watches and notifications.
 public sealed partial class HerdrCoreMultiplexer
 {
     // Remove in M7 with the last Core consumers.
@@ -12,31 +12,9 @@ public sealed partial class HerdrCoreMultiplexer
         return (current.Snapshot, current.Directory, current.Session);
     }
 
-    static TerminalSpace? FindSpace(MachineDirectory directory, SpaceId id) =>
-        TrySpace(id) is { } space && directory.FindMachine(space.MachineId) is { } machine
-            ? directory.SpacesFor(machine).FirstOrDefault(s => s.Id == space.LocalId) : null;
-
-    // M6: remove with the two-signal exit handoff. Space IDs can contain slashes.
-    public static class ExitBridge
-    {
-        public static SelectedTabExit Create(MachineDirectory directory, TerminalSessionId pane, SpaceId space) =>
-            new(TargetOf(pane), FindSpace(directory, space)!.Id);
-
-        public static (SpaceId? Space, TerminalSessionId? Pane) Destination(MachineId machine, TabHandoff handoff) =>
-            (handoff.EnterSpace is { } space ? SpaceIdOf(machine, space.Id) : null,
-             handoff.Neighbor is { } target ? SessionIdOf(target) : null);
-    }
-
-    // M6: make private with the migration of selected-tab exit.
-    public static TabId TabIdOf(TerminalRef target) => new($"tab/{target.MachineId}/{target.LocalId}");
-    // M6: remove with Core tab close.
-    public static TerminalRef TargetOf(TabId id) => Target(id.Value, "tab");
-
     // M7: make private with the migration of notifications.
     public static TerminalSessionId SessionIdOf(TerminalRef target) => new($"session/{target.MachineId}/{target.LocalId}");
     // M7: remove with Core watch.
-    public static TerminalRef TargetOf(TerminalSessionId id) => Target(id.Value, "session");
-
-    static TerminalRef Target(string token, string kind) => TryTarget(token, kind) ??
-        throw new ArgumentException("Expected a herdr-core identifier.", nameof(token));
+    public static TerminalRef TargetOf(TerminalSessionId id) => TryTarget(id.Value, "session") ??
+        throw new ArgumentException("Expected a herdr-core identifier.", nameof(id));
 }

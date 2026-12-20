@@ -259,12 +259,6 @@ public sealed partial class CoreSession
             var previous = directory;
             directory = next;
             awaitingPublication = catalogSubscriber != null;
-            // Track the displayed selection independently of the cached leases.
-            if (selectedExit != null)
-            {
-                if (Disowned(selectedExit.Target)) selectedExit.RevokePlacement();
-                else selectedExit.ObservePlacement(directory);
-            }
             foreach (var lease in attachments)
             {
                 // A resync may move a live card under a different root without changing its stream.

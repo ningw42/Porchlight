@@ -6,14 +6,14 @@
 
 # Live catalog
 
-- Subscribe to `SnapshotChanged` before the first pull. Coalesce on `CatalogRefreshQueue` and re-arm before reading. Render the tree, tabs, Backstage, Agents, capabilities and warning from one `MultiplexerSnapshot`, including after watch or activation changes.
-- Keep the [temporary bridge](../Porchlight.Multiplexer.HerdrCore/AGENTS.md#temporary-bridge) directory paired with the displayed revision for Core interactions. Reconcile exits against the outgoing strip before replacing the pair. Never read `CoreSession.Directory` or `CoreSession.Agents`.
+- Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WorkspaceTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.
+- Use the [temporary bridge](../Porchlight.Multiplexer.HerdrCore/AGENTS.md#temporary-bridge) only for watch and notification work. Never read `CoreSession.Directory` or `CoreSession.Agents`.
 - Preserve adapter order and copy. Key groups, rows and tabs by opaque machine, space and tab IDs; use session IDs for agents and Backstage links. Append ID values verbatim to automation prefixes.
 - Group space pickers only if the unfiltered scope has an origin pane. Show the selected pane first, then other panes in tab order and “Closed Terminals” last. Keep flat lists in adapter order.
 
 # Terminal views, selection, and focus
 
-- Key active, warm and retiring views by opaque terminal session ID. Mount panes and Backstage cards through the same `IMultiplexer.Attach` path. Translate IDs only at the tab-close and watch/notification bridges.
+- Key active, warm and retiring views by opaque terminal session ID. Mount panes and Backstage cards through the same `IMultiplexer.Attach` path. Translate IDs only at the watch/notification bridge.
 - Route space, tab, agent and breadcrumb navigation through [WorkspaceSelection](../Porchlight.Core/AGENTS.md#window-navigation) with opaque IDs. Post its wakes to the snapshot queue and dispose it when stopping refreshes.
 - Apply viewer and notice transitions independently. Keep the viewer mounted for sidebar feedback and evict even a matching warm view on `Renew`. A local detach must not replace offline guidance; report a disowned Root on a connected machine.
 - Reuse machine groups by ID. Move a renamed group only when it crosses another surviving group so focus and expansion survive in-place updates. Renames update mounted Root and Backstage labels without replacing their views.
@@ -23,8 +23,8 @@
 - Keep the covered workspace Root disabled behind the Backstage veil, even after exit. Step the card’s scope down (`Agent -> Space -> Machine`) in place, and finish retiring an outgoing card view before mounting the next.
 - Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the Backstage terminal when the picker is closed. Allow nested synchronous VT replies on hidden and covered views while dropping user input.
 - Trust `AttachmentEnd`: keep detach silent through space prune, report unavailable or disconnected streams without inferring exit, and retain an exited card until dismissed. Capture focus before close/prune/attach awaits so XAML fallback is not mistaken for navigation.
-- Drive creation controls and requests through `WorkspaceSelection`. Reconcile the outgoing exit before syncing creation suppression, even on launch failure. Expand a confirmed space after rendering machine groups.
-- Use the 10-second close wait for feedback only; never cancel the RPC.
+- Route creation and close through `WorkspaceSelection`. Expand a confirmed space after rendering machine groups. Leave keyboard focus with an open card or a control chosen during handoff.
+- Keep the active `ViewerToken` across `Release` until the retiring attachment reports its outcome. Yield before reporting it so the empty strip is published first.
 - Render startup, live state and disconnects from the same snapshot queue. On `Ended`, clear the workspace, Backstage and notifications and show the adapter status without awaiting renderers.
 - Retire views in parallel. Block gestures at retirement, but let the attachment finish admitted output and any exit flush. Close each native `TermControl` on the UI thread after attachment and blink callbacks finish. Window shutdown joins all retiring views and `IMultiplexer.DisposeAsync()` even after gateway loss.
 

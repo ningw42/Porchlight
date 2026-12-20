@@ -36,7 +36,7 @@ public sealed partial class MainWindow
 
     void ShowPicker(FrameworkElement anchor, BackstageScope scope, FlyoutPlacementMode placement = FlyoutPlacementMode.BottomEdgeAlignedLeft)
     {
-        var snapshot = shown.Snapshot;
+        var snapshot = shown;
         if (closing || picker != null || !snapshot.Backstage.Any(scope.Contains)) return;
         selection.CancelStartup();
         picker = new(scope, card?.Session.Id, target =>
@@ -53,10 +53,9 @@ public sealed partial class MainWindow
     async void OpenCard(TerminalSessionId id, TerminalSessionId? agent = null)
     {
         if (closing || !Connected) return;
-        var snapshot = shown.Snapshot;
+        var snapshot = shown;
         if (snapshot.FindBackstage(id) is not { } item) return;
-        ApplyNotice(selection.EnterBackstage());
-        SyncCreationState();
+        Apply(selection.EnterBackstage());
         bool same = card?.Session.Id == id && ExitBanner.Visibility != Visibility.Visible;
         card = CardState.From(snapshot, item);
         cardScope = new(item.OriginMachineId, item.OriginSpaceId, agent);
@@ -87,7 +86,7 @@ public sealed partial class MainWindow
             await previous;
             if (loadingSettings != null) await loadingSettings;
             if (!Current()) return;
-            snapshot = shown.Snapshot;
+            snapshot = shown;
             if (snapshot.FindBackstage(id) == null)
             {
                 DismissCard(automatic: true);
@@ -211,6 +210,6 @@ public sealed partial class MainWindow
         SelectionStatus();
         if (!restore) return;
         if (ReadyPane != null) RestorePaneFocus(viewerHost?.Mounted);
-        else if (requested != null) focusOnUncover = (revision, WorkspaceFocus());
+        else if (requested != null) focusOnReady = (activeToken, WorkspaceFocus());
     }
 }

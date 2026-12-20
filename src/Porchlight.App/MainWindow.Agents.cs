@@ -45,16 +45,17 @@ public sealed partial class MainWindow
     void JumpTo(TerminalSessionId id)
     {
         if (closing) return;
-        if (!Connected || !ChoosePane(selection.FocusPane(shown.Snapshot, id)))
+        if (!Connected || shown.FindPlacement(id) == null)
         {
             ShowViewerNotice(StaleAgentNotice);
             UpdateWorkspaceStatus(oneShot: true);
             return;
         }
+        Apply(selection.FocusPane(id));
+        DismissCard();
         if (Status.Text == StaleAgentNotice) ShowStatus();
         if (viewerNotice.Text == StaleAgentNotice) viewerNotice = default;
         ExpandMachine(selection.Machine!.Value);
-        ShowScope(shown, WorkspaceTransition.Keep());
         if (viewed == id && mainActive) RestorePaneFocus(viewerHost?.Mounted);
     }
 
@@ -81,7 +82,7 @@ public sealed partial class MainWindow
             // The ledger owns all pending edges. Only silence attention observed while away
             // that has remained uninterrupted since returning to the foreground.
             if (session == null || (appForeground && startupBacklog == null)) return;
-            var attention = shown.Snapshot.Agents.Where(a => a.NeedsAttention)
+            var attention = shown.Agents.Where(a => a.NeedsAttention)
                 .Select(a => (HerdrCoreMultiplexer.TargetOf(a.SessionId), a.Status == AgentStatus.NeedsInput ? NotificationKind.NeedsInput : NotificationKind.Done));
             if (appForeground) startupBacklog!.IntersectWith(attention);
             else startupBacklog = attention.ToHashSet();
@@ -127,7 +128,7 @@ public sealed partial class MainWindow
                 row.Click += (_, _) => JumpTo(id);
                 row.Stack.Click += (_, _) =>
                 {
-                    if (shown.Snapshot.FindPlacement(id) is { } live)
+                    if (shown.FindPlacement(id) is { } live)
                         ShowPicker(row.Stack, new(live.Machine.Id, AgentTarget: id), FlyoutPlacementMode.RightEdgeAlignedTop);
                 };
                 rows.Insert(index, row);

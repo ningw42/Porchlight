@@ -292,13 +292,13 @@ public class AgentSessionTests
         s.Watch(local);
         int localId = await Label(p, "t1", "0");
         Assert.AreEqual(AgentStatus.Idle, s.Agents.Single(a => a.Target == remote).Status);
-        var kill = s.KillTerminalAsync(local);
+        var kill = mux.CloseTabAsync(mux.CurrentSnapshot.FindPlacement(mux.SessionId("t1"))!.Tab.Id);
         int killId = (await p.Request("terminal.kill")).Id;
         var launch = mux.CreateSpaceAsync(mux.CurrentSnapshot.Machines[0].Id);
         int runId = (await p.Request("terminal.run")).Id;
         Assert.AreEqual(4, new[] { remoteId, localId, killId, runId }.Distinct().Count());
         await p.Refuse(runId); Assert.IsInstanceOfType<CreateResult.Failed>(await launch);
-        await p.Reply(killId, new { }); await kill;
+        await p.Reply(killId, new { }); Assert.AreEqual(new CloseResult.Accepted(), await kill);
         await Send(p, Turn(1, 1, "working"), Turn(2, 2, "working"));
         s.Watch(null); await p.Reply(localId, new { });
         int newest = await Label(p, "t1", "2");
