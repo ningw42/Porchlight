@@ -126,6 +126,35 @@ public class HerdrCoreMultiplexerTests
     }
 
     [TestMethod]
+    public async Task CloseAndCreateWaitForTheStartupFailureSignalWithoutABoundSession()
+    {
+        using var peer = new Peer();
+        await using var mux = OpenPeer(peer);
+        using var signal = new CallbackGate();
+        var cursor = mux.OpenCursor();
+        var timeout = TimeSpan.FromSeconds(4);
+        mux.SnapshotChanged += signal.Block;
+        Task<CloseResult> close;
+        Task<CreateResult> create;
+        try
+        {
+            await peer.Hello(generation: 2);
+            await signal.Entered.WaitAsync(timeout);
+            Assert.IsTrue(cursor.TryAdvance(out var failure));
+            Assert.AreEqual(ConnectionState.Ended, failure.Connection);
+            Assert.AreSame(failure, mux.CurrentSnapshot);
+            Assert.IsNull(mux.ReadCatalog().Session);
+            close = mux.CloseTabAsync(new("tab/peer/t1"));
+            create = mux.CreateTabAsync(new("peer/work"));
+            Assert.IsFalse(close.IsCompleted);
+            Assert.IsFalse(create.IsCompleted);
+        }
+        finally { signal.Release(); }
+        Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(timeout));
+        Assert.AreEqual(new CreateResult.Disconnected(), await create.WaitAsync(timeout));
+    }
+
+    [TestMethod]
     public async Task ClosingDuringNegotiationCancelsStartupAndReleasesThePipeWithoutReportingFailure()
     {
         using var peer = new Peer();

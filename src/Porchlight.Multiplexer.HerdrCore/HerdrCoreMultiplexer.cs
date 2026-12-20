@@ -37,6 +37,16 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         lock (gate) return published;
     }
 
+    async ValueTask<CoreSession?> SessionForMutationAsync()
+    {
+        var current = ForCommand();
+        // Ended is visible before its signal returns. Before Bind, Connect owns
+        // that signal; after Bind, Core finishes it before completing GatewayEnded.
+        if (current.Snapshot.Connection == ConnectionState.Ended)
+            await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
+        return current.Session;
+    }
+
     public Task<CloseResult> CloseTabAsync(TabId tabId)
     {
         if (tabId == default) throw new ArgumentException("Expected a tab.", nameof(tabId));
@@ -45,17 +55,9 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
 
     async Task<CloseResult> CloseTab(TabId tabId)
     {
-        var current = ForCommand();
-        if (current.Session is not { } connected)
-        {
-            // A new close can race the final swap before its invalidation has run.
-            if (current.Snapshot.Connection == ConnectionState.Ended && session != null)
-                await session.GatewayEnded.ConfigureAwait(false);
-            return new CloseResult.Disconnected();
-        }
-        if (!connected.SupportsKill) return new CloseResult.Failed(CoreSession.KillUnsupported);
-        if (TryTarget(tabId.Value, "tab") is not { } target) return new CloseResult.Failed(CoreSession.MissingTerminal);
-
+        var connected = await SessionForMutationAsync().ConfigureAwait(false);
+        if (connected == null) return new CloseResult.Disconnected();
+        var target = connected.SupportsKill ? TryTarget(tabId.Value, "tab") : null;
         var result = await connected.CloseTerminalAsync(target).ConfigureAwait(false);
         if (result is CloseResult.Disconnected) await connected.GatewayEnded.ConfigureAwait(false);
         return result;
@@ -168,16 +170,16 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         return () => Publish(null);
     }
 
-    void Publish(CoreSession.CatalogState? terminal)
+    void Publish(CoreSession.CatalogState? final)
     {
-        try { Drain(terminal); }
+        try { Drain(final); }
         finally
         {
             if (Interlocked.Decrement(ref publishers) == 0) drained.SetResult();
         }
     }
 
-    void Drain(CoreSession.CatalogState? terminal)
+    void Drain(CoreSession.CatalogState? final)
     {
         // Capture order is Core gate order. Any worker can drain, but a slower projection
         // must never replace a newer one. Observers can re-enter without holding either gate.
@@ -188,9 +190,9 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
             {
                 if (!pending.TryDequeue(out state))
                 {
-                    if (terminal == null) return;
-                    var ended = MultiplexerSnapshot.Ended(failed ? InvalidCatalog : terminal.EndMessage!);
-                    PublishSnapshot(new(ended, terminal.Directory, null));
+                    if (final == null) return;
+                    var ended = MultiplexerSnapshot.Ended(failed ? InvalidCatalog : final.EndMessage!);
+                    PublishSnapshot(new(ended, final.Directory, null));
                     break;
                 }
                 if (failed) continue;

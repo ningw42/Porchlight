@@ -25,7 +25,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     readonly TaskCompletionSource<SessionEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly List<AttachmentLease> attachments = [];
     uint events;
-    readonly Queue<Frame> early = new();
+    readonly Queue<Frame> earlyEventFrames = new();
     string? fault;
     bool helloAuto, closing, finished;
     bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
@@ -240,8 +240,8 @@ public sealed partial class CoreSession : IAsyncDisposable
         Frame f;
         while ((f = await Wire.ReadAsync(reader, ct).ConfigureAwait(false)).Channel != 0)
         {
-            if (f.Kind != Kind.Data || (bytes += f.Bytes.Length) > Wire.Window || early.Count == 256) throw new InvalidDataException();
-            early.Enqueue(f);
+            if (f.Kind != Kind.Data || (bytes += f.Bytes.Length) > Wire.Window || earlyEventFrames.Count == 256) throw new InvalidDataException();
+            earlyEventFrames.Enqueue(f);
         }
         if (f.Kind != Kind.Data) throw new InvalidDataException();
         var sub = Wire.Result(f.Bytes, 2, "events.subscribe");
@@ -255,7 +255,7 @@ public sealed partial class CoreSession : IAsyncDisposable
             catalog.Resynced += machineWatch.Missed;
         }
         if (supportsDocuments) RefreshDocuments(); // Queued until negotiation ends; covers snapshot and early events.
-        if (early.Any(e => e.Channel != events)) throw new InvalidDataException();
+        if (earlyEventFrames.Any(e => e.Channel != events)) throw new InvalidDataException();
         UpdateCatalog(); // Bind the subscription baseline before the reader replays early events.
         if (supportsDocuments)
         {
@@ -296,9 +296,6 @@ public sealed partial class CoreSession : IAsyncDisposable
         return reply.Task;
     }
 
-    internal const string KillUnsupported = "This core does not support terminal.kill.";
-    internal const string MissingTerminal = "That program or machine is no longer available. Select a live terminal on the intended machine.";
-
     // Delete with the M6 UI cutover. The shell still expects a throwing command.
     public async Task KillTerminalAsync(TerminalRef target)
     {
@@ -311,7 +308,7 @@ public sealed partial class CoreSession : IAsyncDisposable
     }
 
     // Only the event stream changes the catalog. Keep the slot until the answer or disconnect.
-    internal async Task<CloseResult> CloseTerminalAsync(TerminalRef target)
+    internal async Task<CloseResult> CloseTerminalAsync(TerminalRef? target)
     {
         try
         {
@@ -319,8 +316,9 @@ public sealed partial class CoreSession : IAsyncDisposable
             lock (gate)
             {
                 if (Stopping) return new CloseResult.Disconnected();
-                if (!SupportsKill) return new CloseResult.Failed(KillUnsupported);
-                if (TerminalMachine(target) is not { } machine) return new CloseResult.Failed(MissingTerminal);
+                if (!SupportsKill) return new CloseResult.Failed("This core does not support terminal.kill.");
+                if (target == null || TerminalMachine(target) is not { } machine)
+                    return new CloseResult.Failed("That program or machine is no longer available. Select a live terminal on the intended machine.");
                 reply = SendMutation("terminal.kill", new { terminal = machine.RouteOf(target.LocalId) });
             }
             return (await reply.ConfigureAwait(false)).TryGetProperty("error", out _)
@@ -500,7 +498,7 @@ public sealed partial class CoreSession : IAsyncDisposable
 
     void DisposePipe()
     {
-        early.Clear();
+        earlyEventFrames.Clear();
         catalog.ClearPartialLine(); // An invalid or interrupted event must not outlive the reader.
         try { reader.Dispose(); } // BufferedStream owns and closes the pipe (even when Flush fails).
         catch (IOException) { }
@@ -512,7 +510,7 @@ public sealed partial class CoreSession : IAsyncDisposable
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            if (!early.TryDequeue(out var f))
+            if (!earlyEventFrames.TryDequeue(out var f))
             {
                 var read = Wire.ReadAsync(reader, ct);
                 await ResumeProbesAfterLaunchAsync(read).ConfigureAwait(false);

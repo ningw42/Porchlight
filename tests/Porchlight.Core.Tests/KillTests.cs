@@ -172,6 +172,7 @@ public class KillTests
         mux.SnapshotChanged += () => { if (mux.CurrentSnapshot.Connection == ConnectionState.Ended) signal.Block(); };
         var closing = Task.CompletedTask;
         Task<CloseResult> racing;
+        Task<CreateResult> create;
         try
         {
             if (dispose) closing = mux.DisposeAsync().AsTask(); else p.Dispose();
@@ -180,12 +181,15 @@ public class KillTests
             Assert.AreSame(mux.CurrentSnapshot, terminal);
             Assert.AreEqual(ConnectionState.Ended, terminal.Connection);
             racing = mux.CloseTabAsync(tab);
+            create = mux.CreateSpaceAsync(new("peer"));
+            Assert.IsFalse(create.IsCompleted);
             Assert.IsFalse(racing.IsCompleted);
             Assert.IsFalse(close.IsCompleted);
         }
         finally { signal.Release(); }
         Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(Limit));
         Assert.AreEqual(new CloseResult.Disconnected(), await racing.WaitAsync(Limit));
+        Assert.AreEqual(new CreateResult.Disconnected(), await create.WaitAsync(Limit));
         await closing.WaitAsync(Limit);
         var retry = mux.CloseTabAsync(tab);
         Assert.IsTrue(retry.IsCompletedSuccessfully);
@@ -202,6 +206,21 @@ public class KillTests
         var disposing = mux.DisposeAsync();
         await p.Expect(4, 2);
         await p.Reply(id, new { });
+        await p.Write(4, 2, []);
+        Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(Limit));
+        Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
+        await disposing.AsTask().WaitAsync(Limit);
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task StoppingTakesPrecedenceOverUnsupportedOrMalformedClose(bool supportsKill)
+    {
+        using var p = new Peer();
+        await using IMultiplexer mux = supportsKill ? await Open(p) : new HerdrCoreMultiplexer(await p.Connect());
+        await p.Attach(mux);
+        var disposing = mux.DisposeAsync();
+        await p.Expect(4, 2);
+        var close = mux.CloseTabAsync(new("malformed"));
         await p.Write(4, 2, []);
         Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(Limit));
         Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);

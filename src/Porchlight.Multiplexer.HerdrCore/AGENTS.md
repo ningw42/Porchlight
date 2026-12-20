@@ -6,12 +6,12 @@
 # Creation
 
 - Check `terminal.run` support before decoding targets. Split space IDs at the first slash; ignore unrecognized source hints.
-- Return confirmed space and tab keys from the pinned route. On disconnect join `GatewayEnded` for publication, not renderer teardown.
+- Return confirmed space and tab keys from the pinned route.
 
 # Tab closure
 
 - Check `terminal.kill` support before decoding a tab token. Revalidate the placed root and route under the Core gate. Keep one kill slot independent of launches until reply or disconnect; never time out or retry.
-- Report acceptance without changing placement or attachments. Join `GatewayEnded` on disconnect so terminal publication and signaling precede the close result.
+- Report acceptance without changing placement or attachments.
 
 # Attachments
 
@@ -23,6 +23,7 @@
 - Own discovery, cold-start progress, safe startup failures and one Core session per adapter. Bind launch names once against the first capture. Recheck exact placement against its origin, not every pending layout.
 - Subscribe before the initial pull. Capture each directory update and watch reversal under the Core gate, even within one frame. Only the transition losing a live root on an available route can mark it disowned; exclude Backstage.
 - Drain in capture order. Serialize timeline publication and the paired bridge swap under the adapter gate, including startup and shutdown. Signal outside both gates.
+- Return disconnected create and close results only after signaling `Ended` on failure: join startup before binding or `GatewayEnded` afterward, never renderer teardown. While connecting, reject immediately.
 - Drain live captures through `Next` before signaling `Ended` and completing the gateway. A projection failure overrides graceful detach. Join publishers and renderers on disposal, not on disconnect.
 
 # Temporary bridge
