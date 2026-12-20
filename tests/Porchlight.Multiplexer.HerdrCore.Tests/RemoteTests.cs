@@ -87,11 +87,12 @@ public class RemoteTests
         using var p = new Peer();
         var local = new { address = Local, state = "live", cwd = "/repo/src" };
         var remote = new { address = Remote, state = "live", labels = new Dictionary<string, string> { ["porchlight.space"] = "sp1" } };
-        await using var s = await OpenRoster(p, metadata: true, terminals: [local]);
+        var s = await OpenRoster(p, metadata: true, terminals: [local]);
+        await using var mux = new HerdrCoreMultiplexer(s);
         await p.ReplyLayout(Peer.Space("sp1", "", Local));
         await p.Reply((await p.Request("machine.exec")).Id, new { code = 0, stdout = Convert.ToBase64String("/repo\nmain\n"u8) });
         await p.Fence(); Assert.AreEqual("repo", s.Terminals.Single().Space.DisplayName);
-        int changes = 0; s.CatalogChanged += () => Interlocked.Increment(ref changes);
+        int changes = 0; mux.SnapshotChanged += () => Interlocked.Increment(ref changes);
 
         await ExpectMachinePoll(p);
         p.Clock.Advance(TimeSpan.FromMinutes(2)); await p.Fence();
@@ -120,11 +121,12 @@ public class RemoteTests
     public async Task ConnectingRemoteSlowsToSilentSteadyChecksOnSettledError(string state)
     {
         using var p = new Peer();
-        await using var s = await OpenRoster(p);
+        var s = await OpenRoster(p);
+        await using var mux = new HerdrCoreMultiplexer(s);
         await ExpectMachinePoll(p);
         await p.ReplyMachines(Peer.Machine(state: state)); await p.Fence();
         Assert.AreEqual(state, s.Directory.Machines.Single(m => !m.IsLocal).State);
-        int changes = 0; s.CatalogChanged += () => changes++;
+        int changes = 0; mux.SnapshotChanged += () => changes++;
         p.Clock.Advance(TimeSpan.FromMilliseconds(9999)); await p.Fence();
         p.Clock.Advance(TimeSpan.FromMilliseconds(1)); await p.ListMachines(Peer.Machine(state: state)); await p.Fence();
         Assert.AreEqual(0, changes);
@@ -458,12 +460,13 @@ public class RemoteTests
     public async Task AnOlderListingCannotConfirmARemovalOrMissingMirror(bool resync)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Owned(Remote)], docs: false, remote: true);
+        var s = await p.OpenSnapshot([Peer.Owned(Remote)], docs: false, remote: true);
+        await using var mux = new HerdrCoreMultiplexer(s);
         p.AdvancePoll(); await p.Call("machine.list");
         if (resync) await p.Missed(81);
         else await p.TerminalEvent(81, Remote, "removed", null);
         await p.Fence(); Assert.AreEqual(Remote, s.Terminals.Single().Address);
-        int changes = 0; s.CatalogChanged += () => changes++;
+        int changes = 0; mux.SnapshotChanged += () => changes++;
         await p.ReplyMachines(Peer.Machine()); await p.Call("machine.list"); await p.Fence();
         Assert.AreEqual(0, changes); Assert.AreEqual(Remote, s.Terminals.Single().Address);
         await p.ReplyMachines(Peer.Machine()); await p.Fence();
@@ -473,19 +476,16 @@ public class RemoteTests
     [TestMethod]
     public async Task OfflineRefreshAndRemoteEventsDoNotRetargetTheLocalTwin()
     {
-        using var p = new Peer(); await using var s = await Open(p);
+        using var p = new Peer();
+        var s = await Open(p);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        var changes = mux.Observe();
         async Task Refresh(string state)
         {
-            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            void Notify() => changed.TrySetResult();
-            s.CatalogChanged += Notify;
-            try {
-                p.AdvancePoll(); await p.ListMachines(Peer.Machine(state: state));
-                await changed.Task.WaitAsync(TimeSpan.FromSeconds(4));
-            } finally { s.CatalogChanged -= Notify; }
+            p.AdvancePoll(); await p.ListMachines(Peer.Machine(state: state));
+            await changes();
         }
         // A local viewer does not freeze the remote picker or its machine.list subscription.
-        await using var mux = new HerdrCoreMultiplexer(s);
         var local = await p.Attach(mux);
         await Refresh("unreachable"); Assert.AreEqual(Local,s.Terminals.Single().Address);
         await Refresh("connected"); Assert.AreEqual(2,s.Terminals.Count);

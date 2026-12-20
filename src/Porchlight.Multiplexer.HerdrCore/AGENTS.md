@@ -70,7 +70,7 @@
 
 - Classify continuity in `TerminalCatalog` and publish all confirmed `TerminalRef` outcomes with the directory under one gate. A restart breaks continuity even with an identical report; only a changed rename mirror needs a silent resync. Keep turn timers, alerts and read history in `AgentLedger`. If a turn expires during a hold, deliver it only after continuity is confirmed.
 - Supervise only placed Root (`parent == null`) reporting terminals for `Agents`, attention, notifications, and coalesced per-terminal `porchlight.seen` writes (respecting lower shared watermarks as unread and falling back to local read history when absent).
-- Treat snapshots, resyncs, replacements, and newly connected routes as silent baselines, hold `working -> idle` briefly for the matching `turn` event, and re-validate `Watch` under `gate` against an uncovered, live workspace lease.
+- Treat snapshots, resyncs, replacements, and newly connected routes as silent baselines, hold `working -> idle` briefly for the matching `turn` event, and re-validate `Watch` under the session gate against an uncovered, live workspace lease.
 - Keep session token encoding and decoding private. Project ledger arrivals from their captured machine and terminal, not a later catalog.
 - Reject default IDs before checking the connection. Forward `Watch` synchronously through `ForCommand().Session`; decode only `session` tokens and pass null for unrecognized tokens to clear the prior watch.
 - Read the bound `CoreSession` directly in `DrainAttention`. Return an empty array before binding; unlike the live command target, the bound session retains final retractions for one drain after `Ended` or disposal.

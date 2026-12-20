@@ -95,12 +95,6 @@ internal sealed partial class CoreSession : IAsyncDisposable
         while (readerPublications.TryDequeue(out var publish)) publish();
     }
 
-    void NotifyReaderChanges()
-    {
-        FlushReaderPublications();
-        CatalogChanged?.Invoke();
-    }
-
     // Unlike a general catalog invalidation, an unwatch can reverse a watch before the caller
     // releases the thread. Capture each changed row set before another writer can enter.
     void WatchChanged()
@@ -118,12 +112,11 @@ internal sealed partial class CoreSession : IAsyncDisposable
         }
     }
 
-    void NotifyCatalogChanged()
+    void PublishAgentUpdate()
     {
         Action? publish;
         lock (gate) publish = CaptureCatalog();
         publish?.Invoke();
-        CatalogChanged?.Invoke();
     }
 
     internal void Watch(TerminalRef? watched)
@@ -143,7 +136,6 @@ internal sealed partial class CoreSession : IAsyncDisposable
     public Task<SessionEnd> GatewayEnded => gatewayEnded.Task;
     /// Full teardown, including all attachment render workers.
     public Task<SessionEnd> Completion => ended.Task;
-    public event Action? CatalogChanged; // Reader or turn-settle timer; marshal to UI, then read the projections.
 
     CoreSession(Stream pipe, TimeProvider time)
     {
@@ -153,7 +145,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         checkoutNames = new(time);
         ledger = new(settle => time.CreateTimer(_ => {
             lock (gate) if (closing || finished || !settle()) return;
-            NotifyCatalogChanged();
+            PublishAgentUpdate();
         }, null, TimeSpan.FromMilliseconds(250), Timeout.InfiniteTimeSpan), SendSeen);
     }
 
@@ -463,7 +455,6 @@ internal sealed partial class CoreSession : IAsyncDisposable
             FlushReaderPublications(); // A malformed line can interrupt a frame after valid updates.
             flush?.Invoke(); // Includes any last unwatch queued by shutdown.
             if (fault != null) end = new(EndKind.Disconnected, fault);
-            if (end.Kind == EndKind.Disconnected) CatalogChanged?.Invoke();
         }
         finally
         {
@@ -501,8 +492,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 switch (id)
                 {
                     case >= 3 when (id & 1) != 0:
-                        bool catalogChanged = AcceptAction(id, reply);
-                        if (catalogChanged) NotifyCatalogChanged();
+                        if (AcceptAction(id, reply)) PublishAgentUpdate();
                         break;
                     case MachineListId: AcceptMachines(reply); break;
                     case >= 6 when id < nextMetadataId:
@@ -515,7 +505,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
             }
             if (f.Channel == events && f.Kind == Kind.Data)
             {
-                if (catalog.Consume(f.Bytes, ObserveCatalog)) NotifyReaderChanges();
+                if (catalog.Consume(f.Bytes, ObserveCatalog)) FlushReaderPublications();
                 lock (gate) if (!Stopping && f.Bytes.Length != 0)
                 {
                     Enqueue(Wire.Credit(f));
@@ -524,7 +514,6 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 continue;
             }
 
-            AttachmentEnd end;
             bool detached;
             Action? publish;
             lock (gate)
@@ -537,7 +526,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 }
                 if (f.Kind != Kind.Close) throw new InvalidDataException();
                 ClearDeadline(lease);
-                end = lease.ParseClose(f.Bytes);
+                var end = lease.ParseClose(f.Bytes);
                 if (end.Kind == AttachmentEndKind.Exited) ledger.PaneExited(lease.Target);
                 bool unwatch = !lease.IsEnding && ledger.Unwatch(lease.Target);
                 publish = unwatch || end.Kind == AttachmentEndKind.Exited ? CaptureCatalog() : null;
@@ -546,7 +535,6 @@ internal sealed partial class CoreSession : IAsyncDisposable
             }
             publish?.Invoke();
             if (detached) return new(EndKind.Detached, "Detached.");
-            if (end.Kind == AttachmentEndKind.Exited) CatalogChanged?.Invoke();
         }
     }
 
@@ -590,7 +578,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         {
             if (!Stopping) machineWatch.Confirmed(directory, catalog.HasHolds);
         }
-        if (changed) NotifyReaderChanges();
+        if (changed) FlushReaderPublications();
     }
 
     // Null means an ordinary JSON-RPC refusal; malformed responses still fail closed.

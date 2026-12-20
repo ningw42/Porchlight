@@ -39,21 +39,15 @@ public sealed partial class HerdrCoreMultiplexer
         string? localId = null;
         if (space is { } id)
         {
-            if (TrySpace(id) is not { } target) return new CreateResult.Failed(ShellLaunch.MissingSpace);
+            if (TrySpace(id) is not { } target) return new CreateResult.Failed(CoreSession.MissingSpace);
             (machineId, localId) = target;
         }
         else if (machine is { } owner && Machine.ValidId(owner.Value)) machineId = owner.Value;
-        else return new CreateResult.Failed(ShellLaunch.MissingMachine);
+        else return new CreateResult.Failed(CoreSession.MissingMachine);
 
         var hint = source is { } sessionId ? TryTarget(sessionId.Value, "session") : null;
-        var launch = await connected.CreateShellAsync(machineId, localId, hint).ConfigureAwait(false);
-        if (launch is ShellLaunch.Placed placed)
-            return new CreateResult.Created(SpaceIdOf(new(machineId), placed.SpaceId), TabIdOf(placed.Target));
-        if (launch is ShellLaunch.Failed failed) return new CreateResult.Failed(failed.Message);
-
-        // Core releases pending RPCs before flushing the final catalog. Wait for its
-        // publication, not for renderers or adapter disposal.
-        await connected.GatewayEnded.ConfigureAwait(false);
-        return new CreateResult.Disconnected();
+        var result = await connected.CreateShellAsync(machineId, localId, hint).ConfigureAwait(false);
+        if (result is CreateResult.Disconnected) await connected.GatewayEnded.ConfigureAwait(false);
+        return result;
     }
 }

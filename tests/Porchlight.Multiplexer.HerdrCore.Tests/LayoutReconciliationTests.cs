@@ -205,28 +205,27 @@ public class LayoutReconciliationTests
     public async Task ClosingDetachesWithoutReconcilingOrWaitingForProbesAndWrites()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Target()], docs: true, save: true, terminalGet: true);
+        var session = await p.OpenSnapshot([Peer.Target()], docs: true, save: true, terminalGet: true);
+        await using var mux = new HerdrCoreMultiplexer(session);
         var active = Peer.Space("active", "", Peer.Address);
         var missing = Peer.Space("missing", "", "t1");
         var pending = Peer.Space("pending", "", "t2");
         await p.ReplyLayout(active, missing, pending, Peer.Space("empty", ""));
         int probe = await Probe(p, "t1"); await Probe(p, "t2");
         await Save(p, 1, [active, missing, pending]); await p.Fence();
-        await using var mux = new HerdrCoreMultiplexer(s);
         var lease = await p.Attach(mux);
-        var closing = s.DisposeAsync();
+        var closing = mux.DisposeAsync();
         Assert.IsEmpty(await p.Expect(4, 2));
-        var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        s.CatalogChanged += () => { if (s.Terminals.Count == 0) removed.TrySetResult(); };
+        var changes = mux.Observe();
         await p.Reply(probe, new { reason = "exited" });
         await p.WriteTerminalEvent(81, Peer.Address, "lost", null);
-        await removed.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        var spaces = s.Directory.SpacesFor(s.Directory.Machines.Single());
+        var removed = await changes();
         await p.Write(4, 2, []);
         await closing.AsTask().WaitAsync(TimeSpan.FromSeconds(1));
         Assert.AreEqual(AttachmentEndKind.Detached, (await lease.Completion).Kind);
         await p.ExpectEnd(); // No check for the newly missing active terminal.
-        Assert.AreEqual(3, spaces.Count); // Ignore even a definitive result crossing the detach.
+        Assert.IsEmpty(removed.Sessions);
+        Assert.AreEqual(3, removed.Machines.Single().Spaces.Length); // Ignore even a definitive result crossing the detach.
     }
 
     [TestMethod]
@@ -252,16 +251,15 @@ public class LayoutReconciliationTests
     public async Task LargeStaleLayoutDoesNotOverflowTheControlQueueOrBlockLocalAttachment()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Peer.Target()], docs: true, remote: true, save: true, terminalGet: true);
+        var session = await p.OpenSnapshot([Peer.Target()], docs: true, remote: true, save: true, terminalGet: true);
+        await using var mux = new HerdrCoreMultiplexer(session);
+        var changes = mux.Observe();
         await p.ReplyLayout(Peer.Space("work", "", Peer.Address));
+        await changes();
         var stale = Enumerable.Range(1000, 1500).Select(n => $"t{n}").ToArray();
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var remote = s.Directory.Machines.Single(m => !m.IsLocal);
-        s.CatalogChanged += () => { if (s.Directory.SpacesFor(remote).Count != 0) ready.TrySetResult(); };
         await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(Peer.Space("remote", "", stale)));
         await Probe(p, Peer.Studio + "/t1000");
-        await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
-        await using var mux = new HerdrCoreMultiplexer(s);
+        Assert.IsNotEmpty((await changes()).FindMachine(new(Peer.Studio))!.Spaces);
         var lease = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput());
         // Leave the remote unanswered. It must not exhaust the shared control outbox.
         while (true)

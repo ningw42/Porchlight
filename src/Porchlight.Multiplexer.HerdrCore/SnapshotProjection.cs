@@ -3,9 +3,9 @@ namespace Porchlight.Multiplexer.HerdrCore;
 public sealed partial class HerdrCoreMultiplexer
 {
     static TerminalSessionId SessionIdOf(TerminalRef target) => new($"session/{target.MachineId}/{target.LocalId}");
-    static TabId TabIdOf(TerminalRef target) => new($"tab/{target.MachineId}/{target.LocalId}");
+    internal static TabId TabIdOf(TerminalRef target) => new($"tab/{target.MachineId}/{target.LocalId}");
     static MachineId MachineIdOf(Machine machine) => new(machine.Id);
-    static SpaceId SpaceIdOf(MachineId machine, string localId) => new($"{machine.Value}/{localId}");
+    internal static SpaceId SpaceIdOf(MachineId machine, string localId) => new($"{machine.Value}/{localId}");
 
     static MultiplexerSnapshot Project(MultiplexerSnapshot previous, CoreSession.CatalogState state, HerdrCoreLaunch launch)
     {

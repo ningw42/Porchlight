@@ -34,18 +34,19 @@ public class SpaceLayoutTests
     public async Task UnplacedTabStaysAtTheTailUntilTheOwnerPublishesItsPosition()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Terminal("t2"), Terminal("t3"), Terminal("t4")], docs: true);
-        string[] Order() => s.Directory.TerminalsIn(s.Directory.Machines.Single(), new("work", "Work")).Select(t => t.Address).ToArray();
-        await p.ReplyLayout(Peer.Space("work", "/Work", "t3", "t4", "t2")); await p.Fence();
-        CollectionAssert.AreEqual(new[] { "t3", "t4", "t2" }, Order());
+        var session = await p.OpenSnapshot([Terminal("t2"), Terminal("t3"), Terminal("t4")], docs: true);
+        await using var mux = new HerdrCoreMultiplexer(session);
+        var changes = mux.Observe();
+        static string?[] Order(MultiplexerSnapshot snapshot) => snapshot.Machines.Single().Spaces.Single().Tabs
+            .Select(tab => snapshot.Sessions[tab.Layout.FirstPane()].DisplayLocator).ToArray();
+        await p.ReplyLayout(Peer.Space("work", "/Work", "t3", "t4", "t2"));
+        CollectionAssert.AreEqual(new[] { "t3", "t4", "t2" }, Order(await changes()));
 
         await p.TerminalEvent(81, "t1", "created", Terminal("t1", "work"));
-        CollectionAssert.AreEqual(new[] { "t3", "t4", "t2", "t1" }, Order());
+        CollectionAssert.AreEqual(new[] { "t3", "t4", "t2", "t1" }, Order(await changes()));
 
-        var published = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        s.CatalogChanged += () => published.TrySetResult(Order());
         await p.Reply(await p.ChangedDocument(82), Peer.Layout(Peer.Space("work", "/Work", "t3", "t1", "t4", "t2")));
-        CollectionAssert.AreEqual(new[] { "t3", "t1", "t4", "t2" }, await published.Task.WaitAsync(TimeSpan.FromSeconds(4)));
+        CollectionAssert.AreEqual(new[] { "t3", "t1", "t4", "t2" }, Order(await changes()));
         await p.Fence(); // Unexpected RPCs (including layout writes) fail the ordered wire expectations.
     }
 

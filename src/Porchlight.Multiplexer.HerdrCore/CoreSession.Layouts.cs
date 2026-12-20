@@ -197,7 +197,7 @@ internal sealed partial class CoreSession
     void PublishCatalog()
     {
         UpdateCatalog();
-        NotifyReaderChanges();
+        FlushReaderPublications();
     }
 
     void UpdateCatalog(CatalogChanges change = default)
