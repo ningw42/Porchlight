@@ -36,7 +36,8 @@
 # Catalog subscription
 
 - Bind at most one adapter to the subscription baseline before replaying buffered event frames through the reader.
-- Capture directory, agents and capabilities together under `gate` on each update and watch reversal. Flush reader publications FIFO outside the gate after each frame, even if a later line fails to parse.
+- Capture directory, agents and capabilities together under `gate` on each update and watch reversal. Also capture when `Watch` retracts a delivered prompt even if its row stays `NeedsInput`.
+- Flush reader publications FIFO outside the gate after each frame, even if a later line fails to parse.
 - Mark a lost Root disowned only on the transition that removes it while it remains live on an available route. Exclude Backstage moves.
 - During catalog replacement, suppress detach-driven captures until the ledger matches the new directory. Never pair new placements with old agents.
 - With an adapter bound, confirm shell creation only after publishing the matching directory. A launch reply can race an intermediate placement inside a batch.

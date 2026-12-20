@@ -593,10 +593,9 @@ public class TerminalOwnershipTests
     public async Task LabelsCannotMakeACycleOwned()
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([
+        await using var mux = await p.OpenMultiplexer([
             Agent("t1", "t3", Peer.Labels), Agent("t2", "t1"), Agent("t3", "t2")
-        ], docs: false);
-        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        ]);
         Assert.IsEmpty(mux.CurrentSnapshot.Agents);
         Assert.IsEmpty(mux.CurrentSnapshot.Backstage);
     }
@@ -605,9 +604,9 @@ public class TerminalOwnershipTests
     public async Task ReassignedAliasKeepsTheReplacementTreeThatArrivedBeforeMachineList(bool resync, bool stalePoll)
     {
         using var p = new Peer();
-        await using var s = await p.OpenSnapshot([Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")],
-            docs: false, remote: true);
-        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        await using var mux = await p.OpenMultiplexer([
+            Agent("studio/t1", labels: Peer.Labels), Agent("studio/t2", "studio/t1")
+        ], remote: true);
         p.AdvancePoll();
         await p.Call("machine.list");
         var root = Agent("studio/t1", labels: Peer.Labels, cwd: "/Replacement");

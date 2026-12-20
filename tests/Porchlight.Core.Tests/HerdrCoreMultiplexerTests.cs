@@ -425,8 +425,7 @@ public class HerdrCoreMultiplexerTests
     public async Task OnlyTheUnlabelledRootIsDisownedAndTheNextWatchDoesNotRepeatIt()
     {
         using var peer = new Peer();
-        var session = await peer.OpenSnapshot([Unread(), Peer.Owned("t2"), Peer.Owned("t3"), Peer.Target("t4")], docs: false);
-        await using IMultiplexer mux = new HerdrCoreMultiplexer(session);
+        await using var mux = await peer.OpenMultiplexer([Unread(), Peer.Owned("t2"), Peer.Owned("t3"), Peer.Target("t4")]);
         var pane = await peer.Attach(mux, address: "t1");
         var lost = mux.SessionId("t2");
         var card = mux.SessionId("t3");
@@ -619,11 +618,7 @@ public class HerdrCoreMultiplexerTests
     public async Task WatchUnwatchCoverAndDetachPublishEvenWithoutAnotherCatalogFrame()
     {
         using var peer = new Peer();
-        await using var session = await peer.OpenSnapshot([
-            Unread(),
-            new { address = "t2", state = "live", parent = "t1" }
-        ], docs: false);
-        var mux = new HerdrCoreMultiplexer(session);
+        await using var mux = await peer.OpenMultiplexer([Unread(), AttachmentPeer.Child("t2", "t1")]);
         var pane = await peer.Attach(mux, address: "t1");
         var initial = mux.CurrentSnapshot;
         var target = initial.Agents.Single().SessionId;
@@ -728,8 +723,7 @@ public class HerdrCoreMultiplexerTests
     public async Task ClosingTheWindowUnwatchesBeforeWaitingForTheLastDetach()
     {
         using var peer = new Peer();
-        await using var session = await peer.OpenSnapshot([Unread()], docs: false);
-        var mux = new HerdrCoreMultiplexer(session);
+        await using var mux = await peer.OpenMultiplexer([Unread()]);
         var target = mux.SessionId("t1");
         await peer.Attach(mux, address: "t1");
         var changes = mux.Observe();
@@ -754,8 +748,7 @@ public class HerdrCoreMultiplexerTests
     public async Task DelayedReaderSignalCannotRollBackANewerWatchOrLoseItsUpdatedTitle()
     {
         using var peer = new Peer();
-        await using var session = await peer.OpenSnapshot([Unread()], docs: false);
-        var mux = new HerdrCoreMultiplexer(session);
+        await using var mux = await peer.OpenMultiplexer([Unread()]);
         var target = mux.SessionId("t1");
         await peer.Attach(mux, address: "t1");
         var cursor = mux.OpenCursor();
@@ -886,8 +879,7 @@ public class HerdrCoreMultiplexerTests
     {
         using var peer = new Peer();
         object[] roots = [Unread(), .. Enumerable.Range(2, 128).Select(n => Peer.Owned($"t{n}"))];
-        await using var session = await peer.OpenSnapshot(roots, docs: false);
-        var mux = new HerdrCoreMultiplexer(session);
+        await using var mux = await peer.OpenMultiplexer(roots);
         var target = mux.SessionId("t1");
         var sessionPane = await peer.Attach(mux, address: "t1");
         var cursor = mux.OpenCursor();
