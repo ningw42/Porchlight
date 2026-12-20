@@ -55,8 +55,8 @@ public sealed partial class MainWindow
         if (closing || !Connected) return;
         var snapshot = shown.Snapshot;
         if (snapshot.FindBackstage(id) is not { } item) return;
-        selection.CancelStartup();
-        if (createIntent == selectionIntent) ++selectionIntent;
+        ApplyNotice(selection.EnterBackstage());
+        SyncCreationState();
         bool same = card?.Session.Id == id && ExitBanner.Visibility != Visibility.Visible;
         card = CardState.From(snapshot, item);
         cardScope = new(item.OriginMachineId, item.OriginSpaceId, agent);

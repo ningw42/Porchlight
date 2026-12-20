@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Multiplexer;
+using Porchlight.Multiplexer.HerdrCore;
 
 namespace Porchlight.Core.Tests;
 
@@ -120,12 +122,13 @@ public class LayoutPersistenceTests
         AssertSaved(first.Value, "t7", "t4", "t8");
         await p.Fence(); AssertShown(s, local, "Editor", "Shell", "Logs");
 
-        var launch = s.CreateShellAsync(local.Id, s.Directory.SpacesFor(local).Single().Id, new(local.Id, "t7"));
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateTabAsync(new("peer/sp1"), new("session/peer/t7"));
         var (run, args) = await p.Request("terminal.run"); var labels = args.GetProperty("labels");
         Assert.AreEqual(Work, labels.GetProperty("porchlight.space").GetString());
         var born = Terminal("t1", "New", labels); // Lexically before Logs, but created after it.
         await p.Reply(run, new { address = "t1" }); await p.Credit(9, await Created(p, 81, "t1", born));
-        Assert.AreEqual("t1", (await launch.WaitAsync(Limit)).Address);
+        Assert.AreEqual(new CreateResult.Created(new("peer/sp1"), new("tab/peer/t1")), await launch.WaitAsync(Limit));
         AssertShown(s, local, "Editor", "Shell", "Logs", "New");
         await p.Fence(); // No second doc.set or implicit attach while the first write is unacknowledged.
 
@@ -243,12 +246,13 @@ public class LayoutPersistenceTests
         await p.Reply(retry.Id, new { version = 3 }); await p.Fence();
         AssertShown(s, local, "Shell", "Editor", "Logs"); Assert.IsNull(s.Directory.LayoutWarning);
 
-        var launch = s.CreateShellAsync(local.Id, s.Directory.SpacesFor(local).Single().Id);
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        var launch = mux.CreateTabAsync(new("peer/sp1"));
         var (run, args) = await p.Request("terminal.run"); var labels = args.GetProperty("labels");
         await p.Reply(run, new { address = "t1" });
         var save = await Save(p, 3, eventBytes: await Created(p, 81, "t1", Terminal("t1", "New", labels)));
         AssertSaved(save.Value, "t4", "t7", "t8", "t1");
-        Assert.AreEqual("t1", (await launch.WaitAsync(Limit)).Address);
+        Assert.AreEqual(new CreateResult.Created(new("peer/sp1"), new("tab/peer/t1")), await launch.WaitAsync(Limit));
         await p.Reply(save.Id, new { version = 4 }); await p.Fence(); await Closed(p, s);
     }
 

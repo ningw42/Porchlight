@@ -198,7 +198,7 @@ public sealed partial class MainWindow
         var retiring = viewerHost?.Mounted;
         bool focused = mainActive && retiring != null && FocusedViewer() == retiring;
         RequestViewer(null);
-        if (retiring != null) _ = FinishRetiredPane(retiring, revision, selectionIntent, focused);
+        if (retiring != null) _ = FinishRetiredPane(retiring, revision, selection.NavigationGeneration, focused);
     }
 
     void EvictRoots(MultiplexerSnapshot snapshot)
@@ -232,7 +232,8 @@ public sealed partial class MainWindow
     {
         await Task.Yield(); // Finish publishing the empty strip even if CLOSE already arrived.
         var end = await retiring.Completion;
-        if (closing || !Connected || version != revision || intent != selectionIntent || createIntent == intent || end.Message == null) return;
+        if (closing || !Connected || version != revision || intent != selection.NavigationGeneration ||
+            selection.AwaitingCreatedSelection || end.Message == null) return;
         viewerNotice = (end.Message, StatusScope.Workspace);
         SelectionStatus();
         if (selectedExit == null) return;

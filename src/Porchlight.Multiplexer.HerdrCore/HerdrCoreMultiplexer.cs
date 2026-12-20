@@ -156,9 +156,10 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         // must never replace a newer one. Observers can re-enter without holding either gate.
         while (true)
         {
+            CoreSession.CatalogState? state;
             lock (gate)
             {
-                if (!pending.TryDequeue(out var state)) return;
+                if (!pending.TryDequeue(out state)) return;
                 if (failed) continue;
                 try
                 {
@@ -172,6 +173,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
                 }
             }
             Signal();
+            session!.CatalogPublished(state.Directory);
         }
     }
 }

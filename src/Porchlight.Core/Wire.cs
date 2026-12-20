@@ -73,8 +73,14 @@ internal static class Wire
         ? ch : throw new InvalidDataException("Reserved channel.");
     public static ulong? Number(JsonElement obj, string key) => obj.ValueKind == JsonValueKind.Object &&
         obj.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number && field.TryGetUInt64(out var n) ? n : null;
-    public static string? Text(JsonElement obj, string key) => obj.ValueKind == JsonValueKind.Object &&
-        obj.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String && field.GetString() is { } s && ValidText(s) ? s : null;
+    public static string? Text(JsonElement obj, string key)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(key, out var field) || field.ValueKind != JsonValueKind.String)
+            return null;
+        // Optional text can still contain an unpaired surrogate after JSON parsing.
+        try { return field.GetString() is { } text && ValidText(text) ? text : null; }
+        catch (InvalidOperationException) { return null; }
+    }
     public static bool ValidText(string s) => !string.IsNullOrWhiteSpace(s) && !s.Any(char.IsControl);
     public static bool Flag(JsonElement obj, string key) => obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
     public static bool Contains(JsonElement obj, string key, string value) => obj.TryGetProperty(key, out var v) &&

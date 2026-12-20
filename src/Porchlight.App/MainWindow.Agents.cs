@@ -45,7 +45,7 @@ public sealed partial class MainWindow
     void JumpTo(TerminalSessionId id)
     {
         if (closing) return;
-        if (!Connected || selection.FocusPane(shown.Snapshot, id)?.Pane is not { } pane)
+        if (!Connected || !ChoosePane(selection.FocusPane(shown.Snapshot, id)))
         {
             ShowViewerNotice(StaleAgentNotice);
             UpdateWorkspaceStatus(oneShot: true);
@@ -53,10 +53,9 @@ public sealed partial class MainWindow
         }
         if (Status.Text == StaleAgentNotice) ShowStatus();
         if (viewerNotice.Text == StaleAgentNotice) viewerNotice = default;
-        ChoosePane(pane);
         ExpandMachine(selection.Machine!.Value);
-        ShowScope(shown);
-        if (viewed == pane && mainActive) RestorePaneFocus(viewerHost?.Mounted);
+        ShowScope(shown, WorkspaceTransition.Keep());
+        if (viewed == id && mainActive) RestorePaneFocus(viewerHost?.Mounted);
     }
 
     void ActivationChanged(bool activated)

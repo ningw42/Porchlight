@@ -4,6 +4,11 @@
 - Treat IDs as ordinal, opaque keys unique per kind across a snapshot. Preserve adapter order. A tab owns a layout; a pane is keyed by its session, not by the tab.
 - Construct complete immutable revisions. Validate placement and lineage at the root: every session is in exactly one pane or Backstage, and only placed sessions can have agents. Execution and ownership may differ.
 
+# Creation
+
+- Gate new spaces and tabs independently. Target the machine or space, respectively; a source session is only a context hint.
+- Reject default IDs synchronously. Return runtime failures as safe messages. Publish and signal placement before confirming space and tab IDs, and `Ended` before reporting connection loss. Only the snapshot carries disconnect status.
+
 # Attachments
 
 - Target a terminal session, never its tab, space or placement role. Reject invalid arguments synchronously; report runtime failures through the same non-faulting handle regardless of timing.

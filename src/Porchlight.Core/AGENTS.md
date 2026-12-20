@@ -44,7 +44,7 @@
 
 - Project one record per `TerminalRef` and apply the same rule when merging rename sources: newest full record wins; a tie never promotes a child to a Root.
 - Partition owned live terminals strictly by `parent`: `parent == null` placed or `porchlight.space`-labelled terminals are Root tabs; `parent != null` is always Backstage and never persisted or supervised.
-- Launch new shells with `no_parent: true` and `porchlight.space`, confirm both reply and placement within 30s, and retry only a confirmed spawn failure.
+- Hold one launch slot through reply and up to 30s of placement confirmation. Pin the machine ID and `porchlight.space` label with `no_parent: true`; retry a followed folder at home only on definite spawn failure.
 - Project live Backstage descendants outward from placed Root origins across session-seen `lineage` (mapping malformed non-string `parent` JSON to `""`, never `null`), collapsing non-live and unavailable-machine hops into the origin’s finest surviving container (`Root -> Space -> Origin`) while routing attachments by execution machine.
 - Keep one `porchlight` document request in flight per machine without blocking close: store bare local `tN` IDs, let first saved placement win, preserve unknown JSON fields, and reject duplicate keys.
 - Treat only `version: 0, value: null` as unwritten, block writes after invalid/refused/unsupported-schema reads or non-conflict write failures until a valid read, and rebase live appends and confirmed removals on `conflict`.
@@ -59,7 +59,9 @@
 - Drive each window’s `WorkspaceSelection` only from multiplexer snapshots. Remember tabs by space and focused pane sessions by tab, scoped to the owning machine. A new machine incarnation forgets both.
 - Wait on the pinned launch target, not unrelated machines. An exact miss never chooses a substitute. Browse enters the scope without a pane or card.
 - Suspend the destination across drops. Renew a viewer across a coalesced reconnect. A live timeout fallback ends recovery: follow its placement without redirecting input. Navigation supersedes recovery.
-- Own one settling deadline per window. Its callback only requests a refresh; recheck elapsed time and the latest snapshot on the window thread.
+- Keep startup/reconnect settling and 10s launch feedback on independent deadlines. Timers and launch completions only wake the window; fold outcomes before elapsed time on refresh.
+- Explicit navigation, including opening a Backstage card, disarms automatic selection and launch feedback without releasing the creation slot. A picker or catalog reconciliation does neither.
+- Recheck the confirmed tab in its requested destination. Select its first pane and expand the owning machine only for a new space.
 
 # Agents and notifications
 

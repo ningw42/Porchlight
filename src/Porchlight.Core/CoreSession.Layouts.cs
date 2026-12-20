@@ -31,7 +31,7 @@ public sealed partial class CoreSession
         public bool Stale;
     }
     readonly Dictionary<int, TerminalProbe> terminalRequests = [];
-    (TerminalRef Target, Task<LiveTerminal> Completion)? pendingPlacement;
+    (TerminalRef Target, Task Completion)? pendingPlacement;
     bool supportsLayoutWrites, supportsTerminalGet;
 
     void RefreshDocuments()
