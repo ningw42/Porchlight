@@ -28,6 +28,4 @@
 
 # Temporary bridge
 
-- Remove the throwing Core kill wrapper with the M6 UI cutover. Keep the paired read and translations on the concrete adapter only. Read the directory and live session paired with the rendered snapshot, never a second live read.
-- Return only the handoff tracker from `ExitBridge.Create`; terminal views keep the original session ID.
-- Keep machine and space key construction private. Retire tab routes and `ExitBridge` in M6, and session routes and the paired read in M7. Move Core internals here and drop the Core reference in M8. See the [roadmap](../../docs/roadmaps/multiplexer.md).
+- Keep tab, machine and space key construction private. Only watch and notification code may use the live session and session translations. Retire those and the paired read in M7; move Core internals here in M8. See the [roadmap](../../docs/roadmaps/multiplexer.md).

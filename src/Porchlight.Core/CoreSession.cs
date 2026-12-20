@@ -47,15 +47,6 @@ public sealed partial class CoreSession : IAsyncDisposable
     public bool SupportsMachineList { get; private set; }
     public bool SupportsKill { get; private set; }
     public MachineDirectory Directory { get { lock (gate) return directory; } }
-    SelectedTabExit? selectedExit;
-    public void TrackSelection(SelectedTabExit? selection)
-    {
-        lock (gate)
-        {
-            selectedExit = selection;
-            selection?.ObservePlacement(directory);
-        }
-    }
     public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
     readonly AgentLedger ledger;
     public IReadOnlyList<Agent> Agents { get { lock (gate) return ledger.Agents(directory); } }
@@ -294,17 +285,6 @@ public sealed partial class CoreSession : IAsyncDisposable
         mutations.Add(id, new(method, reply));
         Enqueue(new(0, Kind.Data, Wire.Request(id, method, args)));
         return reply.Task;
-    }
-
-    // Delete with the M6 UI cutover. The shell still expects a throwing command.
-    public async Task KillTerminalAsync(TerminalRef target)
-    {
-        ArgumentNullException.ThrowIfNull(target);
-        switch (await CloseTerminalAsync(target).ConfigureAwait(false))
-        {
-            case CloseResult.Failed failed: throw new CoreException(failed.Message);
-            case CloseResult.Disconnected: throw new CoreException("Connection closed before terminal.kill was confirmed.");
-        }
     }
 
     // Only the event stream changes the catalog. Keep the slot until the answer or disconnect.

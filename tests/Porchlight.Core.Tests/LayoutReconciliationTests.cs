@@ -33,25 +33,30 @@ public class LayoutReconciliationTests
         await using var s = await p.OpenSnapshot([Peer.Target("t1"), Peer.Target("t2")], docs: true, save: true, terminalGet: true);
         await p.ReplyLayout(Peer.Space("work", "", "t1"), Peer.Space("other", "", "t2"));
         await p.Fence();
-        var before = s.Directory;
-        var exit = new SelectedTabExit(new(s.Identity.Id, "t1"), "work");
-        s.TrackSelection(exit);
-        exit.StreamEnded(AttachmentEndKind.Exited, paneFocused: true);
+        await using var mux = new HerdrCoreMultiplexer(s);
+        using var window = new WorkspaceSelection(mux, p.Clock, () => { });
+        var selected = Assert.IsInstanceOfType<ViewerTransition.Select>(window.Refresh().Viewer);
+        var work = window.Space!.Value;
+        Assert.AreEqual(mux.SessionId("t1"), selected.Pane);
+        window.AttachmentEnded(selected.Token, new(AttachmentEndKind.Exited, "Program exited."), true);
         int bytes = await p.WriteTerminalEvent(81, "t1", "lost", null);
         int probe = await Probe(p, "t1"); await p.Credit(9, bytes);
-        var checking = s.Directory;
-        Assert.IsTrue(checking.PendingPrunes.Contains((s.Identity.Id, "work")));
-        Assert.AreEqual(TabHandoff.ReleaseViewerAndWait, exit.Reconcile(checking, before));
+        var checking = window.Refresh().Snapshot.FindSpace(work)!;
+        Assert.IsTrue(checking.Settling);
+        Assert.AreEqual(work, window.Space);
+        Assert.IsNull(window.Tab);
 
-        var published = new TaskCompletionSource<MachineDirectory>(TaskCreationOptions.RunContinuationsAsynchronously);
-        s.CatalogChanged += () => published.TrySetResult(s.Directory);
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        mux.SnapshotChanged += () => published.TrySetResult();
         await p.Reply(probe, new { reason = "holder_lost", keep = true });
         await p.Fence();
-        Assert.AreSame(s.Directory, await published.Task.WaitAsync(TimeSpan.FromSeconds(4)));
-        Assert.IsEmpty(s.Directory.PendingPrunes);
-        Assert.IsTrue(checking.PendingPrunes.Contains((s.Identity.Id, "work")));
-        Assert.AreEqual(TabHandoff.Revoke, exit.Reconcile(s.Directory, checking));
-        Assert.AreEqual("work", s.Directory.SpacesFor(before.Machines.Single()).First().Id);
+        await published.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        var retained = window.Refresh().Snapshot.FindSpace(work)!;
+        Assert.IsFalse(retained.Settling);
+        Assert.IsEmpty(retained.Tabs);
+        Assert.IsTrue(checking.Settling);
+        Assert.AreEqual(work, window.Space);
+        Assert.IsNull(window.Focus);
     }
 
     [TestMethod]

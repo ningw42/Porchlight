@@ -272,10 +272,10 @@ public class CreateShellTests
         using var p = new Peer(); await using var s = await Connect(p);
         await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
         var launch = mux.CreateSpaceAsync(new("remote-id")); var (runId, args) = await p.Request("terminal.run");
-        var kill = s.KillTerminalAsync(new(s.Identity.Id, "t74")); var (killId, _) = await p.Request("terminal.kill");
+        var kill = mux.CloseTabAsync(new("tab/peer/t74")); var (killId, _) = await p.Request("terminal.kill");
         Assert.AreNotEqual(runId, killId);
         Assert.IsInstanceOfType<CreateResult.Failed>(await mux.CreateSpaceAsync(new("remote-id")));
-        await Assert.ThrowsExactlyAsync<CoreException>(() => s.KillTerminalAsync(new(s.Identity.Id, "t74")));
+        Assert.IsInstanceOfType<CloseResult.Failed>(await mux.CloseTabAsync(new("tab/peer/t74")));
         await Created(p, "studio/t75", args.GetProperty("labels"));
         if (launchFirst)
         {
@@ -287,7 +287,7 @@ public class CreateShellTests
             await p.Refuse(killId); await p.Fence(); Assert.IsFalse(launch.IsCompleted);
             await p.Reply(runId, new { address = "studio/t75" });
         }
-        await Assert.ThrowsExactlyAsync<CoreException>(() => kill.WaitAsync(Limit));
+        Assert.IsInstanceOfType<CloseResult.Failed>(await kill.WaitAsync(Limit));
         Assert.AreEqual(new TabId("tab/remote-id/t75"), Assert.IsInstanceOfType<CreateResult.Created>(await launch.WaitAsync(Limit)).TabId); await p.Fence();
     }
 
@@ -297,11 +297,11 @@ public class CreateShellTests
         using var p = new Peer(); await using var s = await Connect(p);
         await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
         var launch = mux.CreateSpaceAsync(new("remote-id")); await p.Request("terminal.run");
-        var kill = s.KillTerminalAsync(new(s.Identity.Id, "t74")); await p.Request("terminal.kill");
+        var kill = mux.CloseTabAsync(new("tab/peer/t74")); await p.Request("terminal.kill");
         p.Dispose();
         Assert.AreEqual(new CreateResult.Disconnected(), await launch.WaitAsync(Limit));
         Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
-        await Assert.ThrowsExactlyAsync<CoreException>(() => kill.WaitAsync(Limit));
+        Assert.AreEqual(new CloseResult.Disconnected(), await kill.WaitAsync(Limit));
     }
 
     [TestMethod]

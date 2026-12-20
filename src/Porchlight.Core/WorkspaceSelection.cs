@@ -2,10 +2,10 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-public sealed class WorkspaceSelection : IDisposable
+public sealed partial class WorkspaceSelection : IDisposable
 {
     public const string CreationSlowNotice = "Still waiting for the new shell. Check the machine before trying again.";
-    static readonly TimeSpan CreationWait = TimeSpan.FromSeconds(10);
+    static readonly TimeSpan FeedbackWait = TimeSpan.FromSeconds(10);
     static readonly TimeSpan LayoutWait = TimeSpan.FromSeconds(3);
     static readonly TimeSpan ExactLaunchWait = TimeSpan.FromSeconds(5);
 
@@ -51,16 +51,23 @@ public sealed class WorkspaceSelection : IDisposable
         }
     }
 
-    readonly Deadline settlingDeadline, creationFeedbackDeadline;
+    readonly IMultiplexer multiplexer;
+    readonly SnapshotCursor cursor;
+    readonly TimeProvider time;
     readonly Action wake;
+    readonly Deadline settlingDeadline, creationFeedbackDeadline;
     volatile bool disposed;
 
-    public WorkspaceSelection(TimeProvider time, Action wake, bool browse)
+    public WorkspaceSelection(IMultiplexer multiplexer, TimeProvider time, Action wake, bool browse = false)
     {
+        this.multiplexer = multiplexer;
+        this.time = time;
         this.wake = wake;
         browsing = browse;
         settlingDeadline = new(time, Wake);
         creationFeedbackDeadline = new(time, Wake);
+        cursor = multiplexer.OpenCursor();
+        multiplexer.SnapshotChanged += Wake;
     }
 
     void Wake()
@@ -68,295 +75,179 @@ public sealed class WorkspaceSelection : IDisposable
         if (!disposed) wake();
     }
 
-    string? creationNotice;
-    bool slowNotice;
-    readonly Dictionary<MachineId, Memory> memory = [];
-    long observed;
-    bool startup = true;
-    bool browsing;
-    SpaceId? suspended;
+    public MultiplexerSnapshot Snapshot => cursor.Current;
     public MachineId? Machine { get; private set; }
     public SpaceId? Space { get; private set; }
     public TabId? Tab { get; private set; }
     public TerminalSessionId? Focus { get; private set; }
+    readonly Dictionary<MachineId, Memory> memory = [];
+    bool startup = true, connected, browsing;
+    SpaceId? suspended;
+    long nextToken;
+    long? observed;
 
-    sealed record Creation(MachineId? Machine, SpaceId? Space)
+    // A fold can cross several destinations. Only the final viewer and notice reach the window.
+    ViewerTransition viewer = new ViewerTransition.Keep();
+    NoticeTransition notice = new NoticeTransition.Keep();
+    TerminalSessionId? card;
+
+    WorkspaceTransition Finish()
     {
-        public Task<CreateResult>? Launch;
-        public long PublishedRevision = long.MaxValue;
-    }
-    Creation? creation;
-    public bool IsCreating => creation != null;
-    public bool AwaitingCreatedSelection { get; private set; }
-    public long NavigationGeneration { get; private set; }
-
-    bool CanCreateOn(MultiplexerSnapshot snapshot, MachineId machine) =>
-        !disposed && !IsCreating && snapshot.Connection == ConnectionState.Connected && snapshot.FindMachine(machine)?.State == MachineState.Connected;
-
-    public bool CanCreateSpace(MultiplexerSnapshot snapshot, MachineId machine) =>
-        snapshot.Capabilities.CanCreateSpace && CanCreateOn(snapshot, machine);
-
-    public bool CanCreateTab(MultiplexerSnapshot snapshot, SpaceId space) =>
-        snapshot.Capabilities.CanCreateTab && snapshot.FindSpace(space) is { } target && CanCreateOn(snapshot, target.MachineId);
-
-    public bool BeginCreateSpace(IMultiplexer mux, MultiplexerSnapshot snapshot, MachineId machine) =>
-        CanCreateSpace(snapshot, machine) && Begin(mux, new(machine, null));
-
-    public bool BeginCreateTab(IMultiplexer mux, MultiplexerSnapshot snapshot, SpaceId space) =>
-        CanCreateTab(snapshot, space) && Begin(mux, new(null, space));
-
-    bool Begin(IMultiplexer mux, Creation pending)
-    {
-        CancelStartup();
-        NavigationGeneration++;
-        creation = pending;
-        AwaitingCreatedSelection = true;
-        pending.Launch = pending.Machine is { } machine ? mux.CreateSpaceAsync(machine, Focus)
-            : mux.CreateTabAsync(pending.Space!.Value, Focus);
-        if (!pending.Launch.IsCompleted) creationFeedbackDeadline.TryArm(CreationWait);
-        _ = WakeOnCompletion(mux, pending);
-        return true;
+        var change = new WorkspaceTransition(Snapshot, viewer, notice, card);
+        viewer = new ViewerTransition.Keep();
+        notice = new NoticeTransition.Keep();
+        card = null;
+        return change;
     }
 
-    async Task WakeOnCompletion(IMultiplexer mux, Creation pending)
+    // Stamping and enqueueing together keeps concurrent replies in revision order. The
+    // timeline links every predecessor before a worker can observe the new revision.
+    sealed record Completion(long AtRevision, Action Apply);
+    readonly Queue<Completion> completions = [];
+
+    void Post(Action apply)
     {
-        await pending.Launch!.ConfigureAwait(false);
-        // Completion can overtake an already pulled snapshot. Stamp only a revision,
-        // not a second catalog to render. The queued pull will see at least this one.
-        Volatile.Write(ref pending.PublishedRevision, mux.CurrentSnapshot.Revision);
+        lock (completions)
+        {
+            if (disposed) return;
+            completions.Enqueue(new(multiplexer.CurrentSnapshot.Revision, apply));
+        }
         Wake();
     }
 
-    public WorkspaceTransition Refresh(MultiplexerSnapshot snapshot, TerminalSessionId? requested = null)
+    public WorkspaceTransition Refresh()
     {
-        if (snapshot.Connection == ConnectionState.Ended)
+        Fold();
+        if (connected)
         {
-            creation = null;
-            DisarmCreation();
-            return Enter(snapshot, null, null);
+            if (startup) Start();
+            else if (suspended is { } desired && Snapshot.FindMachine(Machine!.Value) is { State: MachineState.Connected } machine)
+                Resume(machine, desired);
+            CheckCloseDeadlines();
+            if (AwaitingCreatedSelection && !slowNotice && !creationFeedbackDeadline.TryArm(FeedbackWait))
+            {
+                creationFeedbackDeadline.Cancel();
+                slowNotice = true;
+                notice = new NoticeTransition.Show(creationNotice = CreationSlowNotice);
+            }
         }
-        if (snapshot.Connection != ConnectionState.Connected) return WorkspaceTransition.Keep();
-        var change = Reconcile(snapshot, requested);
-        if (!slowNotice && change.Notice is not NoticeTransition.Keep) creationNotice = null;
-        if (creation is not { Launch: not null } pending) return change;
-        // An automatic viewer change must not dismiss a launch notice we already emitted.
-        if (slowNotice && change.Notice is NoticeTransition.Clear)
-            change = new(change.Viewer, new NoticeTransition.Keep());
-        if (!pending.Launch.IsCompleted)
-        {
-            if (!AwaitingCreatedSelection || slowNotice || creationFeedbackDeadline.TryArm(CreationWait)) return change;
-            creationFeedbackDeadline.Cancel();
-            slowNotice = true;
-            creationNotice = CreationSlowNotice;
-            return new(change.Viewer, new NoticeTransition.Show(CreationSlowNotice));
-        }
-        if (snapshot.Revision < Volatile.Read(ref pending.PublishedRevision)) return change;
-        creation = null;
-        if (!AwaitingCreatedSelection) return change;
-        DisarmCreation();
-        var result = pending.Launch.Result;
-        if (result is CreateResult.Failed failed)
-        {
-            creationNotice = failed.Message;
-            return new(change.Viewer, new NoticeTransition.Show(failed.Message));
-        }
-        if (result is not CreateResult.Created created) return change;
-        if (snapshot.FindTab(created.TabId) is not { } tab || tab.SpaceId != created.SpaceId ||
-            snapshot.FindSpace(created.SpaceId) is not { } space ||
-            (pending.Machine is { } owner ? space.MachineId != owner : space.Id != pending.Space))
-            return new(change.Viewer, new NoticeTransition.Clear(CreationSlowNotice));
-        return Enter(snapshot, space.MachineId, space, tab, FirstPane(tab.Layout), expandMachine: pending.Machine);
+        return Finish();
     }
 
-    WorkspaceTransition Reconcile(MultiplexerSnapshot snapshot, TerminalSessionId? requested)
+    void Fold()
     {
         var since = observed;
-        Observe(snapshot);
-        var machine = Machine is { } id ? snapshot.FindMachine(id) : null;
-        if (Machine != null && (machine == null || machine.AddedRevision > since)) return Enter(snapshot, null, null);
-        if (startup) return Start(snapshot, machine);
-        if (machine == null) return WorkspaceTransition.Keep();
+        while (true)
+        {
+            if (observed != Snapshot.Revision) Observe(since);
+            Completion? reply;
+            lock (completions)
+            {
+                if (!completions.TryPeek(out reply) || reply.AtRevision > Snapshot.Revision)
+                {
+                    if (cursor.TryAdvance(out _)) continue;
+                    return;
+                }
+                completions.Dequeue();
+            }
+            if (connected) reply.Apply();
+        }
+    }
 
-        bool dropped = machine.DroppedRevision > since;
-        if (dropped || machine.State != MachineState.Connected)
+    void Observe(long? since)
+    {
+        var previous = observed;
+        observed = Snapshot.Revision;
+        if (Snapshot.Connection == ConnectionState.Ended)
+        {
+            CancelRequests();
+            Enter(null, null);
+            notice = new NoticeTransition.Show(Snapshot.Status!, connected ? NoticeScope.Workspace : NoticeScope.Sidebar);
+            connected = false;
+            return;
+        }
+        if (Snapshot.Connection == ConnectionState.Connecting)
+        {
+            if (Snapshot.Status != null) notice = new NoticeTransition.Show(Snapshot.Status);
+            return;
+        }
+        connected = true;
+        foreach (var id in memory.Keys)
+            if (Snapshot.FindMachine(id) is not { } current || current.AddedRevision > previous) memory.Remove(id);
+        var machine = Machine is { } key ? Snapshot.FindMachine(key) : null;
+        if (Machine != null && (machine == null || machine.AddedRevision > previous))
+        {
+            Enter(null, null);
+            return;
+        }
+        if (startup || machine == null) return;
+        if (machine.State != MachineState.Connected || machine.DroppedRevision > previous)
         {
             settlingDeadline.Cancel();
-            suspended ??= Space;
+            // Recover a destination, never substitute a neighbor for a pending exit.
+            if (exit == null || !exit.Pending && !IsClosingTab(exit.Tab)) suspended ??= Space;
             Space = null;
-            Tab = null;
-            Focus = null;
-            if (machine.State != MachineState.Connected) return dropped ? WorkspaceTransition.Clear() : WorkspaceTransition.Keep();
+            ClearSelection();
+            if (machine.State != MachineState.Connected) return;
         }
-        if (suspended is { } desired) return Resume(snapshot, machine, desired, dropped);
-
-        // Follow the live viewer, not a previously saved tab, when a late layout moves it.
-        if ((requested ?? Focus) is { } pane && snapshot.FindPlacement(pane) is { } live && live.Machine.Id == Machine)
+        if (suspended is { } desired)
         {
-            if (live.Space.Id != Space || live.Tab.Id != Tab || pane != Focus)
-                EnterPane(snapshot, live);
-            var executor = snapshot.FindMachine(live.Session.ExecutionMachineId)!;
-            bool renew = executor.DroppedRevision > since || executor.AddedRevision > since;
-            return renew ? WorkspaceTransition.Select(pane, renew: true) : WorkspaceTransition.Keep();
+            if (!machine.Settling && Snapshot.FindSpace(desired)?.Settling != true)
+                Resume(machine, desired, machine.DroppedRevision > since);
+            return;
         }
-        // A surviving split can lose a leaf. A missing tab instead waits for exit handoff.
-        if (Tab is { } tab && snapshot.FindTab(tab) is { } surviving && surviving.SpaceId == Space)
-            return Enter(snapshot, Machine, snapshot.FindSpace(surviving.SpaceId), surviving);
-        if (Space is { } space && snapshot.FindSpace(space)?.MachineId != Machine) Space = null;
-        Tab = null;
-        Focus = null;
-        return WorkspaceTransition.Keep();
+        Reconcile(machine);
     }
 
     static SpaceSnapshot? FirstSpace(MachineSnapshot machine) =>
         machine.Spaces.FirstOrDefault(s => !s.Tabs.IsEmpty) ?? machine.Spaces.FirstOrDefault(s => !s.Settling);
 
-    WorkspaceTransition Resume(MultiplexerSnapshot snapshot, MachineSnapshot machine, SpaceId desired, bool dropped)
+    void Resume(MachineSnapshot machine, SpaceId desired, bool renew = false)
     {
         var space = machine.Spaces.FirstOrDefault(s => s.Id == desired);
         bool pending = machine.Settling || space?.Settling == true;
-        if (pending && settlingDeadline.TryArm(LayoutWait)) return dropped ? WorkspaceTransition.Clear() : WorkspaceTransition.Keep();
+        if (pending && settlingDeadline.TryArm(LayoutWait)) return;
         // A fallback can itself be the new space before its launch reply arrives.
         if ((space == null || pending && space.Tabs.IsEmpty) && !(AwaitingCreatedSelection && creation?.Machine == machine.Id))
             space = FirstSpace(machine);
-        // A live fallback ends recovery. Without one, wait for a real placement or confirmation.
-        if (pending && (space == null || space.Tabs.IsEmpty)) return WorkspaceTransition.Keep();
-        return Enter(snapshot, machine.Id, space, browseOnly: browsing, renew: dropped);
+        if (pending && (space == null || space.Tabs.IsEmpty)) return;
+        Enter(machine.Id, space, browseOnly: browsing, renew: renew);
     }
 
-    WorkspaceTransition Start(MultiplexerSnapshot snapshot, MachineSnapshot? machine)
+    void Start()
     {
-        var launch = snapshot.Launch;
-        machine ??= launch == null
-            ? snapshot.Machines.FirstOrDefault(m => m.IsLocal) ?? snapshot.Machines.FirstOrDefault()
-            : launch.Machine is { } pinned ? snapshot.FindMachine(pinned) : null;
+        var launch = Snapshot.Launch;
+        var machine = Machine is { } chosen ? Snapshot.FindMachine(chosen) : launch == null
+            ? Snapshot.Machines.FirstOrDefault(m => m.IsLocal) ?? Snapshot.Machines.FirstOrDefault()
+            : launch.Machine is { } pinned ? Snapshot.FindMachine(pinned) : null;
         if (machine == null)
-            return Enter(snapshot, null, null, notice: launch == null ? null : "The requested machine is not available.");
-        if (machine.State != MachineState.Connected) return Enter(snapshot, machine.Id, null);
+        {
+            Enter(null, null);
+            if (launch != null) notice = new NoticeTransition.Show("The requested machine is not available.");
+            return;
+        }
         Machine = machine.Id;
+        if (machine.State != MachineState.Connected) { Enter(machine.Id, null); return; }
         var wait = launch?.Exact == true ? ExactLaunchWait : LayoutWait;
-        if ((launch?.Settling ?? machine.Settling) && settlingDeadline.TryArm(wait)) return WorkspaceTransition.Keep();
-        if (launch is { Exact: true })
+        if ((launch?.Settling ?? machine.Settling) && settlingDeadline.TryArm(wait)) return;
+        if (launch is not { Exact: true }) { Enter(machine.Id, FirstSpace(machine), browseOnly: browsing); return; }
+        if (launch.Session is { } target)
         {
-            if (launch.Session is { } target)
+            if (Snapshot.FindPlacement(target) is { } live)
             {
-                // An optional layout can still be late when the exact pane is already live.
-                if (snapshot.FindPlacement(target) is { } live)
-                    return EnterPane(snapshot, live, browsing);
-                // The timer and a late origin can arrive in the same repaint.
-                if (!settlingDeadline.Expired && snapshot.FindBackstage(target) is { } card)
-                {
-                    var origin = card.OriginSpaceId is { } key ? snapshot.FindSpace(key) : null;
-                    return Enter(snapshot, card.OriginMachineId, origin, browseOnly: browsing, card: browsing ? null : target);
-                }
+                Enter(live.Machine.Id, live.Space, live.Tab, target, browsing);
+                return;
             }
-            return Enter(snapshot, machine.Id, null, notice: "The requested terminal is not live on this machine.");
+            if (!settlingDeadline.Expired && Snapshot.FindBackstage(target) is { } child)
+            {
+                var origin = child.OriginSpaceId is { } key ? Snapshot.FindSpace(key) : null;
+                Enter(child.OriginMachineId, origin, browseOnly: browsing);
+                if (!browsing) card = target;
+                return;
+            }
         }
-        return Enter(snapshot, machine.Id, FirstSpace(machine), browseOnly: browsing);
-    }
-
-    void Observe(MultiplexerSnapshot snapshot)
-    {
-        if (observed == snapshot.Revision) return;
-        foreach (var id in memory.Keys)
-            if (snapshot.FindMachine(id) is not { } current || current.AddedRevision > observed) memory.Remove(id);
-        observed = snapshot.Revision;
-    }
-
-    void DisarmCreation()
-    {
-        creationFeedbackDeadline.Cancel();
-        slowNotice = false;
-        creationNotice = null;
-        AwaitingCreatedSelection = false;
-    }
-
-    void Navigate()
-    {
-        NavigationGeneration++;
-        DisarmCreation();
-    }
-
-    public NoticeTransition EnterBackstage()
-    {
-        CancelStartup();
-        if (!AwaitingCreatedSelection) return new NoticeTransition.Keep();
-        bool clear = slowNotice;
-        Navigate();
-        return clear ? new NoticeTransition.Clear(CreationSlowNotice) : new NoticeTransition.Keep();
-    }
-
-    public WorkspaceTransition EnterSpace(MultiplexerSnapshot snapshot, MachineId? machine, SpaceId? space = null)
-    {
-        Navigate();
-        var owner = machine is { } id ? snapshot.FindMachine(id) : null;
-        var destination = space is { } key ? snapshot.FindSpace(key) : null;
-        return Enter(snapshot, owner?.Id, destination?.MachineId == owner?.Id ? destination : null);
-    }
-
-    public WorkspaceTransition ChooseTab(MultiplexerSnapshot snapshot, TabId tab)
-    {
-        if (snapshot.FindTab(tab) is not { } page) return WorkspaceTransition.Keep();
-        return ChoosePane(snapshot, snapshot.FindSpace(page.SpaceId)!, page);
-    }
-
-    public WorkspaceTransition FocusPane(MultiplexerSnapshot snapshot, TerminalSessionId pane)
-    {
-        if (snapshot.FindPlacement(pane) is not { } live) return WorkspaceTransition.Keep();
-        return ChoosePane(snapshot, live.Space, live.Tab, pane);
-    }
-
-    WorkspaceTransition ChoosePane(MultiplexerSnapshot snapshot, SpaceSnapshot space, TabSnapshot tab, TerminalSessionId? pane = null)
-    {
-        var previous = Focus;
-        var notice = creationNotice;
-        Navigate();
-        var change = Enter(snapshot, space.MachineId, space, tab, pane);
-        // Refocusing revokes launch feedback but preserves unrelated feedback such as a pending close.
-        if (Focus != previous) return change;
-        return new(change.Viewer, notice == null ? new NoticeTransition.Keep() : new NoticeTransition.Clear(notice));
-    }
-
-    WorkspaceTransition EnterPane(MultiplexerSnapshot snapshot, PanePlacement live, bool browseOnly = false) =>
-        Enter(snapshot, live.Machine.Id, live.Space, live.Tab, live.Session.Id, browseOnly);
-
-    static TerminalSessionId FirstPane(LayoutNode layout)
-    {
-        while (layout is SplitNode split) layout = split.First;
-        return ((PaneNode)layout).SessionId;
-    }
-
-    WorkspaceTransition Enter(MultiplexerSnapshot snapshot, MachineId? machine, SpaceSnapshot? space,
-        TabSnapshot? tab = null, TerminalSessionId? pane = null, bool browseOnly = false, bool renew = false,
-        TerminalSessionId? card = null, string? notice = null, MachineId? expandMachine = null)
-    {
-        Observe(snapshot);
-        settlingDeadline.Cancel();
-        startup = false;
-        suspended = null;
-        browsing = browseOnly;
-        Machine = machine;
-        Space = space?.Id;
-        Tab = null;
-        Focus = null;
-        var message = notice == null ? (NoticeTransition)new NoticeTransition.Clear() : new NoticeTransition.Show(notice);
-        if (browsing || space == null) return new(new ViewerTransition.Clear(), message, card);
-        if (!memory.TryGetValue(space.MachineId, out var last)) memory[space.MachineId] = last = new();
-        if (space.Tabs.IsEmpty)
-        {
-            last.Tabs.Remove(space.Id);
-            return new(new ViewerTransition.Clear(), message, card);
-        }
-        if (tab == null && last.Tabs.TryGetValue(space.Id, out var remembered) &&
-            snapshot.FindTab(remembered) is { } saved && saved.SpaceId == space.Id) tab = saved;
-        // Reconnect may restore a remembered tab, but an empty destination's first
-        // arrival (or a replacement for a lost tab) is not a launch confirmation.
-        if (tab == null && AwaitingCreatedSelection && creation?.Space == space.Id) return WorkspaceTransition.Clear();
-        tab ??= space.Tabs[0];
-        if (pane == null && last.Panes.TryGetValue(tab.Id, out var previous) &&
-            snapshot.FindPlacement(previous)?.Tab.Id == tab.Id) pane = previous;
-        Tab = last.Tabs[space.Id] = tab.Id;
-        Focus = last.Panes[tab.Id] = pane ?? FirstPane(tab.Layout);
-        return new(new ViewerTransition.Select(Focus.Value, renew, expandMachine), message, card);
+        Enter(machine.Id, null);
+        notice = new NoticeTransition.Show("The requested terminal is not live on this machine.");
     }
 
     public void CancelStartup()
@@ -366,10 +257,98 @@ public sealed class WorkspaceSelection : IDisposable
         settlingDeadline.Cancel();
     }
 
+    public WorkspaceTransition EnterBackstage()
+    {
+        CancelStartup();
+        if (slowNotice) notice = new NoticeTransition.Clear(CreationSlowNotice);
+        DisarmCreation();
+        return Finish();
+    }
+
+    public WorkspaceTransition EnterSpace(MachineId? machine, SpaceId? space = null)
+    {
+        DisarmCreation();
+        var owner = machine is { } id ? Snapshot.FindMachine(id) : null;
+        var destination = space is { } key ? Snapshot.FindSpace(key) : null;
+        Enter(owner?.Id, destination?.MachineId == owner?.Id ? destination : null);
+        return Finish();
+    }
+
+    public WorkspaceTransition ChooseTab(TabId tab)
+    {
+        if (Snapshot.FindTab(tab) is { } page) ChoosePane(Snapshot.FindSpace(page.SpaceId)!, page);
+        return Finish();
+    }
+
+    public WorkspaceTransition FocusPane(TerminalSessionId pane)
+    {
+        if (Snapshot.FindPlacement(pane) is { } live) ChoosePane(live.Space, live.Tab, pane);
+        return Finish();
+    }
+
+    void ChoosePane(SpaceSnapshot space, TabSnapshot tab, TerminalSessionId? pane = null)
+    {
+        CancelStartup();
+        var feedback = creationNotice;
+        DisarmCreation();
+        if (Tab != tab.Id || pane != null && Focus != pane) Enter(space.MachineId, space, tab, pane);
+        else if (feedback != null) notice = new NoticeTransition.Clear(feedback);
+    }
+
+    void ClearSelection()
+    {
+        exit = null;
+        Tab = null;
+        Focus = null;
+        viewer = new ViewerTransition.Clear();
+        if (slowNotice) return;
+        creationNotice = null;
+        notice = new NoticeTransition.Clear();
+    }
+
+    void Enter(MachineId? machine, SpaceSnapshot? space, TabSnapshot? tab = null, TerminalSessionId? pane = null,
+        bool browseOnly = false, bool renew = false, MachineId? expandMachine = null, HandoffFocus focus = HandoffFocus.FromSelection)
+    {
+        settlingDeadline.Cancel();
+        startup = false;
+        suspended = null;
+        browsing = browseOnly;
+        Machine = machine;
+        Space = space?.Id;
+        ClearSelection();
+        if (browsing || space == null) return;
+        if (!memory.TryGetValue(space.MachineId, out var last)) memory[space.MachineId] = last = new();
+        if (space.Tabs.IsEmpty)
+        {
+            last.Tabs.Remove(space.Id);
+            return;
+        }
+        if (tab == null && last.Tabs.TryGetValue(space.Id, out var remembered) &&
+            Snapshot.FindTab(remembered) is { } saved && saved.SpaceId == space.Id) tab = saved;
+        if (tab == null && AwaitingCreatedSelection && creation?.Space == space.Id) return;
+        tab ??= space.Tabs[0];
+        if (pane == null && last.Panes.TryGetValue(tab.Id, out var previous) &&
+            Snapshot.FindPlacement(previous)?.Tab.Id == tab.Id) pane = previous;
+        Tab = last.Tabs[space.Id] = tab.Id;
+        Focus = last.Panes[tab.Id] = pane ?? tab.Layout.FirstPane();
+        var token = new ViewerToken(++nextToken);
+        exit = new(tab, space, Snapshot.FindMachine(space.MachineId)!, Snapshot.FindSession(Focus.Value)!, token, Snapshot.Revision);
+        viewer = new ViewerTransition.Select(Focus.Value, token, focus, renew, expandMachine);
+    }
+
+    void CancelRequests()
+    {
+        settlingDeadline.Cancel();
+        foreach (var close in closes.Values) close.Feedback.Cancel();
+        closes.Clear();
+        creation = null;
+        DisarmCreation();
+    }
+
     public void Dispose()
     {
         disposed = true;
-        settlingDeadline.Cancel();
-        DisarmCreation();
+        multiplexer.SnapshotChanged -= Wake;
+        CancelRequests();
     }
 }
