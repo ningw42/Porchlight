@@ -261,11 +261,11 @@ public class RemoteTests
         Assert.IsFalse(s.Directory.Machines.Single(m => m.Name == "away").Available);
         CollectionAssert.AreEquivalent(new[]{Local,Remote}, s.Terminals.Select(t => t.Address).ToArray());
         await using var mux = new HerdrCoreMultiplexer(s);
-        foreach (var invalid in new TerminalRef[] { new("absent", "t1"), new("ghost", "t1"), new(Id, "t99"), new("wrong-core", Local) })
+        foreach (var invalid in new[] { "session/absent/t1", "session/ghost/t1", $"session/{Id}/t99", $"session/wrong-core/{Local}" })
         {
-            var lease = mux.Attach(HerdrCoreMultiplexer.SessionIdOf(invalid), new(24, 80), new TestOutput());
+            var lease = mux.Attach(new(invalid), new(24, 80), new TestOutput());
             Assert.IsFalse(await lease.Ready);
-            Assert.AreEqual(invalid.MachineId == "absent" ? AttachmentEndKind.Detached : AttachmentEndKind.Unavailable,
+            Assert.AreEqual(invalid == "session/absent/t1" ? AttachmentEndKind.Detached : AttachmentEndKind.Unavailable,
                 (await lease.Completion).Kind);
         }
         Assert.AreEqual(new TerminalRef(Id, Local), s.Terminals.Single(t => t.Address == Remote).Target);

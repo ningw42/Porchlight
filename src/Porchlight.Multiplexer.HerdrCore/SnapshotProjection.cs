@@ -4,6 +4,7 @@ namespace Porchlight.Multiplexer.HerdrCore;
 
 public sealed partial class HerdrCoreMultiplexer
 {
+    static TerminalSessionId SessionIdOf(TerminalRef target) => new($"session/{target.MachineId}/{target.LocalId}");
     static TabId TabIdOf(TerminalRef target) => new($"tab/{target.MachineId}/{target.LocalId}");
     static MachineId MachineIdOf(Machine machine) => new(machine.Id);
     static SpaceId SpaceIdOf(MachineId machine, string localId) => new($"{machine.Value}/{localId}");
@@ -21,7 +22,7 @@ public sealed partial class HerdrCoreMultiplexer
         {
             var machine = directory.FindMachine(machineId.Value);
             bool settling = machine != null && (!target.Exact || target.Session != null) &&
-                directory.AwaitingLayout(machine, target.Session is { } id ? TargetOf(id) : null);
+                directory.AwaitingLayout(machine, target.Session is { } id ? TryTarget(id.Value, "session") : null);
             target = target with { Settling = settling };
         }
         return previous.Next(new(create, create, kill), directory.Machines.Select(ProjectMachine), sessions.Concat(children),
@@ -61,33 +62,14 @@ public sealed partial class HerdrCoreMultiplexer
     static TerminalSessionSnapshot Session(TerminalRef target, string title, string program, string? folder, string address) =>
         new(SessionIdOf(target), new(target.MachineId), title, program, folder, address);
 
-    static AgentSnapshot ProjectAgent(Agent agent) => new(SessionIdOf(agent.Target), agent.App,
-        agent.Status switch {
-            Core.AgentStatus.NeedsInput => AgentStatus.NeedsInput,
-            Core.AgentStatus.Done => AgentStatus.Done,
-            Core.AgentStatus.Working => AgentStatus.Working,
-            Core.AgentStatus.Idle => AgentStatus.Idle,
-            _ => throw new ArgumentOutOfRangeException(nameof(agent))
-        }, ProjectInput(agent.RequestedInput));
+    static AgentSnapshot ProjectAgent(Agent agent) => new(SessionIdOf(agent.Target), agent.App, agent.Status, agent.RequestedInput);
 
-    static AttentionChange ProjectChange(NotificationChange change)
+    static AttentionChange ProjectChange(KeyValuePair<TerminalRef, AgentLedger.Arrival?> change)
     {
-        var id = SessionIdOf(change.Target);
-        if (change.Notification is not { } alert) return new AttentionChange.Retracted(id);
-        var kind = alert.Kind switch {
-            NotificationKind.NeedsInput => AttentionKind.NeedsInput,
-            NotificationKind.Done => AttentionKind.Done,
-            _ => throw new ArgumentOutOfRangeException(nameof(change))
-        };
-        return new AttentionChange.Raised(new(id, kind, ProjectInput(alert.RequestedInput), alert.App,
-            alert.MachineName, alert.SpaceName, alert.Title));
+        var id = SessionIdOf(change.Key);
+        if (change.Value is not { } arrival) return new AttentionChange.Retracted(id);
+        var terminal = arrival.Terminal;
+        return new AttentionChange.Raised(new(id, arrival.Kind, terminal.Report.Kind, terminal.Program,
+            arrival.Machine.DisplayName, terminal.Space.DisplayName, terminal.Title));
     }
-
-    static InputRequest? ProjectInput(Core.InputRequest? request) => request switch {
-        Core.InputRequest.Permission => InputRequest.Permission,
-        Core.InputRequest.Question => InputRequest.Question,
-        Core.InputRequest.Auth => InputRequest.Auth,
-        null => null,
-        _ => throw new ArgumentOutOfRangeException(nameof(request))
-    };
 }

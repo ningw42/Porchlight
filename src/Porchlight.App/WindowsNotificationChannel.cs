@@ -1,9 +1,10 @@
 using System.Security.Cryptography;
-using System.Text.Json;
+using System.Text;
 using Microsoft.UI.Dispatching;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 using Porchlight.Core;
+using Porchlight.Multiplexer;
 using Windows.Win32;
 using Windows.Win32.Media.Audio;
 
@@ -18,7 +19,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     AppNotificationManager? manager;
     volatile bool closing;
 
-    public event Action<TerminalRef>? Activated;
+    public event Action<TerminalSessionId>? Activated;
 
     Task Queue(Func<Task> command)
     {
@@ -41,7 +42,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
         manager = candidate;
     }
 
-    static string Tag(TerminalRef target) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(target)));
+    static string Tag(TerminalSessionId target) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(target.Value)));
 
     static (string Alias, AppNotificationSoundEvent Event) Sound(NotificationSound sound) => sound switch
     {
@@ -63,17 +64,17 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
             SND_FLAGS.SND_NODEFAULT | SND_FLAGS.SND_SYSTEM | SND_FLAGS.SND_SENTRY);
     }
 
-    public void Show(AgentNotification notice, NotificationSound sound) => Queue(() =>
+    public void Show(SystemAgentNotice notice, NotificationSound sound) => Queue(() =>
     {
         if (closing) return Task.CompletedTask;
         EnsureRegistered();
         if (manager == null) return Task.CompletedTask;
         var builder = new AppNotificationBuilder().SetScenario(AppNotificationScenario.Default);
         var toast = (sound == NotificationSound.None ? builder.MuteAudio() : builder.SetAudioEvent(Sound(sound).Event))
-            .AddArgument("instance", instance).AddArgument("machineId", notice.Target.MachineId).AddArgument("localId", notice.Target.LocalId)
+            .AddArgument("instance", instance).AddArgument("sessionId", notice.SessionId.Value)
             .AddText(notice.Heading()).AddText(notice.Context()).BuildNotification();
         toast.Group = instance;
-        toast.Tag = Tag(notice.Target);
+        toast.Tag = Tag(notice.SessionId);
         toast.ExpiresOnReboot = true;
         manager.Show(toast);
         return Task.CompletedTask;
@@ -86,28 +87,28 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
             if (closing) return;
             var values = args.Arguments;
             if (values.TryGetValue("instance", out var id) && id == instance &&
-                values.TryGetValue("machineId", out var machine) &&
-                values.TryGetValue("localId", out var localId))
+                values.TryGetValue("sessionId", out var raw) &&
+                !string.IsNullOrWhiteSpace(raw))
             {
-                var target = new TerminalRef(machine, localId);
+                var target = new TerminalSessionId(raw);
                 dispatcher.TryEnqueue(() => { if (!closing) Activated?.Invoke(target); });
             }
         }
         catch (Exception) { /* Ignore an unreadable activation or a dispatcher already shutting down. */ }
     }
 
-    public void Withdraw(TerminalRef target) => QueueRemoval(target);
+    public void Withdraw(TerminalSessionId target) => QueueRemoval(target);
     public void WithdrawAll() => QueueRemoval(null);
 
-    void QueueRemoval(TerminalRef? target)
+    void QueueRemoval(TerminalSessionId? target)
     {
         if (pending != null) Queue(() => closing ? Task.CompletedTask : Remove(target));
     }
 
-    async Task Remove(TerminalRef? target)
+    async Task Remove(TerminalSessionId? target)
     {
         if (manager == null) return;
-        var action = target == null ? manager.RemoveByGroupAsync(instance) : manager.RemoveByTagAndGroupAsync(Tag(target), instance);
+        var action = target == null ? manager.RemoveByGroupAsync(instance) : manager.RemoveByTagAndGroupAsync(Tag(target.Value), instance);
         await action.AsTask().WaitAsync(removalTimeout);
     }
 

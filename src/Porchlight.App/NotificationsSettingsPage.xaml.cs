@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 using Porchlight.Core;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
 
@@ -16,10 +17,10 @@ public sealed partial class NotificationsSettingsPage : Page
         var preferences = (NotificationPreferences)e.Parameter;
         AgentNotificationsSwitch.IsOn = preferences.Options.Enabled;
         AgentNotificationsSwitch.Toggled += (_, _) => preferences.SetEnabled(AgentNotificationsSwitch.IsOn);
-        BindRow(NotificationKind.NeedsInput, NeedsInputSwitch, NeedsInputSound, NeedsInputPreview);
-        BindRow(NotificationKind.Done, DoneSwitch, DoneSound, DonePreview);
+        BindRow(AttentionKind.NeedsInput, NeedsInputSwitch, NeedsInputSound, NeedsInputPreview);
+        BindRow(AttentionKind.Done, DoneSwitch, DoneSound, DonePreview);
 
-        void BindRow(NotificationKind kind, ToggleSwitch toggle, ComboBox picker, Button preview)
+        void BindRow(AttentionKind kind, ToggleSwitch toggle, ComboBox picker, Button preview)
         {
             // Restore before subscribing: navigating to this page must not write or preview.
             var rule = preferences.Options.For(kind);

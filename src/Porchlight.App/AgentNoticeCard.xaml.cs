@@ -4,18 +4,19 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Porchlight.Core;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
 
 public sealed partial class AgentNoticeCard : Grid
 {
-    internal AgentNotification Notice { get; }
+    internal AgentAttention Notice { get; }
 
-    internal AgentNoticeCard(AgentNotification notice, Action activate, Action dismiss)
+    internal AgentNoticeCard(AgentAttention notice, Action activate, Action dismiss)
     {
         InitializeComponent();
         Notice = notice;
-        TypeBar.Style = (Style)Resources[notice.Kind == NotificationKind.NeedsInput ? "NeedsInputBar" : "DoneBar"];
+        TypeBar.Style = (Style)Resources[notice.Kind == AttentionKind.NeedsInput ? "NeedsInputBar" : "DoneBar"];
         var text = FormatNoticeText(notice);
         (Eyebrow.Text, NoticeTitle.Text, NoticeContext.Text) = text;
         AutomationProperties.SetName(ActivateNotice, text.AccessibleName);
@@ -46,7 +47,7 @@ public sealed partial class AgentNoticeCard : Grid
         OverflowPill.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    internal void Announce(AgentNotification arrival)
+    internal void Announce(AgentAttention arrival)
     {
         FrameworkElementAutomationPeer.CreatePeerForElement(ActivateNotice)?.RaiseNotificationEvent(
             AutomationNotificationKind.Other, AutomationNotificationProcessing.All, FormatNoticeText(arrival).AccessibleName, "AgentNotice");
@@ -57,6 +58,9 @@ public sealed partial class AgentNoticeCard : Grid
         public string AccessibleName => $"{Eyebrow}, {Title}, {Context}";
     }
 
-    static NoticeText FormatNoticeText(AgentNotification notice) =>
-        new(notice.Title == notice.App ? notice.StatusText() : notice.Heading(), notice.Title, notice.Context());
+    static NoticeText FormatNoticeText(AgentAttention notice)
+    {
+        var copy = SystemAgentNotice.From(notice);
+        return new(notice.Title == notice.App ? copy.StatusText() : copy.Heading(), notice.Title, copy.Context());
+    }
 }

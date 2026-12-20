@@ -1,210 +1,305 @@
+using System.Collections.Immutable;
 using System.Runtime.ExceptionServices;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
 /// <summary>Routes notifications synchronously on the owning UI thread.</summary>
 public sealed class NotificationCenter : IAsyncDisposable
 {
+    public const string StaleSessionNotice = "That terminal is no longer available.";
+    readonly IMultiplexer multiplexer;
     readonly IInAppNotificationChannel inApp;
     readonly ISystemNotificationChannel? system;
-    NotificationOptions options;
-    readonly ActiveNotices cards;
-    readonly ActiveNotices? toasts;
-    readonly Queue<Action> deliveries = [];
-    TerminalRef? viewed, cardViewed;
+    readonly Action<Action>? postTurn;
+    NotificationOptions rules;
+    WindowPresence? presence;
     bool foreground = true;
-    bool draining;
-    List<Exception>? failures;
+    Action? settling;
+    SnapshotCursor? startup;
+    HashSet<(TerminalSessionId, AttentionKind)>? backlog;
+
+    readonly List<AgentAttention> newestFirst = [];
+    readonly Dictionary<TerminalSessionId, AttentionKind> toasts = [];
+    TerminalSessionId? viewed;
+    readonly Queue<Action> deliveries = [];
+    bool draining, renderPending, ended;
     Task? disposal;
+    List<Exception>? failures;
 
-    /// <summary>The flag identifies a click from a background notification, regardless of current foreground state.</summary>
-    public event Action<TerminalRef, bool>? Activated;
+    public event Action<NotificationActivation>? Activated;
 
-    public NotificationCenter(IInAppNotificationChannel inApp, ISystemNotificationChannel? system = null, NotificationOptions? options = null)
+    public NotificationCenter(IMultiplexer multiplexer, IInAppNotificationChannel inApp,
+        ISystemNotificationChannel? system = null, NotificationOptions? options = null, Action<Action>? postTurn = null)
     {
+        this.multiplexer = multiplexer;
         this.inApp = inApp;
         this.system = system;
-        this.options = options ?? NotificationOptions.Default;
-        cards = new(inApp.Withdraw, inApp.WithdrawAll);
-        if (system != null) toasts = new(system.Withdraw, system.WithdrawAll);
+        this.postTurn = postTurn;
+        rules = options ?? NotificationOptions.Default;
         inApp.Activated += ActivateInApp;
         inApp.Dismissed += Dismiss;
         if (system != null) system.Activated += ActivateBackground;
     }
 
-    public void SetOptions(NotificationOptions next)
+    public static NotificationCenter Deferred(IMultiplexer multiplexer, IInAppNotificationChannel inApp,
+        ISystemNotificationChannel? system, Action<Action> postTurn) =>
+        new(multiplexer, inApp, system, postTurn: postTurn) { startup = multiplexer.OpenCursor() };
+
+    public void SuspendWatch()
     {
-        if (disposal != null || next == options) return;
-        var previous = options;
-        options = next;
-        if (!previous.Enabled) return;
-        if (!next.Enabled)
+        if (!ended) multiplexer.Watch(null);
+    }
+
+    void Seal()
+    {
+        ended = true;
+        settling = null;
+        startup = null;
+        backlog = null;
+        multiplexer.Watch(null);
+    }
+
+    bool StopIfEnded()
+    {
+        if (ended) return true;
+        if (multiplexer.CurrentSnapshot.Connection != ConnectionState.Ended) return false;
+        Seal();
+        Enqueue(() =>
         {
-            Clear();
+            Attempt(ClearToasts);
+            newestFirst.Clear();
+            Render([]);
+        });
+        return true;
+    }
+
+    public void Sync(WindowPresence presence)
+    {
+        if (ended)
+        {
+            // A failed clear is still owed, but a sealed center never pulls again.
+            if (disposal == null && (renderPending || toasts.Count != 0)) Enqueue(() =>
+            {
+                if (presence.AppForeground) Attempt(ClearToasts);
+                if (renderPending) Render([]);
+            });
             return;
         }
-
-        // Inspect the active targets at delivery time: a reentrant edit follows the whole batch.
-        deliveries.Enqueue(() =>
+        if (StopIfEnded()) return;
+        multiplexer.Watch(presence.WatchedPane);
+        var previous = this.presence;
+        this.presence = presence;
+        if (presence.AppForeground) settling = null;
+        else if (postTurn != null && settling == null && previous != null &&
+            ((previous.MainActive && !presence.MainActive) || (previous.AuxiliaryActive && !presence.AuxiliaryActive)))
         {
-            WithdrawDisabled(cards);
-            if (toasts != null) WithdrawDisabled(toasts);
-        });
-        Drain();
-
-        void WithdrawDisabled(ActiveNotices active)
-        {
-            foreach (var (target, kind) in active.Targets)
+            // WinUI deactivates one window before activating another. A foreground
+            // handoff cancels this turn, even if another deactivation follows it.
+            Action? resume = null;
+            resume = () =>
             {
-                if (disposal != null) return;
-                if (previous.For(kind).Enabled && !next.For(kind).Enabled)
-                    Deliver(() => active.Withdraw(target));
-            }
+                if (settling != resume) return;
+                settling = null;
+                if (!StopIfEnded()) Route(this.presence);
+            };
+            postTurn(settling = resume);
+            return;
         }
+        if (settling == null) Route(presence);
+    }
+
+    void FoldStartup(bool appForeground)
+    {
+        // On return, include a publication whose repaint activation overtook. Once
+        // foreground, even a single intervening resolution breaks continuity.
+        bool away = !foreground || !appForeground;
+        while (startup!.TryAdvance(out var next))
+            if (!away) backlog?.IntersectWith(Attention(next));
+        if (away) backlog = Attention(startup.Current).ToHashSet();
+
+        static IEnumerable<(TerminalSessionId, AttentionKind)> Attention(MultiplexerSnapshot snapshot)
+        {
+            foreach (var agent in snapshot.Agents)
+                if (agent.AttentionKind is { } kind) yield return (agent.SessionId, kind);
+        }
+    }
+
+    public void SetOptions(NotificationOptions next)
+    {
+        if (StopIfEnded()) return;
+        var previous = rules;
+        rules = next;
+        if (startup != null)
+        {
+            FoldStartup(foreground);
+            startup = null;
+            if (settling == null) Route(presence ?? new(true, false, false, false, null));
+            return;
+        }
+        if (previous == next || !previous.Enabled) return;
+        Enqueue(() =>
+        {
+            if (ended) return;
+            if (!next.Enabled) Attempt(ClearToasts);
+            else foreach (var (id, kind) in toasts)
+                if (!next.For(kind).Enabled) Attempt(() => WithdrawToast(id));
+            if (newestFirst.RemoveAll(n => !next.Enabled || !next.For(n.Kind).Enabled) > 0) Render([]);
+        });
     }
 
     public void PreviewSound(NotificationSound sound)
     {
         if (!Enum.IsDefined(sound)) throw new ArgumentOutOfRangeException(nameof(sound));
-        if (disposal != null || system == null || sound == NotificationSound.None) return;
-        deliveries.Enqueue(() => system.Chime(sound));
-        Drain();
+        if (disposal == null && system != null && sound != NotificationSound.None) Enqueue(() => system.Chime(sound));
     }
 
-    bool Allowed(NotificationKind kind) => options.Enabled && options.For(kind).Enabled;
-
-    public void SetPresence(bool appForeground, TerminalRef? viewed, IReadOnlyList<NotificationChange>? batch = null,
-        IReadOnlySet<(TerminalRef Target, NotificationKind Kind)>? backlog = null)
+    void Route(WindowPresence presence)
     {
-        if (disposal != null) return;
-        // If activation overtook a queued catalog refresh, update the card silently. A subsequent
-        // foreground arrival can announce; only delivery while away needs an OS mirror.
-        bool announce = appForeground && foreground;
-        foreground = appForeground;
-        if (appForeground && toasts != null) deliveries.Enqueue(toasts.Clear);
-        // A catalog drain has at most one edge per target. Remove resolved alerts before a
-        // view change can reveal them; keep arrivals in their original priority order.
-        if (batch != null)
-            foreach (var change in batch)
-                if (change.Notification is not { } notice || !Allowed(notice.Kind)) QueueWithdrawal(change.Target);
-        deliveries.Enqueue(() =>
+        bool announce = foreground && presence.AppForeground;
+        if (startup != null) FoldStartup(presence.AppForeground);
+        foreground = presence.AppForeground;
+        if (startup != null) return;
+
+        // Pull synchronously after Watch. Nested calls capture their own batch and
+        // rules now, but can't interrupt any channel in the current delivery.
+        var batch = multiplexer.DrainAttention();
+        var options = rules;
+        var silent = backlog;
+        backlog = null;
+        Enqueue(() =>
         {
-            if (cardViewed == viewed) return;
-            inApp.SetViewed(viewed);
-            if (viewed != null) cards.Forget(viewed);
-            cardViewed = viewed;
+            if (ended) return;
+            if (presence.AppForeground) Attempt(ClearToasts);
+            if (batch.IsEmpty && viewed == presence.ViewedPane && !renderPending) return;
+            var arrivals = ApplyChanges(batch, presence.ViewedPane, options);
+            var announcements = ImmutableArray.CreateBuilder<AgentAttention>();
+            var sound = NotificationSound.None;
+            foreach (var notice in arrivals)
+            {
+                if (!announce || notice.SessionId == viewed || silent?.Contains((notice.SessionId, notice.Kind)) == true) continue;
+                announcements.Add(notice);
+                var candidate = options.For(notice.Kind).Sound;
+                if (candidate != NotificationSound.None && (sound == NotificationSound.None || notice.Kind == AttentionKind.NeedsInput))
+                    sound = candidate;
+            }
+            if (ended) return;
+            Attempt(() => Render(announcements.ToImmutable()));
+            if (system == null || ended) return;
+            if (!presence.AppForeground)
+                foreach (var notice in arrivals)
+                {
+                    if (ended) return;
+                    Attempt(() => ShowToast(notice, options.For(notice.Kind).Sound));
+                }
+            if (sound != NotificationSound.None) system.Chime(sound);
         });
-        // Navigation withdraws the toast once; retrying a failed card update is not another navigation.
-        if (this.viewed != viewed && viewed != null) QueueBackgroundWithdrawal(viewed);
-        this.viewed = viewed;
-
-        // Queue the entire catalog drain before calling out. Nested actions follow it in order.
-        NotificationSound chime = NotificationSound.None;
-        if (batch != null)
-            foreach (var change in batch)
-            {
-                if (change.Notification is not { } notice || !Allowed(notice.Kind)) continue;
-                var sound = options.For(notice.Kind).Sound;
-                bool announceArrival = announce && notice.Target != viewed && backlog?.Contains((notice.Target, notice.Kind)) != true;
-                deliveries.Enqueue(() => cards.Show(notice, () => inApp.Show(notice, announceArrival)));
-                if (announceArrival && sound != NotificationSound.None &&
-                    (chime == NotificationSound.None || notice.Kind == NotificationKind.NeedsInput))
-                    chime = sound;
-                if (!appForeground && system != null)
-                    deliveries.Enqueue(() => toasts!.Show(notice, () => system.Show(notice, sound)));
-            }
-        if (system != null && chime != NotificationSound.None) deliveries.Enqueue(() => system.Chime(chime));
-        Drain();
     }
 
-    void QueueWithdrawal(TerminalRef target)
+    List<AgentAttention> ApplyChanges(ImmutableArray<AttentionChange> batch, TerminalSessionId? pane, NotificationOptions options)
     {
-        deliveries.Enqueue(() => cards.Withdraw(target));
-        QueueBackgroundWithdrawal(target);
-    }
-
-    void QueueBackgroundWithdrawal(TerminalRef target)
-    {
-        if (toasts != null) deliveries.Enqueue(() => toasts.Withdraw(target));
-    }
-
-    // Channels can fail either before or after displaying a notice. Always track before
-    // calling out, and forget only after a successful withdrawal or view change.
-    sealed class ActiveNotices(Action<TerminalRef> withdraw, Action withdrawAll)
-    {
-        readonly Dictionary<TerminalRef, NotificationKind> targets = [];
-        public IEnumerable<KeyValuePair<TerminalRef, NotificationKind>> Targets => targets;
-
-        public void Show(AgentNotification notice, Action show)
+        // Resolve before revealing hidden cards. A retraction and navigation to
+        // the same pane share one withdrawal, even if the OS rejects it.
+        var newlyViewed = viewed == pane ? null : pane;
+        var arrivals = new List<AgentAttention>();
+        foreach (var change in batch)
         {
-            bool replacing = targets.TryGetValue(notice.Target, out var old) && old != notice.Kind;
-            targets[notice.Target] = notice.Kind;
-            try { show(); }
-            catch (Exception error) when (replacing)
+            if (change is AttentionChange.Raised(var notice) && options.Enabled && options.For(notice.Kind).Enabled)
+                arrivals.Add(notice);
+            else
             {
-                // No way to know which kind survived. Retract the superseded target.
-                try { Withdraw(notice.Target); }
-                catch (Exception cleanup) { throw new AggregateException(error, cleanup); }
-                throw;
+                Withdraw(change.SessionId);
+                if (newlyViewed == change.SessionId) newlyViewed = null;
             }
         }
-
-        public void Forget(TerminalRef target) => targets.Remove(target);
-
-        public void Withdraw(TerminalRef target)
+        if (newlyViewed is { } id) Withdraw(id);
+        viewed = pane;
+        foreach (var notice in arrivals)
         {
-            if (!targets.ContainsKey(target)) return;
-            withdraw(target);
-            targets.Remove(target);
+            newestFirst.RemoveAll(n => n.SessionId == notice.SessionId);
+            newestFirst.Insert(0, notice);
         }
+        return arrivals;
+    }
 
-        public void Clear()
+    void Render(ImmutableArray<AgentAttention> announcements)
+    {
+        var visible = newestFirst.Where(n => n.SessionId != viewed).ToArray();
+        var top = visible.FirstOrDefault(n => n.Kind == AttentionKind.NeedsInput) ?? visible.FirstOrDefault();
+        renderPending = true;
+        inApp.Render(top == null ? null : new(top, visible.Length - 1), announcements);
+        renderPending = false;
+    }
+
+    void ShowToast(AgentAttention notice, NotificationSound sound)
+    {
+        var id = notice.SessionId;
+        bool replacing = toasts.ContainsKey(id);
+        toasts[id] = notice.Kind;
+        try { system!.Show(SystemAgentNotice.From(notice), sound); }
+        catch (Exception error) when (replacing)
         {
-            if (targets.Count == 0) return;
-            withdrawAll();
-            targets.Clear();
+            // Failure may precede or follow display. Neither toast is safe to leave behind.
+            (failures ??= []).Add(error);
+            WithdrawToast(id);
         }
     }
 
-    public void Clear()
+    void Withdraw(TerminalSessionId id)
     {
-        if (disposal != null) return;
-        deliveries.Enqueue(cards.Clear);
-        if (toasts != null) deliveries.Enqueue(toasts.Clear);
-        Drain();
+        newestFirst.RemoveAll(n => n.SessionId == id);
+        Attempt(() => WithdrawToast(id));
     }
 
-    void ActivateInApp(TerminalRef target) => Activate(target, fromBackground: false);
-    void ActivateBackground(TerminalRef target) => Activate(target, fromBackground: true);
-
-    void Activate(TerminalRef target, bool fromBackground)
+    void WithdrawToast(TerminalSessionId id)
     {
-        if (disposal != null) return;
-        QueueWithdrawal(target);
-        deliveries.Enqueue(() => Activated?.Invoke(target, fromBackground));
-        Drain();
+        if (!toasts.ContainsKey(id)) return;
+        system!.Withdraw(id);
+        toasts.Remove(id);
     }
 
-    void Dismiss(TerminalRef target)
+    void ClearToasts()
     {
-        if (disposal != null) return;
-        QueueWithdrawal(target);
-        Drain();
+        if (toasts.Count == 0) return;
+        system!.WithdrawAll();
+        toasts.Clear();
     }
 
-    void Deliver(Action action)
+    void Dismiss(AgentAttention notice) => Enqueue(() =>
+    {
+        if (!newestFirst.Any(n => ReferenceEquals(n, notice))) return;
+        Withdraw(notice.SessionId);
+        Render([]);
+    });
+
+    void ActivateInApp(TerminalSessionId id) => Activate(id, false);
+    void ActivateBackground(TerminalSessionId id) => Activate(id, true);
+
+    void Activate(TerminalSessionId id, bool fromBackground) => Enqueue(() =>
+    {
+        Withdraw(id);
+        Attempt(() => Render([]));
+        if (disposal != null) return;
+        var snapshot = multiplexer.CurrentSnapshot;
+        Activated?.Invoke(snapshot.Connection == ConnectionState.Connected && snapshot.FindPlacement(id) != null
+            ? new NotificationActivation.Navigate(id, fromBackground)
+            : new NotificationActivation.Unavailable(StaleSessionNotice, fromBackground));
+    });
+
+    void Attempt(Action action)
     {
         try { action(); }
         catch (Exception error) { (failures ??= []).Add(error); }
     }
 
-    void Drain()
+    void Enqueue(Action action)
     {
+        deliveries.Enqueue(action);
         if (draining) return;
         draining = true;
         try
         {
-            while (deliveries.TryDequeue(out var next)) Deliver(next);
+            while (deliveries.TryDequeue(out var next)) Attempt(next);
             if (failures is [var failure]) ExceptionDispatchInfo.Throw(failure);
             if (failures != null) throw new AggregateException(failures);
         }
@@ -215,28 +310,31 @@ public sealed class NotificationCenter : IAsyncDisposable
     {
         if (disposal == null)
         {
-            // Publish one completion before any channel can reenter during cleanup.
+            // Publish one completion before any callback can reenter during cleanup.
             var cleanup = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
             disposal = cleanup.Task.Unwrap();
+            inApp.Activated -= ActivateInApp;
+            inApp.Dismissed -= Dismiss;
+            if (system != null) system.Activated -= ActivateBackground;
+            if (!ended) Seal();
             deliveries.Clear();
-            deliveries.Enqueue(() => cleanup.SetResult(DisposeChannels()));
-            Drain();
+            Enqueue(() => cleanup.SetResult(DisposeChannels()));
         }
         return new(disposal);
     }
 
     async Task DisposeChannels()
     {
-        inApp.Activated -= ActivateInApp;
-        inApp.Dismissed -= Dismiss;
-        if (system != null) system.Activated -= ActivateBackground;
-        var closeCard = Close(inApp, cards.Clear);
-        var closeSystem = system == null ? Task.CompletedTask : Close(system, toasts!.Clear);
-        await Task.WhenAll(closeCard, closeSystem);
+        newestFirst.Clear();
+        var closeCard = Close(inApp, () => Render([]));
+        var closeSystem = system == null ? Task.CompletedTask : Close(system, ClearToasts);
+        var both = Task.WhenAll(closeCard, closeSystem);
+        try { await both; }
+        catch when (both.Exception is { InnerExceptions.Count: > 1 } errors) { throw errors; }
 
-        static async Task Close(IAsyncDisposable channel, Action withdrawAll)
+        static async Task Close(IAsyncDisposable channel, Action clear)
         {
-            try { withdrawAll(); }
+            try { clear(); }
             finally { await channel.DisposeAsync(); }
         }
     }

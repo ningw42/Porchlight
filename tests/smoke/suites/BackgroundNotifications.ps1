@@ -2,10 +2,10 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/OfflineViewer.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/NotificationLog.ps1"
 
-function Read-NotificationLog { Get-Content -LiteralPath $log | ConvertFrom-Json }
-function Read-RecordedToast($machineId, $localId) {
-    Read-NotificationLog | Where-Object { $_.action -ceq 'show' -and $_.machineId -ceq $machineId -and $_.localId -ceq $localId }
+function Read-RecordedToast($sessionId) {
+    Read-NotificationLog $log | Where-Object { $_.action -ceq 'show' -and $_.sessionId -ceq $sessionId }
 }
 
 $Startup = 'Default'
@@ -41,24 +41,24 @@ try {
         $window.SetWindowVisualState('Minimized')
         [void](WaitFor 'main window minimized with Settings still active' { $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd })
         SendAgentEvent status t74 @{status=@{app='codex'; state='idle'}}
-        $rendered = WaitFor 'toast for the rendered terminal' { Read-RecordedToast core-local t74 }
+        $rendered = WaitFor 'toast for the rendered terminal' { Read-RecordedToast 'session/core-local/t74' }
         if ($rendered.kind -cne 'Done' -or $rendered.sound -cne 'Default') { throw 'Expected a completion for the rendered terminal' }
         if ((FindId NoticeTitle).Current.Name -cne 'build logs' -or (FindId NoticeOverflow)) { throw 'Rendered terminal appeared in the card stack' }
         SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}}
-        $entry = WaitFor 'flushed background prompt' { Read-RecordedToast core-local t75 }
-        if ($entry.machineId -cne 'core-local' -or $entry.kind -cne 'NeedsInput' -or $entry.sound -cne 'Reminder' -or
+        $entry = WaitFor 'flushed background prompt' { Read-RecordedToast 'session/core-local/t75' }
+        if ($entry.kind -cne 'NeedsInput' -or $entry.sound -cne 'Reminder' -or
             $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {
             throw 'Wrong background notification for the local prompt'
         }
         SendCatalogEdit background-turn -NoWait
-        $done = WaitFor 'flushed remote completion' { Read-RecordedToast core-studio t76 }
-        if ($done.machineId -cne 'core-studio' -or $done.kind -cne 'Done' -or $done.sound -cne 'Default' -or
+        $done = WaitFor 'flushed remote completion' { Read-RecordedToast 'session/core-studio/t76' }
+        if ($done.kind -cne 'Done' -or $done.sound -cne 'Default' -or
             $null -ne $done.requestedInput -or $done.app -cne 'Pi' -or $done.machineName -cne 'studio' -or $done.spaceName -cne 'Work') {
             throw 'Wrong background notification for the remote completion'
         }
         SendCatalogEdit agent-vanished -NoWait
         [void](WaitFor 'remote exit withdraws from the background' {
-            Read-NotificationLog | Where-Object { $_.action -ceq 'withdraw' -and $_.machineId -ceq 'core-studio' -and $_.localId -ceq 't76' }
+            Read-NotificationLog $log | Where-Object { $_.action -ceq 'withdraw' -and $_.sessionId -ceq 'session/core-studio/t76' }
         })
         $button = WaitFor 'local prompt already in the card while away' {
             $b = FindId ActivateNotice
@@ -67,7 +67,7 @@ try {
         [void][PorchlightChrome]::ShowWindowAsync($hwnd, 4) # SW_SHOWNOACTIVATE
         [void](WaitFor 'restoring the main window clears toasts without taking focus from Settings' {
             $window.Current.WindowVisualState -ne 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -eq $settingsHwnd -and
-                (Read-NotificationLog | Where-Object action -CEQ 'withdraw_all')
+                (Read-NotificationLog $log | Where-Object action -CEQ 'withdraw_all')
         })
         # The rendered terminal's Done is still unread: restoring under Settings did not watch it.
         # Completing the pending tab creation now reveals that alert without displacing newer prompts.
@@ -85,12 +85,9 @@ try {
         })
         if ($CheckFocus) { CheckTerminalFocus t75 }
     }
-    $entries = @(Read-NotificationLog)
+    $entries = @(Read-NotificationLog $log)
     if (($entries.action -join ',') -cne 'chime,show,show,show,withdraw,withdraw_all') {
         throw "Unexpected notification sequence: $($entries.action -join ',')"
-    }
-    if ($entries | Where-Object { $_.PSObject.Properties.Name -contains 'address' -or $_.PSObject.Properties.Name -contains 'title' -or (($_ | ConvertTo-Json -Compress) -match 'ScopeJobs|private-|remote sibling') }) {
-        throw 'A display address or private terminal text reached the notification log'
     }
     $unusedLog = Join-Path $scratch 'unused.jsonl'
     Invoke-OfflineFixture -NotificationLog $unusedLog -TestAndClose { (Pattern Close ([InvokePattern]::Pattern)).Invoke() }

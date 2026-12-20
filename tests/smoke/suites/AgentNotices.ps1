@@ -41,6 +41,33 @@ if ($CheckFocus) {
         CheckScope core-local Personal $personal t75
         CheckTerminalFocus t75
     }
+
+    Invoke-SmokeFixture -Instant -BeforeConnect {
+        ActivateFixtureWindow
+        $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t74'} }
+        $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t85'; resizeCount=0})
+    } -Test {
+        $toggle.Toggle()
+        [void](WaitFor 'sidebar hidden before opening Backstage' { !(FindId MachineBrowser) })
+        (Pattern SpaceBackstage ([InvokePattern]::Pattern)).Invoke()
+        [void](WaitFor 'Backstage picker focused' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+        SendFixtureKey $root Enter
+        [void](WaitFor 'Backstage covering the pane' { $state.auxiliary.focusedAddress -ceq 't85' })
+        SendAgentEvent status studio/t76 @{status=@{app='pi'; state='blocked'}}
+        WaitNotice 'Pi · Needs input' 'remote sibling' 'studio · Work'
+        $stale = Pattern ActivateNotice ([InvokePattern]::Pattern)
+        SendCatalogEdit agent-vanished -NoWait
+        [void](WaitFor 'notice withdrawn over Backstage' { !(FindId ActivateNotice) } -FastPoll)
+        $stale.Invoke()
+        [void](WaitFor 'stale feedback visible without replacing the Backstage card' {
+            $message = FindId WorkspaceStatus
+            $message -and !$message.Current.IsOffscreen -and $message.Current.Name -ceq 'That terminal is no longer available.' -and
+                $state.auxiliary.focusedAddress -ceq 't85' -and $toggle.Current.ToggleState -eq 'Off'
+        })
+        $state.auxiliary.expectDetach = $true
+        (Pattern DismissBackstage ([InvokePattern]::Pattern)).Invoke()
+        CheckTerminalFocus t74
+    }
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect {

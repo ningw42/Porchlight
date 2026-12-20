@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Porchlight.Core;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
 
@@ -13,7 +14,7 @@ internal sealed class RecordedNotificationChannel : ISystemNotificationChannel
         log = new(path, append: true) { AutoFlush = true };
     }
 
-    public event Action<TerminalRef>? Activated { add { } remove { } }
+    public event Action<TerminalSessionId>? Activated { add { } remove { } }
 
     void Append(string line)
     {
@@ -21,8 +22,8 @@ internal sealed class RecordedNotificationChannel : ISystemNotificationChannel
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { System.Diagnostics.Debug.WriteLine(ex); }
     }
 
-    public void Show(AgentNotification notice, NotificationSound sound) => Append(JsonSerializer.Serialize(new {
-        action = "show", machineId = notice.Target.MachineId, localId = notice.Target.LocalId,
+    public void Show(SystemAgentNotice notice, NotificationSound sound) => Append(JsonSerializer.Serialize(new {
+        action = "show", sessionId = notice.SessionId.Value,
         kind = notice.Kind.ToString(), sound = sound.ToString(), requestedInput = notice.RequestedInput?.ToString(),
         app = notice.App, machineName = notice.MachineName, spaceName = notice.SpaceName
     }));
@@ -32,8 +33,8 @@ internal sealed class RecordedNotificationChannel : ISystemNotificationChannel
         if (sound != NotificationSound.None) Append(JsonSerializer.Serialize(new { action = "chime", sound = sound.ToString() }));
     }
 
-    public void Withdraw(TerminalRef target) => Append(JsonSerializer.Serialize(new {
-        action = "withdraw", machineId = target.MachineId, localId = target.LocalId
+    public void Withdraw(TerminalSessionId target) => Append(JsonSerializer.Serialize(new {
+        action = "withdraw", sessionId = target.Value
     }));
 
     public void WithdrawAll() => Append("{\"action\":\"withdraw_all\"}");

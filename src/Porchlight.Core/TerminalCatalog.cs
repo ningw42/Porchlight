@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 

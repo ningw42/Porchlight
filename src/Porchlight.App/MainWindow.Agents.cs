@@ -4,8 +4,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
-using Porchlight.Multiplexer.HerdrCore;
-using AgentStatus = Porchlight.Multiplexer.AgentStatus;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 
@@ -13,13 +11,10 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
-    const string StaleAgentNotice = "That terminal is no longer available.";
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalSessionId? viewed, shownViewed;
-    TerminalSessionId? ReadyPane => card == null && viewerHost?.Mounted?.Retiring == false ? viewed : null;
-    TerminalRef? WatchTarget => ReadyPane is { } id ? HerdrCoreMultiplexer.TargetOf(id) : null;
-    bool mainActive, settingsActive, settlingActivation;
-    HashSet<(TerminalRef Target, NotificationKind Kind)>? startupBacklog;
+    TerminalSessionId? ReadyPane => viewerHost?.Mounted?.Retiring == false ? viewed : null;
+    bool mainActive, settingsActive;
 
     void SizeAttentionBadge(object sender, SizeChangedEventArgs e)
     {
@@ -29,17 +24,34 @@ public sealed partial class MainWindow
         BadgeSlot.Margin = new(gap, 0, -Math.Max(gap, trailingSpace - gap), 0);
     }
 
-    void ActivateNotification(TerminalRef target, bool fromBackground)
+    void ActivateNotification(NotificationActivation activation)
     {
         if (closing) return;
-        // A synchronous window activation must see the new selection, not mark the outgoing pane seen.
-        var id = HerdrCoreMultiplexer.SessionIdOf(target);
-        JumpTo(id);
-        if (!fromBackground) return;
+        // Select before restoring: a synchronous activation must not watch the outgoing pane.
+        switch (activation)
+        {
+            case NotificationActivation.Navigate(var id, _):
+                if (shown.FindPlacement(id) == null) RefreshSnapshot();
+                JumpTo(id);
+                break;
+            case NotificationActivation.Unavailable(var message, _):
+                ShowUnavailable(message);
+                break;
+        }
+        if (!activation.FromBackground) return;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();
         PInvoke.SetForegroundWindow((HWND)WinRT.Interop.WindowNative.GetWindowHandle(this));
-        if (viewed == id) RestorePaneFocus(viewerHost?.Mounted);
+        if (activation is not NotificationActivation.Navigate target || requested != target.SessionId) return;
+        if (ReadyPane == target.SessionId) RestorePaneFocus(viewerHost?.Mounted);
+        else focusOnReady = (activeToken, WorkspaceFocus());
+    }
+
+    void ShowUnavailable(string message)
+    {
+        viewerNotice = (message, StatusScope.Sidebar);
+        ShowStatus(message);
+        UpdateWorkspaceStatus(oneShot: true);
     }
 
     void JumpTo(TerminalSessionId id)
@@ -47,62 +59,24 @@ public sealed partial class MainWindow
         if (closing) return;
         if (!Connected || shown.FindPlacement(id) == null)
         {
-            viewerNotice = (StaleAgentNotice, StatusScope.Sidebar);
-            ShowStatus(StaleAgentNotice);
-            UpdateWorkspaceStatus(oneShot: true);
+            ShowUnavailable(NotificationCenter.StaleSessionNotice);
             return;
         }
         Apply(selection.FocusPane(id));
         DismissCard();
-        if (Status.Text == StaleAgentNotice) ShowStatus();
-        if (viewerNotice.Text == StaleAgentNotice) viewerNotice = default;
+        if (Status.Text == NotificationCenter.StaleSessionNotice) ShowStatus();
+        if (viewerNotice.Text == NotificationCenter.StaleSessionNotice) viewerNotice = default;
         ExpandMachine(selection.Machine!.Value);
         if (viewed == id && mainActive) RestorePaneFocus(viewerHost?.Mounted);
-    }
-
-    void ActivationChanged(bool activated)
-    {
-        if (closing) return;
-        // WinUI deactivates the old window before activating the next. Stop watching immediately,
-        // but let that handoff settle before delivering any notices as background arrivals.
-        if (!activated && !settlingActivation)
-        {
-            settlingActivation = true;
-            DispatcherQueue.TryEnqueue(() => { settlingActivation = false; SyncNotifications(); });
-        }
-        SyncWatch();
     }
 
     void SyncNotifications()
     {
         if (closing) return;
-        bool appForeground = mainActive || (settingsActive && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized });
-        if (settlingActivation && !appForeground) return;
-        if (notifications == null)
-        {
-            // The ledger owns all pending edges. Only silence attention observed while away
-            // that has remained uninterrupted since returning to the foreground.
-            if (session == null || (appForeground && startupBacklog == null)) return;
-            var attention = shown.Agents.Where(a => a.NeedsAttention)
-                .Select(a => (HerdrCoreMultiplexer.TargetOf(a.SessionId), a.Status == AgentStatus.NeedsInput ? NotificationKind.NeedsInput : NotificationKind.Done));
-            if (appForeground) startupBacklog!.IntersectWith(attention);
-            else startupBacklog = attention.ToHashSet();
-            return;
-        }
-        var backlog = startupBacklog;
-        startupBacklog = null;
-        notifications.SetPresence(appForeground, WatchTarget, session?.DrainNotifications(), backlog);
-    }
-
-    void StopWatching() => session?.Watch(null);
-
-    void SyncWatch()
-    {
-        session?.Watch(mainActive && !closing ? WatchTarget : null);
-        SyncNotifications();
-        // Watch can publish asynchronously. Even if the ledger is unchanged, the current
-        // pane marker may have moved. Never pull and repaint just the roster.
-        if (!updatingSelection && !closing && viewed != shownViewed) refreshes?.Post();
+        notifications?.Sync(new(mainActive, settingsActive,
+            AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized }, card != null, ReadyPane));
+        // Watching and moving the current-pane marker can invalidate the roster independently.
+        if (!updatingSelection && viewed != shownViewed) refreshes?.Post();
     }
 
     void ShowAgents(MultiplexerSnapshot snapshot)

@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Multiplexer;
@@ -515,50 +514,6 @@ public partial class WorkspaceSelectionTests
         Assert.IsNull(window.Space);
         mux.Publish(CrossMachine(late, settling: false));
         Kept(window.Refresh());
-    }
-
-    sealed class FakeMultiplexer(MultiplexerSnapshot snapshot) : IMultiplexer
-    {
-        readonly SnapshotTimeline timeline = new(snapshot);
-        public MultiplexerSnapshot CurrentSnapshot => timeline.Current;
-        public SnapshotCursor OpenCursor() => timeline.OpenCursor();
-        public void Watch(TerminalSessionId? sessionId)
-        {
-            if (sessionId == default(TerminalSessionId)) throw new ArgumentException(nameof(sessionId));
-        }
-        public ImmutableArray<AttentionChange> DrainAttention() => [];
-        public readonly Dictionary<TabId, TaskCompletionSource<CloseResult>> Closes = [];
-        public Task<CloseResult> CloseTabAsync(TabId tabId)
-        {
-            Assert.IsFalse(Closes.TryGetValue(tabId, out var prior) && !prior.Task.IsCompleted);
-            Closes[tabId] = new();
-            return Closes[tabId].Task;
-        }
-        public event Action? SnapshotChanged;
-        public TaskCompletionSource<CreateResult> Launch = new();
-        public readonly List<(MachineId? Machine, SpaceId? Space, TerminalSessionId? Hint)> Requests = [];
-
-        public Task<CreateResult> CreateSpaceAsync(MachineId machineId, TerminalSessionId? sourceSessionId = null)
-        {
-            Requests.Add((machineId, null, sourceSessionId));
-            return Launch.Task;
-        }
-
-        public Task<CreateResult> CreateTabAsync(SpaceId spaceId, TerminalSessionId? sourceSessionId = null)
-        {
-            Requests.Add((null, spaceId, sourceSessionId));
-            return Launch.Task;
-        }
-
-        public void Publish(MultiplexerSnapshot next)
-        {
-            timeline.Publish(next);
-            SnapshotChanged?.Invoke();
-        }
-
-        public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output) =>
-            throw new NotSupportedException();
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     static readonly MultiplexerCapabilities Writable = new(true, true, false);
