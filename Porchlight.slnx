@@ -14,5 +14,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj" />
     <Project Path="tests/Porchlight.Multiplexer.Tests/Porchlight.Multiplexer.Tests.csproj" />
+    <Project Path="tests/Porchlight.Multiplexer.HerdrCore.Tests/Porchlight.Multiplexer.HerdrCore.Tests.csproj" />
   </Folder>
 </Solution>

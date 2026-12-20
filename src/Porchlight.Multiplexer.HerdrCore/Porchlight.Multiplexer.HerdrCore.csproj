@@ -3,10 +3,15 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Porchlight.Core.Tests" />
+    <PackageReference Include="Microsoft.Windows.CsWin32" PrivateAssets="all" />
+    <PackageReference Include="Tomlyn" />
     <ProjectReference Include="../Porchlight.Multiplexer/Porchlight.Multiplexer.csproj" />
-    <ProjectReference Include="../Porchlight.Core/Porchlight.Core.csproj" />
+    <InternalsVisibleTo Include="Porchlight.Multiplexer.HerdrCore.Tests" />
+    <InternalsVisibleTo Include="Porchlight.FakeHc" />
+    <EmbeddedResource Include="ProgramNames.json" LogicalName="Porchlight.Multiplexer.HerdrCore.ProgramNames.json" />
+    <None Update="herdr-app-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

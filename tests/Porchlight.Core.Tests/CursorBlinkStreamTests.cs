@@ -354,22 +354,23 @@ public class CursorBlinkStreamTests
     }
 
     [TestMethod]
-    public async Task SplitQueryRepliesRemainOneSynchronousAutomaticFrameBeforeCredit()
+    public async Task SplitQuerySuffixAndNextQueryRenderTogetherBeforeWriteReturns()
     {
-        using var peer = new Peer(); await using var mux = await peer.OpenMultiplexer([Peer.Owned()]);
-        var calls = new List<string>(); ITerminalAttachment? lease = null;
+        var calls = new List<string>();
         var stream = new CursorBlinkStream(c => {
-            string text = new(c); calls.Add(text);
-            if (text.EndsWith('n')) lease!.SendAutomaticReply("\x1b[3;4R\x1b[3;4R"u8);
+            string text = new(c);
+            calls.Add(text);
+            // Model the renderer replying once for all queries completed in this callback.
+            if (text.EndsWith('n')) calls.Add("automatic reply");
         }, null);
-        await stream.StartAsync(); lease = await peer.Attach(mux, new TermControlOutput(stream));
-        await peer.Write(4, 0, "\x1b[6"u8.ToArray()); await peer.Credit(4, 3);
+        await stream.StartAsync();
+        ITerminalOutput output = new TermControlOutput(stream);
+        output.Write("\x1b[6"u8);
         await stream.SetCursorBlinkAsync(false);
-        byte[] suffix = "n\x1b[6n"u8.ToArray(); await peer.Write(4, 0, suffix);
-        CollectionAssert.AreEqual("\x1b[3;4R\x1b[3;4R"u8.ToArray(), await peer.Expect(4, 6));
-        await peer.Credit(4, suffix.Length); await peer.Fence();
-        CollectionAssert.AreEqual(new[] { "\x1b[6", "n" + Off + "\x1b[6n" }, calls);
-        await stream.CloseAsync(); await peer.Detach(lease, 4);
+        output.Write("n\x1b[6n"u8);
+        calls.Add("write returned");
+        CollectionAssert.AreEqual(new[] { "\x1b[6", "n" + Off + "\x1b[6n", "automatic reply", "write returned" }, calls);
+        await stream.CloseAsync();
     }
 
     [TestMethod]

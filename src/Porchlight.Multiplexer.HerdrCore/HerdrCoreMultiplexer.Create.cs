@@ -1,5 +1,3 @@
-using Porchlight.Core;
-
 namespace Porchlight.Multiplexer.HerdrCore;
 
 public sealed partial class HerdrCoreMultiplexer
