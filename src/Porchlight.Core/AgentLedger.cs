@@ -45,7 +45,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
 
     public bool Unwatch(TerminalRef target) => watched == target && Watch(null);
 
-    // Only the old and new rows can change. A repeated watch during repaint must not invalidate itself.
+    // A delivered prompt can retract without changing its row. A repeated watch must not invalidate itself.
     public bool Watch(TerminalRef? target)
     {
         bool changed = watched != target && watched != null && entries.TryGetValue(watched, out var prior) &&
@@ -57,9 +57,8 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         var before = entry.Status(alreadyWatching);
         if (entry.Pending != null) entry.WatchedAtEnd = true;
         MarkSeen(entry);
-        Retract(entry);
-        if (!delivered.Contains(target)) changes.Remove(target);
-        return changed || before != entry.Status(true);
+        bool retracted = Retract(entry, deliveredOnly: true);
+        return retracted || changed || before != entry.Status(true);
     }
 
     void MarkSeen(Entry entry)
@@ -149,7 +148,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                 entries.TryGetValue(target, out var entry);
                 if (entry == null || kind == CatalogEventKind.Replacement || kind == CatalogEventKind.Resync && terminal.Report.Turn < entry.Report.Turn)
                 {
-                    if (entry != null) Baseline(entry);
+                    if (entry != null) Baseline(entry, kind);
                     entries[target] = entry = new(target, machine, terminal);
                     if (kind != CatalogEventKind.Replacement && offlineViewed.Remove(target, out var viewed) && viewed <= terminal.Report.Turn)
                         entry.LastViewedTurn = viewed;
@@ -160,7 +159,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                     entry.Machine = machine;
                     entry.Terminal = terminal;
                     if (previous.Seen != entry.Report.Seen) entry.ObserveSeen(previous.Seen);
-                    if (kind == CatalogEventKind.Resync) Baseline(entry, previous);
+                    if (kind == CatalogEventKind.Resync) Baseline(entry, kind, previous);
                     else if (kind == CatalogEventKind.Rename)
                     {
                         if (entry.SettleState == Settlement.ElapsedWhileHeld) SettleTurn(entry, entry.Report.State, entry.Report.Turn);
@@ -169,7 +168,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
                     else if (kind is CatalogEventKind.Status or CatalogEventKind.Turn or CatalogEventKind.Labels or
                         CatalogEventKind.Foreground or CatalogEventKind.Title)
                     {
-                        if (entry.Report.State == null) Baseline(entry);
+                        if (entry.Report.State == null) Baseline(entry, kind);
                         else Observe(entry, previous, kind);
                     }
                 }
@@ -181,7 +180,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         {
             var entry = entries[lost];
             if (offline.Contains(lost.MachineId) && entry.LastViewedTurn is { } viewed) offlineViewed[lost] = viewed;
-            Baseline(entry); entries.Remove(lost);
+            Baseline(entry, change.For(lost)); entries.Remove(lost);
         }
         foreach (var target in offlineViewed.Keys)
             if (!offline.Contains(target.MachineId) || change.BreaksContinuity(target))
@@ -203,7 +202,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             Retract(entry);
     }
 
-    void Baseline(Entry entry, AgentReport? previous = null)
+    void Baseline(Entry entry, CatalogEventKind cause, AgentReport? previous = null)
     {
         var report = entry.Report;
         entry.CancelPending();
@@ -217,7 +216,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
             NotificationKind.Done => sameTurn && report.State == AgentStatus.Idle && entry.Unread,
             _ => false
         };
-        if (!keep) Retract(entry);
+        if (!keep) Retract(entry, deliveredOnly: cause is CatalogEventKind.Resync or CatalogEventKind.Replacement);
     }
 
     static bool NewSharedRead(Entry entry, AgentReport previous) =>
@@ -273,17 +272,29 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         if (entry.Target == watched) return;
         entry.Alert = kind;
         var t = entry.Terminal;
-        // The channel receives a batch oldest first. A replacement belongs at its latest edge, not its first.
-        changes.Remove(entry.Target);
-        changes.Add(entry.Target, new(entry.Target, new(entry.Target, kind, entry.Report.Kind, t.Program,
-            entry.Machine.DisplayName, t.Space.DisplayName, t.Title)));
+        QueueChange(entry.Target, new(entry.Target, kind, entry.Report.Kind, t.Program,
+            entry.Machine.DisplayName, t.Space.DisplayName, t.Title));
     }
 
-    void Retract(Entry entry)
+    bool Retract(Entry entry, bool deliveredOnly = false)
     {
-        if (entry.Alert == null) return;
+        if (deliveredOnly && !delivered.Contains(entry.Target))
+        {
+            entry.Alert = null;
+            changes.Remove(entry.Target);
+            return false;
+        }
+        if (entry.Alert == null) return false;
         entry.Alert = null;
-        changes[entry.Target] = new(entry.Target, null);
+        QueueChange(entry.Target, null);
+        return true;
+    }
+
+    void QueueChange(TerminalRef target, AgentNotification? notification)
+    {
+        // Raises and retractions both take their place at the latest edge, not the first.
+        changes.Remove(target);
+        changes.Add(target, new(target, notification));
     }
 
     MachineDirectory? projected;

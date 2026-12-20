@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using Porchlight.Core;
 
@@ -15,7 +16,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
     readonly Task startup = Task.CompletedTask;
     readonly CoreConnector? connector;
     Task? disposal;
-    CoreSession? session;
+    volatile CoreSession? session;
     readonly ConcurrentQueue<CoreSession.CatalogState> pending = new();
     readonly object gate = new();
     static readonly MultiplexerSnapshot Initial = MultiplexerSnapshot.Connecting(1);
@@ -45,6 +46,19 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         if (current.Snapshot.Connection == ConnectionState.Ended)
             await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
         return current.Session;
+    }
+
+    public void Watch(TerminalSessionId? sessionId)
+    {
+        if (sessionId == default(TerminalSessionId)) throw new ArgumentException("Expected a terminal session.", nameof(sessionId));
+        ForCommand().Session?.Watch(sessionId is { } id ? TryTarget(id.Value, "session") : null);
+    }
+
+    public ImmutableArray<AttentionChange> DrainAttention()
+    {
+        // Unlike the live command target, the bound session retains final retractions after Ended.
+        var changes = session?.DrainNotifications();
+        return changes is { Count: > 0 } ? [.. changes.Select(ProjectChange)] : [];
     }
 
     public Task<CloseResult> CloseTabAsync(TabId tabId)

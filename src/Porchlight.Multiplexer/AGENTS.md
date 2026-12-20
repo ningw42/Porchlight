@@ -20,6 +20,13 @@
 - Deliver raw VT bytes serially off the reader. Credit on return; flush only an uninterrupted confirmed exit. Keep automatic replies separate from user input in the same ordered stream as resize and focus.
 - Stop accepting commands when ending begins. Join output callbacks before completion. Only `Detached` is silent; disposing an attachment never ends its session.
 
+# Agent attention
+
+- Read the roster from `Agents`. Pull one-shot attention separately on `SnapshotChanged`; never infer arrivals from roster differences. Keep delivery rules and sounds in the shell.
+- Watch only a ready, uncovered pane by session ID, independently of terminal focus. Clear on null or an ineligible target. Cancel undrained raises or retract delivered alerts before `Watch` returns, even when roster publication lags.
+- Drain each session’s latest edge once, oldest first. Treat initial and replacement snapshots, resyncs and reconnects as silent baselines. Preserve final retractions after `Ended`.
+- Without agent supervision, still reject default watch IDs synchronously in every state and drain an empty array.
+
 # Observation
 
 - Treat `SnapshotChanged` as invalidation only. Pull the latest snapshot for repaint; use one single-consumer cursor per ordered fold. Serialize timeline publications, linking each revision before exposing it as current.

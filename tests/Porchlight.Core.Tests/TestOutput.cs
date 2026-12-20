@@ -14,6 +14,17 @@ static class AttachmentPeer
     internal static TerminalSessionId SessionId(this IMultiplexer mux, string address = Peer.Address) =>
         mux.CurrentSnapshot.Sessions.Values.Single(t => t.DisplayLocator == address).Id;
 
+    internal static string?[] BackstageLocators(this MultiplexerSnapshot snapshot, TerminalSessionId pane) =>
+        snapshot.Backstage.Where(b => b.OriginPaneSessionId == pane)
+            .Select(b => snapshot.Sessions[b.SessionId].DisplayLocator).ToArray();
+
+    internal static Func<Task<MultiplexerSnapshot>> Observe(this IMultiplexer mux)
+    {
+        var signals = System.Threading.Channels.Channel.CreateUnbounded<MultiplexerSnapshot>();
+        mux.SnapshotChanged += () => signals.Writer.TryWrite(mux.CurrentSnapshot);
+        return () => signals.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
+    }
+
     internal static async Task<ITerminalAttachment> Attach(this Peer peer, IMultiplexer mux, ITerminalOutput? output = null,
         string address = Peer.Address, uint channel = 4)
     {

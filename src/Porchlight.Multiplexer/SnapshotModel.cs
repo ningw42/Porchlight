@@ -105,5 +105,10 @@ public enum AgentStatus { NeedsInput, Done, Working, Idle }
 public enum InputRequest { Permission, Question, Auth }
 public sealed record AgentSnapshot(TerminalSessionId SessionId, string App, AgentStatus Status, InputRequest? RequestedInput = null)
 {
-    public bool NeedsAttention => Status is AgentStatus.NeedsInput or AgentStatus.Done;
+    public AttentionKind? AttentionKind => Status switch {
+        AgentStatus.NeedsInput => Multiplexer.AttentionKind.NeedsInput,
+        AgentStatus.Done => Multiplexer.AttentionKind.Done,
+        _ => null
+    };
+    public bool NeedsAttention => AttentionKind != null;
 }

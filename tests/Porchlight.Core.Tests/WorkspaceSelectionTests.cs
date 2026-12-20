@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Multiplexer;
@@ -521,6 +522,11 @@ public partial class WorkspaceSelectionTests
         readonly SnapshotTimeline timeline = new(snapshot);
         public MultiplexerSnapshot CurrentSnapshot => timeline.Current;
         public SnapshotCursor OpenCursor() => timeline.OpenCursor();
+        public void Watch(TerminalSessionId? sessionId)
+        {
+            if (sessionId == default(TerminalSessionId)) throw new ArgumentException(nameof(sessionId));
+        }
+        public ImmutableArray<AttentionChange> DrainAttention() => [];
         public readonly Dictionary<TabId, TaskCompletionSource<CloseResult>> Closes = [];
         public Task<CloseResult> CloseTabAsync(TabId tabId)
         {

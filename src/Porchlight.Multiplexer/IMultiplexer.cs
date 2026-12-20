@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace Porchlight.Multiplexer;
 
 public interface IMultiplexer : IAsyncDisposable
@@ -9,6 +11,16 @@ public interface IMultiplexer : IAsyncDisposable
 
     // Invalidation only. May run synchronously or on a worker; pull the latest snapshot when ready.
     event Action? SnapshotChanged;
+
+    // Watch one ready, uncovered pane independently of terminal focus. Null or an
+    // ineligible session clears the watch; a default ID always throws synchronously.
+    // Cancel pending raises or retract delivered attention before returning, even
+    // if the roster update is published later. Repeating the same watch is inert.
+    void Watch(TerminalSessionId? sessionId);
+
+    // SnapshotChanged also invalidates this outbox. Consume each session's latest
+    // edge once, oldest first. Baselines never raise; final retractions survive Ended.
+    ImmutableArray<AttentionChange> DrainAttention();
 
     // Only invalid IDs throw (synchronously). A source is a best-effort context hint.
     // Publish and signal placement before Created, and Ended before Disconnected on
