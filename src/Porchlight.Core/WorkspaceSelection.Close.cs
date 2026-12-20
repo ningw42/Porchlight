@@ -4,7 +4,7 @@ namespace Porchlight.Core;
 
 public sealed partial class WorkspaceSelection
 {
-    sealed record Close(TabId Tab, ViewerToken? Token, bool Split, string? Locator, Deadline Feedback)
+    sealed record Close(TabId Tab, bool Split, string? Locator, Deadline Feedback)
     {
         public string? Waiting;
     }
@@ -20,13 +20,12 @@ public sealed partial class WorkspaceSelection
     {
         if (CanCloseTab(tab))
         {
-            var selected = exit?.Tab == tab ? exit : null;
             var pane = (Snapshot.FindTab(tab)!.Layout as PaneNode)?.SessionId;
             var locator = pane is { } id ? Snapshot.FindSession(id)?.DisplayLocator : null;
-            var close = new Close(tab, selected?.Token, pane == null, locator, new(time, Wake));
+            var close = new Close(tab, pane == null, locator, new(time, Wake));
             close.Feedback.TryArm(FeedbackWait);
             closes.Add(tab, close);
-            if (AwaitingCreatedSelection) selected?.Suppress();
+            if (AwaitingCreatedSelection && exit?.Tab == tab) exit.Suppress();
             _ = CompleteClose(close);
         }
         return Finish();
@@ -42,9 +41,9 @@ public sealed partial class WorkspaceSelection
 
     bool CanShow(Close close, bool waiting = false)
     {
-        if (close.Token != null && exit?.Token != close.Token || exit?.Tab == close.Tab && exit.StreamLost) return false;
+        if (exit?.Tab == close.Tab && exit.StreamLost) return false;
         // A removed tab has no header for a refusal, but its trailing viewer can still be waiting.
-        if (waiting && exit?.Tab == close.Tab && !exit.Released) return true;
+        if (waiting && exit?.Tab == close.Tab && exit.Active) return true;
         return Space != null && Snapshot.FindTab(close.Tab)?.SpaceId == Space;
     }
 
@@ -77,12 +76,9 @@ public sealed partial class WorkspaceSelection
             if (notice is NoticeTransition.Keep) notice = new NoticeTransition.Clear(close.Waiting);
         }
         bool feedback = CanShow(close);
-        // A background tab may have become the selected split while the reply was in flight.
-        if (exit is { } current && current.Tab == close.Tab &&
-            (close.Token == null || current.Token == close.Token || result is CloseResult.Failed))
+        if (exit is { } current && current.Tab == close.Tab)
         {
-            if (result is CloseResult.Accepted) current.Accepted = true;
-            else if (!current.Pending) current.Moved = false;
+            current.CloseCompleted(result, Snapshot);
             Reconcile(Snapshot.FindMachine(current.Machine)!);
         }
         if (feedback && result is CloseResult.Failed failed)

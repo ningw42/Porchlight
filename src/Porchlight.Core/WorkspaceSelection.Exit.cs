@@ -13,54 +13,91 @@ public sealed partial class WorkspaceSelection
         public readonly MachineId Machine = machine.Id, Executor = pane.ExecutionMachineId;
         public readonly TerminalSessionId Pane = pane.Id;
         public readonly ViewerToken Token = token;
-        public SpaceId Space = space.Id;
-        public LayoutNode Layout = tab.Layout;
-        public LayoutNode? BeforePaneLoss;
-        public int Slot = space.Tabs.IndexOf(tab);
-        public SpaceId[] Order = [.. machine.Spaces.Select(s => s.Id)];
-        public bool Accepted, Exited, Removed, Moved, ObservedEmpty, Released, Ended, StreamLost;
-        public bool PaneFocused = true;
-        public bool Pending => Accepted || Exited || Removed;
+        public SpaceId Space { get; private set; } = space.Id;
+        public int Slot { get; private set; } = space.Tabs.IndexOf(tab);
+        public LayoutNode? BeforePaneLoss { get; private set; }
+        LayoutNode layout = tab.Layout;
+        SpaceId[] order = [.. machine.Spaces.Select(s => s.Id)];
+        bool removed, observedEmpty;
+
+        enum ViewerState { Active, Retiring, Ended, Exited, StreamLost }
+        ViewerState viewer;
+        public bool Active => viewer == ViewerState.Active;
+        public bool StreamLost => viewer == ViewerState.StreamLost;
+        public bool Exited => viewer == ViewerState.Exited;
+        public HandoffFocus PaneFocus { get; private set; } = HandoffFocus.FromPane;
+        public bool Accepted { get; private set; }
+        public bool Pending => Accepted || Exited || removed;
         public bool Follow { get; private set; } = true;
         public void Suppress() => Follow = false;
+
+        public bool TryRelease()
+        {
+            if (!Active) return false;
+            viewer = ViewerState.Retiring;
+            return true;
+        }
+
+        public bool TryFailHosting()
+        {
+            if (!Active) return false;
+            viewer = ViewerState.Ended;
+            return true;
+        }
+
+        public bool TryEndAttachment(AttachmentEndKind kind, bool focused, bool creating)
+        {
+            if (!Active && viewer != ViewerState.Retiring) return false;
+            viewer = kind switch {
+                AttachmentEndKind.Detached => ViewerState.Ended,
+                AttachmentEndKind.Exited => ViewerState.Exited,
+                _ => ViewerState.StreamLost
+            };
+            PaneFocus = focused ? HandoffFocus.FromPane : HandoffFocus.None;
+            if (StreamLost && !Accepted || Exited && creating) Suppress();
+            return true;
+        }
+
+        public void CloseCompleted(CloseResult result, MultiplexerSnapshot snapshot)
+        {
+            if (result is CloseResult.Accepted) Accepted = true;
+            // Suppression belongs to the refused attempt, not to a later independent exit.
+            else if (result is CloseResult.Failed && !Pending && Active &&
+                snapshot.FindPlacement(Pane)?.Tab.Id == Tab) Follow = true;
+        }
 
         public bool NeedsRenewal(MachineSnapshot? executor) =>
             executor?.DroppedRevision > revision || executor?.AddedRevision > revision;
 
-        public bool Disowned(MultiplexerSnapshot snapshot) => Layout.Panes().Any(id =>
+        public bool Disowned(MultiplexerSnapshot snapshot) => layout.Panes().Any(id =>
             snapshot.IsDisowned(id) || snapshot.FindBackstage(id) != null ||
             snapshot.FindPlacement(id) is { } placement && placement.Tab.Id != Tab);
 
         public void ObserveLive(MultiplexerSnapshot snapshot, MachineSnapshot owner, SpaceSnapshot destination,
             TabSnapshot live, bool closing)
         {
-            if (Removed) Suppress(); // Even the same tab ID can recover before a later background prune.
-            if (Pending || closing)
-            {
-                if (Space != destination.Id) Moved = true;
-                if (Disowned(snapshot)) Suppress();
-            }
+            if (removed || (Pending || closing) && (Space != destination.Id || Disowned(snapshot))) Suppress();
             Space = destination.Id;
             Slot = destination.Tabs.IndexOf(live);
-            Order = [.. owner.Spaces.Select(s => s.Id)];
-            if (snapshot.FindPlacement(Pane)?.Tab.Id != Tab) BeforePaneLoss ??= Layout;
+            order = [.. owner.Spaces.Select(s => s.Id)];
+            if (snapshot.FindPlacement(Pane)?.Tab.Id != Tab) BeforePaneLoss ??= layout;
             else BeforePaneLoss = null;
-            Layout = live.Layout;
+            layout = live.Layout;
         }
 
         public void ObserveRemoval(MachineSnapshot owner, SpaceSnapshot? remaining)
         {
-            Removed = true;
+            removed = true;
             if (remaining == null) return;
-            Order = [.. owner.Spaces.Select(s => s.Id)];
-            ObservedEmpty |= remaining.Tabs.IsEmpty;
-            if (ObservedEmpty && !remaining.Settling) Suppress();
+            order = [.. owner.Spaces.Select(s => s.Id)];
+            observedEmpty |= remaining.Tabs.IsEmpty;
+            if (observedEmpty && !remaining.Settling) Suppress();
         }
 
         public SpaceSnapshot? Neighbor(MultiplexerSnapshot snapshot)
         {
-            int slot = Array.IndexOf(Order, Space);
-            foreach (var id in Order.Skip(slot + 1).Concat(Order.Take(slot).Reverse()))
+            int slot = Array.IndexOf(order, Space);
+            foreach (var id in order.Skip(slot + 1).Concat(order.Take(slot).Reverse()))
                 if (snapshot.FindSpace(id) is { Tabs.IsEmpty: false } other && other.MachineId == Machine) return other;
             return null;
         }
@@ -73,12 +110,9 @@ public sealed partial class WorkspaceSelection
         if (exit?.Token != token) return Finish();
         // In particular, a close already accepted before a stream failure still counts.
         Fold();
-        if (exit is not { } current || current.Token != token || current.Ended) return Finish();
-        EndViewer(current);
-        current.PaneFocused = paneFocused;
-        current.Exited = end.Kind == AttachmentEndKind.Exited;
-        current.StreamLost = end.Kind is AttachmentEndKind.Unavailable or AttachmentEndKind.Disconnected;
-        if (current.StreamLost && !current.Accepted || current.Exited && AwaitingCreatedSelection) current.Suppress();
+        if (exit is not { } current || current.Token != token ||
+            !current.TryEndAttachment(end.Kind, paneFocused, AwaitingCreatedSelection)) return Finish();
+        ClearViewer();
         if (end.Message != null) notice = new NoticeTransition.Show(end.Message, NoticeScope.Workspace);
         Reconcile(Snapshot.FindMachine(current.Machine)!);
         return Finish();
@@ -86,19 +120,18 @@ public sealed partial class WorkspaceSelection
 
     public WorkspaceTransition ViewerHostingFailed(ViewerToken token, string message)
     {
-        if (exit is { } current && current.Token == token && !current.Released)
+        if (exit is { } current && current.Token == token && current.TryFailHosting())
         {
             // Failure to mount a cold pane does not cancel a close already sent for it.
-            EndViewer(current);
+            ClearViewer();
             if (!IsClosingTab(current.Tab) && !current.Accepted) exit = null;
             notice = new NoticeTransition.Show(message);
         }
         return Finish();
     }
 
-    void EndViewer(TabExitTracker current)
+    void ClearViewer()
     {
-        current.Ended = current.Released = true;
         Tab = null;
         Focus = null;
         viewer = new ViewerTransition.Clear();
@@ -122,7 +155,7 @@ public sealed partial class WorkspaceSelection
                     return;
                 }
                 var sibling = current.BeforePaneLoss.FindSurvivingSibling(current.Pane, live.Layout) ?? live.Layout.FirstPane();
-                Enter(machine.Id, space, live, sibling, focus: current.PaneFocused ? HandoffFocus.FromPane : HandoffFocus.None);
+                Enter(machine.Id, space, live, sibling, focus: current.PaneFocus);
                 return;
             }
             if (current.NeedsRenewal(executor) && !current.StreamLost && !current.Exited && !current.Accepted && !IsClosingTab(current.Tab))
@@ -135,6 +168,9 @@ public sealed partial class WorkspaceSelection
         Focus = null;
         if (AwaitingCreatedSelection || machine.Settling || executor?.State != MachineState.Connected || live != null)
             current.Suppress();
+        var remaining = Snapshot.FindSpace(current.Space);
+        if (remaining?.MachineId != Machine) remaining = null;
+        current.ObserveRemoval(machine, remaining);
         // A still-live pane was unplaced, not closed. The disownment edge can last just one revision.
         if (current.Disowned(Snapshot))
         {
@@ -142,21 +178,17 @@ public sealed partial class WorkspaceSelection
             Release(current);
             return;
         }
-        var remaining = Snapshot.FindSpace(current.Space);
-        if (remaining?.MachineId != Machine) remaining = null;
-        current.ObserveRemoval(machine, remaining);
         if (!current.Exited && !current.Accepted)
         {
             if (remaining == null) Release(current);
             return;
         }
-        if (!current.Follow || current.Moved || remaining?.Settling == true)
+        if (!current.Follow || remaining?.Settling == true)
         {
             Release(current);
             return;
         }
-        var focus = current.Accepted || IsClosingTab(current.Tab) ? HandoffFocus.FromClose :
-            current.PaneFocused ? HandoffFocus.FromPane : HandoffFocus.None;
+        var focus = current.Accepted || IsClosingTab(current.Tab) ? HandoffFocus.FromClose : current.PaneFocus;
         if (remaining is { Tabs.IsEmpty: false })
             Enter(machine.Id, remaining, remaining.Tabs[Math.Min(current.Slot, remaining.Tabs.Length - 1)], focus: focus);
         else if (current.Neighbor(Snapshot) is { } neighbor) Enter(machine.Id, neighbor, focus: focus);
@@ -171,8 +203,6 @@ public sealed partial class WorkspaceSelection
     {
         Tab = null;
         Focus = null;
-        if (current.Released) return;
-        current.Released = true;
-        viewer = new ViewerTransition.Release();
+        if (current.TryRelease()) viewer = new ViewerTransition.Release();
     }
 }

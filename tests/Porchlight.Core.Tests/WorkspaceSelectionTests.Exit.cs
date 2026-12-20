@@ -633,4 +633,82 @@ public partial class WorkspaceSelectionTests
         mux.Publish(offline.Next(Full, live.Machines, live.Sessions.Values, [], []));
         Selected(Left, window.Refresh(), renew: true);
     }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void SelectedCloseFeedbackSurvivesSwitchingTabsOrPanesInTheSameSpace(bool switchPane)
+    {
+        using var window = OpenWindow();
+        Publish(Project with { Tabs = [Split, Run] });
+        window.Refresh();
+        window.BeginCloseTab(Editor);
+        if (switchPane) window.FocusPane(Right); else window.ChooseTab(Shell);
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Kept(window.Refresh(), new NoticeTransition.Show("Still waiting to close this tab. Check the machine before trying again."));
+        mux.Closes[Editor].SetResult(new CloseResult.Failed("Busy."));
+        Kept(window.Refresh(), new NoticeTransition.Show("Could not confirm closing this tab. Busy."));
+        Assert.AreEqual(switchPane ? Right : Prompt, window.Focus);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void CloseAcceptanceFollowsTheTabAfterChangingPanesOrReturningToIt(bool switchPane)
+    {
+        using var window = OpenWindow();
+        Publish(Project with { Tabs = [Split, Run] });
+        var original = Selected(Left, window.Refresh()).Token;
+        window.BeginCloseTab(Editor);
+        if (switchPane) window.FocusPane(Right);
+        else
+        {
+            window.ChooseTab(Shell);
+            window.ChooseTab(Editor);
+        }
+        Kept(window.AttachmentEnded(original, Exited, true));
+        mux.Closes[Editor].SetResult(new CloseResult.Accepted());
+        Publish(Project with { Tabs = [Run] });
+        Selected(Prompt, window.Refresh(), HandoffFocus.FromClose);
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void RefusalAfterAFailedLaunchAllowsALaterIndependentExit(bool createFirst)
+    {
+        using var window = OpenWindow();
+        Publish(Project);
+        var token = Selected(Left, window.Refresh()).Token;
+        if (createFirst) window.BeginCreateTab(Work);
+        window.BeginCloseTab(Editor);
+        if (!createFirst) window.BeginCreateSpace(Remote);
+        mux.Launch.SetResult(new CreateResult.Failed("Launch failed."));
+        mux.Closes[Editor].SetResult(new CloseResult.Failed("Busy."));
+        Kept(window.Refresh(), new NoticeTransition.Show("Could not confirm closing remote/river. Busy."));
+
+        window.AttachmentEnded(token, Exited, true);
+        Publish(Project with { Tabs = [Run] });
+        Selected(Prompt, window.Refresh(), HandoffFocus.FromPane);
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void RefusalAfterDisownmentRestoresHandoffOnlyForASurvivingSplit(bool wholeTab)
+    {
+        using var window = OpenWindow();
+        Publish(Project with { Tabs = [Split, Run] });
+        var token = Selected(Left, window.Refresh()).Token;
+        window.BeginCloseTab(Editor);
+        var remaining = Project with { Tabs = [Run] };
+        mux.Publish(mux.CurrentSnapshot.Next(Full, [RemoteMachine with { Spaces = [wholeTab ? remaining : Project] }],
+            wholeTab ? [new(Prompt, Remote, "")] : [new(Left, Remote, ""), new(Prompt, Remote, "")],
+            [], [], disownedSessions: wholeTab ? [Left, Right] : [Right]));
+        mux.Closes[Editor].SetResult(new CloseResult.Failed("Busy."));
+        if (wholeTab) Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        else Kept(window.Refresh(), new NoticeTransition.Show("Could not confirm closing this tab. Busy."));
+
+        Publish(remaining); // The disownment edge is gone before the attachment reports its exit.
+        var change = window.AttachmentEnded(token, Exited, true);
+        if (wholeTab)
+        {
+            Cleared(change, new NoticeTransition.Show("Program exited.", NoticeScope.Workspace));
+            Assert.IsNull(window.Focus);
+        }
+        else Selected(Prompt, change, HandoffFocus.FromPane);
+    }
 }

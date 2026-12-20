@@ -208,12 +208,6 @@ public sealed partial class MainWindow : Window
         SettingsStatus.Visibility = Visibility.Visible;
     }
 
-    void ShowViewerNotice(string message)
-    {
-        viewerNotice = (message, StatusScope.Sidebar);
-        ShowStatus(message);
-    }
-
     void ApplyNotice(NoticeTransition notice)
     {
         switch (notice)
@@ -371,7 +365,7 @@ public sealed partial class MainWindow : Window
         try
         {
             ShowLayoutWarning(snapshot.DiagnosticWarning);
-            captureCloseFocus = ApplyViewer(change.Viewer);
+            ApplyViewer(change.Viewer, out captureCloseFocus);
             ApplyNotice(change.Notice);
             EvictRoots(snapshot);
             var selected = SelectedSpace;

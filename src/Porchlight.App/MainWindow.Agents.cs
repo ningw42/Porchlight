@@ -47,7 +47,8 @@ public sealed partial class MainWindow
         if (closing) return;
         if (!Connected || shown.FindPlacement(id) == null)
         {
-            ShowViewerNotice(StaleAgentNotice);
+            viewerNotice = (StaleAgentNotice, StatusScope.Sidebar);
+            ShowStatus(StaleAgentNotice);
             UpdateWorkspaceStatus(oneShot: true);
             return;
         }

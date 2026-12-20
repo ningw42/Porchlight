@@ -27,7 +27,7 @@ public class SpaceLayoutTests
         Assert.AreEqual("t3", dir.TerminalsIn(local, new("sp2", "Porchlight")).Single().Address);
         CollectionAssert.AreEqual(new[] { "studio/t4", "studio/t3", "studio/t1", "studio/t5" },
             dir.TerminalsIn(remote, new("sp1", "Remote work")).Select(t => t.Address).ToArray());
-        Assert.IsNull(dir.LocateRoot(new(remote.Id, "t2")).Space);
+        Assert.IsFalse(dir.ContainsRoot(new(remote.Id, "t2")));
     }
 
     [TestMethod]

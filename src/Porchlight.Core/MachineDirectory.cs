@@ -111,15 +111,8 @@ public sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnlyL
         ? PendingPlacements.Contains(target)
         : IsAvailable(machine.Id) && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
 
-    public (Machine? Owner, TerminalSpace? Space) LocateRoot(TerminalRef target)
-    {
-        if (FindMachine(target.MachineId) is not { Available: true } owner) return (null, null);
-        return (owner, On(owner).FirstOrDefault(t => t.Target == target)?.Space);
-    }
-
-    public IReadOnlyList<LiveTerminal> TerminalsIn(Machine machine, TerminalSpace space) => TabsInSpace(machine, space.Id);
-    internal LiveTerminal[] TabsInSpace(Machine machine, string spaceId) =>
-        On(machine).Where(t => t.Space.Id == spaceId).ToArray();
+    public IReadOnlyList<LiveTerminal> TerminalsIn(Machine machine, TerminalSpace space) =>
+        On(machine).Where(t => t.Space.Id == space.Id).ToArray();
 
     internal static GatewayRoutes ReadRoutes(CoreIdentity gateway, JsonElement? listing)
     {

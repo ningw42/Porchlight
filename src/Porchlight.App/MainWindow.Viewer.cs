@@ -38,8 +38,9 @@ public sealed partial class MainWindow
         else if (changed && Status.Text == failure) ShowStatus();
     }
 
-    bool ApplyViewer(ViewerTransition change)
+    void ApplyViewer(ViewerTransition change, out bool captureCloseFocus)
     {
+        captureCloseFocus = false;
         switch (change)
         {
             case ViewerTransition.Clear:
@@ -66,15 +67,13 @@ public sealed partial class MainWindow
                 closeFocus = null;
                 activeToken = select.Token;
                 RequestViewer(select.Pane, focus, select.Renew);
-                if (viewerNotice.Text is { } kept) ShowStatus(kept, viewerNotice.Scope);
-                return focus == HandoffFocus.FromClose && viewed == null;
+                captureCloseFocus = focus == HandoffFocus.FromClose && viewed == null;
+                break;
         }
-        return false;
     }
 
     void RequestViewer(TerminalSessionId? target, HandoffFocus focus = HandoffFocus.None, bool renew = false)
     {
-        // A drop and reconnect can share a repaint. The same Root then needs a fresh attachment.
         if (requested == null && target == null) return;
         requested = target;
         StopWatching(); // Stop attributing turns to the outgoing Root before XAML moves focus or lays out its successor.
@@ -87,8 +86,9 @@ public sealed partial class MainWindow
             SyncWatch();
             return;
         }
+        // A drop and reconnect can share a repaint. The same Root then needs a fresh attachment.
         if (renew) EvictRoot(id);
-        ShowStatus();
+        ShowStatus(viewerNotice.Text ?? "", viewerNotice.Scope);
         // Both visibility changes for a warm switch belong to this XAML turn.
         _ = ShowRoot(id, activeToken, focus);
         if (viewed == null) SyncWatch();
