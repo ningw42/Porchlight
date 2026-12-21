@@ -112,11 +112,11 @@ public partial class WorkspaceSelectionTests
         Assert.IsNull(change.Card);
     }
 
-    static void Cleared(WorkspaceTransition change, NoticeTransition? notice = null)
+    static void Cleared(WorkspaceTransition change, NoticeTransition? notice = null, TerminalSessionId? card = null)
     {
         Assert.IsInstanceOfType<ViewerTransition.Clear>(change.Viewer);
         Assert.AreEqual(notice ?? new NoticeTransition.Clear(), change.Notice);
-        Assert.IsNull(change.Card);
+        Assert.AreEqual(card, change.Card);
     }
 
     static readonly MultiplexerSnapshot Connecting = MultiplexerSnapshot.Connecting(1);
@@ -269,16 +269,22 @@ public partial class WorkspaceSelectionTests
             settling ? BothMachines : [.. BothMachines, new(Child, Remote, "")],
             settling ? [] : [new(Child, Home, Other, Map)], [], launch: new(Remote, Child, Exact: true, Settling: settling));
 
-    [TestMethod, DataRow(false), DataRow(true)]
-    public void ExactBackstageWaitsForItsOriginThenEntersThatSpaceOnce(bool browse)
+    MultiplexerSnapshot WaitForBackstageOrigin(WorkspaceSelection window)
     {
-        using var window = OpenWindow(browse);
         var pending = CrossMachine(Connecting, settling: true);
         mux.Publish(pending);
         Kept(window.Refresh());
         Assert.AreEqual(Remote, window.Machine);
         clock.Advance(TimeSpan.FromSeconds(4));
         Kept(window.Refresh());
+        return pending;
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void ExactBackstageWaitsForItsOriginThenEntersThatSpaceOnce(bool browse)
+    {
+        using var window = OpenWindow(browse);
+        var pending = WaitForBackstageOrigin(window);
         var live = CrossMachine(pending, settling: false);
         mux.Publish(live);
         var change = window.Refresh();
@@ -287,6 +293,21 @@ public partial class WorkspaceSelectionTests
         Assert.AreEqual(Other, window.Space);
         clock.Advance(TimeSpan.FromSeconds(2));
         Assert.AreEqual(2, wakes);
+        Kept(window.Refresh());
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void ExactBackstageWithoutSpaceLineageWaitsThenEntersOnlyTheOriginMachine(bool browse)
+    {
+        using var window = OpenWindow(browse);
+        var pending = WaitForBackstageOrigin(window);
+        mux.Publish(pending.Next(default, [RemoteMachine, Local], [.. BothMachines, new(Child, Remote, "")],
+            [new(Child, Home)], [], launch: new(Remote, Child, Exact: true)));
+        Cleared(window.Refresh(), card: browse ? null : Child);
+        Assert.AreEqual(Home, window.Machine);
+        Assert.IsNull(window.Space);
+        Assert.IsNull(window.Tab);
+        Assert.IsNull(window.Focus);
         Kept(window.Refresh());
     }
 
@@ -645,7 +666,7 @@ public partial class WorkspaceSelectionTests
     }
 
     [TestMethod, DataRow(true, true), DataRow(true, false), DataRow(false, true), DataRow(false, false)]
-    public void OnlyConfirmedPlacementEntersTheFirstSplitPaneAndOnlyNewSpacesExpand(bool newSpace, bool snapshotFirst)
+    public void OnlyConfirmedPlacementEntersTheFirstSplitPaneAndOnlyNewSpacesExpand(bool newSpace, bool refreshBeforeConfirmation)
     {
         using var window = OpenWindow(browse: newSpace);
         var live = Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], [], launch: new(Remote));
@@ -655,17 +676,9 @@ public partial class WorkspaceSelectionTests
         Assert.IsTrue(window.IsCreating);
         window.CancelStartup(); // Peeking at the Backstage picker is not navigation.
         var placed = Placed(live, newSpace);
-        if (snapshotFirst)
-        {
-            mux.Publish(placed);
-            Kept(window.Refresh());
-        }
-        else
-        {
-            // Even an acknowledged launch cannot complete the task before placement.
-            Kept(window.Refresh());
-            mux.Publish(placed);
-        }
+        mux.Publish(placed);
+        if (refreshBeforeConfirmation) Kept(window.Refresh());
+        Assert.AreSame(refreshBeforeConfirmation ? placed : live, window.Snapshot);
         Assert.AreEqual(newSpace ? null : Left, window.Focus);
         var space = newSpace ? NewSpace : Work;
         mux.Launch.SetResult(new CreateResult.Created(space, NewTab));
@@ -764,6 +777,31 @@ public partial class WorkspaceSelectionTests
         Selected(Prompt, window.Refresh());
         Assert.IsTrue(window.IsCreating);
         Assert.IsFalse(window.AwaitingCreatedSelection);
+    }
+
+    [TestMethod]
+    public void CreatedWithoutPublishedPlacementEndsCreationWithoutChangingSelection()
+    {
+        using var window = OpenWindow();
+        var live = WritableWorkspace();
+        mux.Publish(live);
+        window.Refresh();
+        window.FocusPane(Prompt);
+        window.BeginCreateTab(Work);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Kept(window.Refresh(), new NoticeTransition.Show(Slow));
+
+        // Deliberately violate the adapter contract: no placement preceded Created.
+        mux.Launch.SetResult(new CreateResult.Created(Work, NewTab));
+        Kept(window.Refresh(), new NoticeTransition.Clear(Slow));
+        Assert.AreEqual(Shell, window.Tab);
+        Assert.AreEqual(Prompt, window.Focus);
+        Assert.IsFalse(window.IsCreating);
+        Assert.IsFalse(window.AwaitingCreatedSelection);
+        Assert.IsTrue(window.CanCreateTab(Work));
+
+        mux.Publish(Placed(live, newSpace: false));
+        Kept(window.Refresh());
     }
 
     public enum StalePlacement { Gone, Moved, OtherSpace, OtherMachine }

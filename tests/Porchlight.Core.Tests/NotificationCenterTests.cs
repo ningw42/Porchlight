@@ -181,6 +181,56 @@ public class NotificationCenterTests
             new AgentSnapshot(n.SessionId, n.App, n.Kind == AttentionKind.Done ? AgentStatus.Done : AgentStatus.NeedsInput))));
     }
 
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void MachineReconnectDoesNotReplayTheAttentionRosterButDeliversFreshArrivals(bool foreground)
+    {
+        var center = new NotificationCenter(mux, card, system);
+        Roster(Done, Prompt);
+        Raise(Done, Prompt);
+        center.Sync(Away);
+        Assert.AreEqual(new InAppNoticeView(Prompt, 1), card.View);
+        Assert.HasCount(2, system.Shown);
+
+        var online = mux.CurrentSnapshot;
+        var machine = online.Machines.Single();
+        var offline = online.Next(default, [machine with { State = MachineState.Unavailable, Spaces = [] }], [], [], []);
+        mux.Publish(offline);
+        mux.Queue(new AttentionChange.Retracted(Left));
+        mux.Queue(new AttentionChange.Retracted(Right));
+        center.Sync(Away);
+        Assert.IsNull(card.View);
+        CollectionAssert.AreEquivalent(new[] { Left, Right }, system.Withdrawals);
+
+        int renders = card.Views.Count;
+        var presence = foreground ? Main : Away;
+        center.Sync(presence);
+        mux.Publish(offline.Next(default, online.Machines, online.Sessions.Values, [], online.Agents));
+        center.Sync(presence);
+        Assert.IsTrue(card.Views.Skip(renders).All(view => view == null));
+        Assert.IsEmpty(card.Announcements);
+        Assert.IsEmpty(system.Chimes);
+        Assert.HasCount(2, system.Shown);
+
+        var fresh = Notice(Left, AttentionKind.NeedsInput);
+        Roster(fresh, Prompt);
+        Raise(fresh);
+        center.Sync(presence);
+        Assert.AreEqual(new InAppNoticeView(fresh, 0), card.View);
+        if (foreground)
+        {
+            Assert.AreSame(fresh, card.Announcements.Single());
+            Assert.AreEqual(NotificationSound.Reminder, system.Chimes.Single());
+            Assert.HasCount(2, system.Shown);
+        }
+        else
+        {
+            Assert.IsEmpty(card.Announcements);
+            Assert.IsEmpty(system.Chimes);
+            Assert.HasCount(3, system.Shown);
+            Assert.AreEqual((SystemAgentNotice.From(fresh), NotificationSound.Reminder), system.Shown.Last());
+        }
+    }
+
     [TestMethod]
     [DataRow(false, false, false)]
     [DataRow(true, false, false)]
