@@ -130,6 +130,10 @@ function SpaceItem($machine, $space) {
 function SpacePattern($machine, $space) {
     (WaitFor "$machine / $space" { SpaceItem $machine $space }).GetCurrentPattern([SelectionItemPattern]::Pattern)
 }
+function HasExecutionBadge($row, $icon, $machine) {
+    $badges = $row.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, $machine))
+    $badges.Count -eq 1 -and $badges[0].Current.AutomationId -ceq $icon -and !$badges[0].Current.IsOffscreen
+}
 function StatusHidden {
     $status = FindId Status
     !$status -or $status.Current.IsOffscreen

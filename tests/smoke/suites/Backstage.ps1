@@ -24,11 +24,6 @@ function Results {
     if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
 }
 
-function HasExecutionBadge($row, $icon, $machine) {
-    $badges = $row.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, $machine))
-    $badges.Count -eq 1 -and $badges[0].Current.AutomationId -ceq $icon -and !$badges[0].Current.IsOffscreen
-}
-
 function CheckGroupHeader($name) {
     $byName = [PropertyCondition]::new([AutomationElement]::NameProperty, $name)
     # The flyout can still be sliding when UIA first exposes its children.

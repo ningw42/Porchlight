@@ -66,7 +66,7 @@ function OpenBackstage {
         if (!$list -or !(FindId BackstageSearch).Current.HasKeyboardFocus) { return }
         $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
         $rows.Count -eq 2 -and $rows[0].Current.Name -ceq 'Zinc' -and $rows[1].Current.Name -ceq 'Argon' -and
-            (FindId RemoteExecutionIcon $rows[0]).Current.Name -ceq 'Alpine'
+            (HasExecutionBadge $rows[0] RemoteExecutionIcon Alpine)
     })
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'VT zinc:6')
