@@ -43,20 +43,20 @@
 
 # Creation
 
-- Check `terminal.run` support before decoding targets. Split space IDs at the first slash; ignore unrecognized source hints.
+- Under the session gate, check shutdown, then `terminal.run` support, then decode the destination. Split space IDs at the first slash in `HerdrCoreMultiplexer`; ignore unrecognized source hints.
 - Hold one launch slot through reply and up to 30s of placement confirmation. Pin the machine ID and `porchlight.space` label with `no_parent: true`; retry a followed folder at home only on definite spawn failure, preserving the original launch colors.
 - With an adapter bound, confirm shell creation only after publishing the matching directory. A launch reply can race an intermediate placement inside a batch.
 - Return confirmed space and tab keys from the pinned route.
 
 # Tab closure
 
-- Check `terminal.kill` support before decoding a tab token. Under the session gate, check shutdown, capability, then the live placed root and route.
+- Decode tab tokens without throwing. Under the session gate, check shutdown, then `terminal.kill` support, then the live placed root and route.
 - Keep one kill slot independent of launches until reply or disconnect; never time out or retry. A non-object success result disconnects with the slot still pending. Cancel crossing mutation replies during shutdown.
 - Report acceptance without changing placement or attachments.
 
 # Attachments
 
-- Decode opaque session tokens without throwing. Report non-live connections as disconnected and unknown tokens on live connections as unavailable.
+- Decode session tokens without throwing. Report `Disconnected` for non-live or stopping sessions before rejecting unknown tokens as `Unavailable`.
 - Infer the slot and revalidate both routes under the session gate. A published snapshot can already be stale.
 - Reserve one attachment slot per placed terminal and one shared Backstage slot under the session gate. Only Backstage attachments have an origin machine ID. Pin the execution route by ID and track the current Backstage origin across resyncs. Losing either route is silent, even on a stale attach; disowning a live session on connected machines is unavailable.
 - Preserve per-attachment command order across grants. Send `automatic_input` only when both `hello` and `terminal.attach` negotiated it.
@@ -84,6 +84,7 @@
 - During catalog replacement, suppress detach-driven captures until the ledger matches the new directory. Never pair new placements with old agents.
 - Flush every captured publisher outside the session gate, including on final detach. Drain in capture order after each frame, even if a later line fails to parse.
 - Serialize timeline publication and the live command target swap under the adapter gate, including startup and shutdown. Signal outside both gates.
+- Suppress the command session as soon as disposal starts, even during the first live signal. Ignore `Watch` and reject new attachments and mutations.
 - Clear the subscriber and capture the disconnect diagnostic with the empty catalog before `GatewayEnded`.
 - Return disconnected create and close results only after signaling `Ended` on failure: join startup before binding or `GatewayEnded` afterward, never renderer teardown. While connecting, reject immediately.
 - Drain live captures through `Next` before signaling `Ended` and completing the gateway. A projection failure overrides graceful detach. Join publishers and renderers on disposal, not on disconnect.

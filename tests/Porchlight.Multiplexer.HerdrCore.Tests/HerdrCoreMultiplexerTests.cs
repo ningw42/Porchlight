@@ -219,23 +219,34 @@ public class HerdrCoreMultiplexerTests
         using var signal = new CallbackGate();
         var timeout = TimeSpan.FromSeconds(4);
         mux.SnapshotChanged += () => { if (mux.CurrentSnapshot.Connection == ConnectionState.Connected) signal.Block(); };
-        await peer.Hello();
-        await peer.Call("events.subscribe");
-        await peer.Subscribe();
+        await peer.Hello(label: true);
+        await peer.Reply((await peer.Request("events.subscribe")).Id, new { channel = 9, seq = 80, terminals = new[] { Unread() } });
         Task<CreateResult> space, tab;
+        Task<CloseResult> close;
         Task shutdown;
         try
         {
             await signal.Entered.WaitAsync(timeout);
+            var live = mux.CurrentSnapshot;
+            var agent = live.Agents.Single();
+            Assert.AreEqual(Status.Done, agent.Status);
             shutdown = mux.DisposeAsync().AsTask();
+            Assert.ThrowsExactly<ArgumentException>(() => mux.Watch(default(TerminalSessionId)));
+            mux.Watch(agent.SessionId);
+            mux.Watch(null);
+            Assert.AreSame(live, mux.CurrentSnapshot);
+            Assert.IsEmpty(mux.DrainAttention());
+            close = mux.CloseTabAsync(live.FindPlacement(agent.SessionId)!.Tab.Id);
             space = mux.CreateSpaceAsync(new("invalid/machine"));
             tab = mux.CreateTabAsync(new("invalid-space"));
             var attachment = mux.Attach(new("foreign"), new(24, 80), new TestOutput());
             Assert.AreEqual(AttachmentEndKind.Disconnected, (await attachment.Completion.WaitAsync(timeout)).Kind);
+            Assert.IsFalse(close.IsCompleted);
             Assert.IsFalse(space.IsCompleted);
             Assert.IsFalse(tab.IsCompleted);
         }
         finally { signal.Release(); }
+        Assert.AreEqual(new CloseResult.Disconnected(), await close.WaitAsync(timeout));
         Assert.AreEqual(new CreateResult.Disconnected(), await space.WaitAsync(timeout));
         Assert.AreEqual(new CreateResult.Disconnected(), await tab.WaitAsync(timeout));
         Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);

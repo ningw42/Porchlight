@@ -9,14 +9,6 @@ internal sealed partial class CoreSession
 
     (string MachineId, Task<CreateResult> Task)? creation;
 
-    static (string MachineId, string LocalId)? TrySpace(SpaceId id)
-    {
-        int slash = id.Value.IndexOf('/');
-        if (slash < 1 || slash == id.Value.Length - 1) return null;
-        var machine = id.Value[..slash];
-        return Machine.ValidId(machine) ? (machine, id.Value[(slash + 1)..]) : null;
-    }
-
     // Hold the slot through placement, not just the RPC. A kill has its own independent slot.
     internal Task<CreateResult> CreateShellAsync(MachineId? machine, SpaceId? space, TerminalRef? source, TerminalDisplay? display)
     {
@@ -28,7 +20,7 @@ internal sealed partial class CoreSession
             string? spaceId = null;
             if (space is { } id)
             {
-                if (TrySpace(id) is not { } target) return Failed(MissingSpace);
+                if (HerdrCoreMultiplexer.TrySpace(id) is not { } target) return Failed(MissingSpace);
                 (machineId, spaceId) = target;
             }
             else if (machine is { } owner && Machine.ValidId(owner.Value)) machineId = owner.Value;
