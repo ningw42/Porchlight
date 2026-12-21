@@ -43,7 +43,7 @@ function CheckCatalogOrder {
     CheckOrder TerminalTabs 'TerminalTab-' 'TerminalTab-z@nine,TerminalTab-a@two'
 }
 
-function CheckStreamLoss($message) {
+function CheckAttachmentFailure($message) {
     [void](WaitFor "workspace cleared without handoff: $message" {
         (FindId Status).Current.Name -ceq $message -and !(StatusHidden) -and
             (FindId MachineBrowser).Current.IsEnabled -and (Selected Space-z:work) -and
@@ -117,14 +117,32 @@ function MinimizeFixture {
     $window
 }
 
-function CheckNotificationLog($path, $expectedActions) {
+function FindNotification($action, $session) {
+    Read-NotificationLog $log | Where-Object { $_.action -ceq $action -and $_.sessionId -ceq $session }
+}
+
+$chime = @{ action = 'chime'; sound = 'Reminder' }
+function ExpectedPrompt($session) {
+    @{ action = 'show'; sessionId = $session; kind = 'NeedsInput'; sound = 'Reminder'; requestedInput = $null
+        app = 'Pi'; machineName = 'Zephyr'; spaceName = 'Work' }
+}
+function CheckNotificationLog($path, [hashtable[]]$expected) {
     $entries = @(Read-NotificationLog $path)
-    if (($entries | ConvertTo-Json -Compress) -match 'Zephyr/t91') { throw 'A raw display locator reached the notification log' }
-    if (($entries.action -join ',') -cne $expectedActions) { throw "Expected notification actions '$expectedActions'" }
+    if ($entries.Count -ne $expected.Count) { throw "Expected $($expected.Count) notification records, got $($entries.Count)" }
+    # Allow only these flat fields and scalar values, never locators or nested backend IDs.
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        $names = @($entries[$i].PSObject.Properties.Name)
+        if ($names.Count -ne $expected[$i].Count) { throw "Unexpected fields in notification record $i" }
+        foreach ($key in $expected[$i].Keys) {
+            if ($key -cnotin $names -or ![object]::Equals($entries[$i].$key, $expected[$i][$key])) {
+                throw "Invalid $key in notification record $i"
+            }
+        }
+    }
 }
 
 function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments = @(), [switch]$ExpectLaunchError,
-    [string]$ExpectedActions = '') {
+    [hashtable[]]$ExpectedNotifications = @()) {
     $name = 'porchlight-mux-' + [guid]::NewGuid().ToString('N')
     $pipe = [NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
     $log = Join-Path $env:TEMP "$name.jsonl"
@@ -156,7 +174,7 @@ function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments
             if (Test-Path -LiteralPath $log) { throw 'Invalid launch created a notification log' }
         } else {
             # Include withdrawals and any late writes flushed during shutdown.
-            CheckNotificationLog $log $ExpectedActions
+            CheckNotificationLog $log $ExpectedNotifications
         }
     } finally {
         $pipe.Dispose()
@@ -223,7 +241,7 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
 
 Invoke-MultiplexerFixture {
     Step reject
-    CheckStreamLoss 'Pane access refused.'
+    CheckAttachmentFailure 'Pane access refused.'
     SelectItem 'TerminalTab-a@two'
     CheckPane 'a@two' 'amber:4'
     [void](WaitFor 'cleared refusal' { StatusHidden })
@@ -236,7 +254,7 @@ Invoke-MultiplexerFixture {
     SelectItem 'TerminalTab-a@two'
     CheckPane 'a@two' 'amber:4'
     Step lose-stream
-    CheckStreamLoss 'Pane stream interrupted.'
+    CheckAttachmentFailure 'Pane stream interrupted.'
     Step remove-lost-tab
     [void](WaitFor 'no exit handoff even after layout removal' {
         (TabsMatch @('Zulu') '') -and !(FindId PaneHost).Current.Name
@@ -246,20 +264,23 @@ Invoke-MultiplexerFixture {
     Step warm-sibling
 }
 
-Invoke-MultiplexerFixture -ExtraArguments '--select=amber:4' -ExpectedActions 'show,withdraw' -Test {
+Invoke-MultiplexerFixture -ExtraArguments '--select=amber:4' -ExpectedNotifications @(
+    (ExpectedPrompt 'olive:7')
+    @{ action = 'withdraw'; sessionId = 'olive:7' }
+) -Test {
     Step renewal
     CheckPane 'a@two' 'amber:4'
     $window = MinimizeFixture
     Step before-drop
     [void](WaitFor 'background Zulu notice and toast before the drop' {
         (FindId NoticeTitle).Current.Name -ceq 'private-Zulu' -and
-            (Read-NotificationLog $log | Where-Object { $_.action -ceq 'show' -and $_.sessionId -ceq 'olive:7' })
+            (FindNotification 'show' 'olive:7')
     })
     Step drop-machine
     [void](WaitFor 'Zephyr unavailable, pane cleared and Zulu attention retracted' {
         (FindId MachineGroup-z:9).Current.Name -ceq 'Zephyr, Reconnecting' -and !(FindId Space-z:work) -and
             !(FindId PaneHost).Current.Name -and !(FindId ActivateNotice) -and
-            (Read-NotificationLog $log | Where-Object { $_.action -ceq 'withdraw' -and $_.sessionId -ceq 'olive:7' })
+            (FindNotification 'withdraw' 'olive:7')
     })
     Step reconnect
     [void](WaitFor 'reconnected attention roster while still minimized' {
@@ -278,7 +299,7 @@ Invoke-MultiplexerFixture -ExtraArguments '--select=amber:4' -ExpectedActions 's
     Step renewed
 }
 
-Invoke-MultiplexerFixture -ExpectedActions 'chime,show,withdraw_all' -Test {
+Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'amber:4'), @{ action = 'withdraw_all' }) -Test {
     Step catalog
     [void](WaitFor 'browsable catalog before settings' { (FindId MachineBrowser).Current.IsEnabled -and (FindId 'TerminalTab-a@two') })
     SelectItem 'TerminalTab-a@two'
@@ -419,7 +440,7 @@ Invoke-MultiplexerFixture -ExpectedActions 'chime,show,withdraw_all' -Test {
     $window = MinimizeFixture
     Step background
     [void](WaitFor 'title-free background alert for the opaque session' {
-        Read-NotificationLog $log | Where-Object { $_.action -ceq 'show' -and $_.sessionId -ceq 'amber:4' }
+        FindNotification 'show' 'amber:4'
     })
     $window.SetWindowVisualState('Normal')
     ActivateFixtureWindow
@@ -432,7 +453,7 @@ Invoke-MultiplexerFixture -ExpectedActions 'chime,show,withdraw_all' -Test {
     CheckPane 'z@nine' 'olive:7'
 }
 
-Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -ExpectedActions 'chime' -Test {
+Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -ExpectedNotifications $chime -Test {
     Step offline
     [void](WaitFor 'adapter guidance for offline launch target' {
         (FindId Status).Current.Name -ceq 'Wait for Mesa.' -and !(FindId TerminalTabs).Current.IsEnabled -and
