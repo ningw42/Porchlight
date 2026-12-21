@@ -55,6 +55,12 @@ internal sealed class FakeMultiplexer(MultiplexerSnapshot snapshot) : IMultiplex
         return Closes[tabId].Task;
     }
     public event Action? SnapshotChanged;
+    public TerminalDisplay? LaunchDisplay { get; private set; }
+    public void SetLaunchDisplay(TerminalDisplay display)
+    {
+        ArgumentNullException.ThrowIfNull(display);
+        LaunchDisplay = display;
+    }
     public TaskCompletionSource<CreateResult> Launch = new();
     public readonly List<(MachineId? Machine, SpaceId? Space, TerminalSessionId? Hint)> Requests = [];
 
@@ -76,7 +82,38 @@ internal sealed class FakeMultiplexer(MultiplexerSnapshot snapshot) : IMultiplex
         SnapshotChanged?.Invoke();
     }
 
-    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output) =>
-        throw new NotSupportedException();
+    public readonly Dictionary<TerminalSessionId, TerminalDisplay?> Displays = [];
+    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output, TerminalDisplay? display = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(sessionId, default);
+        ArgumentOutOfRangeException.ThrowIfEqual(initialSize, default);
+        ArgumentNullException.ThrowIfNull(output);
+        Assert.IsNotNull(CurrentSnapshot.FindSession(sessionId));
+        Displays.Add(sessionId, display);
+        return new DisplayAttachment(this, sessionId);
+    }
+
+    sealed class DisplayAttachment(FakeMultiplexer owner, TerminalSessionId id) : ITerminalAttachment
+    {
+        readonly TaskCompletionSource<AttachmentEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsEnding => Completion.IsCompleted;
+        public Task<bool> Ready => Task.FromResult(true);
+        public Task<AttachmentEnd> Completion => ended.Task;
+        public void SendInput(ReadOnlySpan<byte> bytes) => Assert.Fail("Unexpected input");
+        public void SendAutomaticReply(ReadOnlySpan<byte> bytes) => Assert.Fail("Unexpected reply");
+        public void Resize(TerminalSize size) => Assert.Fail("Unexpected grid change");
+        public void Focus(bool focused) => Assert.Fail("Unexpected focus change");
+        public void UpdateDisplay(TerminalDisplay display)
+        {
+            ArgumentNullException.ThrowIfNull(display);
+            if (!IsEnding) owner.Displays[id] = display;
+        }
+        public ValueTask DisposeAsync()
+        {
+            if (ended.TrySetResult(new(AttachmentEndKind.Detached, null))) owner.Displays.Remove(id);
+            return ValueTask.CompletedTask;
+        }
+    }
+
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

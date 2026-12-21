@@ -23,10 +23,12 @@ internal sealed partial class PaneConnection : ITerminalConnection
     ITerminalAttachment? attachment;
     bool releasing, covered, hidden;
     TerminalSize size = new(30, 80), sent;
+    TerminalDisplay display;
 
     internal PaneConnection(IMultiplexer multiplexer, TerminalSessionId target, TerminalOptions initial)
     {
         this.multiplexer = multiplexer; this.target = target;
+        display = initial.Scheme.ToDisplay();
         output = new(Render, initial.Blink);
     }
 
@@ -53,7 +55,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
             // No native work runs inline here, nor can the first DATA beat the initial mode.
             _ = ObserveLocal(output.StartAsync());
             sent = size;
-            attachment = stream = multiplexer.Attach(target, size, new TermControlOutput(output));
+            attachment = stream = multiplexer.Attach(target, size, new TermControlOutput(output), display);
         }
         bool ok = await stream.Ready;
         lock (gate)
@@ -102,6 +104,16 @@ internal sealed partial class PaneConnection : ITerminalConnection
             else if (!covered && !hidden) attachment.SendInput(Encoding.UTF8.GetBytes(data));
         }
     }
+    internal void UpdateDisplay(TerminalDisplay next)
+    {
+        lock (gate)
+        {
+            if (releasing) return;
+            display = next;
+            attachment?.UpdateDisplay(next);
+        }
+    }
+
     public void Resize(uint r, uint c)
     {
         if (r is 0 or > ushort.MaxValue || c is 0 or > ushort.MaxValue) return;

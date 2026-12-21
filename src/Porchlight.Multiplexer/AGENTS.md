@@ -6,6 +6,7 @@
 
 # Creation
 
+- Keep launch colors local to one client. Capture them per creation attempt without changing the catalog; cell pixels belong to a view.
 - Gate new spaces and tabs independently. Target the machine or space, respectively; a source session is only a context hint.
 - Reject default IDs synchronously. Return runtime failures as safe messages. Publish and signal placement before confirming space and tab IDs, and `Ended` before reporting connection loss. Only the snapshot carries disconnect status.
 
@@ -17,7 +18,7 @@
 # Attachments
 
 - Target a terminal session, never its tab, space or placement role. Reject invalid arguments synchronously; report runtime failures through the same non-faulting handle regardless of timing.
-- Deliver raw VT bytes serially off the reader. Credit on return; flush only an uninterrupted confirmed exit. Keep automatic replies separate from user input in the same ordered stream as resize and focus.
+- Deliver raw VT bytes serially off the reader. Credit on return; flush only an uninterrupted confirmed exit. Keep automatic replies separate from user input in the same ordered stream as resize, focus and display changes. Display facts never claim size leadership.
 - Stop accepting commands when ending begins. Join output callbacks before completion. Only `Detached` is silent; disposing an attachment never ends its session.
 
 # Agent attention

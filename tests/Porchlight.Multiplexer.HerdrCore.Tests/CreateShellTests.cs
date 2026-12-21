@@ -351,16 +351,27 @@ public class CreateShellTests
     {
         using var p = new Peer(); await using var s = await Connect(p);
         await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
+        mux.SetLaunchDisplay(new(new(1, 2, 3), new(30, 30, 46), new(245, 224, 220)));
         var launch = mux.CreateTabAsync(new("remote-id/sp1"), new("session/remote-id/t74"));
         var (id, args) = await p.Request("terminal.run");
+        var display = args.GetProperty("display");
+        Assert.AreEqual("#1e1e2e", display.GetProperty("bg").GetString());
+        mux.SetLaunchDisplay(new(default, new(255, 255, 255), default));
         Task MissingFolder(int call) => p.Refuse(call, "spawn_failed", "missing working directory");
         await MissingFolder(id);
         var (retry, home) = await p.Request("terminal.run");
         Assert.AreEqual("/remote/repo", args.GetProperty("cwd").GetString()); Assert.IsFalse(home.TryGetProperty("cwd", out _));
         Assert.AreEqual("remote-id", home.GetProperty("on").GetString());
         Assert.IsTrue(JsonElement.DeepEquals(args.GetProperty("labels"), home.GetProperty("labels")));
+        Assert.IsTrue(JsonElement.DeepEquals(display, home.GetProperty("display")));
         await MissingFolder(retry);
-        Assert.IsInstanceOfType<CreateResult.Failed>(await launch.WaitAsync(Limit)); await p.Fence();
+        Assert.IsInstanceOfType<CreateResult.Failed>(await launch.WaitAsync(Limit));
+        var next = mux.CreateSpaceAsync(new("remote-id"));
+        var request = await p.Request("terminal.run");
+        Assert.AreEqual("#ffffff", request.Args.GetProperty("display").GetProperty("bg").GetString());
+        await p.Refuse(request.Id);
+        Assert.IsInstanceOfType<CreateResult.Failed>(await next.WaitAsync(Limit));
+        await p.Fence();
     }
 
     [TestMethod]

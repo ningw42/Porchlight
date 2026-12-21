@@ -11,26 +11,27 @@ internal sealed partial class CoreSession
     (string MachineId, Task<CreateResult> Task)? creation;
 
     // Hold the slot through placement, not just the RPC. A kill has its own independent slot.
-    internal Task<CreateResult> CreateShellAsync(string machineId, string? spaceId, TerminalRef? source)
+    internal Task<CreateResult> CreateShellAsync(string machineId, string? spaceId, TerminalRef? source, TerminalDisplay? display)
     {
         lock (gate)
         {
             if (Stopping) return Task.FromResult<CreateResult>(new CreateResult.Disconnected());
             if (creation is { Task.IsCompleted: false })
                 return Task.FromResult<CreateResult>(new CreateResult.Failed("A shell launch is still awaiting confirmation."));
-            var task = CreateShell(machineId, spaceId, source);
+            var task = CreateShell(machineId, spaceId, source, display);
             creation = (machineId, task);
             return task;
         }
     }
 
-    async Task<CreateResult> CreateShell(string machineId, string? spaceId, TerminalRef? source)
+    async Task<CreateResult> CreateShell(string machineId, string? spaceId, TerminalRef? source, TerminalDisplay? display)
     {
         var snapshot = Directory;
         if (snapshot.FindMachine(machineId) is not { Available: true } machine)
             return new CreateResult.Failed(MissingMachine);
         var id = spaceId ?? $"sp{Guid.NewGuid():N}";
         var args = new Dictionary<string, object> { ["keep"] = true, ["no_parent"] = true };
+        Wire.AddDisplay(args, display);
         if (!machine.IsLocal) args["on"] = machine.Id;
         args["labels"] = new Dictionary<string, string> { [LiveTerminal.SpaceLabel] = id };
         // Follow a pane only on this machine and in the target space (or when opening a new space).

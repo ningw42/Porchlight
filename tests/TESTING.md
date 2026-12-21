@@ -106,4 +106,6 @@ pwsh -NoProfile -File .\tests\smoke\RealAttach.ps1 -Pipe $env:HC_TERMINAL_SOCKET
 
 ```powershell
 pwsh -NoProfile -File .\tests\smoke\RealColdStart.ps1
+# Also verify OSC 11 before and after an unsolicited DEC 2031 notification (requires python.exe on PATH):
+pwsh -NoProfile -File .\tests\smoke\RealColdStart.ps1 -CheckColors
 ```

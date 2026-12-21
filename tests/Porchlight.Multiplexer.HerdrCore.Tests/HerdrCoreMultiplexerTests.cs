@@ -89,6 +89,41 @@ public class HerdrCoreMultiplexerTests
     }
 
     [TestMethod]
+    public async Task LaunchColorsSetBeforeBindingReachLocalRunWithoutPublishingOrSendingViewPixels()
+    {
+        using var peer = new Peer();
+        await using IMultiplexer mux = OpenPeer(peer);
+        var changes = mux.Observe();
+        var display = new TerminalDisplay(new(205, 214, 244), new(30, 30, 46), new(0, 1, 255), new(9, 21));
+        SetDefaults();
+        await peer.Hello(run: true);
+        await peer.Call("events.subscribe");
+        await peer.Subscribe();
+        await changes();
+        var launch = mux.CreateSpaceAsync(new("peer"));
+        var (id, args) = await peer.Request("terminal.run");
+        var colors = args.GetProperty("display");
+        Assert.AreEqual("#cdd6f4", colors.GetProperty("fg").GetString());
+        Assert.AreEqual("#1e1e2e", colors.GetProperty("bg").GetString());
+        Assert.AreEqual("#0001ff", colors.GetProperty("cursor").GetString());
+        Assert.IsFalse(colors.TryGetProperty("cell", out _));
+        await peer.Refuse(id);
+        Assert.IsInstanceOfType<CreateResult.Failed>(await launch);
+        SetDefaults();
+        await peer.Fence();
+        await mux.DisposeAsync();
+        SetDefaults();
+
+        void SetDefaults()
+        {
+            var before = mux.CurrentSnapshot;
+            Assert.ThrowsExactly<ArgumentNullException>(() => mux.SetLaunchDisplay(null!));
+            mux.SetLaunchDisplay(display);
+            Assert.AreSame(before, mux.CurrentSnapshot);
+        }
+    }
+
+    [TestMethod]
     public async Task ColdStartPublishesProgressThenTheLiveCatalog()
     {
         using var peer = new Peer();

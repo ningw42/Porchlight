@@ -22,6 +22,10 @@ public interface IMultiplexer : IAsyncDisposable
     // edge once, oldest first. Baselines never raise; final retractions survive Ended.
     ImmutableArray<AttentionChange> DrainAttention();
 
+    // Client-local colors for future launches, independent of connection state.
+    // No I/O or catalog change. Cell measurements belong to individual views.
+    void SetLaunchDisplay(TerminalDisplay display);
+
     // Only invalid IDs throw (synchronously). A source is a best-effort context hint.
     // Publish and signal placement before Created, and Ended before Disconnected on
     // connection loss. Disposal ends pending launches; callers cannot cancel them.
@@ -35,5 +39,5 @@ public interface IMultiplexer : IAsyncDisposable
 
     // Never invokes output inline. Only invalid arguments throw; even immediate
     // runtime failures are reported through the handle's Ready and Completion.
-    ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output);
+    ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output, TerminalDisplay? display = null);
 }

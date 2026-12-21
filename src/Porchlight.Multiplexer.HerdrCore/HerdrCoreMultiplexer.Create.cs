@@ -2,6 +2,14 @@ namespace Porchlight.Multiplexer.HerdrCore;
 
 public sealed partial class HerdrCoreMultiplexer
 {
+    volatile TerminalDisplay? launchDisplay;
+
+    public void SetLaunchDisplay(TerminalDisplay display)
+    {
+        ArgumentNullException.ThrowIfNull(display);
+        launchDisplay = display.Cell == null ? display : display with { Cell = null };
+    }
+
     public Task<CreateResult> CreateSpaceAsync(MachineId machineId, TerminalSessionId? sourceSessionId = null)
     {
         if (machineId == default) throw new ArgumentException("Expected a machine.", nameof(machineId));
@@ -32,6 +40,7 @@ public sealed partial class HerdrCoreMultiplexer
 
     async Task<CreateResult> Create(MachineId? machine, SpaceId? space, TerminalSessionId? source)
     {
+        var display = launchDisplay;
         var connected = await SessionForMutationAsync().ConfigureAwait(false);
         if (connected == null) return new CreateResult.Disconnected();
         if (!connected.SupportsCreate) return new CreateResult.Failed("This core does not support terminal.run.");
@@ -46,7 +55,7 @@ public sealed partial class HerdrCoreMultiplexer
         else return new CreateResult.Failed(CoreSession.MissingMachine);
 
         var hint = source is { } sessionId ? TryTarget(sessionId.Value, "session") : null;
-        var result = await connected.CreateShellAsync(machineId, localId, hint).ConfigureAwait(false);
+        var result = await connected.CreateShellAsync(machineId, localId, hint, display).ConfigureAwait(false);
         if (result is CreateResult.Disconnected) await connected.GatewayEnded.ConfigureAwait(false);
         return result;
     }

@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Porchlight.Multiplexer.HerdrCore;
 
-internal enum Kind : byte { Data, Credit, Close, Resize, Focus, AutomaticInput = 6 }
+internal enum Kind : byte { Data, Credit, Close, Resize, Focus, Facts = 5, AutomaticInput = 6 }
 internal readonly record struct Frame(uint Channel, Kind Kind, byte[] Bytes);
 
 internal static class Wire
@@ -11,6 +11,24 @@ internal static class Wire
     internal const int MaxFrame = 16 << 20, Window = 256 << 10;
     public static byte[] Request(int id, string method, object args) =>
         JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id, method, @params = args });
+
+    internal static void AddDisplay(Dictionary<string, object> args, TerminalDisplay? display)
+    {
+        if (display != null) args["display"] = Display(display);
+    }
+
+    internal static byte[] Facts(TerminalDisplay display) => JsonSerializer.SerializeToUtf8Bytes(Display(display));
+
+    static Dictionary<string, object> Display(TerminalDisplay display)
+    {
+        static string Hex(TerminalColor color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
+        var facts = new Dictionary<string, object>
+        {
+            ["fg"] = Hex(display.Foreground), ["bg"] = Hex(display.Background), ["cursor"] = Hex(display.Cursor)
+        };
+        if (display.Cell is { } cell) facts["cell"] = new[] { cell.Width, cell.Height };
+        return facts;
+    }
 
     public static JsonElement Parse(ReadOnlyMemory<byte> bytes)
     {

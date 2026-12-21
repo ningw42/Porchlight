@@ -9,6 +9,25 @@ public class AttachmentTests
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
     [TestMethod]
+    public async Task DisplayValidationDoesNotRequireAGateway()
+    {
+        var io = new LaunchIo(_ => null, _ => null, (_, _, _) => Task.FromResult<Stream?>(null),
+            (_, _, _) => throw new InvalidOperationException());
+        await using IMultiplexer mux = HerdrCoreMultiplexer.Open(new(Pipe: @"\\.\pipe\unused"), io, TimeProvider.System);
+        await mux.DisposeAsync();
+        var display = new TerminalDisplay(default, default, default);
+        var size = new TerminalSize(24, 80);
+        var pane = new TerminalSessionId("opaque");
+        var output = new TestOutput();
+        Assert.ThrowsExactly<ArgumentNullException>(() => mux.SetLaunchDisplay(null!));
+        mux.SetLaunchDisplay(display);
+        Assert.ThrowsExactly<ArgumentException>(() => mux.Attach(default, size, output, display));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => mux.Attach(pane, default, output, display));
+        Assert.ThrowsExactly<ArgumentNullException>(() => mux.Attach(pane, size, null!, display));
+        await Rejected(mux.Attach(pane, size, output, display), AttachmentEndKind.Disconnected);
+    }
+
+    [TestMethod]
     public async Task ConnectingRejectsWithoutWaitingForNegotiation()
     {
         using var p = new Peer();
@@ -47,8 +66,50 @@ public class AttachmentTests
         Assert.IsTrue(lease.Completion.IsCompletedSuccessfully);
         Assert.AreEqual(kind, (await lease.Completion).Kind);
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => lease.Resize(default));
+        Assert.ThrowsExactly<ArgumentNullException>(() => lease.UpdateDisplay(null!));
+        lease.UpdateDisplay(new(default, default, default));
         lease.SendInput([1]); lease.SendAutomaticReply([2]); lease.Resize(new(1, 1)); lease.Focus(true);
         await lease.DisposeAsync();
+    }
+
+    [TestMethod]
+    public async Task CompleteDisplayChangesShareTheCommandQueueAcrossGrant()
+    {
+        using var p = new Peer();
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(await p.Connect());
+        var initial = new TerminalDisplay(new(205, 214, 244), new(30, 30, 46), new(0, 14, 255), new(9, 21));
+        var lease = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput(), initial);
+        var (id, args) = await p.Request("terminal.attach");
+        CheckDisplay(args.GetProperty("display"), "#1e1e2e", 9, 21);
+        Assert.ThrowsExactly<ArgumentNullException>(() => lease.UpdateDisplay(null!));
+        lease.UpdateDisplay(initial);
+        lease.SendInput("a"u8);
+        var lighter = initial with { Background = new(239, 241, 245), Cell = null };
+        lease.UpdateDisplay(lighter);
+        lease.UpdateDisplay(lighter);
+        lease.SendAutomaticReply("b"u8);
+        lease.Resize(new(25, 90));
+        await p.Fence();
+        await p.Attached(id);
+        Assert.IsTrue(await lease.Ready.WaitAsync(Limit));
+        lease.UpdateDisplay(lighter with { Cell = new(12, 24) });
+        lease.UpdateDisplay(lighter);
+        lease.Focus(true);
+        CollectionAssert.AreEqual("a"u8.ToArray(), await p.Expect(4, 0));
+        CheckDisplay(JsonSerializer.Deserialize<JsonElement>(await p.Expect(4, 5)), "#eff1f5", 9, 21);
+        CollectionAssert.AreEqual("b"u8.ToArray(), await p.Expect(4, 6));
+        CollectionAssert.AreEqual(new byte[] { 90, 0, 25, 0 }, await p.Expect(4, 3));
+        CheckDisplay(JsonSerializer.Deserialize<JsonElement>(await p.Expect(4, 5)), "#eff1f5", 12, 24);
+        CollectionAssert.AreEqual(new byte[] { 1 }, await p.Expect(4, 4));
+        await p.Detach(lease, 4);
+
+        static void CheckDisplay(JsonElement display, string background, int width, int height)
+        {
+            Assert.AreEqual("#cdd6f4", display.GetProperty("fg").GetString());
+            Assert.AreEqual(background, display.GetProperty("bg").GetString());
+            Assert.AreEqual("#000eff", display.GetProperty("cursor").GetString());
+            CollectionAssert.AreEqual(new[] { width, height }, display.GetProperty("cell").Deserialize<int[]>());
+        }
     }
 
     [TestMethod, DataRow(false, false), DataRow(false, true), DataRow(true, false), DataRow(true, true)]
@@ -105,12 +166,15 @@ public class AttachmentTests
             AttachmentPeer.Child("t6"), AttachmentPeer.Child("t7")], remote: true);
         var local = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput());
         int received = 0;
-        var background = mux.Attach(mux.SessionId("studio/t74"), new(30, 90), new TestOutput(bytes => received += bytes.Length));
+        var remoteDisplay = new TerminalDisplay(default, new(30, 30, 46), default, new(8, 18));
+        var background = mux.Attach(mux.SessionId("studio/t74"), new(30, 90), new TestOutput(bytes => received += bytes.Length), remoteDisplay);
         var other = mux.Attach(mux.SessionId("t8"), new(24, 80), new TestOutput());
         var card = mux.Attach(mux.SessionId("t6"), new(24, 80), new TestOutput());
         var first = await p.Request("terminal.attach");
         var second = await p.Request("terminal.attach");
+        Assert.IsFalse(first.Args.TryGetProperty("display", out _));
         Assert.AreEqual(Peer.Studio + "/t74", second.Args.GetProperty("terminal").GetString());
+        Assert.AreEqual("#1e1e2e", second.Args.GetProperty("display").GetProperty("bg").GetString());
         var third = await p.Request("terminal.attach");
         var fourth = await p.Request("terminal.attach");
         await Rejected(mux.Attach(mux.SessionId("studio/t74"), new(24, 80), new TestOutput()), AttachmentEndKind.Unavailable);
@@ -120,6 +184,13 @@ public class AttachmentTests
         await p.Attached(second.Id, 5, remote);
         await p.Attached(first.Id);
         foreach (var lease in new[] { local, background, other, card }) Assert.IsTrue(await lease.Ready.WaitAsync(Limit));
+
+        var colors = new TerminalDisplay(default, new(239, 241, 245), default);
+        local.UpdateDisplay(colors);
+        background.UpdateDisplay(colors);
+        Assert.IsFalse(JsonSerializer.Deserialize<JsonElement>(await p.Expect(4, 5)).TryGetProperty("cell", out _));
+        var remoteFacts = JsonSerializer.Deserialize<JsonElement>(await p.Expect(5, 5));
+        CollectionAssert.AreEqual(new[] { 8, 18 }, remoteFacts.GetProperty("cell").Deserialize<int[]>());
 
         byte[] block = new byte[16 * 1024];
         for (int i = 0; i < 33; ++i)
@@ -301,7 +372,7 @@ public class AttachmentTests
             await p.Attached(id, 7, "t8"); Assert.IsTrue(await expiring.Ready);
             _ = expiring.DisposeAsync(); Assert.IsEmpty(await p.Expect(7, 2));
         }
-        else expiring.SendInput("discard"u8);
+        else expiring.UpdateDisplay(new(default, default, default, new(7, 14)));
         p.Clock.Advance(TimeSpan.FromSeconds(granted ? 2 : 10));
         Assert.AreEqual(AttachmentEndKind.Disconnected, (await expiring.Completion.WaitAsync(Limit)).Kind);
         Assert.AreEqual(granted, await expiring.Ready);
@@ -312,6 +383,12 @@ public class AttachmentTests
         Assert.IsEmpty(output.Bytes);
         var next = mux.Attach(mux.SessionId("t8"), new(30, 90), new TestOutput());
         await p.Attached((await p.Request("terminal.attach")).Id, 7, "t8"); Assert.IsTrue(await next.Ready);
+        Assert.ThrowsExactly<ArgumentNullException>(() => expiring.UpdateDisplay(null!));
+        expiring.UpdateDisplay(new(default, new(1, 2, 3), default));
+        next.UpdateDisplay(new(default, default, default));
+        var facts = JsonSerializer.Deserialize<JsonElement>(await p.Expect(7, 5));
+        Assert.AreEqual("#000000", facts.GetProperty("bg").GetString());
+        Assert.IsFalse(facts.TryGetProperty("cell", out _));
         await p.Detach(next, 7); await p.Detach(workspace, 4);
     }
 

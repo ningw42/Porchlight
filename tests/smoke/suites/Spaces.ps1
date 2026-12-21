@@ -87,6 +87,7 @@ function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
     $state.expectRun = @{ on=$on; route=$route; address=$address; cwd=$cwd; space=$space; ackFirst=$ackFirst.IsPresent }
     $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor "terminal.run for $address" { $state.runSpace })
+    if ($state.runColors -cne $state.roots[$state.activeAddress].colors) { throw 'Launch colors differ from the active scheme' }
 }
 
 # A read-only gateway can still publish a layout warning and live tabs.
@@ -383,6 +384,7 @@ Invoke-SmokeFixture -BeforeConnect {
         SendMachineEdit reconnect core-lab
         CheckScope core-lab Second $second core-lab/t3
         [void](WaitForTerminalText PaneHost $root 'Fixture core-lab/t3')
+        if ($state.roots['core-lab/t3'].colors -cne $state.roots.t74.colors) { throw 'Renewed view lost its colors' }
     }
 
     # A recovery in the background must not reselect, attach, or move typing focus.
