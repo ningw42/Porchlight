@@ -403,7 +403,8 @@ Invoke-SmokeFixture -FontArguments @('--face="Unavailable, Fixture", Cascadia Co
         (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern).SetValue($pt)
         $height = WaitFor "fresh $pt pt edit in both native buffers before close $cycle" {
             $h = TerminalRowHeight $live 'Fixture'
-            if ($h -gt 0 -and $h -ne $height -and $h -eq (TerminalRowHeight $text 'git')) { $h }
+            if ($h -gt 0 -and $h -ne $height -and $h -eq (TerminalRowHeight $text 'git') -and
+                $state.roots.t75.cell -ceq (TerminalCellPixels $live 'Fixture')) { $h }
         }
         CloseSettings $settings
     }

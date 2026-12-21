@@ -12,6 +12,8 @@ public sealed partial class MainWindow
 {
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true)]
     static extern int ActivateFixtureLink(nint host);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
+    static extern int ChangeFixtureGeometry(nint host, string command);
 
     TaskCompletionSource<string>? processed;
     string? shellDigest;
@@ -48,6 +50,26 @@ public sealed partial class MainWindow
             using var writer = new StreamWriter(pipe) { AutoFlush = true };
             while (await reader.ReadLineAsync(stop) is { } command)
             {
+                if (command is "zoom" or "reset" or "scale" or "restore-scale")
+                {
+                    IEnumerable<ViewerHost> views = command is "zoom" or "reset" ? [cardView ?? viewerHost!] : roots.Values.Append(cardView!);
+                    foreach (var view in views)
+                    {
+                        using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
+                        Marshal.ThrowExceptionForHR(ChangeFixtureGeometry(host.ThisPtr, command));
+                    }
+                    await writer.WriteLineAsync("ok");
+                    continue;
+                }
+                if (command is "spacing" or "restore-spacing")
+                {
+                    var options = terminalOptions.Current;
+                    ApplyLiveTerminalOptions(command == "spacing"
+                        ? options with { Font = options.Font with { CellWidth = "1.3", CellHeight = "1.2" } }
+                        : options);
+                    await writer.WriteLineAsync("ok");
+                    continue;
+                }
                 if (command is "hold-hidden" or "hold-exit")
                 {
                     // Hold the real attachment callback after native delivery, without blocking the UI thread.
@@ -76,9 +98,9 @@ public sealed partial class MainWindow
                     }
                     continue;
                 }
-                if (command == "fail-close")
+                if (command is "fail-close" or "fail-mount")
                 {
-                    BackstageHost.Tag = "fail-close";
+                    BackstageHost.Tag = command;
                     await writer.WriteLineAsync("armed");
                     continue;
                 }

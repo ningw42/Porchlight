@@ -1,7 +1,8 @@
-"""Bounded real-core probe. Report only known color replies, never console input."""
+"""Bounded real-core probe. Report only validated display facts, never raw console input."""
 import ctypes
 from ctypes import wintypes
 import msvcrt
+import re
 import sys
 import time
 
@@ -21,17 +22,25 @@ def send(text):
     print(text, end='', flush=True)
 
 
-def wait_for(expected):
+def wait_for(pattern):
+    expected = re.compile(pattern, re.IGNORECASE)
     deadline = time.monotonic() + 30
     tail = ''
     while time.monotonic() < deadline:
         if msvcrt.kbhit():
-            tail = (tail + msvcrt.getwch())[-len(expected):]
-            if tail.lower() == expected:
-                return
+            tail = (tail + msvcrt.getwch())[-64:]
+            match = expected.search(tail)
+            if match:
+                return match
         else:
             time.sleep(.01)
     raise TimeoutError('Missing display response')
+
+
+def cell():
+    send('\x1b[16t')
+    height, width = wait_for(r'\x1b\[6;([1-9][0-9]{0,4});([1-9][0-9]{0,4})t').groups()
+    return f'{width}x{height}'
 
 
 ENABLE_PROCESSED_OUTPUT = 0x1
@@ -46,12 +55,12 @@ try:
     send(f'ready {nonce}\n')
     wait_for('k')  # The viewer is attached, not just listed.
     send('\x1b[?2031h\x1b]11;?\x07')
-    wait_for('\x1b]11;rgb:1e1e/1e1e/2e2e')
-    send(f'Mocha {nonce}\n')
-    wait_for('\x1b[?997;2n')  # Unsolicited: no CSI ? 996 n query.
+    wait_for(r'\x1b\]11;rgb:1e1e/1e1e/2e2e')
+    send(f'Mocha {nonce} {cell()}\n')
+    wait_for(r'\x1b\[\?997;2n')  # Unsolicited: no CSI ? 996 n query.
     send('\x1b]11;?\x07')
-    wait_for('\x1b]11;rgb:efef/f1f1/f5f5')
-    send(f'Latte {nonce}\n')
+    wait_for(r'\x1b\]11;rgb:efef/f1f1/f5f5')
+    send(f'Latte {nonce} {cell()}\n')
     wait_for('q')
 finally:
     send('\x1b[?2031l')

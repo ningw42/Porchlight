@@ -3,6 +3,7 @@
 - Isolate MSBuild assets per platform (`obj\$(Platform)\`) before SDK evaluation, and select host vs. target MSVC toolsets separately when cross-compiling.
 - Confine `Microsoft.Terminal.Control`/`Core` types and renderer properties to `ControlSettings` and `Native/` (managed connections implement only `ITerminalConnection`), and allocate native WinRT font-feature maps in C++.
 - Keep `TermControl` and `ControlCore` in C++/WinRT for UI-thread COM release. Never project them as managed RCWs via senders, focus queries, or old/new focus targets. Handle routed events whose `RoutedEventArgs.OriginalSource` can retain `TermControl` natively; forward only scalar focus state.
+- Subscribe to `ControlCore.FontSizeChanged` before parenting the view. Send only physical width and height directly to that mount’s options session, and revoke with focus on failure or close.
 
 # Live catalog
 

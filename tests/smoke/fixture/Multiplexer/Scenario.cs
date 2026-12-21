@@ -139,7 +139,8 @@ internal sealed partial class ScriptedMultiplexer
             foreach (var id in views)
             {
                 var view = attachments[id];
-                Require(view.InitialDisplay == mocha && view.Updates.IsEmpty, $"Wrong initial colors on {id}");
+                Require(view.InitialDisplay == (mocha with { Cell = attachments[Olive].InitialDisplay!.Cell }) && view.Updates.IsEmpty,
+                    $"Wrong initial display on {id}");
                 sizes[id] = view.Sizes.Count;
             }
         });
@@ -149,7 +150,8 @@ internal sealed partial class ScriptedMultiplexer
             foreach (var id in views)
             {
                 var view = attachments[id];
-                Require(view.Updates.Count == updates && view.Updates.Last() == expected, $"Wrong live colors on {id}");
+                Require(view.Updates.Count == updates && view.Updates.Last() == (expected with { Cell = view.InitialDisplay!.Cell }),
+                    $"Wrong live display on {id}");
                 Require(view.Sizes.Count == sizes[id], $"Color change resized {id}");
             }
         }
@@ -169,6 +171,19 @@ internal sealed partial class ScriptedMultiplexer
                 CheckColors(system, ++updates);
             });
         }
+        yield return ("font", () =>
+        {
+            var cell = attachments[Zinc].Updates.Last().Cell;
+            Require(launchDisplay == system && cell?.Height > attachments[Zinc].InitialDisplay!.Cell!.Height,
+                "Expected larger Backstage cells without changing launch defaults");
+            foreach (var id in views)
+            {
+                var view = attachments[id];
+                Require(view.Updates.Count == updates + 1 && view.Updates.Last() == (system with { Cell = cell }),
+                    $"Expected one complete font update on {id}");
+            }
+            Require(attachments[Olive].Sizes.Count == sizes[Olive], "Font change resized a hidden pane");
+        });
         yield return ("exit-card", () =>
         {
             Require(attachments[Amber].Inputs == 0 && attachments[Zinc].Inputs == 1, "Input escaped the card");

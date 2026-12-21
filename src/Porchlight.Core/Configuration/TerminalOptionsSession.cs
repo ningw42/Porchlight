@@ -13,6 +13,8 @@ public sealed class TerminalOptionsSession
 {
     readonly ITerminalOptionsTarget target;
     TerminalOptions applied;
+    TerminalDisplay display;
+    bool reloading;
 
     public TerminalOptionsSession(ITerminalOptionsTarget target, TerminalOptions initial)
     {
@@ -20,6 +22,16 @@ public sealed class TerminalOptionsSession
         ArgumentNullException.ThrowIfNull(initial);
         this.target = target;
         applied = initial;
+        display = initial.Scheme.ToDisplay();
+    }
+
+    public void MeasureCell(int widthPx, int heightPx)
+    {
+        if (widthPx <= 0 || heightPx <= 0) return;
+        var cell = new CellPixels(widthPx, heightPx);
+        if (cell == display.Cell) return;
+        display = display with { Cell = cell };
+        if (!reloading) target.UpdateDisplay(display);
     }
 
     public bool Apply(TerminalOptions next)
@@ -31,16 +43,22 @@ public sealed class TerminalOptionsSession
         bool dispatched = controlSnapshot != applied;
         if (dispatched)
         {
-            target.ReloadSettings(next);
-            // Commit the control settings before blink: a retry must not reload the pane again.
-            // A new scheme requires reapplying even an unchanged explicit blink preference.
-            var previous = applied.Scheme;
-            bool schemeChanged = next.Scheme != previous;
-            applied = schemeChanged ? controlSnapshot with { Blink = null } : controlSnapshot;
-            if (schemeChanged)
+            var before = display;
+            reloading = true;
+            try
             {
-                var display = next.Scheme.ToDisplay();
-                if (display != previous.ToDisplay()) target.UpdateDisplay(display);
+                target.ReloadSettings(next);
+                // Commit before blink: a retry must not reload the pane again. A new scheme
+                // requires reapplying even an unchanged explicit blink preference.
+                bool schemeChanged = next.Scheme != applied.Scheme;
+                applied = schemeChanged ? controlSnapshot with { Blink = null } : controlSnapshot;
+                if (schemeChanged) display = next.Scheme.ToDisplay(display.Cell);
+            }
+            finally
+            {
+                // Synchronous measurements are real even if the new colors didn't apply.
+                reloading = false;
+                if (display != before) target.UpdateDisplay(display);
             }
         }
 

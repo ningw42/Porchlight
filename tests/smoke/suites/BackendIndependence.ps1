@@ -206,6 +206,12 @@ Invoke-MultiplexerFixture {
     Step system
     Step toggle-system-theme
     Step toggle-system-theme
+    $settings = OpenSettings
+    SelectSettingsPage $settings Terminal
+    (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern).SetValue(22)
+    CloseSettings $settings
+    ActivateFixtureWindow
+    Step font
     Step exit-card
     [void](WaitFor 'Backstage exit banner' { (FindId ExitMessage).Current.Name -ceq 'Zinc finished.' })
     [void](WaitForTerminalText BackstageCard $root @('VT zinc:6', "Final: `u{FFFD}"))

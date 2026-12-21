@@ -44,6 +44,9 @@ Invoke-SmokeFixture -Test {
         throw "Expected a flush terminal and first cell: workspace $frame, terminal $pane, first cell $first"
     }
 
+    $cell = TerminalCellPixels $text 'Fixture'
+    if ($grid.cell -cne $cell -or $grid.factsCount) { throw "Expected $cell on attach, got $($grid.cell) after $($grid.factsCount) FACTS" }
+
     # Capture immutable baseline once the initial layout settles. FakeGateway strictly rejects
     # any unrequested CLOSE, unauthorized reattach, or other-channel DATA for the rest of the run.
     [void](WaitFor 'initial pane dimensions' { $grid.rows -gt 0 -and $grid.columns -gt 0 })

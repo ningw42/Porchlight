@@ -63,6 +63,17 @@ function WaitForTerminalText($hostId, $within, [string[]]$expected) {
         $text
     }
 }
+# Use the distance between adjacent ASCII starts: the UIA range can include an extra trailing cell.
+function TerminalCellPixels($text, [string]$word) {
+    $range = $text.DocumentRange.FindText($word, $false, $false)
+    if (!$range) { return }
+    $first = $range.GetBoundingRectangles()
+    [void]$range.MoveEndpointByUnit('Start', 'Character', 1)
+    $second = $range.GetBoundingRectangles()
+    if ($first.Count -eq 1 -and $second.Count -eq 1) {
+        "$($second[0].Left - $first[0].Left)x$($first[0].Height)"
+    }
+}
 function WaitFor($description, [scriptblock]$condition, [switch]$FastPoll) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {

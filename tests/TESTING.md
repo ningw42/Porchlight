@@ -53,7 +53,7 @@ $out = dotnet msbuild $project -nologo -p:Configuration=MultiplexerFixture -getP
 .\tests\smoke\MachineSpaces.ps1 -Exe (Join-Path $out 'Porchlight.exe') -Suite BackendIndependence
 ```
 
-**Hyperlinks and multi-view isolation (`HyperlinkFixture` build):** Replaces shell launches with digests and clipboard/OSC 52 writes with a counter at compile time (`Hyperlinks` exercises Mark-mode activation rather than physical `Ctrl+click`, needing no WSL distro; `MultiView` requires a foreground window):
+**Hyperlinks and multi-view isolation (`HyperlinkFixture` build):** Replaces shell launches with digests and clipboard/OSC 52 writes with a counter at compile time (`Hyperlinks` exercises Mark-mode activation rather than physical `Ctrl+click`, needing no WSL distro; `MultiView` requires a foreground window and drives native Ctrl+wheel, reset, cell spacing and scale changes without desktop input or changing Windows DPI):
 
 ```powershell
 $project = './src/Porchlight.App/Porchlight.App.csproj'
@@ -106,6 +106,6 @@ pwsh -NoProfile -File .\tests\smoke\RealAttach.ps1 -Pipe $env:HC_TERMINAL_SOCKET
 
 ```powershell
 pwsh -NoProfile -File .\tests\smoke\RealColdStart.ps1
-# Also verify OSC 11 before and after an unsolicited DEC 2031 notification (requires python.exe on PATH):
-pwsh -NoProfile -File .\tests\smoke\RealColdStart.ps1 -CheckColors
+# Also compare CSI 16 t to rendered cells before and after a font edit, and verify OSC 11 and DEC 2031 (requires python.exe):
+pwsh -NoProfile -File .\tests\smoke\RealColdStart.ps1 -CheckDisplay
 ```
