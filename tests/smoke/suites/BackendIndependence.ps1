@@ -22,7 +22,7 @@ function InvokeButton($id) { (Pattern $id ([InvokePattern]::Pattern)).Invoke() }
 function SelectItem($id) { (Pattern $id ([SelectionItemPattern]::Pattern)).Select() }
 function Selected($id) { (Pattern $id ([SelectionItemPattern]::Pattern)).Current.IsSelected }
 function CheckPane($tab, $session) {
-    [void](WaitFor "selected tab $tab" { Selected "TerminalTab-$tab" })
+    [void](WaitFor "ready pane on tab $tab" { (Selected "TerminalTab-$tab") -and (FindId PaneHost).Current.Name })
     [void](WaitForTerminalText PaneHost $root "VT $session")
 }
 function CheckOrder($container, $prefix, $expected) {
@@ -108,7 +108,23 @@ function OpenBackstage {
     })
 }
 
-function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments = @(), [switch]$ExpectLaunchError) {
+function MinimizeFixture {
+    $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
+    $window.SetWindowVisualState('Minimized')
+    [void](WaitFor 'minimized window' {
+        $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -ne $hwnd
+    })
+    $window
+}
+
+function CheckNotificationLog($path, $expectedActions) {
+    $entries = @(Read-NotificationLog $path)
+    if (($entries | ConvertTo-Json -Compress) -match 'Zephyr/t91') { throw 'A raw display locator reached the notification log' }
+    if (($entries.action -join ',') -cne $expectedActions) { throw "Expected notification actions '$expectedActions'" }
+}
+
+function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments = @(), [switch]$ExpectLaunchError,
+    [string]$ExpectedActions = '') {
     $name = 'porchlight-mux-' + [guid]::NewGuid().ToString('N')
     $pipe = [NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
     $log = Join-Path $env:TEMP "$name.jsonl"
@@ -138,6 +154,9 @@ function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments
         if ($ExpectLaunchError) {
             if ($connected.IsCompleted) { throw 'Invalid launch connected to the fixture pipe' }
             if (Test-Path -LiteralPath $log) { throw 'Invalid launch created a notification log' }
+        } else {
+            # Include withdrawals and any late writes flushed during shutdown.
+            CheckNotificationLog $log $ExpectedActions
         }
     } finally {
         $pipe.Dispose()
@@ -227,7 +246,39 @@ Invoke-MultiplexerFixture {
     Step warm-sibling
 }
 
-Invoke-MultiplexerFixture {
+Invoke-MultiplexerFixture -ExtraArguments '--select=amber:4' -ExpectedActions 'show,withdraw' -Test {
+    Step renewal
+    CheckPane 'a@two' 'amber:4'
+    $window = MinimizeFixture
+    Step before-drop
+    [void](WaitFor 'background Zulu notice and toast before the drop' {
+        (FindId NoticeTitle).Current.Name -ceq 'private-Zulu' -and
+            (Read-NotificationLog $log | Where-Object { $_.action -ceq 'show' -and $_.sessionId -ceq 'olive:7' })
+    })
+    Step drop-machine
+    [void](WaitFor 'Zephyr unavailable, pane cleared and Zulu attention retracted' {
+        (FindId MachineGroup-z:9).Current.Name -ceq 'Zephyr, Reconnecting' -and !(FindId Space-z:work) -and
+            !(FindId PaneHost).Current.Name -and !(FindId ActivateNotice) -and
+            (Read-NotificationLog $log | Where-Object { $_.action -ceq 'withdraw' -and $_.sessionId -ceq 'olive:7' })
+    })
+    Step reconnect
+    [void](WaitFor 'reconnected attention roster while still minimized' {
+        $window.Current.WindowVisualState -eq 'Minimized' -and
+            (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (Selected 'TerminalTab-a@two')
+    })
+    if (FindId ActivateNotice) { throw 'Reconnect replayed the baseline in the background' }
+    $window.SetWindowVisualState('Normal')
+    ActivateFixtureWindow
+    CheckPane 'a@two' 'amber:4'
+    SelectItem AgentsMode
+    [void](WaitFor 'unwatched Done baseline in Agents' {
+        (FindId AgentRow-olive:7).Current.Name -ceq 'Done, private-Zulu, Pi, Zephyr · Work'
+    })
+    if (FindId ActivateNotice) { throw 'Restoring the window revealed a replayed baseline' }
+    Step renewed
+}
+
+Invoke-MultiplexerFixture -ExpectedActions 'chime,show,withdraw_all' -Test {
     Step catalog
     [void](WaitFor 'browsable catalog before settings' { (FindId MachineBrowser).Current.IsEnabled -and (FindId 'TerminalTab-a@two') })
     SelectItem 'TerminalTab-a@two'
@@ -365,11 +416,7 @@ Invoke-MultiplexerFixture {
     [void](WaitFor 'watch retracts the notice' { !(FindId ActivateNotice) })
     Step watched
 
-    $window = $root.GetCurrentPattern([WindowPattern]::Pattern)
-    $window.SetWindowVisualState('Minimized')
-    [void](WaitFor 'minimized window' {
-        $window.Current.WindowVisualState -eq 'Minimized' -and [PorchlightChrome]::GetForegroundWindow() -ne $hwnd
-    })
+    $window = MinimizeFixture
     Step background
     [void](WaitFor 'title-free background alert for the opaque session' {
         Read-NotificationLog $log | Where-Object { $_.action -ceq 'show' -and $_.sessionId -ceq 'amber:4' }
@@ -385,7 +432,7 @@ Invoke-MultiplexerFixture {
     CheckPane 'z@nine' 'olive:7'
 }
 
-Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -Test {
+Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -ExpectedActions 'chime' -Test {
     Step offline
     [void](WaitFor 'adapter guidance for offline launch target' {
         (FindId Status).Current.Name -ceq 'Wait for Mesa.' -and !(FindId TerminalTabs).Current.IsEnabled -and

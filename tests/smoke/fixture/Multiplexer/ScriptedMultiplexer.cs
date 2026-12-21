@@ -13,7 +13,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
     internal readonly TaskCompletionSource SettingsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Func<Task> ToggleSystemTheme = null!;
     readonly Dictionary<TerminalSessionId, ScriptedAttachment> attachments = [];
-    TerminalSessionId? rejectedSession;
+    TerminalSessionId? rejectedSession, renewingSession;
     string? failure;
     int attachCalls, closeCalls, expectedCloses;
     readonly string? requestedMachine, requestedSession;
@@ -52,6 +52,13 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
             attachCalls++;
             if (CurrentSnapshot.Connection == ConnectionState.Ended)
                 return new ScriptedAttachment(sessionId, output, new(AttachmentEndKind.Disconnected, "Test multiplexer offline."));
+            // Only a scripted renewal may replace a handle, and only after the old view detached.
+            if (sessionId == renewingSession && attachments[sessionId].Completion is
+                { IsCompletedSuccessfully: true, Result.Kind: AttachmentEndKind.Detached })
+            {
+                attachments.Remove(sessionId);
+                renewingSession = null;
+            }
             if (CurrentSnapshot.FindSession(sessionId) == null || attachments.ContainsKey(sessionId))
             {
                 failure ??= $"Unexpected attach: {sessionId.Value}";

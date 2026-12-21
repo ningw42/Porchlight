@@ -49,7 +49,8 @@ internal sealed partial class ScriptedMultiplexer
                              from space in machine.Spaces
                              from tab in space.Tabs
                              from id in tab.Layout.Panes()
-                             select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}");
+                             select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}",
+                                 DisplayLocator: id == Olive ? "Zephyr/t91" : null);
         var sessions = placedSessions.Concat(backstage.Select(b => b.Session)).ToArray();
         var previous = CurrentSnapshot;
         var launch = previous.Connection == ConnectionState.Connecting ? BindLaunch(machines, sessions) : previous.Launch;
@@ -95,7 +96,8 @@ internal sealed partial class ScriptedMultiplexer
                 rejectedSession = Olive;
                 Launch();
             });
-            yield return ("recovered", () => Require(attachments[Olive].Ready is { IsCompletedSuccessfully: true, Result: false } && watched == Amber,
+            yield return ("recovered", () => Require(
+                attachments[Olive].Ready is { IsCompletedSuccessfully: true, Result: false } && watched == Amber,
                 "Expected a pre-grant refusal and a watch on the live sibling"));
             yield break;
         }
@@ -117,6 +119,32 @@ internal sealed partial class ScriptedMultiplexer
             });
             yield return ("warm-sibling", () => Require(watched == Olive && attachCalls == 2,
                 "Expected the original warm pane on explicit selection"));
+            yield break;
+        }
+
+        if (firstStep == "renewal")
+        {
+            yield return ("renewal", Launch);
+            yield return ("before-drop", () => Raise(Olive));
+            yield return ("drop-machine", () =>
+            {
+                Require(delivered.Contains(Olive) && !attachments[Amber].IsEnding, "Expected live attention and a mounted sibling");
+                Retract(Olive);
+                var live = CurrentSnapshot;
+                var zephyr = live.FindMachine(Zephyr)!;
+                var offline = zephyr with { State = MachineState.Unavailable, StatusLabel = "Reconnecting", Spaces = [] };
+                Publish(live.Next(live.Capabilities, live.Machines.Replace(zephyr, offline), [], [], [],
+                    live.DiagnosticWarning, live.Launch));
+            });
+            yield return ("reconnect", () =>
+            {
+                Require(watched == null && delivered.Count == 0 && outbox.Count == 0, "Expected drained retraction before reconnect");
+                renewingSession = Amber;
+                agents = [new(Olive, "Pi", AgentStatus.Done)]; // Baseline only, no attention edge.
+                Catalog();
+            });
+            yield return ("renewed", () => Require(renewingSession == null && watched == Amber && attachCalls == 2,
+                "Expected a fresh attachment and watch on the selected Atlas pane"));
             yield break;
         }
 
