@@ -22,7 +22,9 @@ internal sealed partial class ScriptedMultiplexer
         new(Atlas, Work, "Atlas", "Atlas", new PaneNode(Amber))]);
     SpaceSnapshot lab = new(Lab, Zephyr, "Lab", [new(new("p@pair"), Lab, "Pair", "Pair",
         new SplitNode(SplitDirection.Horizontal, 0.4, new PaneNode(West), new PaneNode(East)))]);
-    ImmutableArray<TerminalSessionSnapshot> backstage = [new(Zinc, Alpine, "Zinc"), new(Argon, Alpine, "Argon")];
+    ImmutableArray<(TerminalSessionSnapshot Session, SpaceId? Origin)> backstage = [
+        (new(Zinc, Alpine, "Zinc"), null), (new(Argon, Alpine, "Argon"), null),
+        (new(new("ruby:5"), Alpine, "Ruby"), Work), (new(new("jade:3"), Alpine, "Jade"), Work)];
     ImmutableArray<AgentSnapshot> agents = [new(East, "pi", AgentStatus.Working)];
 
     LaunchTarget? BindLaunch(MachineSnapshot[] machines, TerminalSessionSnapshot[] sessions)
@@ -47,12 +49,13 @@ internal sealed partial class ScriptedMultiplexer
                              from space in machine.Spaces
                              from tab in space.Tabs
                              from id in tab.Layout.Panes()
-                             select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}");
-        var sessions = placedSessions.Concat(backstage).ToArray();
+                             select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}",
+                                 DisplayLocator: id == Olive ? "Zephyr/t91" : null);
+        var sessions = placedSessions.Concat(backstage.Select(b => b.Session)).ToArray();
         var previous = CurrentSnapshot;
         var launch = previous.Connection == ConnectionState.Connecting ? BindLaunch(machines, sessions) : previous.Launch;
         Publish(previous.Next(capabilities ?? previous.Capabilities, machines, sessions,
-            backstage.Select(s => new BackstageEntry(s.Id, Zephyr)), agents, "Test catalog warning.", launch));
+            backstage.Select(b => new BackstageEntry(b.Session.Id, Zephyr, b.Origin)), agents, "Test catalog warning.", launch));
     }
 
     void Raise(TerminalSessionId id)
@@ -83,6 +86,65 @@ internal sealed partial class ScriptedMultiplexer
             yield return (firstStep, Launch);
             if (firstStep == "launch-unattached")
                 yield return ("unattached", () => Require(attachCalls == 0, "Unexpected startup attachment"));
+            yield break;
+        }
+
+        if (firstStep == "reject")
+        {
+            yield return ("reject", () =>
+            {
+                rejection = (Olive, new(AttachmentEndKind.Unavailable, "Pane access refused."));
+                Launch();
+            });
+            yield return ("recovered", () => Require(
+                attachments[Olive].Ready is { IsCompletedSuccessfully: true, Result: false } && watched == Amber,
+                "Expected a pre-grant refusal and a watch on the live sibling"));
+            yield break;
+        }
+
+        if (firstStep == "stream-loss")
+        {
+            yield return ("stream-loss", Launch);
+            yield return ("lose-stream", () =>
+            {
+                Require(watched == Amber, "Expected the mounted Atlas pane");
+                attachments[Amber].LoseStream("Pane stream interrupted.");
+            });
+            yield return ("remove-lost-tab", () =>
+            {
+                Require(CurrentSnapshot.Connection == ConnectionState.Connected && watched == null && !attachments[Olive].IsEnding,
+                    "Stream loss should clear the watch but keep the catalog and warm pane");
+                work = work with { Tabs = [work.Tabs[0]] };
+                Catalog();
+            });
+            yield return ("warm-sibling", () => Require(watched == Olive && attachCalls == 2,
+                "Expected the original warm pane on explicit selection"));
+            yield break;
+        }
+
+        if (firstStep == "renewal")
+        {
+            yield return ("renewal", Launch);
+            yield return ("before-drop", () => Raise(Olive));
+            yield return ("drop-machine", () =>
+            {
+                Require(delivered.Contains(Olive) && !attachments[Amber].IsEnding, "Expected live attention and a mounted sibling");
+                Retract(Olive);
+                var live = CurrentSnapshot;
+                var zephyr = live.FindMachine(Zephyr)!;
+                var offline = zephyr with { State = MachineState.Unavailable, StatusLabel = "Reconnecting", Spaces = [] };
+                Publish(live.Next(live.Capabilities, live.Machines.Replace(zephyr, offline), [], [], [],
+                    live.DiagnosticWarning, live.Launch));
+            });
+            yield return ("reconnect", () =>
+            {
+                Require(watched == null && delivered.Count == 0 && outbox.Count == 0, "Expected drained retraction before reconnect");
+                renewingSession = Amber;
+                agents = [new(Olive, "Pi", AgentStatus.Done)]; // Baseline only, no attention edge.
+                Catalog();
+            });
+            yield return ("renewed", () => Require(renewingSession == null && watched == Amber && attachCalls == 2,
+                "Expected a fresh attachment and watch on the selected Atlas pane"));
             yield break;
         }
 
