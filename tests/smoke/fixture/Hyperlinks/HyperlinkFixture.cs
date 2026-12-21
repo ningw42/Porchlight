@@ -52,11 +52,11 @@ public sealed partial class MainWindow
             using var writer = new StreamWriter(pipe) { AutoFlush = true };
             while (await reader.ReadLineAsync(stop) is { } command)
             {
-                if (command is "zoom" or "reset")
+                if (command is "zoom-in" or "zoom-out")
                 {
                     var view = cardView ?? viewerHost!;
                     using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
-                    int step = command == "zoom" ? 1 : 0;
+                    int step = command == "zoom-in" ? 1 : -1;
                     Marshal.ThrowExceptionForHR(ZoomFixture(host.ThisPtr, step));
                     // Direct ControlInteractivity input bypasses the bubbling XAML wheel event.
                     view.TrackZoom(step);
@@ -108,6 +108,11 @@ public sealed partial class MainWindow
                         await pane.Completion.WaitAsync(stop);
                         await writer.WriteLineAsync(flushed ? "flushed" : "truncated");
                     }
+                    continue;
+                }
+                if (command == "check-fault-cleared")
+                {
+                    await writer.WriteLineAsync(BackstageHost.Tag == null ? "ok" : "fault still armed");
                     continue;
                 }
                 if (command is "fail-close" or "fail-mount")

@@ -32,7 +32,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
 
     sealed class LiveTarget(ViewerHost owner, PaneConnection connection) : ITerminalOptionsTarget
     {
-        public void ReloadSettings(TerminalOptions options) => owner.ApplySettings(new ControlSettings(options));
+        public void ReloadSettings(TerminalOptions options) => owner.ApplySettings(options);
         public void SetCursorBlink(bool enabled) => connection.SetCursorBlink(enabled);
         public void UpdateDisplay(TerminalDisplay display) => connection.UpdateDisplay(display);
     }
@@ -40,7 +40,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     PaneConnection? connection;
     TerminalOptionsSession? settings;
     nint subscriptions;
-    float configuredPoints, zoomedPoints;
+    decimal configuredPoints, zoomedPoints;
     bool interactive = true, active, inside;
     internal PaneConnection? Mounted => settings != null ? connection : null;
     volatile bool focused; // Program clipboard writes originate on the output thread.
@@ -106,7 +106,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     {
         host.Visibility = Visibility.Visible;
         var controlSettings = new ControlSettings(initial);
-        configuredPoints = zoomedPoints = controlSettings.FontSize;
+        SetFontSize(initial.Font.Size);
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(controlSettings);
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(bridge);
@@ -124,20 +124,25 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         if (!interactive) SetInteractive(false);
     }
 
-    // The native zoom gesture steps by one point; physical pixels still come only from the renderer.
-    internal void TrackZoom(int step) => zoomedPoints = step == 0 ? configuredPoints : Math.Max(1, Math.Max(1, zoomedPoints) + step);
-
-    void ApplySettings(ControlSettings settings)
+    void SetFontSize(decimal points)
     {
+        configuredPoints = points;
+        zoomedPoints = Math.Max(1, points);
+    }
+
+    // The native zoom gesture steps by one point; physical pixels still come only from the renderer.
+    internal void TrackZoom(int step) => zoomedPoints = Math.Max(1, zoomedPoints + step);
+
+    void ApplySettings(TerminalOptions options)
+    {
+        // UpdateControlSettings reapplies the font even on a cursor-only edit.
+        decimal points = options.Font.Size;
+        if (points == configuredPoints && points != zoomedPoints)
+            options = options with { Font = options.Font with { Size = zoomedPoints } };
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
-        // UpdateControlSettings reads FontSize even for cursor-only edits. Keep this view's zoom
-        // during that read, then restore the configured size for a subsequent ResetFontSize.
-        float points = settings.FontSize;
-        if (points == configuredPoints) settings.FontSize = zoomedPoints;
-        try { Marshal.ThrowExceptionForHR(ApplyViewerSettings(parent.ThisPtr, nativeSettings.ThisPtr)); }
-        finally { settings.FontSize = points; }
-        if (points != configuredPoints) configuredPoints = zoomedPoints = points;
+        using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(new ControlSettings(options));
+        Marshal.ThrowExceptionForHR(ApplyViewerSettings(parent.ThisPtr, nativeSettings.ThisPtr));
+        if (points != configuredPoints) SetFontSize(points);
     }
 
     internal void Focus()

@@ -12,32 +12,20 @@ function Drive($command, $expected) {
     if ($response -cne $expected) { throw "Unexpected response to $command" }
 }
 
-function CheckZoom($text, $view, $sibling) {
+function CheckZoom($text, $view, $sibling, [scriptblock]$WhileZoomed) {
     $originalCell = $view.cell; $colors = $view.colors; $updates = $view.factsCount
     $otherUpdates = $sibling.factsCount
-    Drive zoom ok
-    [void](WaitFor 'Ctrl+wheel FACTS matching the zoomed cell' {
+    Drive zoom-in ok
+    [void](WaitFor 'Ctrl+wheel up FACTS matching the zoomed cell' {
         $view.cell -cne $originalCell -and $view.cell -ceq (TerminalCellPixels $text 'Fixture')
     })
-    if ($view -eq $state.roots.t74) {
-        $zoomed = $view.cell
-        $settings = OpenSettings
-        SelectSettingsPage $settings Terminal
-        SelectSegmentedOption $settings CursorShapePicker Underscore 'cursor shape'
-        CloseSettings $settings
-        ActivateFixtureWindow
-        $actual = TerminalCellPixels $text 'Fixture'
-        if ($actual -cne $zoomed -or $view.factsCount -ne $updates + 1) {
-            throw "Cursor edit changed zoom or emitted FACTS: $zoomed -> $actual, updates $($view.factsCount - $updates - 1)"
-        }
-        CommitTerminal $localWork t76
-        CommitTerminal $localWork t74
-        if ($view.cell -ceq $originalCell -or $view.cell -cne (TerminalCellPixels $text 'Fixture')) { throw 'Warm switch lost zoom' }
-    }
-    Drive reset ok
-    [void](WaitFor 'reset to the original cell' { $view.cell -ceq $originalCell })
+    if ($WhileZoomed) { & $WhileZoomed }
+    Drive zoom-out ok
+    [void](WaitFor 'Ctrl+wheel down FACTS matching the original cell' {
+        $view.cell -ceq $originalCell -and (TerminalCellPixels $text 'Fixture') -ceq $originalCell
+    })
     if ($view.colors -cne $colors -or $view.factsCount -ne $updates + 2 -or $sibling.factsCount -ne $otherUpdates) {
-        throw 'Zoom/reset did not stay local to the target view'
+        throw 'Zoom in/out did not stay local to the target view'
     }
 }
 
@@ -100,7 +88,21 @@ foreach ($instant in $false,$true) {
             FocusFixturePane t74
             $paneText = WaitForTerminalText PaneHost $root 'Fixture t74'
             $original = $paneText.DocumentRange.GetEnclosingElement()
-            CheckZoom $paneText $state.roots.t74 $state.roots.t76
+            CheckZoom $paneText $state.roots.t74 $state.roots.t76 -WhileZoomed {
+                $pane = $state.roots.t74
+                $zoomed = $pane.cell; $beforeEdit = $pane.factsCount
+                $settings = OpenSettings
+                SelectSettingsPage $settings Terminal
+                SelectSegmentedOption $settings CursorShapePicker Underscore 'cursor shape'
+                CloseSettings $settings
+                ActivateFixtureWindow
+                if ((TerminalCellPixels $paneText 'Fixture') -cne $zoomed -or $pane.factsCount -ne $beforeEdit) {
+                    throw 'Cursor edit changed zoom or emitted FACTS'
+                }
+                CommitTerminal $localWork t76
+                CommitTerminal $localWork t74
+                if ($pane.cell -cne $zoomed -or (TerminalCellPixels $paneText 'Fixture') -cne $zoomed) { throw 'Warm switch lost zoom' }
+            }
             # Fail after subscribing, before parenting. No attach is authorized until the same host retries.
             Drive fail-mount armed
             SelectCard
@@ -108,6 +110,7 @@ foreach ($instant in $false,$true) {
                 $original.Current.IsEnabled -and !(FindId BackstageCard) -and [ViewerRendererThreads]::Count($viewer) -eq 2 -and
                     (FindId Status).Current.Name -ceq 'Could not host the Backstage terminal.'
             })
+            Drive check-fault-cleared ok
             $button = FindId SettingsButton
             RequestCard -Hold
             $button.SetFocus()
@@ -215,6 +218,7 @@ foreach ($instant in $false,$true) {
             $button.SetFocus()
             DismissCard
             [void](WaitFor 'workspace renderers after a close error' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
+            Drive check-fault-cleared ok
 
             RequestCard -Hold
             $button.SetFocus()

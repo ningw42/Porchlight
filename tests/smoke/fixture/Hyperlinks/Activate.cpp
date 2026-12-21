@@ -16,9 +16,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ZoomFixture(void* host, int32
 {
     try
     {
-        auto content = fixtureContent(host);
-        if (!step) content.Core().ResetFontSize();
-        else if (content.MouseWheel({ LEFT_CTRL_PRESSED }, { 0, step * WHEEL_DELTA }, {}, {})) return E_FAIL;
+        if (fixtureContent(host).MouseWheel({ LEFT_CTRL_PRESSED }, { 0, step * WHEEL_DELTA }, {}, {})) return E_FAIL;
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }

@@ -49,6 +49,16 @@ struct ViewerKeys : winrt::implements<ViewerKeys, term::IKeyBindings>
     }
 };
 
+#ifdef HYPERLINK_FIXTURE
+static bool takeFixtureFault(xaml::Controls::Border const& border, winrt::hstring const& expected)
+{
+    auto fault = border.Tag();
+    if (!fault || winrt::unbox_value<winrt::hstring>(fault) != expected) return false;
+    border.Tag(nullptr);
+    return true;
+}
+#endif
+
 // RoutedEventArgs.OriginalSource can keep the terminal alive just like a projected sender.
 // Revoke before closing the control, including on a partially failed mount.
 struct ViewerSubscriptions
@@ -107,11 +117,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint6
                 measure(args.Width(), args.Height());
             });
 #ifdef HYPERLINK_FIXTURE
-            if (auto fault = border.Tag(); fault && winrt::unbox_value<winrt::hstring>(fault) == L"fail-mount")
-            {
-                border.Tag(nullptr);
-                winrt::throw_hresult(E_FAIL);
-            }
+            if (takeFixtureFault(border, L"fail-mount")) winrt::throw_hresult(E_FAIL);
 #endif
             border.Child(control);
             *subscriptions = events.release();
@@ -152,7 +158,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host, Viewe
         closeHostedTerminal(host, AfterUnparent::DetachRenderer);
 #ifdef HYPERLINK_FIXTURE
         // Exercise a native cleanup error after releasing the real renderer.
-        if (hostBorder(host).Tag()) return E_FAIL;
+        if (takeFixtureFault(hostBorder(host), L"fail-close")) return E_FAIL;
 #endif
         return S_OK;
     }

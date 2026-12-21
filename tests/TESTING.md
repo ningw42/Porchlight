@@ -53,7 +53,7 @@ $out = dotnet msbuild $project -nologo -p:Configuration=MultiplexerFixture -getP
 .\tests\smoke\MachineSpaces.ps1 -Exe (Join-Path $out 'Porchlight.exe') -Suite BackendIndependence
 ```
 
-**Hyperlinks and multi-view isolation (`HyperlinkFixture` build):** Replaces shell launches with digests and clipboard/OSC 52 writes with a counter at compile time (`Hyperlinks` exercises Mark-mode activation rather than physical `Ctrl+click`, needing no WSL distro; `MultiView` requires a foreground window and drives native Ctrl+wheel, reset, cell spacing and scale changes without desktop input or changing Windows DPI):
+**Hyperlinks and multi-view isolation (`HyperlinkFixture` build):** Replaces shell launches with digests and clipboard/OSC 52 writes with a counter at compile time. `Hyperlinks` exercises Mark-mode activation rather than physical `Ctrl+click`, needing no WSL distro. `MultiView` requires a foreground window. It drives native Ctrl+wheel in both directions, cell spacing and scale changes directly. Check [physical wheel routing and mixed DPI](#terminal-zoom-and-mixed-dpi) manually.
 
 ```powershell
 $project = './src/Porchlight.App/Porchlight.App.csproj'
@@ -69,6 +69,13 @@ $out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getPro
 ```
 
 ## Manual checks
+
+### Terminal zoom and mixed DPI
+
+`MultiView` calls `ControlInteractivity.MouseWheel` and tracks its step without raising XAML `PointerWheelChanged`. Use a physical mouse for this check; do not inject desktop input.
+
+1. Launch with `--no-settings` and open two terminal tabs. In a shell without mouse reporting, hold `Ctrl` and scroll up one notch. Change **Settings → Terminal → Cursor shape**, then switch tabs and back. Only the original view should stay enlarged. `Ctrl`+scroll down one notch should restore its original size.
+2. With two displays at different Windows scales, move the window to the other display and back. Check that the physical cell size reported by `CSI 16 t` follows the display scale and returns to its original value. Repeat with a Backstage card open and check the warm tab after revealing it.
 
 ### Windows notification activation and sounds
 

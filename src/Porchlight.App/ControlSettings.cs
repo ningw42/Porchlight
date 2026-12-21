@@ -158,7 +158,7 @@ internal sealed partial class ControlSettings(TerminalOptions options) : IContro
 
     public IDictionary<string, float> FontFeatures { get; } = NativeFeatures.Create(options.Font.Features);
 
-    public float FontSize { get; internal set; } = (float)options.Font.Size;
+    public float FontSize { get; } = (float)options.Font.Size;
 
     public FontWeight FontWeight { get; } = new() { Weight = options.Font.Weight };
 
