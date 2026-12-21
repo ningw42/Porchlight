@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     readonly TerminalOptionsState terminalOptions = new();
     (TerminalViewToken Token, object? Marker)? focusOnReady;
     TerminalSessionId? requested;
-    readonly Dictionary<TerminalSessionId, TerminalViewHost> panes = [];
+    readonly Dictionary<TerminalSessionId, TerminalViewHost> paneViewHosts = [];
     readonly Dictionary<TerminalSessionId, Task> retiringViews = [];
     TerminalViewHost? terminalViewHost;
     object? releasedPaneFocus; // Where XAML put focus when it hid the focused terminal.
@@ -32,7 +32,7 @@ public sealed partial class MainWindow
             try { changed |= host?.ApplyOptions(next) == true; }
             catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { failed = true; }
         }
-        foreach (var host in panes.Values) Apply(host);
+        foreach (var host in paneViewHosts.Values) Apply(host);
         Apply(cardView);
         if (failed) ShowStatus(failure);
         else if (changed && Status.Text == failure) ShowStatus();
@@ -55,7 +55,7 @@ public sealed partial class MainWindow
                 bool focused = mainActive && retiring != null && FocusedTerminalView() == retiring;
                 var outgoing = requested;
                 RequestTerminalView(null);
-                if (outgoing is { } id) EvictPane(id);
+                if (outgoing is { } id) EvictPaneView(id);
                 if (retiring != null) _ = FinishRetiredPane(retiring, activeToken, focused);
                 break;
             case TerminalViewTransition.Select select:
@@ -90,8 +90,8 @@ public sealed partial class MainWindow
             return;
         }
         // A drop and reconnect can share a repaint. The same pane then needs a fresh attachment.
-        if (renew) EvictPane(id);
-        ShowStatus(terminalViewNotice.Text ?? "", terminalViewNotice.Scope);
+        if (renew) EvictPaneView(id);
+        ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
         // Both visibility changes for a warm switch belong to this XAML turn.
         _ = ShowPane(id, activeToken, focus);
         if (viewed == null) SyncNotifications();
@@ -104,9 +104,9 @@ public sealed partial class MainWindow
         {
             var expectedFocus = releasedPaneFocus;
             releasedPaneFocus = null;
-            if (panes.TryGetValue(target, out var host) && host.Mounted?.Retiring != false)
+            if (paneViewHosts.TryGetValue(target, out var host) && host.Mounted?.Retiring != false)
             {
-                EvictPane(target);
+                EvictPaneView(target);
                 host = null;
             }
             // A warm close can focus synchronously. For a cold close, Apply records XAML's
@@ -128,7 +128,7 @@ public sealed partial class MainWindow
                     return;
                 }
                 host = new(new Border());
-                panes.Add(target, host);
+                paneViewHosts.Add(target, host);
                 PaneViews.Children.Add(host.Host);
                 host.Activate(mainActive);
                 host.SetInteractive(card == null);
@@ -166,7 +166,7 @@ public sealed partial class MainWindow
             if (viewed == target) { ShowStatus("Could not focus the terminal."); return; }
             Apply(selection.TerminalViewHostingFailed(token,
                 "Could not host the terminal. Check the native helper and Windows App Runtime, then select a terminal again."));
-            EvictPane(target);
+            EvictPaneView(target);
         }
     }
 
@@ -218,22 +218,22 @@ public sealed partial class MainWindow
     {
         await Task.Yield(); // A synchronous rejection must not re-enter Apply while mounting.
         var end = await bridge.Completion;
-        if (closing || !panes.TryGetValue(target, out var current) || current != host) return;
+        if (closing || !paneViewHosts.TryGetValue(target, out var current) || current != host) return;
         // Warm terminal views can acquire a new token on every reveal. Only the displayed host owns it.
         if (host == terminalViewHost)
             Apply(selection.AttachmentEnded(activeToken, end, mainActive && FocusedTerminalView() == bridge));
-        EvictPane(target);
+        EvictPaneView(target);
     }
 
-    void EvictPanes(MultiplexerSnapshot snapshot)
+    void EvictPaneViews(MultiplexerSnapshot snapshot)
     {
-        foreach (var target in panes.Keys.ToArray())
-            if (target != requested && snapshot.FindPlacement(target) == null) EvictPane(target);
+        foreach (var target in paneViewHosts.Keys.ToArray())
+            if (target != requested && snapshot.FindPlacement(target) == null) EvictPaneView(target);
     }
 
-    async void EvictPane(TerminalSessionId target)
+    async void EvictPaneView(TerminalSessionId target)
     {
-        if (!panes.Remove(target, out var host)) return;
+        if (!paneViewHosts.Remove(target, out var host)) return;
         var stopping = host.DismissAsync();
         retiringViews.Add(target, stopping);
         await stopping;

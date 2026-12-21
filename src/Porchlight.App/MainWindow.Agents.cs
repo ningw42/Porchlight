@@ -49,7 +49,7 @@ public sealed partial class MainWindow
 
     void ShowUnavailable(string message)
     {
-        terminalViewNotice = (message, StatusScope.Sidebar);
+        windowNotice = (message, StatusScope.Sidebar);
         ShowStatus(message);
         UpdatePaneStatus(oneShot: true);
     }
@@ -65,7 +65,7 @@ public sealed partial class MainWindow
         Apply(selection.FocusPane(id));
         DismissCard();
         if (Status.Text == NotificationCenter.StaleSessionNotice) ShowStatus();
-        if (terminalViewNotice.Text == NotificationCenter.StaleSessionNotice) terminalViewNotice = default;
+        if (windowNotice.Text == NotificationCenter.StaleSessionNotice) windowNotice = default;
         ExpandMachine(selection.Machine!.Value);
         if (viewed == id && mainActive) RestorePaneFocus(terminalViewHost?.Mounted);
     }

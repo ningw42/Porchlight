@@ -202,12 +202,12 @@ extern "C" __declspec(dllexport) HRESULT __stdcall GetTerminalViewFocusMarker(vo
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall GetTerminalViewSurface(void* host, void** surface) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall GetTerminalViewSwapChainPanel(void* host, void** panel) noexcept
 {
     try
     {
         auto control = hostBorder(host).Child().try_as<term::TermControl>();
-        *surface = control ? winrt::detach_abi(control.FindName(L"SwapChainPanel")) : nullptr;
+        *panel = control ? winrt::detach_abi(control.FindName(L"SwapChainPanel")) : nullptr;
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }

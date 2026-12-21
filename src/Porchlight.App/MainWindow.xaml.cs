@@ -36,7 +36,7 @@ public sealed partial class MainWindow : Window
     bool closing, mayClose, updatingSelection;
     enum StatusScope { Sidebar, Pane, Backstage }
     StatusScope statusScope;
-    (string? Text, StatusScope Scope) terminalViewNotice;
+    (string? Text, StatusScope Scope) windowNotice;
 
     public MainWindow()
     {
@@ -91,7 +91,7 @@ public sealed partial class MainWindow : Window
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             var stopCard = RetireCardView();
             RequestTerminalView(null);
-            foreach (var id in panes.Keys.ToArray()) EvictPane(id);
+            foreach (var id in paneViewHosts.Keys.ToArray()) EvictPaneView(id);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var flush = FlushSettingsOnCloseAsync();
             await Task.WhenAll(retiringViews.Values.Append(stopCard));
@@ -212,12 +212,12 @@ public sealed partial class MainWindow : Window
         switch (notice)
         {
             case NoticeTransition.Show show:
-                terminalViewNotice = (show.Message, show.Scope == NoticeScope.Pane ? StatusScope.Pane : StatusScope.Sidebar);
-                if (requested != null || !Connected) ShowStatus(show.Message, terminalViewNotice.Scope);
+                windowNotice = (show.Message, show.Scope == NoticeScope.Pane ? StatusScope.Pane : StatusScope.Sidebar);
+                if (requested != null || !Connected) ShowStatus(show.Message, windowNotice.Scope);
                 break;
-            case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == terminalViewNotice.Text:
-                if (terminalViewNotice.Text == Status.Text) ShowStatus();
-                terminalViewNotice = default;
+            case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == windowNotice.Text:
+                if (windowNotice.Text == Status.Text) ShowStatus();
+                windowNotice = default;
                 break;
         }
     }
@@ -232,7 +232,7 @@ public sealed partial class MainWindow : Window
 
     void DismissPaneStatusClicked(object sender, RoutedEventArgs e)
     {
-        if (terminalViewNotice.Text == Status.Text) terminalViewNotice = default;
+        if (windowNotice.Text == Status.Text) windowNotice = default;
         ShowStatus();
     }
 
@@ -349,7 +349,7 @@ public sealed partial class MainWindow : Window
         var snapshot = change.Snapshot;
         if (shown.Connection == ConnectionState.Connecting && snapshot.Connection == ConnectionState.Connected)
         {
-            terminalViewNotice = default;
+            windowNotice = default;
             ShowStatus();
         }
         shown = snapshot;
@@ -361,7 +361,7 @@ public sealed partial class MainWindow : Window
             ShowLayoutWarning(snapshot.DiagnosticWarning);
             ApplyTerminalView(change.TerminalView, out captureCloseFocus);
             ApplyNotice(change.Notice);
-            EvictPanes(snapshot);
+            EvictPaneViews(snapshot);
             var selected = SelectedSpace;
             ShowTerminalTabs(selected?.Tabs ?? []);
             SpaceBackstage.Display("Space", selected == null ? 0 :
@@ -496,7 +496,7 @@ public sealed partial class MainWindow : Window
     {
         if (requested != null || card != null || !Connected || closing) return;
         if (SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
-        else ShowStatus(terminalViewNotice.Text ?? "", terminalViewNotice.Scope);
+        else ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
     }
     void Controls()
     {

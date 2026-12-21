@@ -65,7 +65,7 @@ public sealed partial class MainWindow
                 }
                 if (command is "scale" or "restore-scale")
                 {
-                    foreach (var view in panes.Values.Append(cardView!))
+                    foreach (var view in paneViewHosts.Values.Append(cardView!))
                     {
                         using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
                         Marshal.ThrowExceptionForHR(ScaleFixture(host.ThisPtr, command == "scale" ? 0.5f : 0));
@@ -87,7 +87,7 @@ public sealed partial class MainWindow
                     // Hold the real attachment callback after native delivery, without blocking the UI thread.
                     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var view = command == "hold-exit" ? terminalViewHost! : panes.Values.Single(view => view != terminalViewHost);
+                    var view = command == "hold-exit" ? terminalViewHost! : paneViewHosts.Values.Single(view => view != terminalViewHost);
                     var pane = view.Mounted!;
                     bool flushed = false;
                     pane.TerminalOutput += chars => {

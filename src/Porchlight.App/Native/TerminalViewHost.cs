@@ -24,7 +24,7 @@ internal sealed class TerminalViewHost(Border host, double widthShare = 1)
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int SetTerminalViewEnabled(nint host, int enabled);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
-    static extern int GetTerminalViewSurface(nint host, out nint surface);
+    static extern int GetTerminalViewSwapChainPanel(nint host, out nint panel);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int GetTerminalViewFocusMarker(nint host, out nint marker);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -160,47 +160,47 @@ internal sealed class TerminalViewHost(Border host, double widthShare = 1)
 
     // A swap chain has no resize/present fence. Keep its wide buffer until the
     // animated origin settles, or submit the wider size before an instant reveal.
-    SwapChainPanel? heldSurface;
+    SwapChainPanel? heldPanel;
 
     internal void EndSidebarTransition()
     {
-        heldSurface?.ClearValue(FrameworkElement.MinWidthProperty);
-        heldSurface = null;
+        heldPanel?.ClearValue(FrameworkElement.MinWidthProperty);
+        heldPanel = null;
         host.Width = double.NaN;
         host.HorizontalAlignment = HorizontalAlignment.Stretch;
     }
 
-    bool HoldDrawingSurface(double extraWidth)
+    bool HoldSwapChainPanel(double extraWidth)
     {
-        if (Mounted == null || Surface() is not { ActualWidth: > 0 } surface ||
-            surface.ReadLocalValue(FrameworkElement.MinWidthProperty) != DependencyProperty.UnsetValue) return false;
-        heldSurface = surface;
-        surface.MinWidth = surface.ActualWidth + extraWidth * widthShare;
+        if (Mounted == null || FindSwapChainPanel() is not { ActualWidth: > 0 } panel ||
+            panel.ReadLocalValue(FrameworkElement.MinWidthProperty) != DependencyProperty.UnsetValue) return false;
+        heldPanel = panel;
+        panel.MinWidth = panel.ActualWidth + extraWidth * widthShare;
         return true;
     }
 
     internal bool StageCollapse(double extraWidth)
     {
-        if (!HoldDrawingSurface(extraWidth)) return false;
+        if (!HoldSwapChainPanel(extraWidth)) return false;
         host.Width = host.ActualWidth;
         return true;
     }
 
     internal void Slide(bool open, double fullWidth, Thickness border = default)
     {
-        // On expansion hold just the surface so the scrollbar still fits. On
+        // On expansion hold just the panel so the scrollbar still fits. On
         // collapse reveal the final-width grid from the left, clipping at the right.
-        if (open && HoldDrawingSurface(0)) return;
+        if (open && HoldSwapChainPanel(0)) return;
         // A card's 88% includes its stroke. Staging the outer width on the
         // inner host can add a column that disappears as the animation ends.
         host.Width = Math.Max(0, fullWidth * widthShare - border.Left - border.Right);
         host.HorizontalAlignment = open ? HorizontalAlignment.Left : HorizontalAlignment.Right;
     }
 
-    SwapChainPanel? Surface()
+    SwapChainPanel? FindSwapChainPanel()
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
-        Marshal.ThrowExceptionForHR(GetTerminalViewSurface(parent.ThisPtr, out var value));
+        Marshal.ThrowExceptionForHR(GetTerminalViewSwapChainPanel(parent.ThisPtr, out var value));
         return TakeObject(value) as SwapChainPanel;
     }
 
