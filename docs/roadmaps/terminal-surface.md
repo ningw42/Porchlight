@@ -11,14 +11,16 @@ Replace Windows Terminal’s `TermControl` in [Porchlight](../../README.md#archi
 
 ## Milestones
 
-1. **Headless surface foundation** — Package `libghostty-vt` for ARM64 and x64 behind a UI-agnostic surface boundary. Prove streaming UTF-8/VT input, clean instance lifetime, mode-aware key encoding, and separate user-input vs. protocol-reply outputs without a window.
-2. **Offscreen rendering** — Pair the surface with an initial Windows renderer. Verify offscreen cell backgrounds, styled text, cursor placement, and resize updates using shared cell geometry.
-3. **Read-only view in the tool host** — Stand up the standalone WinUI 3 tool app hosting a read-only terminal view over static VT specimens. Verify font and palette updates, DPI scaling, layout resizing, and isolation from the app, core, and multiplexer projects.
-4. **Interactive local shell in the tool host** — Connect a live terminal view in the tool app to Windows ConPTY. Verify typing, paste vs. automatic replies, resize, full-screen TUI transitions, and clean pane teardown.
-5. **Everyday terminal fidelity** — Support CJK, emoji, and font fallback on the cell grid; scrollback and selection gestures; mouse reporting; Windows and Kitty keyboard modes; IME composition; clipboard and hyperlink hooks; and UI Automation.
-6. **Inline Kitty graphics** — Decode and composite Kitty PNG placements with bounded per-surface storage, satisfying the live image behaviors in [#71](https://github.com/ningw42/Porchlight/issues/71) natively rather than translating to SIXEL.
-7. **Standalone qualification** — Qualify ARM64 and x64 release builds of the tool host across mixed-DPI displays, GPU device recovery, sustained output, view teardown, and latency/memory comparisons against `TermControl` on equivalent VT fixtures.
-8. **Porchlight cutover and `TermControl` retirement** — In an isolated build, have `Porchlight.App` wire `Porchlight.Multiplexer` attachments to the qualified view and host a read-only instance for the Settings preview. Supply measured cell/color display facts, pass the [desktop and real-core suites](../../tests/TESTING.md), remove `XamlToolkit.WinUI.Terminal` and its shims, and update docs and notices.
+**Keep `Porchlight.App` untouched through milestone 7.** Check a box only after that milestone’s libraries or standalone tool host build cleanly and pass their verification checks (with `Porchlight.App` still on `TermControl` for milestones 1–7, and after passing the [desktop and real-core suites](../../tests/TESTING.md) for milestone 8).
+
+- [ ] **1. Headless surface foundation** — Package `libghostty-vt` for ARM64 and x64 behind a UI-agnostic surface boundary. Prove streaming UTF-8/VT input, clean instance lifetime, mode-aware key encoding, and separate user-input vs. protocol-reply outputs without a window.
+- [ ] **2. Offscreen rendering** — Pair the surface with an initial Windows renderer. Verify offscreen cell backgrounds, styled text, cursor placement, and resize updates using shared cell geometry.
+- [ ] **3. Read-only view in the tool host** — Stand up the standalone WinUI 3 tool app hosting a read-only terminal view over static VT specimens. Verify font and palette updates, DPI scaling, layout resizing, and isolation from the app, core, and multiplexer projects.
+- [ ] **4. Interactive local shell in the tool host** — Connect a live terminal view in the tool app to Windows ConPTY. Verify typing, paste vs. automatic replies, resize, full-screen TUI transitions, and clean pane teardown.
+- [ ] **5. Everyday terminal fidelity** — Support CJK, emoji, and font fallback on the cell grid; scrollback and selection gestures; mouse reporting; Windows and Kitty keyboard modes; IME composition; clipboard and hyperlink hooks; and UI Automation.
+- [ ] **6. Inline Kitty graphics** — Decode and composite Kitty PNG placements with bounded per-surface storage, satisfying the live image behaviors in [#71](https://github.com/ningw42/Porchlight/issues/71) natively rather than translating to SIXEL.
+- [ ] **7. Standalone qualification** — Qualify ARM64 and x64 release builds of the tool host across mixed-DPI displays, GPU device recovery, sustained output, view teardown, and latency/memory comparisons against `TermControl` on equivalent VT fixtures.
+- [ ] **8. Porchlight cutover and `TermControl` retirement** — In an isolated build, have `Porchlight.App` wire `Porchlight.Multiplexer` attachments to the qualified view and host a read-only instance for the Settings preview. Supply measured cell/color display facts, pass the [desktop and real-core suites](../../tests/TESTING.md), remove `XamlToolkit.WinUI.Terminal` and its shims, and update docs and notices.
 
 ## Guardrails and Open Questions
 
