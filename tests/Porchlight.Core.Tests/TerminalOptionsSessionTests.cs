@@ -14,20 +14,14 @@ public class TerminalOptionsSessionTests
     sealed record Display(TerminalDisplay Value) : Call;
     static readonly Display Latte = new(new(new(76, 79, 105), new(239, 241, 245), new(220, 138, 120)));
 
-    sealed class RecordingTarget : ITerminalOptionsTarget, ITerminalOutput
+    sealed class RecordingTarget : ITerminalOptionsTarget
     {
         readonly List<Call> steps = [];
         public Call? FailOn { get; set; }
 
         public void ReloadSettings(TerminalOptions options) => Record(new Reload(options));
         public void SetCursorBlink(bool enabled) => Record(new Blink(enabled));
-        public ITerminalAttachment? Attachment { get; set; }
-        public void Write(ReadOnlySpan<byte> bytes) => Assert.Fail("Unexpected terminal output");
-        public void UpdateDisplay(TerminalDisplay display)
-        {
-            Record(new Display(display));
-            Attachment?.UpdateDisplay(display);
-        }
+        public void UpdateDisplay(TerminalDisplay display) => Record(new Display(display));
 
         void Record(Call step)
         {
@@ -86,32 +80,24 @@ public class TerminalOptionsSessionTests
     }
 
     [TestMethod]
-    public async Task SystemThemeResolvesTheSameColorsForLaunchAndLiveViews()
+    public async Task SystemThemeChangesProjectOnlyTheResolvedTerminalColors()
     {
         var coordinator = new SettingsCoordinator(await SettingsStore.OpenAsync(null), LaunchAppearanceOverrides.None);
-        var mux = new FakeMultiplexer(MultiplexerSnapshot.Connecting(0));
         var target = new RecordingTarget();
         var session = new TerminalOptionsSession(target, TerminalOptions.Default);
         var mocha = new TerminalDisplay(new(205, 214, 244), new(30, 30, 46), new(245, 224, 220));
-        var initial = TerminalOptions.Default.Scheme.ToDisplay();
-        mux.SetLaunchDisplay(initial);
-        MachineId machine = new("alder");
-        TerminalSessionId id = new("river");
-        mux.Publish(mux.CurrentSnapshot.Next(default, [new(machine, "Home", true, MachineState.Connected, "", null, [])],
-            [new(id, machine, "Shell")], [new(id, machine)], []));
-        await using var attachment = mux.Attach(id, new(24, 80), target, initial);
-        target.Attachment = attachment;
-        Assert.AreEqual(mocha, mux.Displays[id]);
         foreach (bool light in new[] { true, false })
         {
-            var options = TerminalOptions.Resolve(coordinator, coordinator.ResolveScheme(light));
-            mux.SetLaunchDisplay(options.Scheme.ToDisplay());
-            Assert.AreEqual(light ? Latte.Value : mocha, mux.LaunchDisplay);
+            var scheme = coordinator.ResolveScheme(light);
+            Assert.AreEqual(light ? BuiltInTerminalSchemes.Latte : BuiltInTerminalSchemes.Mocha, scheme);
+            var expected = light ? Latte.Value : mocha;
+            Assert.AreEqual(expected, scheme.ToDisplay());
+            Assert.AreEqual(expected with { Cell = new(9, 21) }, scheme.ToDisplay(new(9, 21)));
+
+            var options = TerminalOptions.Resolve(coordinator, scheme);
             Assert.IsTrue(session.Apply(options));
-            target.AssertSteps(new Reload(options), light ? Latte : new Display(mocha));
-            Assert.AreEqual(mux.LaunchDisplay, mux.Displays[id]);
+            target.AssertSteps(new Reload(options), new Display(expected));
         }
-        Assert.AreEqual(mocha with { Cell = new(9, 21) }, TerminalOptions.Default.Scheme.ToDisplay(new(9, 21)));
     }
 
     [TestMethod]

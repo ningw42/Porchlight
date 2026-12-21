@@ -13,7 +13,6 @@ public sealed class TerminalOptionsSession
 {
     readonly ITerminalOptionsTarget target;
     TerminalOptions applied;
-    TerminalDisplay display;
 
     public TerminalOptionsSession(ITerminalOptionsTarget target, TerminalOptions initial)
     {
@@ -21,7 +20,6 @@ public sealed class TerminalOptionsSession
         ArgumentNullException.ThrowIfNull(initial);
         this.target = target;
         applied = initial;
-        display = initial.Scheme.ToDisplay();
     }
 
     public bool Apply(TerminalOptions next)
@@ -36,12 +34,13 @@ public sealed class TerminalOptionsSession
             target.ReloadSettings(next);
             // Commit the control settings before blink: a retry must not reload the pane again.
             // A new scheme requires reapplying even an unchanged explicit blink preference.
-            applied = next.Scheme == applied.Scheme ? controlSnapshot : controlSnapshot with { Blink = null };
-            var resolved = next.Scheme.ToDisplay();
-            if (resolved != display)
+            var previous = applied.Scheme;
+            bool schemeChanged = next.Scheme != previous;
+            applied = schemeChanged ? controlSnapshot with { Blink = null } : controlSnapshot;
+            if (schemeChanged)
             {
-                display = resolved;
-                target.UpdateDisplay(display);
+                var display = next.Scheme.ToDisplay();
+                if (display != previous.ToDisplay()) target.UpdateDisplay(display);
             }
         }
 
