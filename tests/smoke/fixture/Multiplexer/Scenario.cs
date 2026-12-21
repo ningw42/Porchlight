@@ -93,7 +93,7 @@ internal sealed partial class ScriptedMultiplexer
         {
             yield return ("reject", () =>
             {
-                rejectedSession = Olive;
+                rejection = (Olive, new(AttachmentEndKind.Unavailable, "Pane access refused."));
                 Launch();
             });
             yield return ("recovered", () => Require(
@@ -102,9 +102,9 @@ internal sealed partial class ScriptedMultiplexer
             yield break;
         }
 
-        if (firstStep == "streams")
+        if (firstStep == "stream-loss")
         {
-            yield return ("streams", Launch);
+            yield return ("stream-loss", Launch);
             yield return ("lose-stream", () =>
             {
                 Require(watched == Amber, "Expected the mounted Atlas pane");

@@ -249,7 +249,7 @@ Invoke-MultiplexerFixture {
 }
 
 Invoke-MultiplexerFixture {
-    Step streams
+    Step stream-loss
     CheckPane 'z@nine' 'olive:7'
     SelectItem 'TerminalTab-a@two'
     CheckPane 'a@two' 'amber:4'

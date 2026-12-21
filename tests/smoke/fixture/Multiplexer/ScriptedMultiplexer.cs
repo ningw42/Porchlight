@@ -13,7 +13,8 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
     internal readonly TaskCompletionSource SettingsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Func<Task> ToggleSystemTheme = null!;
     readonly Dictionary<TerminalSessionId, ScriptedAttachment> attachments = [];
-    TerminalSessionId? rejectedSession, renewingSession;
+    (TerminalSessionId Session, AttachmentEnd Outcome)? rejection;
+    TerminalSessionId? renewingSession;
     string? failure;
     int attachCalls, closeCalls, expectedCloses;
     readonly string? requestedMachine, requestedSession;
@@ -53,21 +54,21 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
             if (CurrentSnapshot.Connection == ConnectionState.Ended)
                 return new ScriptedAttachment(sessionId, output, new(AttachmentEndKind.Disconnected, "Test multiplexer offline."));
             // Only a scripted renewal may replace a handle, and only after the old view detached.
-            if (sessionId == renewingSession && attachments[sessionId].Completion is
-                { IsCompletedSuccessfully: true, Result.Kind: AttachmentEndKind.Detached })
-            {
-                attachments.Remove(sessionId);
-                renewingSession = null;
-            }
-            if (CurrentSnapshot.FindSession(sessionId) == null || attachments.ContainsKey(sessionId))
+            bool renewing = sessionId == renewingSession;
+            bool expected = renewing
+                ? attachments.TryGetValue(sessionId, out var prior) && prior.Completion is
+                    { IsCompletedSuccessfully: true, Result.Kind: AttachmentEndKind.Detached }
+                : !attachments.ContainsKey(sessionId);
+            if (!expected || CurrentSnapshot.FindSession(sessionId) == null)
             {
                 failure ??= $"Unexpected attach: {sessionId.Value}";
                 return new ScriptedAttachment(sessionId, output, new(AttachmentEndKind.Unavailable, failure));
             }
             if (display?.Cell == null || display with { Cell = null } != launchDisplay)
                 failure ??= "Expected resolved launch colors and measured cell pixels on attach";
-            AttachmentEnd? rejection = sessionId == rejectedSession ? new(AttachmentEndKind.Unavailable, "Pane access refused.") : null;
-            return attachments[sessionId] = new(sessionId, output, rejection, display);
+            if (renewing) renewingSession = null;
+            var refusal = rejection is { } scripted && sessionId == scripted.Session ? scripted.Outcome : null;
+            return attachments[sessionId] = new(sessionId, output, refusal, display);
         }
     }
 
@@ -80,7 +81,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         if (sessionId is { } id) ArgumentOutOfRangeException.ThrowIfEqual(id, default);
         lock (gate)
         {
-            if (sessionId != null && sessionId == rejectedSession) failure ??= "Attempted to watch a rejected pane";
+            if (sessionId != null && sessionId == rejection?.Session) failure ??= "Attempted to watch a rejected pane";
             if (sessionId is { } target && (CurrentSnapshot.FindPlacement(target) == null ||
                 !attachments.TryGetValue(target, out var attachment) || attachment.IsEnding ||
                 !attachment.Ready.IsCompletedSuccessfully || !attachment.Ready.Result)) sessionId = null;
