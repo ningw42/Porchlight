@@ -96,7 +96,7 @@ public sealed partial class MainWindow
         AgentEmpty.Visibility = groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         var panels = AgentGroups.Children;
         var existing = panels.Cast<AgentStateGroup>().ToDictionary(g => g.Status);
-        var rows = existing.Values.SelectMany(g => g.Rows.Cast<AgentRow>()).ToDictionary(r => r.SessionId);
+        var rows = existing.Values.SelectMany(g => g.Rows).ToDictionary(r => r.SessionId);
         var destinations = agents.ToDictionary(a => a.SessionId, a => a.Status);
         var focused = rows.Count == 0 ? null : WindowFocusMarker() as Button;
         var focusState = focused?.FocusState ?? FocusState.Unfocused;
@@ -104,9 +104,7 @@ public sealed partial class MainWindow
         // Detach departures first so a move in either direction leaves neighboring rows mounted.
         foreach (var panel in existing.Values)
         {
-            for (int i = panel.Rows.Count - 1; i >= 0; --i)
-                if (!destinations.TryGetValue(((AgentRow)panel.Rows[i]).SessionId, out var status) || status != panel.Status)
-                    panel.Rows.RemoveAt(i);
+            panel.RemoveDepartures(destinations);
             if (!groups.Any(g => g.Status == panel.Status)) panels.Remove(panel);
         }
         for (int i = 0; i < groups.Count; ++i)
@@ -127,15 +125,7 @@ public sealed partial class MainWindow
                 var placement = snapshot.FindPlacement(id)!;
                 var scope = new BackstageScope(placement.Machine.Id, AgentTarget: id);
                 row.Display(agent, placement, snapshot.Backstage.Count(scope.Contains), id == viewed);
-                if (j < panel.Rows.Count && panel.Rows[j] == row) continue;
-                if (panel.Rows.Contains(row)) panel.Rows.Remove(row);
-                panel.Rows.Insert(j, row);
-                if (group.IsExpanded && (focused == row || focused == row.Stack))
-                {
-                    // A newly inserted expander must present its content before the moved button can take focus.
-                    panel.UpdateLayout();
-                    focused.Focus(focusState);
-                }
+                panel.PlaceRow(row, j, focused, focusState);
             }
         }
     }

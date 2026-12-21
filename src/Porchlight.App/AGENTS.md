@@ -10,6 +10,7 @@
 
 - Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WindowTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.
 - Preserve adapter order and copy. Key groups, rows and tabs by opaque machine, space and tab IDs; use session IDs for agents and Backstage links. Append ID values verbatim to automation prefixes.
+- Order Agents groups by triage priority and preserve adapter order within each group. Keep expansion per status for the window lifetime, including when a group empties.
 - Group space pickers only if the unfiltered scope has an origin pane. Show the selected pane first, then other panes in tab order and “Closed Terminals” last. Keep flat lists in adapter order.
 
 # Terminal views, selection, and focus

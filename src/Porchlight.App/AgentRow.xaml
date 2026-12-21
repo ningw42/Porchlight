@@ -23,7 +23,7 @@
     <Border x:Name="CurrentMark" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="5" Visibility="Collapsed">
       <Border Background="{ThemeResource CurrentAgentIndicator}" HorizontalAlignment="Left" Width="3" CornerRadius="2" Margin="2,8,0,8" />
     </Border>
-    <StackPanel Padding="10,6,8,6">
+    <StackPanel Margin="10,6,8,6" Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}">
       <Grid ColumnDefinitions="*,Auto" MinHeight="20">
         <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />

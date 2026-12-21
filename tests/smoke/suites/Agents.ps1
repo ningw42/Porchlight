@@ -61,6 +61,11 @@ function AgentText($row, $text) {
         [PropertyCondition]::new([AutomationElement]::NameProperty, $text)))
 }
 
+function HeaderShows($header, $label, $count) {
+    $value = AgentText $header "$count"
+    $header.Current.Name -ceq "$label, $count" -and $value -and !$value.Current.IsOffscreen -and !$value.Current.BoundingRectangle.IsEmpty
+}
+
 function CheckPrompt($row, $kind, $context) {
     [void](WaitFor "two-line prompt '$kind' with context '$context'" {
         $metadata = (AgentText $row $context).Current.BoundingRectangle
@@ -133,7 +138,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         [Math]::Abs($appBounds.Right - $stackBounds.Right) -gt 1) { throw 'Expected Pi below the Backstage button, including on focus' }
     $stack.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'agent picker opens without navigating or hiding the app' {
-        (FindId BackstageSearch).Current.HasKeyboardFocus -and (FindId Results) -and !$app.Current.IsOffscreen -and !$state.roots.Count
+        $search = FindId BackstageSearch
+        $search -and (!$CheckFocus -or $search.Current.HasKeyboardFocus) -and (FindId Results) -and !$app.Current.IsOffscreen -and !$state.roots.Count
     })
     SendFixtureKey $root Escape
     [void](WaitFor 'agent picker closed' { !(FindId BackstageSearch) })
@@ -165,11 +171,16 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SendAgentEvent status t76 @{status=@{app='pi'; state='blocked'; kind='auth'}}
     [void](WaitFor 'prompt changes to Auth' { $agent.Current.Name -clike 'Needs input: Auth,*' })
     CheckPrompt $agent Auth 'Local · Tools'
+    if ($CheckFocus) {
+        $agent.SetFocus()
+        [void](WaitFor 'focus before moving into a collapsed group' { $agent.Current.HasKeyboardFocus })
+    }
     SendAgentEvent status t76 @{status=@{app='pi'; state='working'}}
     [void](WaitFor 'Working returns still collapsed' {
         $group = FindId AgentGroup-Working
         $group -and $group.GetCurrentPattern([ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -eq 'Collapsed' -and
-            !(FindId AgentRow-session/core-local/t76) -and !(FindId AgentGroup-NeedsInput)
+            !(FindId AgentRow-session/core-local/t76) -and !(FindId AgentGroup-NeedsInput) -and
+            (!$CheckFocus -or (FindId AgentGroupHeader-Working).Current.HasKeyboardFocus)
     })
     SelectMode SpacesMode
     CheckScope core-local Work @{t74=$localWork.t74} $null
@@ -218,9 +229,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         }
         FindId "AgentGroupHeader-$status" $group
     }
-    if (($headers.Current.Name -join ';') -cne 'Needs input, 1;Done, 1;Working, 1;Idle, 3' -or (FindId AgentEmpty)) {
-        throw "Wrong agent group headers: $($headers.Current.Name)"
-    }
+    [void](WaitFor 'visible group counts in priority order' {
+        (HeaderShows $headers[0] 'Needs input' 1) -and (HeaderShows $headers[1] Done 1) -and
+            (HeaderShows $headers[2] Working 1) -and (HeaderShows $headers[3] Idle 3) -and !(FindId AgentEmpty) -and
+            $headers[0].Current.BoundingRectangle.Top -lt $headers[1].Current.BoundingRectangle.Top -and
+            $headers[1].Current.BoundingRectangle.Top -lt $headers[2].Current.BoundingRectangle.Top -and
+            $headers[2].Current.BoundingRectangle.Top -lt $headers[3].Current.BoundingRectangle.Top
+    })
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
     if ($rows[0].Current.Name -cne 'Needs input: Permission, build logs, Codex, Local · Tools' -or
         $rows[1].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or (FindId $childId)) { throw "Wrong agent descriptions: $($rows.Current.Name)" }
@@ -268,12 +283,12 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $header.Toggle()
     [void](WaitFor 'only Working collapses, leaving its count and the selected pane intact' {
         $working.Current.ExpandCollapseState -eq 'Collapsed' -and $header.Current.ToggleState -eq 'Off' -and
-            $headers[2].Current.Name -ceq 'Working, 1' -and !$headers[2].Current.IsOffscreen -and
+            (HeaderShows $headers[2] Working 1) -and
             ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[0,1,3,4,5] -join ',') -and !$state.roots.Count
     })
     SendCatalogEdit agent-resumed -NoWait
     [void](WaitFor 'Needs input empties and collapsed Working gains its second member' {
-        $headers[2].Current.Name -ceq 'Working, 2' -and $working.Current.ExpandCollapseState -eq 'Collapsed' -and
+        (HeaderShows $headers[2] Working 2) -and $working.Current.ExpandCollapseState -eq 'Collapsed' -and
             !(FindId AgentGroupHeader-NeedsInput) -and !(FindId AgentGroup-NeedsInput) -and
             ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[1,3,4,5] -join ',') -and
             (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1'
@@ -290,7 +305,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'exact remote pane, read state and pinned seen write' {
         $row = FindId $parentId (FindId AgentGroup-Idle)
-        !(FindId AgentGroup-Done) -and !(FindId AgentGroupHeader-Done) -and $headers[3].Current.Name -ceq 'Idle, 4' -and
+        !(FindId AgentGroup-Done) -and !(FindId AgentGroupHeader-Done) -and (HeaderShows $headers[3] Idle 4) -and
             $agentsMode.Current.IsSelected -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) -and !$state.expectSeen -and
             $row.Current.Name -ceq 'Idle, remote sibling, Pi, studio · Work' -and $row.Current.ItemStatus -ceq 'Current terminal' -and
             (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(VisibleBadge)

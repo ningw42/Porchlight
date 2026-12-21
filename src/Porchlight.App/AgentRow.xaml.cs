@@ -23,7 +23,7 @@ public sealed partial class AgentRow : Button
     }
 
     void UpdateStackOpacity() => StackButton.Opacity = IsPointerOver || StackButton.IsPointerOver ||
-        FocusState != FocusState.Unfocused || StackButton.FocusState != FocusState.Unfocused ? 1 : 0.62;
+        FocusState == FocusState.Keyboard || StackButton.FocusState == FocusState.Keyboard ? 1 : 0.62;
 
     internal void Display(AgentSnapshot agent, PanePlacement placement, int backstageCount, bool current)
     {

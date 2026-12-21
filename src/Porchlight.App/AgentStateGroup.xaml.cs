@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
 using Windows.UI.ViewManagement;
@@ -10,7 +11,7 @@ namespace Porchlight.App;
 public sealed partial class AgentStateGroup : UserControl
 {
     internal AgentStatus Status { get; }
-    internal UIElementCollection Rows => Members.Children;
+    internal IEnumerable<AgentRow> Rows => Members.Children.Cast<AgentRow>();
 
     internal AgentStateGroup(AgentGroup group, AgentRoster roster)
     {
@@ -20,19 +21,41 @@ public sealed partial class AgentStateGroup : UserControl
         Group.Tag = $"AgentGroupHeader-{Status}";
         Label.Text = group.Label;
         VisualStateManager.GoToState(this, Status.ToString(), false);
-        Group.IsExpanded = group.IsExpanded;
-        Chevron.Angle = Group.IsExpanded ? 90 : 0;
+        if (Status is AgentStatus.NeedsInput or AgentStatus.Done) VisualStateManager.GoToState(this, nameof(AttentionCount), false);
         Group.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
         {
             Chevron.Angle = Group.IsExpanded ? 90 : 0;
             roster.SetExpanded(Status, Group.IsExpanded);
         });
+        Group.IsExpanded = group.IsExpanded;
     }
 
     internal void Display(int count)
     {
         Count.Text = count.ToString();
         AutomationProperties.SetName(Group, $"{Label.Text}, {count}");
+    }
+
+    internal void RemoveDepartures(IReadOnlyDictionary<TerminalSessionId, AgentStatus> destinations)
+    {
+        var rows = Members.Children;
+        for (int i = rows.Count - 1; i >= 0; --i)
+            if (!destinations.TryGetValue(((AgentRow)rows[i]).SessionId, out var status) || status != Status)
+                rows.RemoveAt(i);
+    }
+
+    internal void PlaceRow(AgentRow row, int index, Button? focused, FocusState focusState)
+    {
+        var rows = Members.Children;
+        if (index < rows.Count && rows[index] == row) return;
+        if (rows.Contains(row)) rows.Remove(row);
+        rows.Insert(index, row);
+        if (focused != row && focused != row.Stack) return;
+
+        // Present a new group before restoring focus. A hidden row hands focus to its disclosure instead.
+        UpdateLayout();
+        if (Group.IsExpanded) focused.Focus(focusState);
+        else (FocusManager.FindFirstFocusableElement(Group) as Control)?.Focus(focusState);
     }
 
     internal void TrackWorkingRing(UISettings settings, UIElement sidebar, UIElement roster)

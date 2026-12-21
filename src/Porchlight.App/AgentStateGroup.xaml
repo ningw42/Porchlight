@@ -7,7 +7,7 @@
       <ControlTemplate TargetType="local:ReflowExpander">
         <Grid RowDefinitions="Auto,Auto">
           <!-- The reserved ExpanderHeader part redirects its automation peer to the group. Keep a distinct toggle peer. -->
-          <ToggleButton x:Name="HeaderToggle" Height="26" Padding="4,0" CornerRadius="5"
+          <ToggleButton x:Name="HeaderToggle" Height="26" Padding="3,0" CornerRadius="5"
                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Content="{TemplateBinding Header}"
                         AutomationProperties.AutomationId="{TemplateBinding Tag}" AutomationProperties.Name="{TemplateBinding AutomationProperties.Name}"
                         IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
@@ -15,22 +15,35 @@
               <ControlTemplate TargetType="ToggleButton">
                 <ContentPresenter x:Name="Surface" Content="{TemplateBinding Content}" Padding="{TemplateBinding Padding}"
                                   HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
-                                  Background="{ThemeResource SubtleButtonBackground}" CornerRadius="{TemplateBinding CornerRadius}">
+                                  Background="{ThemeResource SubtleButtonBackground}" CornerRadius="{TemplateBinding CornerRadius}"
+                                  BorderThickness="1" BorderBrush="{ThemeResource SubtleButtonBorderBrush}" BackgroundSizing="InnerBorderEdge">
                   <VisualStateManager.VisualStateGroups>
                     <VisualStateGroup x:Name="CommonStates">
                       <VisualState x:Name="Normal" />
                       <VisualState x:Name="Checked" />
                       <VisualState x:Name="PointerOver">
-                        <VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPointerOver}" /></VisualState.Setters>
+                        <VisualState.Setters>
+                          <Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPointerOver}" />
+                          <Setter Target="Surface.BorderBrush" Value="{ThemeResource SubtleButtonBorderBrushPointerOver}" />
+                        </VisualState.Setters>
                       </VisualState>
                       <VisualState x:Name="CheckedPointerOver">
-                        <VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPointerOver}" /></VisualState.Setters>
+                        <VisualState.Setters>
+                          <Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPointerOver}" />
+                          <Setter Target="Surface.BorderBrush" Value="{ThemeResource SubtleButtonBorderBrushPointerOver}" />
+                        </VisualState.Setters>
                       </VisualState>
                       <VisualState x:Name="Pressed">
-                        <VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPressed}" /></VisualState.Setters>
+                        <VisualState.Setters>
+                          <Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPressed}" />
+                          <Setter Target="Surface.BorderBrush" Value="{ThemeResource SubtleButtonBorderBrushPressed}" />
+                        </VisualState.Setters>
                       </VisualState>
                       <VisualState x:Name="CheckedPressed">
-                        <VisualState.Setters><Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPressed}" /></VisualState.Setters>
+                        <VisualState.Setters>
+                          <Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPressed}" />
+                          <Setter Target="Surface.BorderBrush" Value="{ThemeResource SubtleButtonBorderBrushPressed}" />
+                        </VisualState.Setters>
                       </VisualState>
                     </VisualStateGroup>
                   </VisualStateManager.VisualStateGroups>
@@ -49,6 +62,15 @@
       </ControlTemplate>
     </local:ReflowExpander.Template>
     <VisualStateManager.VisualStateGroups>
+      <VisualStateGroup x:Name="CountStyles">
+        <VisualState x:Name="AttentionCount">
+          <VisualState.Setters>
+            <Setter Target="Count.FontSize" Value="11" />
+            <Setter Target="Pill.BorderThickness" Value="1" />
+            <Setter Target="Pill.Padding" Value="5,0" />
+          </VisualState.Setters>
+        </VisualState>
+      </VisualStateGroup>
       <VisualStateGroup x:Name="AgentStates">
         <VisualState x:Name="NeedsInput">
           <VisualState.Setters>
@@ -56,10 +78,7 @@
             <Setter Target="StateIcon.Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
             <Setter Target="Label.Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
             <Setter Target="Count.Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
-            <Setter Target="Count.FontSize" Value="11" />
             <Setter Target="Pill.Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}" />
-            <Setter Target="Pill.BorderThickness" Value="1" />
-            <Setter Target="Pill.Padding" Value="5,0" />
           </VisualState.Setters>
         </VisualState>
         <VisualState x:Name="Done">
@@ -68,10 +87,7 @@
             <Setter Target="StateIcon.Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
             <Setter Target="Label.Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
             <Setter Target="Count.Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
-            <Setter Target="Count.FontSize" Value="11" />
             <Setter Target="Pill.Background" Value="{ThemeResource SystemFillColorSuccessBackgroundBrush}" />
-            <Setter Target="Pill.BorderThickness" Value="1" />
-            <Setter Target="Pill.Padding" Value="5,0" />
           </VisualState.Setters>
         </VisualState>
         <VisualState x:Name="Working">
@@ -87,7 +103,8 @@
       </VisualStateGroup>
     </VisualStateManager.VisualStateGroups>
     <Expander.Header>
-      <Grid ColumnDefinitions="14,14,*,Auto" ColumnSpacing="6">
+      <!-- Keep semantic window-text brushes on the matching window surface in High Contrast, even on hover. -->
+      <Grid ColumnDefinitions="14,14,*,Auto" ColumnSpacing="6" Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}">
         <FontIcon Glyph="&#xE76C;" FontSize="11" Width="14" Height="14" Foreground="{ThemeResource TextFillColorTertiaryBrush}" RenderTransformOrigin="0.5,0.5">
           <FontIcon.RenderTransform><RotateTransform x:Name="Chevron" /></FontIcon.RenderTransform>
         </FontIcon>
