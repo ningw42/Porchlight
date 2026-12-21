@@ -25,19 +25,33 @@ internal sealed partial class ScriptedMultiplexer
     ImmutableArray<TerminalSessionSnapshot> backstage = [new(Zinc, Alpine, "Zinc"), new(Argon, Alpine, "Argon")];
     ImmutableArray<AgentSnapshot> agents = [new(East, "pi", AgentStatus.Working)];
 
-    void Catalog(MultiplexerCapabilities? capabilities = null, LaunchTarget? launch = null)
+    LaunchTarget? BindLaunch(MachineSnapshot[] machines, TerminalSessionSnapshot[] sessions)
+    {
+        if (requestedMachine == null && requestedSession == null) return null;
+        var session = sessions.FirstOrDefault(s => s.Id.Value == requestedSession);
+        // An unqualified miss belongs to the default machine, not an unknown machine.
+        var machine = requestedMachine == null
+            ? session?.ExecutionMachineId ?? machines[0].Id
+            : machines.FirstOrDefault(m => m.DisplayName == requestedMachine)?.Id;
+        return new(machine, session?.ExecutionMachineId == machine ? session?.Id : null, Exact: requestedSession != null);
+    }
+
+    void Catalog(MultiplexerCapabilities? capabilities = null)
     {
         MachineSnapshot[] machines = [
             new(Zephyr, "Zephyr", false, MachineState.Connected, "Ready", null, [work, lab]),
             new(Alpine, "Alpine", false, MachineState.Connected, "Ready", null, alpineSpaces),
             new(Mesa, "Mesa", false, MachineState.Unavailable, "Behind schedule", "Wait for Mesa.", [])
         ];
-        var sessions = from machine in machines
-                       from space in machine.Spaces
-                       from tab in space.Tabs
-                       from id in tab.Layout.Panes()
-                       select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}");
-        Publish(CurrentSnapshot.Next(capabilities ?? CurrentSnapshot.Capabilities, machines, sessions.Concat(backstage),
+        var panes = from machine in machines
+                    from space in machine.Spaces
+                    from tab in space.Tabs
+                    from id in tab.Layout.Panes()
+                    select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}");
+        var sessions = panes.Concat(backstage).ToArray();
+        var previous = CurrentSnapshot;
+        var launch = previous.Connection == ConnectionState.Connecting ? BindLaunch(machines, sessions) : previous.Launch;
+        Publish(previous.Next(capabilities ?? previous.Capabilities, machines, sessions,
             backstage.Select(s => new BackstageEntry(s.Id, Zephyr)), agents, "Test catalog warning.", launch));
     }
 
@@ -58,14 +72,24 @@ internal sealed partial class ScriptedMultiplexer
 
     IEnumerable<(string Name, Action Apply)> Scenario(string firstStep)
     {
+        void Launch()
+        {
+            SettingsGate.SetResult();
+            Catalog(new(true, true, true));
+        }
+
+        if (firstStep is "launch" or "launch-empty")
+        {
+            yield return (firstStep, Launch);
+            if (firstStep == "launch-empty")
+                yield return ("unattached", () => Require(attachCalls == 0, "Unexpected startup attachment"));
+            yield break;
+        }
+
         if (firstStep == "offline")
         {
             expectedCloses = 1;
-            yield return ("offline", () =>
-            {
-                SettingsGate.SetResult();
-                Catalog(new(true, true, true), new(Mesa));
-            });
+            yield return ("offline", Launch);
             yield return ("alert", () => Raise(Amber));
             yield return ("disconnect", () =>
             {
@@ -80,7 +104,7 @@ internal sealed partial class ScriptedMultiplexer
         yield return ("catalog", () => Catalog(new(true, true, false)));
         yield return ("settings", () =>
         {
-            Require(launchDisplay == null && attachments.Count == 0, "Published colors or attached before settings resolved");
+            Require(launchDisplay == null && attachCalls == 0, "Published colors or attached before settings resolved");
             SettingsGate.SetResult();
         });
         yield return ("warm", () =>

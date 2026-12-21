@@ -31,6 +31,12 @@ function CheckOrder($container, $prefix, $expected) {
     if (($ids -join ',') -cne $expected) { throw "Wrong order in $container : $ids" }
 }
 
+function CheckCatalogOrder {
+    CheckOrder MachineBrowser 'MachineGroup-' 'MachineGroup-z:9,MachineGroup-a:1,MachineGroup-k:0'
+    CheckOrder Spaces-z:9 'Space-' 'Space-z:work,Space-a:lab'
+    CheckOrder TerminalTabs 'TerminalTab-' 'TerminalTab-z@nine,TerminalTab-a@two'
+}
+
 function CloseGlyph($tab) {
     $item = FindId "TerminalTab-$tab"
     if ($item) { $item.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) }
@@ -56,7 +62,7 @@ function CloseTab($tab) {
     [void](WaitFor "pending close of $tab" { !(Available (CloseGlyph $tab)) })
 }
 
-function OpenBackstage {
+function OpenBackstagePicker {
     [void](WaitFor 'both Backstage sessions counted on their origin' {
         (FindId MachineBackstage-z:9).Current.Name -ceq 'Machine Backstage, 2' -and !(FindId MachineBackstage-a:1)
     })
@@ -67,6 +73,9 @@ function OpenBackstage {
         $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
         $rows.Count -eq 2 -and $rows[0].Current.Name -ceq 'Zinc' -and $rows[1].Current.Name -ceq 'Argon'
     })
+}
+function OpenBackstage {
+    OpenBackstagePicker
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'VT zinc:6')
     [void](WaitFor 'execution machine badge on the card' {
@@ -74,7 +83,7 @@ function OpenBackstage {
     })
 }
 
-function Invoke-MultiplexerFixture([scriptblock]$test) {
+function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments = @(), [switch]$ExpectLaunchError) {
     $name = 'porchlight-mux-' + [guid]::NewGuid().ToString('N')
     $pipe = [NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
     $log = Join-Path $env:TEMP "$name.jsonl"
@@ -86,18 +95,25 @@ function Invoke-MultiplexerFixture([scriptblock]$test) {
         $start.Environment['PORCHLIGHT_MUX_FIXTURE'] = $name
         Set-Content -LiteralPath $config -Value '[appearance]','mode = "Dark"'
         foreach ($arg in "--settings=$config","--notification-log=$log",'--no-sidebar-animation') { $start.ArgumentList.Add($arg) }
+        foreach ($arg in $ExtraArguments) { $start.ArgumentList.Add($arg) }
         $connected = $pipe.WaitForConnectionAsync()
         $viewer = [Diagnostics.Process]::Start($start)
         . InitializeFixtureWindow
         ActivateFixtureWindow
-        [void]$connected.WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
-        $reader = [IO.StreamReader]::new($pipe)
-        $writer = [IO.StreamWriter]::new($pipe); $writer.AutoFlush = $true; $writer.NewLine = "`n"
-        [void](WaitFor 'adapter startup status' { (FindId Status).Current.Name -ceq 'Opening test catalog…' })
+        if (!$ExpectLaunchError) {
+            [void]$connected.WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+            $reader = [IO.StreamReader]::new($pipe)
+            $writer = [IO.StreamWriter]::new($pipe); $writer.AutoFlush = $true; $writer.NewLine = "`n"
+            [void](WaitFor 'adapter startup status' { (FindId Status).Current.Name -ceq 'Opening test catalog…' })
+        }
         & $test
         InvokeButton Close
-        Receive-Step 'disposed ok'
+        if (!$ExpectLaunchError) { Receive-Step 'disposed ok' }
         if (!$viewer.WaitForExit(5000) -or $viewer.ExitCode) { throw 'MultiplexerFixture did not close normally' }
+        if ($ExpectLaunchError) {
+            if ($connected.IsCompleted) { throw 'Invalid launch connected to the fixture pipe' }
+            if (Test-Path -LiteralPath $log) { throw 'Invalid launch created a notification log' }
+        }
     } finally {
         $pipe.Dispose()
         if ($viewer) {
@@ -107,6 +123,51 @@ function Invoke-MultiplexerFixture([scriptblock]$test) {
         if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
         if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config }
     }
+}
+
+Invoke-MultiplexerFixture -ExpectLaunchError -ExtraArguments '--pipe=\\.\pipe\porchlight-fixture' -Test {
+    [void](WaitFor 'rejected --pipe before settings startup' {
+        $settings = FindId SettingsButton
+        $settings -and !$settings.Current.IsEnabled -and (FindId Status).Current.Name -ceq
+            'Launch settings: Unknown launch option. See build-and-run.md. Correct the options and reopen Porchlight.'
+    })
+}
+
+Invoke-MultiplexerFixture -ExtraArguments '--select=east:9' -Test {
+    Step launch
+    CheckPane 'p@pair' 'east:9'
+}
+
+Invoke-MultiplexerFixture -ExtraArguments '--machine=Alpine','--select=argon:8' -Test {
+    Step launch
+    [void](WaitForTerminalText BackstageCard $root 'VT argon:8')
+}
+
+Invoke-MultiplexerFixture -ExtraArguments '--select=missing' -Test {
+    Step launch-empty
+    [void](WaitFor 'exact miss without a substitute terminal' {
+        (FindId SettingsButton).Current.IsEnabled -and
+            (FindId Status).Current.Name -ceq 'The requested terminal is not live on this machine.' -and
+            !(FindId PaneHost).Current.Name -and !(FindId BackstageCard)
+    })
+    Step unattached
+}
+
+Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
+    Step launch-empty
+    [void](WaitFor 'interactive catalog after settings resolve' {
+        (FindId SettingsButton).Current.IsEnabled -and (FindId MachineBrowser).Current.IsEnabled -and (Selected Space-z:work)
+    })
+    CheckCatalogOrder
+    OpenBackstagePicker
+    SendFixtureKey $root Escape
+    [void](WaitFor 'dismissed Backstage picker' { !(FindId BackstageSearch) })
+    if (!(TabsMatch @('Zulu','Atlas') '') -or (FindId PaneHost).Current.Name -or (FindId BackstageCard)) {
+        throw 'Browsing selected a tab or opened a terminal'
+    }
+    Step unattached
+    SelectItem 'TerminalTab-a@two'
+    CheckPane 'a@two' 'amber:4'
 }
 
 Invoke-MultiplexerFixture {
@@ -124,9 +185,7 @@ Invoke-MultiplexerFixture {
         (StatusHidden) -and (FindId LayoutStatus).Current.Name -ceq 'Test catalog warning.' -and
             (FindId MachineGroup-k:0).Current.Name -ceq 'Mesa, Behind schedule'
     })
-    CheckOrder MachineBrowser 'MachineGroup-' 'MachineGroup-z:9,MachineGroup-a:1,MachineGroup-k:0'
-    CheckOrder Spaces-z:9 'Space-' 'Space-z:work,Space-a:lab'
-    CheckOrder TerminalTabs 'TerminalTab-' 'TerminalTab-z@nine,TerminalTab-a@two'
+    CheckCatalogOrder
 
     $original = (WaitForTerminalText PaneHost $root 'DSR ok').DocumentRange.GetEnclosingElement()
     $original.SetFocus()
@@ -268,7 +327,7 @@ Invoke-MultiplexerFixture {
     CheckPane 'z@nine' 'olive:7'
 }
 
-Invoke-MultiplexerFixture {
+Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -Test {
     Step offline
     [void](WaitFor 'adapter guidance for offline launch target' {
         (FindId Status).Current.Name -ceq 'Wait for Mesa.' -and !(FindId TerminalTabs).Current.IsEnabled -and
