@@ -5,6 +5,20 @@ namespace Porchlight.Multiplexer.Tests;
 [TestClass]
 public class CreateResultTests
 {
+    sealed record ExtraCase(CreateResult Original) : CreateResult(Original);
+
+    [TestMethod]
+    public void CopyingAResultCannotIntroduceAnotherOutcome()
+    {
+        CreateResult[] results = [new CreateResult.Created(new("library"), new("index")),
+            new CreateResult.Failed("Unavailable"), new CreateResult.Disconnected()];
+        foreach (var result in results)
+        {
+            Assert.AreEqual(result, result with { });
+            Assert.Throws<ArgumentException>(() => new ExtraCase(result));
+        }
+    }
+
     [TestMethod]
     public void ConfirmationIdentifiesBothTheSpaceAndItsTab()
     {

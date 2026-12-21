@@ -7,6 +7,14 @@ public sealed partial class HerdrCoreMultiplexer
     static MachineId MachineIdOf(Machine machine) => new(machine.Id);
     internal static SpaceId SpaceIdOf(MachineId machine, string localId) => new($"{machine.Value}/{localId}");
 
+    internal static (string MachineId, string LocalId)? TrySpace(SpaceId id)
+    {
+        int slash = id.Value.IndexOf('/');
+        if (slash < 1 || slash == id.Value.Length - 1) return null;
+        var machine = id.Value[..slash];
+        return Machine.ValidId(machine) ? (machine, id.Value[(slash + 1)..]) : null;
+    }
+
     static MultiplexerSnapshot Project(MultiplexerSnapshot previous, CoreSession.CatalogState state, HerdrCoreLaunch launch)
     {
         var (directory, agents, create, kill, _, disowned) = state;

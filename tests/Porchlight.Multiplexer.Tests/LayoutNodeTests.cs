@@ -9,6 +9,20 @@ public class LayoutNodeTests
     static SplitNode Split(LayoutNode first, LayoutNode second) => new(SplitDirection.Vertical, 0.5, first, second);
 
     [TestMethod]
+    public void LayoutsAreValidBeforeBeingAddedToATab()
+    {
+        var a = Pane("a");
+        var b = Pane("b");
+        Assert.Throws<ArgumentException>(() => new PaneNode(default));
+        foreach (var ratio in new[] { -0.5, 0, 1, 1.2, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            Assert.Throws<ArgumentOutOfRangeException>(() => new SplitNode(SplitDirection.Horizontal, ratio, a, b));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SplitNode((SplitDirection)99, 0.4, a, b));
+        Assert.Throws<ArgumentNullException>(() => Split(null!, b));
+        Assert.Throws<ArgumentNullException>(() => Split(a, null!));
+        Assert.Throws<ArgumentNullException>(() => a.FindSurvivingSibling(b.SessionId, null!));
+    }
+
+    [TestMethod]
     public void SiblingSearchClimbsTheOldSplitsAndUsesTheFirstSurvivorInBranchOrder()
     {
         var old = Split(Pane("a"), Split(Split(Pane("b"), Pane("c")), Split(Pane("d"), Pane("e"))));

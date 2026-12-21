@@ -34,7 +34,9 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
     // Commands must use the session from at least that revision, never the old one.
     Publication ForCommand()
     {
-        lock (gate) return published;
+        // Disposal can start in the first live signal, before startup returns
+        // and CloseAsync can stop the session. Suppress every command immediately.
+        lock (gate) return stopping.IsCancellationRequested ? published with { Session = null } : published;
     }
 
     async ValueTask<CoreSession?> SessionForMutationAsync()
@@ -42,9 +44,9 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         var current = ForCommand();
         // Ended is visible before its signal returns. Before Bind, Connect owns
         // that signal; after Bind, Core finishes it before completing GatewayEnded.
-        if (current.Snapshot.Connection == ConnectionState.Ended)
-            await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
-        return current.Session;
+        if (current.Session != null || current.Snapshot.Connection == ConnectionState.Connecting) return current.Session;
+        await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
+        return null;
     }
 
     public void Watch(TerminalSessionId? sessionId)
@@ -70,8 +72,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
     {
         var connected = await SessionForMutationAsync().ConfigureAwait(false);
         if (connected == null) return new CloseResult.Disconnected();
-        var target = connected.SupportsKill ? TryTarget(tabId.Value, "tab") : null;
-        var result = await connected.CloseTerminalAsync(target).ConfigureAwait(false);
+        var result = await connected.CloseTerminalAsync(TryTarget(tabId.Value, "tab")).ConfigureAwait(false);
         if (result is CloseResult.Disconnected) await connected.GatewayEnded.ConfigureAwait(false);
         return result;
     }
@@ -83,9 +84,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         ArgumentNullException.ThrowIfNull(output);
 
         if (ForCommand().Session is not { } connected) return RejectedAttachment.Disconnected;
-        return TryTarget(sessionId.Value, "session") is { } target
-            ? connected.Attach(target, initialSize, output, display)
-            : RejectedAttachment.Unavailable;
+        return connected.Attach(TryTarget(sessionId.Value, "session"), initialSize, output, display);
     }
 
     static TerminalRef? TryTarget(string token, string kind) =>

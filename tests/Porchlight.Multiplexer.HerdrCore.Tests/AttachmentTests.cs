@@ -59,6 +59,27 @@ public class AttachmentTests
         Assert.AreEqual(0, output.Flushes);
     }
 
+    [TestMethod]
+    public async Task StoppingTakesPrecedenceOverMalformedAndUnknownSessionTokens()
+    {
+        using var p = new Peer();
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(await p.Connect());
+        await p.Attach(mux);
+        var shutdown = mux.DisposeAsync().AsTask();
+        await p.Expect(4, 2);
+        try
+        {
+            Assert.AreEqual(ConnectionState.Connected, mux.CurrentSnapshot.Connection);
+            var size = new TerminalSize(24, 80);
+            var output = new TestOutput();
+            Assert.ThrowsExactly<ArgumentException>(() => mux.Attach(default, size, output));
+            await Rejected(mux.Attach(new("foreign"), size, output), AttachmentEndKind.Disconnected);
+            await Rejected(mux.Attach(new("session/unknown/t1"), size, output), AttachmentEndKind.Disconnected);
+        }
+        finally { await p.Write(4, 2, []); }
+        await shutdown.WaitAsync(Limit);
+    }
+
     static async Task Rejected(ITerminalAttachment lease, AttachmentEndKind kind)
     {
         Assert.IsTrue(lease.IsEnding);

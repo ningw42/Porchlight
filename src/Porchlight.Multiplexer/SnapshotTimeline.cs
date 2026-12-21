@@ -26,6 +26,9 @@ public sealed class SnapshotTimeline(MultiplexerSnapshot initial)
         if (previous.Snapshot.Connection == ConnectionState.Connected && next.Connection == ConnectionState.Connecting)
             throw new InvalidOperationException("A live connection cannot return to startup.");
 
+        if (next.Connection == ConnectionState.Connected && !next.Follows(previous.Snapshot))
+            throw new InvalidOperationException("Live snapshots must continue the current chain via Next.");
+
         // Any reader observing Current must already be able to walk to it.
         var node = new Node(next);
         previous.Next = node;

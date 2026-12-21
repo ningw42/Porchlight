@@ -25,19 +25,21 @@ public class SnapshotTests
         var tab = Tab(split);
         var space = Space(tab);
         var owner = Machine(Owner, space);
-        var snapshot = new MultiplexerSnapshot(7, new(true, false, false), [owner, Machine(Remote)], [Build, Shell, Editor], [], []);
+        var snapshot = MultiplexerSnapshot.Connecting(6).Next(new(true, false, false),
+            [owner, Machine(Remote)], [Build, Shell, Editor], [], []);
         var placement = snapshot.FindPlacement(Editor.Id)!;
-        Assert.AreSame(owner, snapshot.FindMachine(Owner));
+        var stampedOwner = snapshot.FindMachine(Owner)!;
+        Assert.AreSame(stampedOwner, placement.Machine);
         Assert.AreSame(space, snapshot.FindSpace(Desk));
         Assert.AreSame(tab, snapshot.FindTab(Page));
         Assert.AreSame(Editor, snapshot.FindSession(Editor.Id));
         Assert.AreSame(Editor, snapshot.Sessions[Editor.Id]);
-        Assert.AreEqual(new PanePlacement(owner, space, tab, Editor), placement);
+        Assert.AreEqual(new PanePlacement(stampedOwner, space, tab, Editor), placement);
         Assert.AreEqual(Remote, placement.Session.ExecutionMachineId);
         Assert.IsNull(snapshot.FindBackstage(Editor.Id));
         Assert.AreSame(split, placement.Tab.Layout);
 
-        var collapsed = new MultiplexerSnapshot(8, default,
+        var collapsed = snapshot.Next(default,
             [Machine(Owner, Space(Tab(new SplitNode(SplitDirection.Horizontal, 0.25, Pane(Shell), Pane(Editor))))), Machine(Remote)],
             [Shell, Editor], [], []);
         Assert.AreEqual(Page, collapsed.FindPlacement(Editor.Id)!.Tab.Id);
@@ -45,13 +47,46 @@ public class SnapshotTests
         Assert.IsNull(collapsed.FindSession(Build.Id));
         Assert.AreSame(Build, snapshot.FindPlacement(Build.Id)!.Session);
 
-        var last = new MultiplexerSnapshot(9, default, [Machine(Owner, Space(Tab(Pane(Shell))))], [Shell], [], []);
+        var last = collapsed.Next(default, [Machine(Owner, Space(Tab(Pane(Shell))))], [Shell], [], []);
         Assert.AreEqual(Page, last.FindPlacement(Shell.Id)!.Tab.Id);
-        var empty = new MultiplexerSnapshot(10, default, [Machine(Owner, Space())], [], [], []);
+        var empty = last.Next(default, [Machine(Owner, Space())], [], [], []);
         Assert.IsEmpty(empty.FindSpace(Desk)!.Tabs);
         Assert.IsNull(empty.FindTab(Page));
         Assert.IsNull(empty.FindMachine(Remote));
         Assert.IsFalse(empty.Capabilities.CanCreateSpace || empty.Capabilities.CanCreateTab || empty.Capabilities.CanCloseTab);
+    }
+
+    [TestMethod]
+    public void RequiredReferencesRejectNullOnConstructionAndCopyButAllowEmptyText()
+    {
+        var layout = Pane(Shell);
+        var tab = new TabSnapshot(Page, Desk, "", "", layout);
+        var space = new SpaceSnapshot(Desk, Owner, "", [tab]);
+        var machine = new MachineSnapshot(Owner, "", true, MachineState.Connected, "", null, [space]);
+        var session = Shell with { Title = "" };
+        var agent = new AgentSnapshot(Shell.Id, "", AgentStatus.Idle);
+        var placement = new PanePlacement(machine, space, tab, session);
+
+        Reject(() => new MachineSnapshot(Owner, null!, true, MachineState.Connected, "", null, []),
+            () => machine with { DisplayName = null! });
+        Reject(() => new MachineSnapshot(Owner, "", true, MachineState.Connected, null!, null, []),
+            () => machine with { StatusLabel = null! });
+        Reject(() => new SpaceSnapshot(Desk, Owner, null!, []), () => space with { DisplayName = null! });
+        Reject(() => new TabSnapshot(Page, Desk, null!, "", layout), () => tab with { Title = null! });
+        Reject(() => new TabSnapshot(Page, Desk, "", null!, layout), () => tab with { AccessibleLabel = null! });
+        Reject(() => Tab(null!), () => tab with { Layout = null! });
+        Reject(() => new TerminalSessionSnapshot(Shell.Id, Owner, null!), () => session with { Title = null! });
+        Reject(() => new AgentSnapshot(Shell.Id, null!, AgentStatus.Idle), () => agent with { App = null! });
+        Reject(() => new PanePlacement(null!, space, tab, session), () => placement with { Machine = null! });
+        Reject(() => new PanePlacement(machine, null!, tab, session), () => placement with { Space = null! });
+        Reject(() => new PanePlacement(machine, space, null!, session), () => placement with { Tab = null! });
+        Reject(() => new PanePlacement(machine, space, tab, null!), () => placement with { Session = null! });
+
+        static void Reject(Func<object> construct, Func<object> copy)
+        {
+            Assert.Throws<ArgumentNullException>(construct);
+            Assert.Throws<ArgumentNullException>(copy);
+        }
     }
 
     [TestMethod]
@@ -73,25 +108,9 @@ public class SnapshotTests
         Invalid([Machine(default)]);
         Invalid([Machine(Owner, Space() with { Id = default })]);
         Invalid([Machine(Owner, Space(tab with { Id = default }))], Shell);
-        Invalid([Machine(Owner, Space(Tab(new PaneNode(default))))], Shell with { Id = default });
 
         static void Invalid(MachineSnapshot[] machines, params TerminalSessionSnapshot[] sessions) =>
-            Assert.Throws<ArgumentException>(() => new MultiplexerSnapshot(1, default, machines, sessions, [], []));
-    }
-
-    [TestMethod]
-    public void ALayoutIsANonemptyBinaryTreeWithAFiniteInteriorShare()
-    {
-        foreach (var ratio in new[] { -0.5, 0, 1, 1.2, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
-            Invalid(new SplitNode(SplitDirection.Horizontal, ratio, Pane(Shell), Pane(Build)), Shell, Build);
-        Invalid(new SplitNode((SplitDirection)99, 0.4, Pane(Shell), Pane(Build)), Shell, Build);
-        Invalid(new SplitNode(SplitDirection.Vertical, 0.5, null!, Pane(Shell)), Shell);
-        Invalid(new SplitNode(SplitDirection.Horizontal, 0.5, Pane(Shell), null!), Shell);
-        Invalid(null!);
-
-        static void Invalid(LayoutNode layout, params TerminalSessionSnapshot[] sessions) =>
-            Assert.Throws<ArgumentException>(() => new MultiplexerSnapshot(1, default,
-                [Machine(Owner, Space(Tab(layout)))], sessions, [], []));
+            Assert.Throws<ArgumentException>(() => MultiplexerSnapshot.Connecting(0).Next(default, machines, sessions, [], []));
     }
 
     [TestMethod]
@@ -106,13 +125,14 @@ public class SnapshotTests
         Invalid([tab, tab with { Id = new("another") }], [Shell], []);
         Invalid([Tab(new SplitNode(SplitDirection.Vertical, 0.5, Pane(Shell), Pane(Shell)))], [Shell], []);
         Invalid([], [Build], [entry, entry]);
+        Invalid([], [Build with { Id = default }], [entry with { SessionId = default }]);
         Invalid([tab], [Shell], [new(Shell.Id, Owner)]);
         Invalid([tab], [Shell with { ExecutionMachineId = new("absent") }], []);
         Invalid([tab], [Shell with { ExecutionMachineId = Remote }], []);
         Invalid([], [Editor], [new(Editor.Id, Owner)]);
 
         static void Invalid(TabSnapshot[] tabs, TerminalSessionSnapshot[] sessions, BackstageEntry[] backstage) =>
-            Assert.Throws<ArgumentException>(() => new MultiplexerSnapshot(1, default,
+            Assert.Throws<ArgumentException>(() => MultiplexerSnapshot.Connecting(0).Next(default,
                 [Machine(Owner, Space(tabs)), Machine(Remote) with { State = MachineState.Unavailable }], sessions, backstage, []));
     }
 
@@ -135,6 +155,9 @@ public class SnapshotTests
         Invalid(new(Build.Id, Remote, Desk), parent);
         Invalid(new(Build.Id, Owner, new("missing")), parent);
         Invalid(child with { OriginPaneSessionId = Editor.Id }, parent);
+        Invalid(child with { OriginPaneSessionId = null }, parent);
+        Invalid(child, parent with { OriginPaneSessionId = null });
+        Invalid(child with { OriginPaneSessionId = new("other-pane") }, parent);
         Invalid(new(Build.Id, Owner, null, Shell.Id), parent);
         Invalid(new(Build.Id, Owner, new("other"), Shell.Id), parent);
         Invalid(child with { ParentSessionId = Shell.Id }, parent);
@@ -143,10 +166,15 @@ public class SnapshotTests
         Invalid(child, new(Editor.Id, Owner, new("other")));
         Invalid(new(Build.Id, Owner, ParentSessionId: Editor.Id), new(Editor.Id, Remote));
 
-        static MultiplexerSnapshot Snapshot(BackstageEntry first, BackstageEntry second) => new(2, default,
-            [Machine(Owner, Space(Tab(Pane(Shell))), Space() with { Id = new("other") }), Machine(Remote),
-             Machine(new("offline")) with { State = MachineState.Connecting }],
-            [Shell, Editor, Build], [first, second], []);
+        static MultiplexerSnapshot Snapshot(BackstageEntry first, BackstageEntry second)
+        {
+            var other = new TerminalSessionSnapshot(new("other-pane"), Owner, "");
+            var layout = new SplitNode(SplitDirection.Horizontal, 0.5, Pane(Shell), Pane(other));
+            return MultiplexerSnapshot.Connecting(1).Next(default,
+                [Machine(Owner, Space(Tab(layout)), Space() with { Id = new("other") }), Machine(Remote),
+                 Machine(new("offline")) with { State = MachineState.Connecting }],
+                [Shell, other, Editor, Build], [first, second], []);
+        }
         static void Invalid(BackstageEntry first, BackstageEntry second) =>
             Assert.Throws<ArgumentException>(() => Snapshot(first, second));
     }
@@ -169,8 +197,9 @@ public class SnapshotTests
         Assert.Throws<ArgumentException>(() => Snapshot(prompt with { SessionId = Build.Id }));
         Assert.Throws<ArgumentException>(() => Snapshot(prompt with { SessionId = Editor.Id }));
 
-        static MultiplexerSnapshot Snapshot(params AgentSnapshot[] agents) => new(2, default,
-            [Machine(Owner, Space(Tab(Pane(Shell))))], [Shell, Build], [new(Build.Id, Owner)], agents);
+        static MultiplexerSnapshot Snapshot(params AgentSnapshot[] agents) =>
+            MultiplexerSnapshot.Connecting(1).Next(default,
+                [Machine(Owner, Space(Tab(Pane(Shell))))], [Shell, Build], [new(Build.Id, Owner)], agents);
     }
 
     [TestMethod]
@@ -182,7 +211,7 @@ public class SnapshotTests
         TerminalSessionSnapshot[] sessions = [Editor, Shell, Build];
         BackstageEntry[] backstage = [new(Editor.Id, Owner)];
         AgentSnapshot[] agents = [new(Shell.Id, "Edit", AgentStatus.Idle), new(Build.Id, "Make", AgentStatus.Done)];
-        var live = new MultiplexerSnapshot(14, new(false, true, false), machines, sessions, backstage, agents, "Read only");
+        var live = MultiplexerSnapshot.Connecting(13).Next(new(false, true, false), machines, sessions, backstage, agents, "Read only");
         Array.Clear(machines);
         Array.Clear(sessions);
         Array.Clear(backstage);
@@ -232,7 +261,7 @@ public class SnapshotTests
         Invalid(Build.Id);
 
         static void Invalid(params TerminalSessionId[] ids) =>
-            Assert.Throws<ArgumentException>(() => new MultiplexerSnapshot(1, default,
+            Assert.Throws<ArgumentException>(() => MultiplexerSnapshot.Connecting(0).Next(default,
                 [Machine(Owner, Space(Tab(Pane(Shell))))], [Shell, Build], [new(Build.Id, Owner)], [], disownedSessions: ids));
     }
 
@@ -257,7 +286,7 @@ public class SnapshotTests
         var removed = recovered.Next(default, [], [], [], []);
         Check(removed.Next(default, [recovered.Machines.Single()], [], [], []), 9, 0);
         Check(connected, 2, 0);
-        Check(new MultiplexerSnapshot(1, default, [remote], [], [], []), 0, 0);
+
         Assert.Throws<InvalidOperationException>(() => MultiplexerSnapshot.Ended("Done").Next(default, [], [], [], []));
         Assert.Throws<InvalidOperationException>(() =>
             MultiplexerSnapshot.Connecting(long.MaxValue - 1).Next(default, [], [], [], []));
@@ -278,7 +307,7 @@ public class SnapshotTests
         Assert.IsFalse(space.Settling);
         Assert.IsFalse(machine.Settling);
         var pending = Machine(Owner, space with { Settling = true }) with { Settling = true };
-        var snapshot = new MultiplexerSnapshot(1, default, [pending], [], [], []);
+        var snapshot = MultiplexerSnapshot.Connecting(0).Next(default, [pending], [], [], []);
         Assert.IsTrue(snapshot.FindMachine(Owner)!.Settling);
         Assert.IsTrue(snapshot.FindSpace(Desk)!.Settling);
         Assert.Throws<ArgumentException>(() => snapshot.Next(default,
@@ -324,7 +353,15 @@ public class SnapshotTests
         Assert.Throws<ArgumentException>(() => MultiplexerSnapshot.Ended(""));
         Assert.Throws<ArgumentException>(() => MultiplexerSnapshot.Ended(null!));
         Assert.Throws<ArgumentOutOfRangeException>(() => MultiplexerSnapshot.Connecting(long.MaxValue));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new MultiplexerSnapshot(long.MaxValue, default, [Machine(Owner)], [], [], []));
+    }
+
+    [TestMethod]
+    public void LiveRevisionsAndAdditionStampsStartAboveZero()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => MultiplexerSnapshot.Connecting(-1));
+        var first = MultiplexerSnapshot.Connecting(0).Next(default, [Machine(Owner)], [], [], []);
+        Assert.AreEqual(1L, first.Revision);
+        Assert.AreEqual(1L, first.Machines.Single().AddedRevision);
+        Assert.IsEmpty(typeof(MultiplexerSnapshot).GetConstructors());
     }
 }

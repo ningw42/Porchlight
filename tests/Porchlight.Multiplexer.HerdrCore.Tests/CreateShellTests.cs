@@ -402,6 +402,31 @@ public class CreateShellTests
         Assert.AreEqual(new CreateResult.Created(new("peer/work/plan"), new("tab/peer/t3")), await launch.WaitAsync(Limit));
     }
 
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task StoppingPrecedesCapabilityAndTargetChecksAndWaitsForEndedSignal(bool supportsRun)
+    {
+        using var p = new Peer();
+        await using IMultiplexer mux = new HerdrCoreMultiplexer(await p.OpenSnapshot([Peer.Owned()], docs: false, run: supportsRun));
+        await p.Attach(mux);
+        using var signal = new CallbackGate();
+        mux.SnapshotChanged += () => { if (mux.CurrentSnapshot.Connection == ConnectionState.Ended) signal.Block(); };
+        var disposing = mux.DisposeAsync().AsTask();
+        await p.Expect(4, 2);
+        var space = mux.CreateSpaceAsync(new("invalid/machine"));
+        var tab = mux.CreateTabAsync(new("invalid-space"));
+        try
+        {
+            await p.Write(4, 2, []);
+            await signal.Entered.WaitAsync(Limit);
+            Assert.IsFalse(space.IsCompleted);
+            Assert.IsFalse(tab.IsCompleted);
+        }
+        finally { signal.Release(); }
+        Assert.AreEqual(new CreateResult.Disconnected(), await space.WaitAsync(Limit));
+        Assert.AreEqual(new CreateResult.Disconnected(), await tab.WaitAsync(Limit));
+        await disposing.WaitAsync(Limit);
+    }
+
     [TestMethod]
     public async Task WithoutRunCapabilityCreateSendsNothing()
     {

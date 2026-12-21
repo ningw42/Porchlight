@@ -16,6 +16,7 @@ public sealed class MultiplexerSnapshot
 
     public static MultiplexerSnapshot Connecting(long revision, string? status = null)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(revision);
         ArgumentOutOfRangeException.ThrowIfEqual(revision, long.MaxValue);
         return new(revision, ConnectionState.Connecting, status);
     }
@@ -59,16 +60,24 @@ public sealed class MultiplexerSnapshot
     public BackstageEntry? FindBackstage(TerminalSessionId id) => backstageById.GetValueOrDefault(id);
     public PanePlacement? FindPlacement(TerminalSessionId id) => placements.GetValueOrDefault(id);
 
-    public MultiplexerSnapshot(long revision, MultiplexerCapabilities capabilities, IEnumerable<MachineSnapshot> machines,
-        IEnumerable<TerminalSessionSnapshot> sessions, IEnumerable<BackstageEntry> backstage, IEnumerable<AgentSnapshot> agents,
-        string? diagnosticWarning = null, LaunchTarget? launch = null, IEnumerable<TerminalSessionId>? disownedSessions = null)
+    // Each live snapshot has a unique token, not a reference back to its history.
+    // All startup snapshots share the null token.
+    readonly object? liveIdentity;
+    readonly object? previousLiveIdentity;
+
+    internal bool Follows(MultiplexerSnapshot previous) => previousLiveIdentity == previous.liveIdentity;
+
+    MultiplexerSnapshot(long revision, object? previousLiveIdentity, MultiplexerCapabilities capabilities,
+        IEnumerable<MachineSnapshot> machines, IEnumerable<TerminalSessionSnapshot> sessions, IEnumerable<BackstageEntry> backstage,
+        IEnumerable<AgentSnapshot> agents, string? diagnosticWarning, LaunchTarget? launch, IEnumerable<TerminalSessionId>? disownedSessions)
     {
-        ArgumentOutOfRangeException.ThrowIfEqual(revision, long.MaxValue);
         if (launch is { Session: not null } && (launch.Machine == null || !launch.Exact) ||
             launch is { Machine: null, Settling: true })
             throw new ArgumentException("Invalid launch target.", nameof(launch));
         if (launch?.Machine is { } machine) Identifier.Require(machine.Value);
         if (launch?.Session is { } target) Identifier.Require(target.Value);
+        liveIdentity = new();
+        this.previousLiveIdentity = previousLiveIdentity;
         Launch = launch;
         Revision = revision;
         Connection = ConnectionState.Connected;
@@ -106,7 +115,8 @@ public sealed class MultiplexerSnapshot
     {
         if (Revision >= long.MaxValue - 1) throw new InvalidOperationException("No live revision remains.");
         long next = Revision + 1;
-        return new(next, capabilities, machines.Select(Stamp), sessions, backstage, agents, diagnosticWarning, launch, disownedSessions);
+        return new(next, liveIdentity, capabilities, machines.Select(Stamp), sessions, backstage, agents,
+            diagnosticWarning, launch, disownedSessions);
 
         MachineSnapshot Stamp(MachineSnapshot machine)
         {
@@ -150,7 +160,8 @@ public sealed class MultiplexerSnapshot
             {
                 if (!path.Add(current.SessionId)) throw new ArgumentException("Cyclic Backstage lineage.");
                 current = FindBackstage(id) ?? throw new ArgumentException("Missing Backstage parent.");
-                if (current.OriginMachineId != entry.OriginMachineId || current.OriginSpaceId != entry.OriginSpaceId)
+                if (current.OriginMachineId != entry.OriginMachineId || current.OriginSpaceId != entry.OriginSpaceId ||
+                    current.OriginPaneSessionId != entry.OriginPaneSessionId)
                     throw new ArgumentException("Backstage parent belongs to another container.");
             }
             checkedIds.UnionWith(path);
@@ -187,20 +198,10 @@ public sealed class MultiplexerSnapshot
 
     void IndexLayout(MachineSnapshot machine, SpaceSnapshot space, TabSnapshot tab)
     {
-        ArgumentNullException.ThrowIfNull(tab.Layout);
-        foreach (var node in tab.Layout.Nodes())
+        foreach (var id in tab.Layout.Panes())
         {
-            if (node is SplitNode split)
-            {
-                if (!Enum.IsDefined(split.Direction) || split.Ratio is not (> 0 and < 1))
-                    throw new ArgumentException("A split requires a direction and a first share strictly between zero and one.");
-            }
-            else if (node is PaneNode pane)
-            {
-                var session = FindSession(pane.SessionId) ?? throw new ArgumentException("Pane session not found.");
-                placements.Add(pane.SessionId, new(machine, space, tab, session));
-            }
-            else throw new ArgumentException("Every layout and split child must be a pane or split.");
+            var session = FindSession(id) ?? throw new ArgumentException("Pane session not found.");
+            placements.Add(id, new(machine, space, tab, session));
         }
     }
 }

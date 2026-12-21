@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Porchlight.Multiplexer.Tests;
@@ -31,6 +32,47 @@ public class SnapshotTimelineTests
     }
 
     [TestMethod]
+    public void StartupMaySkipRevisionsButLiveSnapshotsMustFollowTheExactPredecessor()
+    {
+        var timeline = new SnapshotTimeline(MultiplexerSnapshot.Connecting(1));
+        var startup = MultiplexerSnapshot.Connecting(3);
+        var first = startup.Next(default, [], [], [], []);
+        var second = first.Next(default, [], [], [], []);
+        var other = startup.Next(default, [], [], [], []);
+        var stale = MultiplexerSnapshot.Connecting(0).Next(default, [], [], [], []);
+        Assert.Throws<InvalidOperationException>(() => timeline.Publish(stale));
+        Assert.Throws<InvalidOperationException>(() => timeline.Publish(second));
+        timeline.Publish(first);
+        Assert.Throws<InvalidOperationException>(() => timeline.Publish(other.Next(default, [], [], [], [])));
+        Assert.Throws<InvalidOperationException>(() => timeline.Publish(MultiplexerSnapshot.Connecting(4).Next(default, [], [], [], [])));
+        Assert.Throws<InvalidOperationException>(() => timeline.Publish(second.Next(default, [], [], [], [])));
+        timeline.Publish(second);
+        Assert.AreSame(second, timeline.Current);
+    }
+
+    [TestMethod]
+    public void AdvancingTheLastCursorReleasesThePreviousLiveRevision()
+    {
+        var timeline = new SnapshotTimeline(MultiplexerSnapshot.Connecting(0));
+        var cursor = timeline.OpenCursor();
+        var old = AdvancePastLiveRevision(timeline, cursor);
+        GC.Collect();
+        Assert.IsFalse(old.IsAlive);
+        Assert.AreSame(timeline.Current, cursor.Current);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference AdvancePastLiveRevision(SnapshotTimeline timeline, SnapshotCursor cursor)
+        {
+            var live = timeline.Current.Next(default, [], [], [], []);
+            timeline.Publish(live);
+            timeline.Publish(live.Next(default, [], [], [], []));
+            Assert.IsTrue(cursor.TryAdvance(out _));
+            Assert.IsTrue(cursor.TryAdvance(out _));
+            return new(live);
+        }
+    }
+
+    [TestMethod]
     public void CursorsStartAtCurrentAndKeepIndependentPositionsThroughEnded()
     {
         var initial = MultiplexerSnapshot.Connecting(1);
@@ -40,7 +82,7 @@ public class SnapshotTimelineTests
         Assert.IsFalse(first.TryAdvance(out var missing));
         Assert.IsNull(missing);
 
-        var live = new MultiplexerSnapshot(4, default, [], [], [], []);
+        var live = MultiplexerSnapshot.Connecting(3).Next(default, [], [], [], []);
         timeline.Publish(live);
         var second = timeline.OpenCursor();
         Assert.AreSame(live, second.Current);

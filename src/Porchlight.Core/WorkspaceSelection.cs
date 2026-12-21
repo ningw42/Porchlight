@@ -51,12 +51,11 @@ public sealed partial class WorkspaceSelection : IDisposable
         }
     }
 
-    readonly IMultiplexer multiplexer;
-    readonly SnapshotCursor cursor;
+    IMultiplexer? multiplexer;
+    SnapshotCursor? cursor;
     readonly TimeProvider time;
-    readonly Action wake;
+    volatile Action? wake;
     readonly Deadline settlingDeadline, creationFeedbackDeadline;
-    volatile bool disposed;
 
     public WorkspaceSelection(IMultiplexer multiplexer, TimeProvider time, Action wake, bool browse = false)
     {
@@ -67,15 +66,13 @@ public sealed partial class WorkspaceSelection : IDisposable
         settlingDeadline = new(time, Wake);
         creationFeedbackDeadline = new(time, Wake);
         cursor = multiplexer.OpenCursor();
+        Snapshot = cursor.Current;
         multiplexer.SnapshotChanged += Wake;
     }
 
-    void Wake()
-    {
-        if (!disposed) wake();
-    }
+    void Wake() => wake?.Invoke();
 
-    public MultiplexerSnapshot Snapshot => cursor.Current;
+    public MultiplexerSnapshot Snapshot { get; private set; }
     public MachineId? Machine { get; private set; }
     public SpaceId? Space { get; private set; }
     public TabId? Tab { get; private set; }
@@ -109,7 +106,7 @@ public sealed partial class WorkspaceSelection : IDisposable
     {
         lock (completions)
         {
-            if (disposed) return;
+            if (multiplexer == null) return;
             completions.Enqueue(new(multiplexer.CurrentSnapshot.Revision, apply));
         }
         Wake();
@@ -145,8 +142,9 @@ public sealed partial class WorkspaceSelection : IDisposable
             {
                 if (!completions.TryPeek(out reply) || reply.AtRevision > Snapshot.Revision)
                 {
-                    if (cursor.TryAdvance(out _)) continue;
-                    return;
+                    if (cursor == null || !cursor.TryAdvance(out var next)) return;
+                    Snapshot = next;
+                    continue;
                 }
                 completions.Dequeue();
             }
@@ -347,8 +345,17 @@ public sealed partial class WorkspaceSelection : IDisposable
 
     public void Dispose()
     {
-        disposed = true;
-        multiplexer.SnapshotChanged -= Wake;
+        IMultiplexer publisher;
+        lock (completions)
+        {
+            if (multiplexer == null) return;
+            publisher = multiplexer;
+            multiplexer = null;
+            wake = null;
+            completions.Clear();
+            cursor = null;
+        }
+        publisher.SnapshotChanged -= Wake;
         CancelRequests();
     }
 }

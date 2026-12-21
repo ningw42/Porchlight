@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Multiplexer;
@@ -28,6 +29,65 @@ public partial class WorkspaceSelectionTests
         window.Dispose();
         mux.Publish(WithSplit(latest));
         Assert.AreEqual(2, wakes);
+    }
+
+    [TestMethod]
+    public void DisposalKeepsOnlyTheObservedSnapshotNotTheCursorOrQueuedReplies()
+    {
+        using var window = OpenWindow();
+        var observed = WritableWorkspace();
+        mux.Publish(observed);
+        window.Refresh();
+        var reply = QueueReply(window);
+        Assert.AreEqual(2, wakes); // The reply is posted but has not been folded.
+        mux.Publish(WithSplit(observed));
+        window.Dispose();
+        var later = PublishLaterRevision();
+        GC.Collect();
+        Assert.IsFalse(mux.LastCursor!.IsAlive);
+        Assert.IsFalse(reply.IsAlive);
+        Assert.IsFalse(later.IsAlive);
+        Assert.AreSame(observed, window.Snapshot);
+        GC.KeepAlive(window);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        WeakReference QueueReply(WorkspaceSelection selection)
+        {
+            var failure = new CreateResult.Failed("Not available");
+            mux.Launch.SetResult(failure);
+            selection.BeginCreateSpace(Home);
+            mux.Launch = new();
+            return new(failure);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        WeakReference PublishLaterRevision()
+        {
+            var later = WithSplit(mux.CurrentSnapshot);
+            mux.Publish(later);
+            mux.Publish(WithSplit(later));
+            return new(later);
+        }
+    }
+
+    [TestMethod]
+    public void DisposedSelectionDoesNotKeepTheLastPublishedHeadAlive()
+    {
+        var (window, head) = ReleasePublisher();
+        GC.Collect();
+        Assert.IsFalse(head.IsAlive);
+        Assert.AreSame(Connecting, window.Snapshot);
+        GC.KeepAlive(window);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static (WorkspaceSelection, WeakReference) ReleasePublisher()
+        {
+            var publisher = new FakeMultiplexer(Connecting);
+            var window = new WorkspaceSelection(publisher, TimeProvider.System, () => _ = publisher.CurrentSnapshot);
+            window.Dispose();
+            publisher.Publish(WritableWorkspace());
+            return (window, new(publisher.CurrentSnapshot));
+        }
     }
 
     static ViewerTransition.Select Selected(TerminalSessionId pane, WorkspaceTransition change,
