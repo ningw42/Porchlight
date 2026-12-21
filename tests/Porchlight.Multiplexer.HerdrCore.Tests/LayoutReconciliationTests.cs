@@ -120,7 +120,7 @@ public class LayoutReconciliationTests
         await End("t8");
         Assert.IsTrue(s.Directory.Backstage.Count == 2 && s.Directory.Backstage.All(t => t.Root == null && t.Space == null));
         Assert.IsEmpty(s.Directory.SpacesFor(local));
-        Assert.IsEmpty(s.Terminals);
+        Assert.IsEmpty(s.Directory.Terminals);
     }
 
     [TestMethod]
@@ -171,7 +171,7 @@ public class LayoutReconciliationTests
         await p.Refuse(await Probe(p, "t4"));
         int replay = await Save(p, 3, [Peer.Space("work", "/winner", "t2", "t4", "t3")]);
         await p.Reply(replay, new { version = 4 }); await p.Fence();
-        CollectionAssert.AreEqual(new[] { "t2", "t3" }, s.Terminals.Select(t => t.Address).ToArray());
+        CollectionAssert.AreEqual(new[] { "t2", "t3" }, s.Directory.Terminals.Select(t => t.Address).ToArray());
         Assert.IsNull(s.Directory.LayoutWarning);
     }
 
@@ -244,7 +244,7 @@ public class LayoutReconciliationTests
         int current = await Probe(p, Peer.Studio + "/t1");
         await p.TerminalEvent(81, "studio/t1", "restarted", Peer.Target("studio/t1"));
         await p.Reply(current, new { reason = "killed" }); await p.Fence();
-        Assert.AreEqual("work", s.Terminals.Single().Space.Id);
+        Assert.AreEqual("work", s.Directory.Terminals.Single().Space.Id);
     }
 
     [TestMethod]

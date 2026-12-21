@@ -72,10 +72,10 @@ public class RemoteTests
         await p.Reply(await p.ReadDocument(), Peer.Layout()); // missed also invalidates Local.
         await p.Credit(9, missed); await p.ListMachines(Peer.Machine("office"));
         await p.Reply(await p.ReadDocument(Id), Peer.Layout(Peer.Space("saved", "/Updated", "t2"))); await p.Fence();
-        Assert.AreEqual("Updated", s.Terminals.Single().Space.DisplayName);
+        Assert.AreEqual("Updated", s.Directory.Terminals.Single().Space.DisplayName);
         await p.TerminalEvent(82, "office/t2", "removed", null);
         await p.ListMachines(); await p.Fence();
-        Assert.IsEmpty(s.Terminals); Assert.IsNull(s.Directory.FindMachine(Id));
+        Assert.IsEmpty(s.Directory.Terminals); Assert.IsNull(s.Directory.FindMachine(Id));
         await p.PollRemote(Id, "empty", "unreachable");
         p.AdvancePoll(); await p.ListMachines(); await p.Fence();
         Assert.IsTrue(s.Directory.Machines.Single().IsLocal);
@@ -91,7 +91,7 @@ public class RemoteTests
         await using var mux = new HerdrCoreMultiplexer(s);
         await p.ReplyLayout(Peer.Space("sp1", "", Local));
         await p.Reply((await p.Request("machine.exec")).Id, new { code = 0, stdout = Convert.ToBase64String("/repo\nmain\n"u8) });
-        await p.Fence(); Assert.AreEqual("repo", s.Terminals.Single().Space.DisplayName);
+        await p.Fence(); Assert.AreEqual("repo", s.Directory.Terminals.Single().Space.DisplayName);
         int changes = 0; mux.SnapshotChanged += () => Interlocked.Increment(ref changes);
 
         await ExpectMachinePoll(p);
@@ -103,18 +103,18 @@ public class RemoteTests
         byte[] created = [..JsonSerializer.SerializeToUtf8Bytes(new { method = "event", @params = new {
             seq = 81, type = "created", terminal = Remote, data = remote } }), 10];
         await p.Write(9, 0, created); await p.Credit(9, created.Length);
-        Assert.AreEqual(Local, s.Terminals.Single().Address); // Remote arrival preceded the route becoming visible.
+        Assert.AreEqual(Local, s.Directory.Terminals.Single().Address); // Remote arrival preceded the route becoming visible.
         changes = 0;
         await p.ReplyMachines(Peer.Machine());
         int read = await p.ReadDocument(Id);
         await p.Fence(); // Neither a remote write before its read, nor a redundant Local lookup.
-        Assert.AreEqual(1, changes); Assert.AreEqual("repo", s.Terminals.Single(t => t.Address == Local).Space.DisplayName);
+        Assert.AreEqual(1, changes); Assert.AreEqual("repo", s.Directory.Terminals.Single(t => t.Address == Local).Space.DisplayName);
         Assert.IsTrue(s.Directory.AwaitingLayout(s.Directory.Machines.Single(m => !m.IsLocal)));
         await p.Reply(read, new { version = 7, value = new { schema = 1, spaces = new[] { Peer.Space("sp1", "/Studio") } } });
         var (save, write) = await p.Request("doc.set"); Assert.AreEqual(Id, write.GetProperty("on").GetString());
         Assert.AreEqual(7, write.GetProperty("version").GetInt32());
         await p.Reply(save, new { version = 8 }); await p.Fence();
-        Assert.AreEqual("Studio", s.Terminals.Single(t => t.Address == Remote).Space.DisplayName);
+        Assert.AreEqual("Studio", s.Directory.Terminals.Single(t => t.Address == Remote).Space.DisplayName);
     }
 
     [TestMethod, DataRow("needs_login"), DataRow("needs_update"), DataRow("unreachable"), DataRow("unavailable")]
@@ -160,9 +160,9 @@ public class RemoteTests
         p.AdvancePoll(); await p.Call("machine.list");
         await p.Missed(80, Peer.Owned("away/t1")); await p.Fence();
         await p.ReplyMachines(Peer.Machine(), offline); await p.Call("machine.list"); await p.Fence();
-        Assert.AreEqual(Remote, s.Terminals.Single().Address);
+        Assert.AreEqual(Remote, s.Directory.Terminals.Single().Address);
         await p.ReplyMachines(Peer.Machine(), Peer.Machine("away", "second")); await p.Fence();
-        Assert.AreEqual("away/t1", s.Terminals.Single().Address);
+        Assert.AreEqual("away/t1", s.Directory.Terminals.Single().Address);
     }
 
     [TestMethod]
@@ -175,7 +175,7 @@ public class RemoteTests
         await p.ReplyMachines(Peer.Machine(state: "unreachable")); await p.Call("machine.list");
         await p.TerminalEvent(82, Remote, "title", new { title = "ready" });
         await p.ReplyMachines(Peer.Machine()); await p.Fence();
-        Assert.AreEqual(Remote, s.Terminals.Single().Address);
+        Assert.AreEqual(Remote, s.Directory.Terminals.Single().Address);
     }
 
     [TestMethod]
@@ -198,7 +198,7 @@ public class RemoteTests
         p.AdvancePoll(); await p.Call("machine.list");
         await p.TerminalEvent(87, "new/t1", "created", Peer.Owned("new/t1"));
         await p.ReplyMachines(Peer.Machine(), Peer.Machine("new", "added")); await p.Fence();
-        Assert.AreEqual(new TerminalRef("added", "t1"), s.Terminals.Single().Target);
+        Assert.AreEqual(new TerminalRef("added", "t1"), s.Directory.Terminals.Single().Target);
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
@@ -259,7 +259,7 @@ public class RemoteTests
         using var p = new Peer(); await using var s = await Open(p);
         Assert.AreEqual(4, s.Directory.Machines.Count); Assert.IsTrue(s.Directory.Machines[0].IsLocal);
         Assert.IsFalse(s.Directory.Machines.Single(m => m.Name == "away").Available);
-        CollectionAssert.AreEquivalent(new[]{Local,Remote}, s.Terminals.Select(t => t.Address).ToArray());
+        CollectionAssert.AreEquivalent(new[]{Local,Remote}, s.Directory.Terminals.Select(t => t.Address).ToArray());
         await using var mux = new HerdrCoreMultiplexer(s);
         foreach (var invalid in new[] { "session/absent/t1", "session/ghost/t1", $"session/{Id}/t99", $"session/wrong-core/{Local}" })
         {
@@ -268,7 +268,7 @@ public class RemoteTests
             Assert.AreEqual(invalid == "session/absent/t1" ? AttachmentEndKind.Detached : AttachmentEndKind.Unavailable,
                 (await lease.Completion).Kind);
         }
-        Assert.AreEqual(new TerminalRef(Id, Local), s.Terminals.Single(t => t.Address == Remote).Target);
+        Assert.AreEqual(new TerminalRef(Id, Local), s.Directory.Terminals.Single(t => t.Address == Remote).Target);
     }
 
     [TestMethod, DataRow(Remote,Id,true), DataRow(Local,Id,false), DataRow("another/t74",Id,false), DataRow(Remote,"replacement",false)]
@@ -358,8 +358,8 @@ public class RemoteTests
             terminals: [Twin("a", "left"), Twin("b", "right"), new { address = "t2", state = "live", parent = "a/t1" }]);
         void Check(string left, string right)
         {
-            Assert.AreEqual(left + "/t1", s.Terminals.Single(t => t.Target.MachineId == "left" && t.Name == "left").Address);
-            Assert.AreEqual(right + "/t1", s.Terminals.Single(t => t.Target.MachineId == "right" && t.Name == "right").Address);
+            Assert.AreEqual(left + "/t1", s.Directory.Terminals.Single(t => t.Target.MachineId == "left" && t.Name == "left").Address);
+            Assert.AreEqual(right + "/t1", s.Directory.Terminals.Single(t => t.Target.MachineId == "right" && t.Name == "right").Address);
             Assert.AreEqual("left", s.Directory.Backstage.Single().Origin.Id);
         }
         async Task Echo()
@@ -391,11 +391,11 @@ public class RemoteTests
         await p.TerminalEvent(86, "b/t1", "created", Peer.Owned("b/t1"));
         await p.TerminalEvent(87, "b/t5", "created", Peer.Owned("b/t5"));
         await p.ReplyMachines(Peer.Machine("b", "left"), Peer.Machine("a", "right")); await p.Fence();
-        CollectionAssert.AreEqual(new[] { "b/t5", "b/t1" }, s.Terminals.Select(t => t.Address).ToArray());
-        Assert.AreEqual("work", s.Terminals[0].Space.Id);
+        CollectionAssert.AreEqual(new[] { "b/t5", "b/t1" }, s.Directory.Terminals.Select(t => t.Address).ToArray());
+        Assert.AreEqual("work", s.Directory.Terminals[0].Space.Id);
         Assert.AreEqual(new TerminalRef("left", "t5"), s.Directory.Backstage.Single().Root?.Target);
         p.AdvancePoll(); await p.ListMachines(Peer.Machine("b", "left"), Peer.Machine("a", "right")); await p.Fence();
-        Assert.IsTrue(s.Terminals.All(t => t.Target.MachineId == "left"));
+        Assert.IsTrue(s.Directory.Terminals.All(t => t.Target.MachineId == "left"));
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
@@ -406,17 +406,17 @@ public class RemoteTests
         if (resync) await p.Missed(81);
         else await p.TerminalEvent(81, Remote, "removed", null);
         await p.ListMachines(Peer.Machine("office")); await p.Fence();
-        if (resync) Assert.IsEmpty(s.Terminals);
+        if (resync) Assert.IsEmpty(s.Directory.Terminals);
         else
         {
-            Assert.AreEqual("office/t74", s.Terminals.Single().Address);
+            Assert.AreEqual("office/t74", s.Directory.Terminals.Single().Address);
             await p.TerminalEvent(82, "ghost/t1", "title", new { });
             await p.ListMachines(Peer.Machine("office")); await p.Fence();
             p.Clock.Advance(TimeSpan.FromMilliseconds(9999)); await p.Fence();
-            Assert.AreEqual("office/t74", s.Terminals.Single().Address);
+            Assert.AreEqual("office/t74", s.Directory.Terminals.Single().Address);
             p.Clock.Advance(TimeSpan.FromMilliseconds(1));
             await p.ListMachines(Peer.Machine("office")); await p.Fence();
-            Assert.IsEmpty(s.Terminals);
+            Assert.IsEmpty(s.Directory.Terminals);
         }
     }
 
@@ -429,7 +429,7 @@ public class RemoteTests
         await p.TerminalEvent(82, "office/t74", "created", Peer.Owned("office/t74"));
         await p.TerminalEvent(83, "office/t74", "finished", new { reason = "exited" });
         await p.ReplyMachines(Peer.Machine("office")); await p.Fence();
-        Assert.IsEmpty(s.Terminals);
+        Assert.IsEmpty(s.Directory.Terminals);
     }
 
     [TestMethod]
@@ -439,7 +439,7 @@ public class RemoteTests
         await using var s = await p.OpenSnapshot([Peer.Owned(Remote)], docs: false, remote: true);
         p.AdvancePoll(); await p.ListMachines(Peer.Machine(), Peer.Machine(Alias, "other"));
         Assert.AreEqual(EndKind.Disconnected, (await s.GatewayEnded.WaitAsync(TimeSpan.FromSeconds(4))).Kind);
-        Assert.IsEmpty(s.Directory.Machines); Assert.IsEmpty(s.Terminals);
+        Assert.IsEmpty(s.Directory.Machines); Assert.IsEmpty(s.Directory.Terminals);
     }
 
     [TestMethod]
@@ -450,10 +450,10 @@ public class RemoteTests
         await p.PollRemote(Id, "office");
         p.AdvancePoll(); await p.ListMachines(Peer.Machine("office"), Peer.Machine(Alias, "replacement")); await p.Fence();
         await p.TerminalEvent(81, Remote, "created", Peer.Owned(Remote));
-        Assert.AreEqual(2, s.Terminals.Count);
+        Assert.AreEqual(2, s.Directory.Terminals.Count);
         await p.TerminalEvent(82, Remote, "removed", null);
         await p.ListMachines(Peer.Machine("office"), Peer.Machine(Alias, "replacement")); await p.Fence();
-        Assert.AreEqual(Id, s.Terminals.Single().Target.MachineId);
+        Assert.AreEqual(Id, s.Directory.Terminals.Single().Target.MachineId);
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
@@ -465,12 +465,12 @@ public class RemoteTests
         p.AdvancePoll(); await p.Call("machine.list");
         if (resync) await p.Missed(81);
         else await p.TerminalEvent(81, Remote, "removed", null);
-        await p.Fence(); Assert.AreEqual(Remote, s.Terminals.Single().Address);
+        await p.Fence(); Assert.AreEqual(Remote, s.Directory.Terminals.Single().Address);
         int changes = 0; mux.SnapshotChanged += () => changes++;
         await p.ReplyMachines(Peer.Machine()); await p.Call("machine.list"); await p.Fence();
-        Assert.AreEqual(0, changes); Assert.AreEqual(Remote, s.Terminals.Single().Address);
+        Assert.AreEqual(0, changes); Assert.AreEqual(Remote, s.Directory.Terminals.Single().Address);
         await p.ReplyMachines(Peer.Machine()); await p.Fence();
-        Assert.AreEqual(1, changes); Assert.IsEmpty(s.Terminals);
+        Assert.AreEqual(1, changes); Assert.IsEmpty(s.Directory.Terminals);
     }
 
     [TestMethod]
@@ -487,13 +487,13 @@ public class RemoteTests
         }
         // A local viewer does not freeze the remote picker or its machine.list subscription.
         var local = await p.Attach(mux);
-        await Refresh("unreachable"); Assert.AreEqual(Local,s.Terminals.Single().Address);
-        await Refresh("connected"); Assert.AreEqual(2,s.Terminals.Count);
+        await Refresh("unreachable"); Assert.AreEqual(Local,s.Directory.Terminals.Single().Address);
+        await Refresh("connected"); Assert.AreEqual(2,s.Directory.Terminals.Count);
         var evt = JsonSerializer.SerializeToUtf8Bytes(new { method="event", @params=new {seq=81, type="removed", terminal=Remote} });
         await p.Write(9,0,[..evt,10]); await p.Credit(9,evt.Length+1);
-        Assert.AreEqual(2, s.Terminals.Count); // A rename can still follow this removal.
+        Assert.AreEqual(2, s.Directory.Terminals.Count); // A rename can still follow this removal.
         await p.ListMachines(Peer.Machine()); await p.Fence();
-        Assert.AreEqual(Local,s.Terminals.Single().Address);
+        Assert.AreEqual(Local,s.Directory.Terminals.Single().Address);
         // Late close feedback still needs to distinguish the removed remote from its local twin.
         Assert.AreEqual(Remote, s.Directory.AddressOf(new(Id, Local)));
         Assert.AreEqual(Local, s.Directory.AddressOf(new(s.Identity.Id, Local)));

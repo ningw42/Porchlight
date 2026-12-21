@@ -16,7 +16,7 @@ public class CheckoutRpcTests
     static object Space(string id, params string[] terminals) => Peer.Space(id, "/saved/layout-folder", terminals);
     static Task Checkout(Peer p, int id, string top, string branch = "main") => p.Reply(id, new { code = 0,
         timed_out = false, truncated = false, stdout = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{top}\n{branch}\n")), stderr = "" });
-    static string Name(CoreSession s, string address) => s.Terminals.Single(t => t.Address == address).Space.DisplayName;
+    static string Name(CoreSession s, string address) => s.Directory.Terminals.Single(t => t.Address == address).Space.DisplayName;
 
     static Task<CoreSession> Open(Peer p, object[] terminals, bool remote = false, bool exec = true) =>
         p.OpenSnapshot(terminals, docs: true, remote: remote, exec: exec);
@@ -70,7 +70,7 @@ public class CheckoutRpcTests
         Assert.AreEqual("src", Name(s, "studio/t2"));
         await Checkout(p, probe, "/remote/repo"); await p.Fence();
         Assert.AreEqual("repo", Name(s, "studio/t2")); Assert.AreEqual("repo", Name(s, "studio/t3"));
-        Assert.IsFalse(s.Terminals.Any(t => t.Address == "t2"));
+        Assert.IsFalse(s.Directory.Terminals.Any(t => t.Address == "t2"));
 
         await p.Reply(localDoc, Peer.Layout());
         await p.Reply(remoteDoc, Peer.Layout(Space(spaceId, "t2", "t3")));
@@ -93,7 +93,7 @@ public class CheckoutRpcTests
         var original = await p.Attach(mux, address: Remote);
         await p.TerminalEvent(81, Remote, "removed", null); await p.Call("machine.list");
         await p.TerminalEvent(82, "studio/t2", "created", new { address = "studio/t2", state = "live", cwd = "/two/src", labels = Peer.Labels });
-        await p.Fence(); Assert.AreEqual(Remote, s.Terminals.Single().Address);
+        await p.Fence(); Assert.AreEqual(Remote, s.Directory.Terminals.Single().Address);
         await p.ReplyMachines(Peer.Machine(id: "replacement"));
         int read = await p.ReadDocument("replacement");
         Assert.IsEmpty(await p.Expect(4, 2)); await p.Write(4, 2, []);
@@ -101,7 +101,7 @@ public class CheckoutRpcTests
         int probe = await Probe(p, "/two/src", "replacement");
         await p.Reply(read, Peer.Layout(Space("work", "t2")));
         await Checkout(p, probe, "/two"); await p.Fence();
-        Assert.AreEqual(new TerminalRef("replacement", "t2"), s.Terminals.Single().Target);
+        Assert.AreEqual(new TerminalRef("replacement", "t2"), s.Directory.Terminals.Single().Target);
         Assert.AreEqual("two", Name(s, "studio/t2"));
     }
 
@@ -127,10 +127,10 @@ public class CheckoutRpcTests
         await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
         void Check(string left, string right)
         {
-            Assert.AreEqual(2, s.Terminals.Count);
+            Assert.AreEqual(2, s.Directory.Terminals.Count);
             Assert.AreEqual(2, mux.CurrentSnapshot.Agents.Length);
-            Assert.AreEqual(left + "/t1", s.Terminals.Single(t => t.Target == new TerminalRef("left", "t1")).Address);
-            Assert.AreEqual(right + "/t2", s.Terminals.Single(t => t.Target == new TerminalRef("right", "t2")).Address);
+            Assert.AreEqual(left + "/t1", s.Directory.Terminals.Single(t => t.Target == new TerminalRef("left", "t1")).Address);
+            Assert.AreEqual(right + "/t2", s.Directory.Terminals.Single(t => t.Target == new TerminalRef("right", "t2")).Address);
             Assert.AreEqual("one", Name(s, left + "/t1")); Assert.AreEqual("two", Name(s, right + "/t2"));
             Assert.IsEmpty(mux.DrainAttention());
         }

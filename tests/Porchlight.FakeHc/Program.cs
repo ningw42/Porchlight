@@ -45,7 +45,7 @@ switch (mode)
         {
             if (!IsProcessInJob(caller.SafeHandle, 0, out bool inJob) || !inJob) return 5;
             string candidate = File.ReadAllText(Path.Combine(baseDir, "candidate.txt"));
-            var result = await WindowsLaunch.RunHcAsync(candidate, HcCommand.Version, CancellationToken.None);
+            var result = await WindowsLaunch.CreateIo().RunHc(candidate, HcCommand.Version, CancellationToken.None);
             if (result is not HcRunResult.Exited exited) return 6;
             Console.Write(exited.StdoutPrefix);
             return exited.ExitCode;

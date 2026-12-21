@@ -3,7 +3,7 @@ using System.Threading.Channels;
 
 namespace Porchlight.Multiplexer.HerdrCore;
 
-internal sealed record CoreIdentity(string Name, string Id, string Version);
+internal sealed record CoreIdentity(string Name, string Id);
 internal enum EndKind { Detached, Disconnected }
 internal sealed record SessionEnd(EndKind Kind, string Message);
 
@@ -43,9 +43,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
     readonly Dictionary<int, Mutation> mutations = [];
     readonly CheckoutNames checkoutNames;
     int NextMetadataId() { int id = nextMetadataId; nextMetadataId = checked(id + 2); return id; }
-    public bool SupportsMachineList { get; private set; }
     public MachineDirectory Directory { get { lock (gate) return directory; } }
-    public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
     readonly AgentLedger ledger;
 
     // Capture under gate, including the first read. Only immutable inputs cross to the publisher;
@@ -194,9 +192,10 @@ internal sealed partial class CoreSession : IAsyncDisposable
         var core = h.GetProperty("core");
         var id = core.GetProperty("id").GetString();
         if (!Machine.ValidId(id)) throw new InvalidDataException();
-        Identity = new(core.GetProperty("name").GetString() ?? "unnamed", id, h.GetProperty("version").GetString() ?? "unknown");
+        _ = h.GetProperty("version").GetString(); // Required on the wire, but may be JSON null.
+        Identity = new(core.GetProperty("name").GetString() ?? "unnamed", id);
         helloAuto = Wire.Contains(h,"features","automatic_input");
-        SupportsMachineList = Wire.Contains(h, "methods", "machine.list");
+        bool supportsMachineList = Wire.Contains(h, "methods", "machine.list");
         supportsKill = Wire.Contains(h, "methods", "terminal.kill");
         supportsLabel = Wire.Contains(h, "methods", "terminal.label");
         supportsCreate = Wire.Contains(h, "methods", "terminal.run");
@@ -205,7 +204,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         supportsTerminalGet = Wire.Contains(h, "methods", "terminal.get");
         supportsCheckout = supportsDocuments && Wire.Contains(h, "methods", "machine.exec");
         JsonElement? listing = null;
-        if (SupportsMachineList)
+        if (supportsMachineList)
         {
             // Before subscribing, so this reply cannot race any stream traffic.
             await Wire.WriteAsync(pipe, MachineListRequest(), ct).ConfigureAwait(false);
@@ -227,7 +226,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         var sub = Wire.Result(f.Bytes, 2, "events.subscribe");
         events = Wire.Channel(sub); catalog.Snapshot(sub);
         machinesConfirmedThrough = catalog.Sequence;
-        if (SupportsMachineList)
+        if (supportsMachineList)
         {
             machineWatch = new(time, gate, () => { if (!Stopping) Enqueue(MachineListRequest()); });
             catalog.TerminalHeld += target => { lock (gate) ledger.Hold(target); };

@@ -10,6 +10,9 @@ static class MultiplexerTestExtensions
     internal static TerminalSessionId SessionId(this IMultiplexer mux, string address = Peer.Address) =>
         mux.CurrentSnapshot.Sessions.Values.Single(t => t.DisplayLocator == address).Id;
 
+    internal static IEnumerable<LiveTerminal> TerminalsIn(this MachineDirectory directory, Machine machine, TerminalSpace space) =>
+        directory.On(machine).Where(t => t.Space.Id == space.Id);
+
     internal static string?[] BackstageLocators(this MultiplexerSnapshot snapshot, TerminalSessionId pane) =>
         snapshot.Backstage.Where(b => b.OriginPaneSessionId == pane)
             .Select(b => snapshot.Sessions[b.SessionId].DisplayLocator).ToArray();

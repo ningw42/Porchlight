@@ -35,7 +35,6 @@ internal sealed record LiveTerminal
     // The gateway mirrors tN (local) and alias/tN (directly configured machine).
     internal static string LocalIdOf(string address) => address[(address.IndexOf('/') + 1)..];
     internal static string? AliasOf(string address) => address.IndexOf('/') is >= 0 and var slash ? address[..slash] : null;
-    public override string ToString() => Label;
     internal static bool IsAddress(string? address)
     {
         if (IsLocal(address)) return true;

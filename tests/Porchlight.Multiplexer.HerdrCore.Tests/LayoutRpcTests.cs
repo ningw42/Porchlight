@@ -19,7 +19,7 @@ public class LayoutRpcTests
         await using var s = await open.WaitAsync(TimeSpan.FromSeconds(4));
         int local = await p.ReadDocument(), remote = await p.ReadDocument(Peer.Studio);
         Assert.AreNotEqual(local, remote);
-        string Space(string address) => s.Terminals.Single(t => t.Address == address).Space.DisplayName;
+        string Space(string address) => s.Directory.Terminals.Single(t => t.Address == address).Space.DisplayName;
         var localMachine = s.Directory.Machines.Single(m => m.IsLocal);
         var studio = s.Directory.Machines.Single(m => m.Name == "studio");
         await p.Reply(remote, Layout("Studio")); await p.Fence();
@@ -62,8 +62,8 @@ public class LayoutRpcTests
         if (result == "refused") await p.Refuse(read); else await p.Reply(read, JsonElement.Parse(result));
         await p.Fence();
         Assert.IsNull(s.Directory.LayoutWarning);
-        if (placed) Assert.AreEqual("sp1", s.Terminals.Single().Space.Id);
-        else Assert.IsEmpty(s.Terminals);
+        if (placed) Assert.AreEqual("sp1", s.Directory.Terminals.Single().Space.Id);
+        else Assert.IsEmpty(s.Directory.Terminals);
         Assert.IsFalse(s.Directory.AwaitingLayout(s.Directory.Machines.Single()));
     }
 
@@ -80,7 +80,7 @@ public class LayoutRpcTests
         StringAssert.StartsWith(s.Directory.LayoutWarning, "office:");
         await p.PollRemote(Peer.Studio, "desk");
         StringAssert.StartsWith(s.Directory.LayoutWarning, "desk:");
-        Assert.AreEqual("desk/t1", s.Terminals.Single().Address);
+        Assert.AreEqual("desk/t1", s.Directory.Terminals.Single().Address);
     }
 
     [TestMethod, DataRow("original"), DataRow("replacement")]
@@ -94,16 +94,16 @@ public class LayoutRpcTests
         await p.ReadDocument(); // Leave the local request pending throughout both refreshes.
         int retired = await p.ReadDocument("original");
         p.AdvancePoll(); await p.ListMachines(Peer.Machine(id: "original", state: "unreachable")); await p.Fence();
-        Assert.IsEmpty(s.Terminals);
+        Assert.IsEmpty(s.Directory.Terminals);
         p.AdvancePoll(); await p.ListMachines(Peer.Machine(id: currentId));
         int current = await p.ReadDocument(currentId); Assert.AreNotEqual(retired, current);
         await p.Reply(current, Layout("Current")); await p.Reply(retired, Layout("Stale")); await p.Fence();
         if (currentId != "original")
         {
-            Assert.IsEmpty(s.Terminals);
+            Assert.IsEmpty(s.Directory.Terminals);
             await p.TerminalEvent(81, "studio/t74", "created", Peer.Target("studio/t74"));
         }
-        Assert.AreEqual("Current", s.Terminals.Single().Space.DisplayName);
+        Assert.AreEqual("Current", s.Directory.Terminals.Single().Space.DisplayName);
     }
 
     [TestMethod]
@@ -125,7 +125,7 @@ public class LayoutRpcTests
         int retry = await p.ReadDocument(); Assert.AreNotEqual(first, retry); Assert.AreNotEqual(attachId, retry);
         await p.Attached(attachId); Assert.IsTrue(await lease.Ready.WaitAsync(TimeSpan.FromSeconds(4)));
         await p.Reply(retry, Layout("Work")); await p.Fence();
-        Assert.AreEqual("Work", s.Terminals.Single().Space.DisplayName);
+        Assert.AreEqual("Work", s.Directory.Terminals.Single().Space.DisplayName);
         await p.Detach(lease,4); await p.Fence();
     }
 }

@@ -14,6 +14,7 @@ namespace Porchlight.Multiplexer.HerdrCore.Tests;
 public class WindowsLaunchTests
 {
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
+    static readonly LaunchIo WindowsIo = WindowsLaunch.CreateIo();
 
     static HcCommand CommandFor(bool version) => version ? HcCommand.Version : HcCommand.Connect;
 
@@ -232,7 +233,7 @@ public class WindowsLaunchTests
     [TestMethod, DataRow(true), DataRow(false)]
     public async Task ReservedAnonymousPipeFailsClosedThroughRealProductionAdapter(bool explicitTarget)
     {
-        var io = WindowsLaunch.CreateIo() with
+        var io = WindowsIo with
         {
             ReadEnvironment = key => key == "HC_SOCKET" ? @"\\.\pipe\ANONYMOUS" : null,
             ReadConfig = _ => null
@@ -247,7 +248,7 @@ public class WindowsLaunchTests
     public async Task RunHcReturnsNotFoundForMissingExecutableWithoutSpawning()
     {
         string missing = Path.Combine(Path.GetTempPath(), "porchlight-missing-" + Guid.NewGuid().ToString("N"), "hc.exe");
-        var result = await WindowsLaunch.RunHcAsync(missing, HcCommand.Version, CancellationToken.None).WaitAsync(Limit);
+        var result = await WindowsIo.RunHc(missing, HcCommand.Version, CancellationToken.None).WaitAsync(Limit);
         Assert.IsInstanceOfType<HcRunResult.NotFound>(result);
     }
 
@@ -258,7 +259,7 @@ public class WindowsLaunchTests
         var invalid = Path.Combine(sandbox.DirectoryPath, "invalid.exe");
         File.WriteAllText(invalid, "not an executable");
         await Assert.ThrowsExactlyAsync<Win32Exception>(() =>
-            WindowsLaunch.RunHcAsync(invalid, HcCommand.Version, CancellationToken.None).WaitAsync(Limit));
+            WindowsIo.RunHc(invalid, HcCommand.Version, CancellationToken.None).WaitAsync(Limit));
     }
 
     [TestMethod]
@@ -287,7 +288,7 @@ public class WindowsLaunchTests
 
             // 1. File-level execute denial (GetFileAttributesW sees file, CreateProcess hits ERROR_ACCESS_DENIED).
             await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() =>
-                WindowsLaunch.RunHcAsync(blockedCandidate, HcCommand.Version, CancellationToken.None).WaitAsync(Limit));
+                WindowsIo.RunHc(blockedCandidate, HcCommand.Version, CancellationToken.None).WaitAsync(Limit));
 
             // 2. Directory + file attribute denial where File.Exists silently returns false:
             // GetFileAttributesW must still surface UnauthorizedAccessException instead of NotFound.
@@ -296,19 +297,20 @@ public class WindowsLaunchTests
             dirInfo.SetAccessControl(dirAcl);
             Assert.IsFalse(File.Exists(blockedCandidate), "Expected File.Exists to swallow ACL denial.");
             await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() =>
-                WindowsLaunch.RunHcAsync(blockedCandidate, HcCommand.Version, CancellationToken.None).WaitAsync(Limit));
+                WindowsIo.RunHc(blockedCandidate, HcCommand.Version, CancellationToken.None).WaitAsync(Limit));
 
             // Through CoreConnector, that inconclusive permission error is not misreported as "not installed".
-            var io = new LaunchIo(
-                ReadEnvironment: key => key switch
+            var io = WindowsIo with
+            {
+                ReadEnvironment = key => key switch
                 {
                     "HC_SOCKET" => @"\\.\pipe\acl-absent",
                     "PATH" => restrictedDir,
                     _ => null
                 },
-                ReadConfig: _ => null,
-                OpenPipe: (_, _, _) => Task.FromResult<Stream?>(null),
-                RunHc: WindowsLaunch.RunHcAsync);
+                ReadConfig = _ => null,
+                OpenPipe = (_, _, _) => Task.FromResult<Stream?>(null)
+            };
             var connector = new CoreConnector(io, new FakeTimeProvider());
             var ex = await Assert.ThrowsExactlyAsync<CoreException>(() => connector.ConnectAsync().WaitAsync(Limit));
             Assert.IsFalse(ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase));
@@ -329,7 +331,7 @@ public class WindowsLaunchTests
     public async Task RunHcVersionReadsBoundedPrefixAndDrainsLargeOutputWithoutDeadlock()
     {
         using var sandbox = new FakeHcSandbox("version-ok");
-        var result = await WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Version, CancellationToken.None).WaitAsync(Limit);
+        var result = await WindowsIo.RunHc(sandbox.ExePath, HcCommand.Version, CancellationToken.None).WaitAsync(Limit);
         var exited = result as HcRunResult.Exited;
         Assert.IsNotNull(exited);
         Assert.AreEqual(0, exited.ExitCode);
@@ -346,7 +348,7 @@ public class WindowsLaunchTests
         File.WriteAllText(Path.Combine(caller.DirectoryPath, "candidate.txt"), shim.ExePath);
         // Allow three cold apphost starts; timing is covered by the cancellation tests.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var result = await WindowsLaunch.RunHcAsync(caller.ExePath, HcCommand.Version, cts.Token).WaitAsync(TimeSpan.FromSeconds(15));
+        var result = await WindowsIo.RunHc(caller.ExePath, HcCommand.Version, cts.Token).WaitAsync(TimeSpan.FromSeconds(15));
         Assert.AreEqual(new HcRunResult.Exited(0, "hc 0.1.23-shim"), result);
     }
 
@@ -354,7 +356,7 @@ public class WindowsLaunchTests
     public async Task RunHcConnectClosesStdinImmediatelyAndDiscardsOutput()
     {
         using var sandbox = new FakeHcSandbox("connect-eof-exit");
-        var result = await WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Connect, CancellationToken.None).WaitAsync(Limit);
+        var result = await WindowsIo.RunHc(sandbox.ExePath, HcCommand.Connect, CancellationToken.None).WaitAsync(Limit);
         var exited = result as HcRunResult.Exited;
         Assert.IsNotNull(exited);
         Assert.AreEqual(0, exited.ExitCode);
@@ -372,8 +374,8 @@ public class WindowsLaunchTests
         using var starter = new FakeHcSandbox("connect-shim-cancel");
         using var pipe = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
         using var cts = new CancellationTokenSource();
-        var version = WindowsLaunch.RunHcAsync(probe.ExePath, HcCommand.Version, cts.Token);
-        var connect = WindowsLaunch.RunHcAsync(starter.ExePath, HcCommand.Connect, cts.Token);
+        var version = WindowsIo.RunHc(probe.ExePath, HcCommand.Version, cts.Token);
+        var connect = WindowsIo.RunHc(starter.ExePath, HcCommand.Connect, cts.Token);
         try
         {
             var probeChild = await probe.WaitForProcessAsync("child.pid", Limit);
@@ -397,7 +399,7 @@ public class WindowsLaunchTests
     {
         using var sandbox = new FakeHcSandbox("exit-with-worker");
         using var cts = new CancellationTokenSource(Limit);
-        var run = WindowsLaunch.RunHcAsync(sandbox.ExePath, CommandFor(version), cts.Token);
+        var run = WindowsIo.RunHc(sandbox.ExePath, CommandFor(version), cts.Token);
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
         Assert.IsTrue(child.IsAlive);
         await sandbox.ReleaseLaunchersAsync();
@@ -416,7 +418,7 @@ public class WindowsLaunchTests
         cts.Cancel();
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            WindowsLaunch.RunHcAsync(sandbox.ExePath, CommandFor(version), cts.Token));
+            WindowsIo.RunHc(sandbox.ExePath, CommandFor(version), cts.Token));
         Assert.IsFalse(File.Exists(Path.Combine(sandbox.DirectoryPath, "invoked.txt")));
     }
 
@@ -425,7 +427,7 @@ public class WindowsLaunchTests
     {
         using var sandbox = new FakeHcSandbox("version-hang-tree");
         using var cts = new CancellationTokenSource();
-        var runTask = WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Version, cts.Token);
+        var runTask = WindowsIo.RunHc(sandbox.ExePath, HcCommand.Version, cts.Token);
 
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
         var parent = await sandbox.WaitForProcessAsync("parent.pid", Limit);
@@ -445,7 +447,7 @@ public class WindowsLaunchTests
     {
         using var sandbox = new FakeHcSandbox(mode);
         using var cts = new CancellationTokenSource();
-        var runTask = WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Version, cts.Token);
+        var runTask = WindowsIo.RunHc(sandbox.ExePath, HcCommand.Version, cts.Token);
 
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
         await sandbox.ReleaseLaunchersAsync(multiHop);
@@ -462,7 +464,7 @@ public class WindowsLaunchTests
 
     static Task<CoreSession> StartDiscovery(string path, FakeTimeProvider clock, CancellationToken token, bool exhaustLookupBudget = false)
     {
-        var io = WindowsLaunch.CreateIo() with
+        var io = WindowsIo with
         {
             ReadEnvironment = key =>
             {
@@ -637,7 +639,7 @@ public class WindowsLaunchTests
     {
         using var sandbox = new FakeHcSandbox("connect-shim-cancel");
         using var cts = new CancellationTokenSource();
-        var runTask = WindowsLaunch.RunHcAsync(sandbox.ExePath, HcCommand.Connect, cts.Token);
+        var runTask = WindowsIo.RunHc(sandbox.ExePath, HcCommand.Connect, cts.Token);
 
         var child = await sandbox.WaitForProcessAsync("child.pid", Limit);
         var parent = await sandbox.WaitForProcessAsync("parent.pid", Limit);

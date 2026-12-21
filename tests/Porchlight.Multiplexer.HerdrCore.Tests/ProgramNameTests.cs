@@ -11,7 +11,7 @@ public class ProgramNameTests
         using var p = new Peer();
         await using var session = await p.OpenSnapshot([new { address = "t1", state = "live", labels = Peer.Labels, argv, foreground,
             status = app == null ? null : new { app } }], docs: false);
-        return session.Terminals.Single().Title;
+        return session.Directory.Terminals.Single().Title;
     }
 
     static async Task Check(string name, params string[] argv) => Assert.AreEqual(name, await Title(argv));

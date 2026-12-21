@@ -313,7 +313,7 @@ public class LayoutPersistenceTests
         Assert.AreEqual("", save.Value.GetProperty("spaces")[0].GetProperty("folder").GetString());
         await p.Reply(save.Id, new { version = 1 }); await p.Fence();
         AssertShown(s, s.Directory.Machines.Single(m => !m.IsLocal), "Logs");
-        Assert.AreEqual("studio/t8", s.Terminals.Single().Address);
+        Assert.AreEqual("studio/t8", s.Directory.Terminals.Single().Address);
         await Closed(p, s);
     }
 }

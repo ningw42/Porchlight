@@ -12,7 +12,7 @@ public class TerminalNameTests
         await using var s = await p.OpenSnapshot([
             new { address = "t1", state = "live", labels = Peer.Labels, argv = new[] { @"C:\bin\pwsh.exe" }, title = "OSC is not the program" },
             new { address = "studio/t1", state = "live", labels = Peer.Labels, foreground = new { argv = new[] { "/bin/tig" } } }], docs: false, remote: true);
-        string Title(string address = "t1") => s.Terminals.Single(t => t.Address == address).Title;
+        string Title(string address = "t1") => s.Directory.Terminals.Single(t => t.Address == address).Title;
         Assert.AreEqual("pwsh", Title()); Assert.AreEqual("Git Changes", Title("studio/t1"));
         await p.TerminalEvent(81, "t1", "foreground", new { name = "ignored", argv = new[] { @"C:\Tools\LAZYGIT.EXE" } });
         Assert.AreEqual("Git Changes", Title());
@@ -27,7 +27,7 @@ public class TerminalNameTests
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([new { address = "t1", state = "live", labels = Peer.Labels, argv = new[] { "bash" },
             status = new { app = "claude-code", title = "Not the terminal title" }, title = "✳ Fix tests" }], docs: false);
-        string Title() => s.Terminals.Single().Title;
+        string Title() => s.Directory.Terminals.Single().Title;
         Assert.AreEqual("Fix tests", Title());
         await p.TerminalEvent(81, "t1", "title", new { title = "✻ ~/checkout" }); Assert.AreEqual("Claude Code", Title());
         await p.TerminalEvent(82, "t1", "title", new { title = "[ ! ] Update README" }); Assert.AreEqual("Update README", Title());
@@ -56,7 +56,7 @@ public class TerminalNameTests
     {
         using var p = new Peer();
         await using var s = await p.OpenSnapshot([new { address = "t1", state = "live", labels = Peer.Labels, status = new { app = "claude" }, title }], docs: false);
-        Assert.AreEqual(expected, s.Terminals.Single().Title);
+        Assert.AreEqual(expected, s.Directory.Terminals.Single().Title);
     }
 
     [TestMethod]

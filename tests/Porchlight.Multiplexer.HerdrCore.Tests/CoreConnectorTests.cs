@@ -62,7 +62,7 @@ public class CoreConnectorTests
         await peer.Subscribe();
 
         await using var session = await connecting.WaitAsync(Limit);
-        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
         Assert.AreEqual(1, openCalls.Count);
         Assert.AreEqual(150, openCalls[0].TimeoutMs);
     }
@@ -136,7 +136,7 @@ public class CoreConnectorTests
         await peer.Subscribe();
 
         await using var session = await connecting.WaitAsync(Limit);
-        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
     }
 
     [TestMethod, DataRow("path-hc"), DataRow("localappdata"), DataRow("cargo")]
@@ -207,7 +207,7 @@ public class CoreConnectorTests
         await peer.Subscribe();
 
         await using var session = await connecting.WaitAsync(Limit);
-        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
         Assert.AreEqual(1, startingCalls);
         Assert.AreEqual("open:150", events[0]);
         Assert.AreEqual("starting", events[1]);
@@ -256,7 +256,7 @@ public class CoreConnectorTests
         await peer.Subscribe();
 
         await using var session = await connecting.WaitAsync(Limit);
-        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
         CollectionAssert.AreEqual(new[] { 150, 1850 }, openCalls);
     }
 
@@ -560,7 +560,7 @@ public class CoreConnectorTests
         await peer.Subscribe();
 
         await using var session = await connecting.WaitAsync(Limit);
-        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
     }
 
     [TestMethod]
@@ -980,7 +980,7 @@ public class CoreConnectorTests
         await peer.Call("events.subscribe");
         await peer.Subscribe();
         await using var session = await connecting.WaitAsync(Limit);
-        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
     }
 
     [TestMethod]
@@ -1185,7 +1185,7 @@ public class CoreConnectorTests
         await peer.Call("events.subscribe");
         await peer.Subscribe();
         await using var session = await connecting.WaitAsync(Limit);
-        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
         Assert.AreEqual(1, connectCalls);
     }
 
@@ -1245,7 +1245,7 @@ public class CoreConnectorTests
         await peer.Subscribe();
         await using var session = await connecting.WaitAsync(Limit);
 
-        Assert.AreEqual(Peer.Address, session.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
         CollectionAssert.AreEqual(new[] { expectedPipe, expectedPipe }, openedPaths);
     }
 }

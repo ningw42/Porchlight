@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -36,10 +37,12 @@ sealed class Peer : IDisposable
         var msg = JsonDocument.Parse(line.ToArray()).RootElement;
         Assert.AreEqual("hello", msg.GetProperty("method").GetString()); Assert.IsTrue(msg.GetProperty("params").GetProperty("framed").GetBoolean());
     }
-    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false, bool exec = false, bool kill = false, bool run = false, bool save = false, bool label = false, bool terminalGet = false)
+    internal async Task Hello(bool auto = true, int generation = 1, bool machines = false, bool docs = false,
+        bool exec = false, bool kill = false, bool run = false, bool save = false, bool label = false,
+        bool terminalGet = false, Action<JsonObject>? customize = null)
     {
         await ReadHelloRequestAsync();
-        var methods = new List<string> { "events.subscribe", "terminal.attach" };
+        var methods = new JsonArray("events.subscribe", "terminal.attach");
         if (machines) methods.Add("machine.list");
         if (docs) methods.Add("doc.get");
         if (save) methods.Add("doc.set");
@@ -48,8 +51,13 @@ sealed class Peer : IDisposable
         if (kill) methods.Add("terminal.kill");
         if (run) methods.Add("terminal.run");
         if (label) methods.Add("terminal.label");
-        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc="2.0", id=1, result=new { core=new { id="peer", name="test" },
-            version="test", generation, framed=true, methods, features=auto ? new[]{"automatic_input"} : [] } }), deadline.Token);
+        var result = new JsonObject {
+            ["core"] = new JsonObject { ["id"] = "peer", ["name"] = "test" },
+            ["version"] = "test", ["generation"] = generation, ["framed"] = true,
+            ["methods"] = methods, ["features"] = auto ? new JsonArray("automatic_input") : new JsonArray()
+        };
+        customize?.Invoke(result);
+        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id = 1, result }), deadline.Token);
         await pipe.WriteAsync("\n"u8.ToArray(), deadline.Token);
     }
     internal async Task<(uint Channel, byte Kind, int Length)> ReadHeader()

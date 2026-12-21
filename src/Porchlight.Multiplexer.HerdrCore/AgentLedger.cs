@@ -304,11 +304,11 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
         if (directory == projected) return agents;
         var rows = from m in directory.Machines from t in directory.On(m)
                    where t.Report.State.HasValue
-                   let target = t.Target
-                   select new Agent(target, t.Program, entries[target].Status(target == watched), t.Report.Kind, t.Report.StatusMs);
+                   let status = entries[t.Target].Status(t.Target == watched)
+                   let statusMs = status is AgentStatus.NeedsInput or AgentStatus.Done ? t.Report.StatusMs : null
+                   orderby status, statusMs == null, statusMs
+                   select new Agent(t.Target, t.Program, status, t.Report.Kind);
         projected = directory;
-        return agents = rows.OrderBy(a => a.Status)
-            .ThenBy(a => a.Status <= AgentStatus.Done && !a.StatusMs.HasValue)
-            .ThenBy(a => a.Status <= AgentStatus.Done ? a.StatusMs : null).ToArray();
+        return agents = rows.ToArray();
     }
 }

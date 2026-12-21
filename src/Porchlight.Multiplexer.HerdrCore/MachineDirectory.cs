@@ -23,13 +23,11 @@ internal sealed record Machine(string Id, string Name, string State, bool IsLoca
     internal TerminalRef? ResolveAddress(string? address) => address != null && LiveTerminal.IsAddress(address) && LiveTerminal.AliasOf(address) == RouteAlias
         ? new(Id, LiveTerminal.LocalIdOf(address)) : null;
     public string DisplayName => IsLocal ? "Local" : Name;
-    public override string ToString() => DisplayName;
 }
 
 internal sealed record TerminalSpace(string Id, string DisplayName)
 {
     internal string? Folder { get; init; }
-    public override string ToString() => DisplayName;
 }
 
 // A gateway can qualify either end of a lineage link by name or ID, even on Local.
@@ -110,9 +108,6 @@ internal sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnl
     public bool AwaitingLayout(Machine machine, TerminalRef? target = null) => target != null
         ? PendingPlacements.Contains(target)
         : IsAvailable(machine.Id) && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
-
-    public IReadOnlyList<LiveTerminal> TerminalsIn(Machine machine, TerminalSpace space) =>
-        On(machine).Where(t => t.Space.Id == space.Id).ToArray();
 
     internal static GatewayRoutes ReadRoutes(CoreIdentity gateway, JsonElement? listing)
     {
