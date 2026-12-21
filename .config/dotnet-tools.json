@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "isRoot": true,
+  "tools": {
+    "csharpier": {
+      "version": "1.4.3",
+      "commands": ["csharpier"]
+    },
+    "husky": {
+      "version": "0.9.1",
+      "commands": ["husky"]
+    }
+  }
+}
