@@ -8,24 +8,24 @@
 
 # Live catalog
 
-- Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WorkspaceTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.
+- Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WindowTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.
 - Preserve adapter order and copy. Key groups, rows and tabs by opaque machine, space and tab IDs; use session IDs for agents and Backstage links. Append ID values verbatim to automation prefixes.
 - Group space pickers only if the unfiltered scope has an origin pane. Show the selected pane first, then other panes in tab order and “Closed Terminals” last. Keep flat lists in adapter order.
 
 # Terminal views, selection, and focus
 
 - Key active, warm and retiring views by opaque terminal session ID. Mount panes and Backstage cards through the same `IMultiplexer.Attach` path.
-- Route space, tab, agent and breadcrumb navigation through [WorkspaceSelection](../Porchlight.Core/AGENTS.md#window-navigation) with opaque IDs. Post its wakes to the snapshot queue and dispose it when stopping refreshes.
-- Apply viewer and notice transitions independently. Keep the viewer mounted for sidebar feedback and evict even a matching warm view on `Renew`. A local detach must not replace offline guidance; report a disowned Root on a connected machine.
-- Reuse machine groups by ID. Move a renamed group only when it crosses another surviving group so focus and expansion survive in-place updates. Renames update mounted Root and Backstage labels without replacing their views.
-- Mount one `ViewerHost` per visited Root on first selection and switch warm views synchronously in one XAML turn. Forward display changes even while hidden. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
-- Keep a removed displayed Root mounted for trailing output until `CLOSE`, kill handoff, space prune, or navigation; evict unplaced hidden Roots silently.
-- Keep the covered workspace Root disabled behind the Backstage veil, even after exit. Step the card’s scope down (`Agent -> Space -> Machine`) in place, and finish retiring an outgoing card view before mounting the next.
+- Route space, tab, agent and breadcrumb navigation through [WindowSelection](../Porchlight.Core/AGENTS.md#window-navigation) with opaque IDs. Post its wakes to the snapshot queue and dispose it when stopping refreshes.
+- Apply terminal view and notice transitions independently. Keep the terminal view mounted for sidebar feedback and evict even a matching warm view on `Renew`. A local detach must not replace offline guidance; report a disowned terminal session on a connected machine.
+- Reuse machine groups by ID. Move a renamed group only when it crosses another surviving group so focus and expansion survive in-place updates. Renames update mounted pane and Backstage labels without replacing their views.
+- Mount one `TerminalViewHost` per visited pane on first selection and switch warm views synchronously in one XAML turn. Forward display changes even while hidden. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
+- When the displayed pane disappears, keep its terminal view mounted for trailing output until attachment completion, a tab-close handoff, space removal or navigation. Evict hidden views silently when their panes disappear.
+- Keep the covered pane disabled behind the Backstage veil, even after exit. Step the card’s scope down (`Agent -> Space -> Machine`) in place, and finish retiring an outgoing card view before mounting the next.
 - Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the Backstage terminal when the picker is closed. Allow nested synchronous VT replies on hidden and covered views while dropping user input.
 - Trust `AttachmentEnd`: keep detach silent through space prune, report unavailable or disconnected streams without inferring exit, and retain an exited card until dismissed. Capture focus before close/prune/attach awaits so XAML fallback is not mistaken for navigation.
-- Route creation and close through `WorkspaceSelection`. Expand a confirmed space after rendering machine groups. Leave keyboard focus with an open card or a control chosen during handoff.
-- Keep the active `ViewerToken` across `Release` until the retiring attachment reports its outcome. Yield before reporting it so the empty strip is published first.
-- Render startup, live state and disconnects from the same snapshot queue. On `Ended`, clear the workspace, Backstage and notifications and show the adapter status without awaiting renderers.
+- Route creation and close through `WindowSelection`. Expand a confirmed space after rendering machine groups. Leave keyboard focus with an open card or a control chosen during handoff.
+- Keep the active `TerminalViewToken` across `Release` until the retiring attachment reports its outcome. Yield before reporting it so the empty strip is published first.
+- Render startup, live state and disconnects from the same snapshot queue. On `Ended`, clear the terminal area, Backstage and notifications and show the adapter status without awaiting renderers.
 - Retire views in parallel. Block gestures at retirement, but let the attachment finish admitted output and any exit flush. Close each native `TermControl` on the UI thread after attachment and blink callbacks finish. Window shutdown joins all retiring views and `IMultiplexer.DisposeAsync()` even after disconnect.
 
 # Startup, windows, and WinUI chrome

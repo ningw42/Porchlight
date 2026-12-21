@@ -54,26 +54,26 @@ function CheckCreateBlocked {
     CheckUnavailable (SpaceButton Local)
     CheckUnavailable (SpaceButton studio)
 }
-function CheckViewerTabs($terminals, $address) {
+function CheckTabsAndPane($terminals, $address) {
     $label = $terminals[$address]
-    [void](WaitFor "tabs and exact viewer $address" { (TabsMatch $terminals.Values $label) -and (PaneMatches $address $label) })
+    [void](WaitFor "tabs and exact pane $address" { (TabsMatch $terminals.Values $label) -and (PaneMatches $address $label) })
 }
 function CheckLateCreate($terminals, $address) {
-    CheckViewerTabs $terminals $address # The event (actual or decoy) is visible; no handoff yet.
+    CheckTabsAndPane $terminals $address # The event (actual or decoy) is visible; no handoff yet.
     CheckCreateBlocked
     # Withhold the other half past the real 10s deadline, not just until the first catalog repaint.
     Start-Sleep -Seconds 10
     [void](WaitFor 'delayed launch notice in the sidebar' {
         $s = FindId Status
         $s -and !$s.Current.IsOffscreen -and !$s.Current.BoundingRectangle.IsEmpty -and
-            $s.Current.BoundingRectangle.Right -le (FindId WorkspaceFrame).Current.BoundingRectangle.Left -and
+            $s.Current.BoundingRectangle.Right -le (FindId TerminalArea).Current.BoundingRectangle.Left -and
             $s.Current.Name -ceq 'Still waiting for the new shell. Check the machine before trying again.'
     })
-    CheckViewerTabs $terminals $address
+    CheckTabsAndPane $terminals $address
     CheckCreateBlocked
 }
 
-# Arm exactly one shell request before invoking the real control in this viewer.
+# Arm exactly one shell request before invoking the real control in this client.
 function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
     $on = if ($machine -ceq 'studio') { 'core-studio' }
     $address = if ($on) { "$machine/$id" } else { $id }
@@ -214,7 +214,7 @@ Invoke-SmokeFixture -BeforeConnect {
     if ($startupTerminal -ceq 't76') { CommitTerminal $localWork t74 }
     $localWork.t74 = 't74 · Git Changes'; $localWork.t73 = 't73 · new sibling'
     SendCatalogEdit insert -NoWait
-    CheckScope core-local Work $localWork t74 # Inserted t73 and renamed t74; no new viewer.
+    CheckScope core-local Work $localWork t74 # Inserted t73 and renamed t74; no new terminal view.
     $strip = FindId TerminalTabs
     $saved = (Find-TerminalItem $strip $viewer.Id $localWork.t74).Current.BoundingRectangle
     $unplaced = (Find-TerminalItem $strip $viewer.Id $localWork.t73).Current.BoundingRectangle
@@ -230,14 +230,14 @@ Invoke-SmokeFixture -BeforeConnect {
     CommitTerminal $tools t78
     SelectSpace core-local Work $localWork t74 -focusSettings:$CheckFocus
     SelectSpace core-local Tools $tools t78
-    SelectSpace core-local Archive @{} # Hide the viewer without detaching or attaching a neighbor.
+    SelectSpace core-local Archive @{} # Hide the terminal view without detaching or attaching a neighbor.
     SelectSpace core-studio Work $remoteWork core-studio/t76
     SelectSpace core-local Work $localWork t74
     CommitTerminal $localWork t76
-    SelectSpace core-studio Work $remoteWork core-studio/t76 # Same terminal ID, different viewer/route.
+    SelectSpace core-studio Work $remoteWork core-studio/t76 # Same terminal ID, different terminal view/route.
 
     SendCatalogEdit finish-hidden -NoWait
-    CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76 # Same viewer through the sidebar rename.
+    CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76 # Same terminal view through the sidebar rename.
     [void](WaitFor 'retirement of the hidden local twin' { !$state.roots.t76 -and $state.roots['core-studio/t76'] })
     # Drop finished t76 and use the first saved tab, t74 (not the label-only t73).
     $localWork.Remove('t76'); $localWork.t74 = 't74 · pwsh'
@@ -246,7 +246,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CommitTerminal $remoteWork core-studio/t74
 
     # Ack first: local t73 already exists in sp1 and a different studio tab appears in sp1.
-    # Neither is the returned studio/t73; do not even detach the current viewer yet.
+    # Neither is the returned studio/t73; do not even detach the current terminal view yet.
     ClickCreate studio t73 '/work/sibling' sp1 -ackFirst
     $remoteWork['core-studio/t83'] = 'studio/t83 · other shell'
     CheckLateCreate $remoteWork core-studio/t74
@@ -256,7 +256,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $pick = Find-TerminalItem (FindId TerminalTabs) $viewer.Id $label
     AuthorizeAttach core-studio/t76
     $pick.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
-    CheckViewerTabs $remoteWork core-studio/t76
+    CheckTabsAndPane $remoteWork core-studio/t76
     CheckCreateBlocked # The new selection revokes the handoff, not the outstanding launch.
     if ($CheckFocus) {
         $settings = FindId SettingsButton; $settings.SetFocus()
@@ -290,7 +290,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $localDraft.t82 = 't82 · fixture shell'
     CheckLateCreate $localDraft t81
     SendCatalogEdit confirm-create -NoWait
-    CheckViewerTabs $localDraft t82
+    CheckTabsAndPane $localDraft t82
     if (IsExpanded core-local) { throw 'Adding a tab reopened its collapsed machine' }
     ExpandGroup core-local $true
 
@@ -314,7 +314,7 @@ Invoke-SmokeFixture -BeforeConnect {
     AuthorizeAttach core-studio/t76
     SendCatalogEdit stream-end core-studio/t82 @{reason='exited'; exit_code=0}
     SendCatalogEdit finish-terminal core-studio/t82
-    CheckViewerTabs $remoteWork core-studio/t76
+    CheckTabsAndPane $remoteWork core-studio/t76
     if (!(Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Current.IsSelected) { throw 'Exit switched sidebar modes' }
     (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
     if (IsExpanded core-studio) { throw 'Exit expanded the collapsed machine' }
@@ -329,7 +329,7 @@ function CheckGroupOrder($expected) {
     if (($groups -join ',') -cne $expected) { throw "Wrong machine order: $($groups -join ',')" }
 }
 
-function EmptyWorkspace {
+function EmptyTerminalArea {
     $strip = FindId TerminalTabs
     $strip -and !$strip.Current.IsEnabled -and !(FindId AddButton $strip) -and
         !$strip.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::TabItem)) -and
@@ -367,9 +367,9 @@ Invoke-SmokeFixture -BeforeConnect {
     foreach ($stateName in 'unreachable','needs_login') {
         SendMachineEdit drop core-lab -Status $stateName
         $caption = $stateName.Replace('_',' ')
-        [void](WaitFor "lab $caption with no live tabs or viewers" {
+        [void](WaitFor "lab $caption with no live tabs or terminal views" {
             (FindId MachineGroup-core-lab).Current.Name -ceq "lab, $caption" -and !(FindId Spaces-core-lab) -and
-                !$state.roots['core-lab/t2'] -and !$state.roots['core-lab/t3'] -and (EmptyWorkspace)
+                !$state.roots['core-lab/t2'] -and !$state.roots['core-lab/t3'] -and (EmptyTerminalArea)
         })
         $action = if ($stateName -eq 'needs_login') { 'hc machine login lab' } else { 'hc machine ls' }
         $status = (FindId Status).Current.Name
@@ -377,9 +377,9 @@ Invoke-SmokeFixture -BeforeConnect {
             throw "Expected $action after $stateName, got '$status'"
         }
         $toggle.Toggle()
-        [void](WaitFor 'same offline guidance with sidebar hidden' { (FindId WorkspaceStatus).Current.Name -ceq $status })
+        [void](WaitFor 'same offline guidance with sidebar hidden' { (FindId PaneStatus).Current.Name -ceq $status })
         $toggle.Toggle()
-        [void](WaitFor 'offline guidance returns to the sidebar' { (FindId Status).Current.Name -ceq $status -and !(FindId WorkspaceStatus) })
+        [void](WaitFor 'offline guidance returns to the sidebar' { (FindId Status).Current.Name -ceq $status -and !(FindId PaneStatus) })
         AuthorizeAttach core-lab/t3
         SendMachineEdit reconnect core-lab
         CheckScope core-lab Second $second core-lab/t3
@@ -389,7 +389,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # A recovery in the background must not reselect, attach, or move typing focus.
     SendMachineEdit drop core-lab -Status needs_login
-    [void](WaitFor 'lab offline again' { !$state.roots['core-lab/t3'] -and (EmptyWorkspace) })
+    [void](WaitFor 'lab offline again' { !$state.roots['core-lab/t3'] -and (EmptyTerminalArea) })
     SelectSpace core-local Work $localWork t74
     SendMachineEdit reconnect core-lab
     [void](WaitFor 'saved lab spaces restored in the background' { SpaceItem core-lab Second })
@@ -429,18 +429,18 @@ Invoke-SmokeFixture -BeforeConnect {
         throw 'Renaming studio did not update its header in place or changed unrelated expansion'
     }
     $current = (WaitForTerminalText PaneHost $root 'Fixture core-studio/t76').DocumentRange.GetEnclosingElement()
-    if (![Automation]::Compare($pane, $current)) { throw 'Rename replaced the mounted Root' }
+    if (![Automation]::Compare($pane, $current)) { throw 'Rename replaced the mounted terminal view' }
     if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
     CommitTerminal $renamed core-studio/t74 # Warm sibling must still have its original channel.
     SendMachineEdit remove core-studio
-    [void](WaitFor 'selected machine removed, both Roots retired and no stale selection or notice' {
+    [void](WaitFor 'selected machine removed, both terminal views retired and no stale selection or notice' {
         !(FindId MachineGroup-core-studio) -and !$state.roots['core-studio/t74'] -and !$state.roots['core-studio/t76'] -and
-            (EmptyWorkspace) -and (StatusHidden) -and !(SpacePattern core-local Work).Current.IsSelected
+            (EmptyTerminalArea) -and (StatusHidden) -and !(SpacePattern core-local Work).Current.IsSelected
     })
     if (IsExpanded core-extra) { throw 'Removing studio expanded extra' }
     SelectSpace core-local Work $localWork t74
 
-    # The selected Root is still live but now belongs in Backstage, not on the strip.
+    # The selected terminal session is still live but now belongs in Backstage, not on the strip.
     $state.roots.t74.expectDetach = $true
     SendAgentEvent restarted t74 @{address='t74'; state='live'; parent='t76'}
     [void](WaitFor 'connected disown clears selection and reports the detach' {

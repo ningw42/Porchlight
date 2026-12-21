@@ -12,7 +12,7 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     BackstagePicker? picker;
-    // Retain the last header through trailing DATA and the exit banner, not the entire catalog.
+    // Retain the last header through trailing output and the exit banner, not the entire catalog.
     sealed record CardState(BackstageEntry Entry, TerminalSessionSnapshot Session, TerminalSessionId[] Ancestors)
     {
         public static CardState From(MultiplexerSnapshot snapshot, BackstageEntry entry) =>
@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     }
     CardState? card;
     BackstageScope? cardScope;
-    ViewerHost? cardView;
+    TerminalViewHost? cardView;
     Task releasingCard = Task.CompletedTask;
 
     void ShowSpaceBackstage(object sender, RoutedEventArgs args)
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
             picker = null;
             if (closing) return;
             if (target is { } id) OpenCard(id, scope.AgentTarget);
-            else RestorePaneFocus((cardView ?? viewerHost)?.Mounted);
+            else RestorePaneFocus((cardView ?? terminalViewHost)?.Mounted);
         });
         picker.Update(snapshot, requested);
         picker.Show(anchor, placement);
@@ -61,7 +61,7 @@ public sealed partial class MainWindow
         cardScope = new(item.OriginMachineId, item.OriginSpaceId, agent);
         ExitBanner.Visibility = Visibility.Collapsed;
         BackstageLayer.Visibility = Visibility.Visible;
-        UpdateWorkspaceStatus();
+        UpdatePaneStatus();
         RefreshBackstage(snapshot);
         if (same)
         {
@@ -70,9 +70,9 @@ public sealed partial class MainWindow
         }
 
         // Cover before waiting for the previous renderer. Switching cards must
-        // never briefly re-enable input or mark the workspace seen.
+        // never briefly re-enable input or mark the covered pane seen.
         var previous = RetireCardView();
-        var view = cardView = new ViewerHost(BackstageHost, 0.88);
+        var view = cardView = new TerminalViewHost(BackstageHost, 0.88);
         bool Current() => !closing && view == cardView;
         string? failure;
         try
@@ -80,7 +80,7 @@ public sealed partial class MainWindow
             if (statusScope == StatusScope.Backstage) ShowStatus();
             CardLoading.IsActive = true;
             SyncNotifications();
-            viewerHost?.SetInteractive(false);
+            terminalViewHost?.SetInteractive(false);
             if (mainActive) DismissBackstage.Focus(FocusState.Programmatic);
             var loadingFocus = view.SafeFocusMarker();
             await previous;
@@ -94,7 +94,7 @@ public sealed partial class MainWindow
                 return;
             }
             view.Activate(mainActive);
-            var bridge = MountViewer(view, snapshot.Sessions[id]);
+            var bridge = MountTerminalView(view, snapshot.Sessions[id]);
             bool ready = await bridge.Ready;
             if (!Current()) return;
             CardLoading.IsActive = false;
@@ -116,7 +116,7 @@ public sealed partial class MainWindow
             failure = "Could not host the Backstage terminal.";
         }
         DismissCard(automatic: true);
-        // Dismissal restores the workspace status, which can be empty while browsing.
+        // Dismissal restores the pane status, which can be empty while browsing.
         if (failure != null) ShowStatus(failure, StatusScope.Backstage);
     }
 
@@ -132,16 +132,16 @@ public sealed partial class MainWindow
             DismissCard(automatic: true);
             return;
         }
-        var root = entry.OriginPaneSessionId is { } pane ? snapshot.FindPlacement(pane) : null;
-        var space = root?.Space ?? (entry.OriginSpaceId is { } id ? snapshot.FindSpace(id) : null);
-        if (cardScope.AgentTarget == null || root?.Session.Id != cardScope.AgentTarget ||
+        var pane = entry.OriginPaneSessionId is { } paneId ? snapshot.FindPlacement(paneId) : null;
+        var space = pane?.Space ?? (entry.OriginSpaceId is { } id ? snapshot.FindSpace(id) : null);
+        if (cardScope.AgentTarget == null || pane?.Session.Id != cardScope.AgentTarget ||
             !snapshot.Agents.Any(a => a.SessionId == cardScope.AgentTarget))
             cardScope = new(origin.Id, space?.Id);
         CardSwitcher.IsEnabled = snapshot.Backstage.Any(cardScope.Contains);
         CardTitle.Text = terminal.Title;
         bool remote = execution.Id != origin.Id;
-        ExecutionHost.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
-        ExecutionHost.Text = execution.DisplayName;
+        ExecutionMachine.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
+        ExecutionMachine.Text = execution.DisplayName;
         AutomationProperties.SetName(CardSwitcher, remote ? $"{execution.DisplayName} · {terminal.Title}" : terminal.Title);
         Breadcrumbs.Children.Clear();
         if (space == null || space.Id != SelectedSpace?.Id)
@@ -149,12 +149,12 @@ public sealed partial class MainWindow
             Crumb(origin.DisplayName);
             if (space != null) Crumb(space.DisplayName);
         }
-        if (root != null) Crumb(root.Tab.Title, root.Session.Id, root: true);
+        if (pane != null) Crumb(pane.Tab.Title, pane.Session.Id, isPane: true);
         foreach (var ancestor in ancestors)
             if (snapshot.FindBackstage(ancestor) != null) Crumb(snapshot.Sessions[ancestor].Title, ancestor);
     }
 
-    void Crumb(string label, TerminalSessionId? target = null, bool root = false)
+    void Crumb(string label, TerminalSessionId? target = null, bool isPane = false)
     {
         var text = new TextBlock { Text = label, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center, Margin = new(6, 0, 6, 0) };
@@ -168,7 +168,7 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(button, $"Crumb-{id.Value}");
             button.Click += (_, _) =>
             {
-                if (root) JumpTo(id);
+                if (isPane) JumpTo(id);
                 else if (cardScope != null) OpenCard(id, cardScope.AgentTarget);
             };
             Breadcrumbs.Children.Add(button);
@@ -202,14 +202,14 @@ public sealed partial class MainWindow
         card = null;
         cardScope = null;
         BackstageLayer.Visibility = Visibility.Collapsed;
-        UpdateWorkspaceStatus();
+        UpdatePaneStatus();
         CardLoading.IsActive = false;
         _ = RetireCardView();
-        viewerHost?.SetInteractive(true);
+        terminalViewHost?.SetInteractive(true);
         SyncNotifications();
         SelectionStatus();
         if (!restore) return;
-        if (ReadyPane != null) RestorePaneFocus(viewerHost?.Mounted);
-        else if (requested != null) focusOnReady = (activeToken, WorkspaceFocus());
+        if (ReadyPane != null) RestorePaneFocus(terminalViewHost?.Mounted);
+        else if (requested != null) focusOnReady = (activeToken, WindowFocusMarker());
     }
 }

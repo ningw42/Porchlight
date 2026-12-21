@@ -2,7 +2,7 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
-function SendKeyToViewer([int]$vk) {
+function SendKeyToPane([int]$vk) {
     $pane = WaitFor 'mounted TermControl' {
         $hostElement = FindId PaneHost
         if ($hostElement) { $hostElement.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl')) }
@@ -36,12 +36,12 @@ Invoke-SmokeFixture -Test {
     # The fixture banner starts in row 1, column 1. Check the rendered cell and the
     # control bounds separately so either terminal padding or an outer inset is caught.
     $text = WaitForTerminalText PaneHost $root "Fixture $address"
-    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $frame = (FindId TerminalArea).Current.BoundingRectangle
     $pane = $text.DocumentRange.GetEnclosingElement().Current.BoundingRectangle
     $first = $text.DocumentRange.FindText('F', $false, $false).GetBoundingRectangles()
     if ($pane -ne $frame -or $first.Count -ne 1 -or [Math]::Abs($first[0].Left - $frame.Left) -gt 1 -or
         [Math]::Abs($first[0].Top - $frame.Top) -gt 1) {
-        throw "Expected a flush terminal and first cell: workspace $frame, terminal $pane, first cell $first"
+        throw "Expected a flush terminal and first cell: terminal area $frame, terminal $pane, first cell $first"
     }
 
     $cell = TerminalCellPixels $text 'Fixture'
@@ -58,7 +58,7 @@ Invoke-SmokeFixture -Test {
     }
     CursorProbe $address "`e[18t" "`e[8;$($baseline.rows);$($baseline.columns)t" 'to answer baseline size query'
 
-    # Whole XTWINOPS resize request matching crash dumps must not crash or detach the viewer.
+    # Whole XTWINOPS resize request matching crash dumps must not crash or detach the terminal view.
     CursorProbe $address "`e[8;59;248tafter-whole-resize`r`n" '' 'to consume whole XTWINOPS resize request'
     [void](WaitForTerminalText PaneHost $root @('after-whole-resize'))
     AssertUnchangedGeometry $baseline 'whole resize request'
@@ -81,7 +81,7 @@ Invoke-SmokeFixture -Test {
 
     # Keystrokes still reach the same attached terminal without reconnecting.
     $grid.expectInputByte = [byte][char]'k'
-    SendKeyToViewer 75 # VK_K -> 'k'
+    SendKeyToPane 75 # VK_K -> 'k'
     [void](WaitFor 'keystroke on the same channel after resize requests' { $null -eq $grid.expectInputByte })
 
     # Resizing the Porchlight window still updates the remote terminal's dimensions and CSI 18t reports them.

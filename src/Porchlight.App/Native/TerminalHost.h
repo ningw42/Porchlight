@@ -14,7 +14,7 @@ inline winrt::Microsoft::UI::Xaml::Controls::Border hostBorder(void* ptr)
 
 enum class AfterUnparent { Release, DetachRenderer };
 
-// Keep the last reference on the UI thread, even if Close fails. Only a live viewer
+// Keep the last reference on the UI thread, even if Close fails. Only a live terminal view
 // needs explicit renderer teardown. XAML must never try to focus a detached control.
 inline void closeHostedTerminal(void* host, AfterUnparent policy)
 {

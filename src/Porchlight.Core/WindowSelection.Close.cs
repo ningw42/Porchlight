@@ -2,7 +2,7 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-public sealed partial class WorkspaceSelection
+public sealed partial class WindowSelection
 {
     sealed record Close(TabId Tab, bool Split, string? Locator, Deadline Feedback)
     {
@@ -16,7 +16,7 @@ public sealed partial class WorkspaceSelection
     public bool CanCloseTab(TabId tab) => multiplexer != null && Snapshot.Connection == ConnectionState.Connected &&
         Snapshot.Capabilities.CanCloseTab && Snapshot.FindTab(tab) != null && !IsClosingTab(tab);
 
-    public WorkspaceTransition BeginCloseTab(TabId tab)
+    public WindowTransition BeginCloseTab(TabId tab)
     {
         if (CanCloseTab(tab))
         {
@@ -42,7 +42,7 @@ public sealed partial class WorkspaceSelection
     bool CanShow(Close close, bool waiting = false)
     {
         if (exit?.Tab == close.Tab && exit.StreamLost) return false;
-        // A removed tab has no header for a refusal, but its trailing viewer can still be waiting.
+        // A removed tab has no header for a refusal, but its trailing terminal view can still be waiting.
         if (waiting && exit?.Tab == close.Tab && exit.Active) return true;
         return Space != null && Snapshot.FindTab(close.Tab)?.SpaceId == Space;
     }

@@ -19,7 +19,7 @@
     <RootNamespace>Porchlight.App</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <NativeHelperSource Include="Native/NativeFeatures.cpp;Native/PreviewHost.cpp;Native/ViewerHost.cpp" />
+    <NativeHelperSource Include="Native/NativeFeatures.cpp;Native/PreviewHost.cpp;Native/TerminalViewHost.cpp" />
     <NativeHelperHeader Include="Native/*.h" />
     <ProjectReference Include="../Porchlight.Core/Porchlight.Core.csproj" />
     <ProjectReference Include="../Porchlight.Multiplexer/Porchlight.Multiplexer.csproj" />

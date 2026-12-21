@@ -1,16 +1,16 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
-. "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
+. "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
 
 function CheckCard($route) {
     [void](WaitFor "card attachment on $route" { $state.auxiliary.activeAddress -ceq $route })
     $control = (WaitForTerminalText BackstageCard $root "Fixture $route").DocumentRange.GetEnclosingElement()
-    [void](WaitFor "focused card on $route over a covered workspace" {
+    [void](WaitFor "focused card on $route over a covered pane" {
         $control.Current.HasKeyboardFocus -and $state.auxiliary.focusedAddress -ceq $route -and !$state.focusedAddress -and !$original.Current.IsEnabled
     })
-    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $frame = (FindId TerminalArea).Current.BoundingRectangle
     $bounds = (FindId BackstageCard).Current.BoundingRectangle
     if ([Math]::Abs($bounds.Width - .88 * $frame.Width) -gt 2 -or [Math]::Abs($bounds.Height - .88 * $frame.Height) -gt 2 -or
         [Math]::Abs($bounds.Left + $bounds.Right - $frame.Left - $frame.Right) -gt 2 -or
@@ -79,7 +79,7 @@ Invoke-SmokeFixture -BeforeConnect {
 }
 
 # A switch can lose its target while the old card is still detaching. In
-# browse mode there is no workspace selection to supply a status instead.
+# browse mode there is no pane selection to supply a status instead.
 Invoke-SmokeFixture -BeforeConnect {
     $state.extraTargets = @{
         t85 = @{address='t85'; name='Review'; state='live'; parent='t74'}
@@ -106,7 +106,7 @@ Invoke-SmokeFixture -BeforeConnect {
 }
 
 $Startup = 'Default'
-# A workspace diagnostic belongs behind the card, including its retained exit banner.
+# A pane diagnostic belongs behind the card, including its retained exit banner.
 Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t74'} }
     $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t85'; resizeCount=0})
@@ -114,25 +114,25 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 } -Test {
     $notice = 'Terminal stream lost; no program exit confirmed.'
     SendCatalogEdit stream-end t74 @{reason='holder_lost'}
-    [void](WaitFor 'workspace stream loss' { (FindId Status).Current.Name -ceq $notice })
+    [void](WaitFor 'pane stream loss' { (FindId Status).Current.Name -ceq $notice })
     $toggle.Toggle()
-    [void](WaitFor 'workspace notice before card open' { (FindId WorkspaceStatus).Current.Name -ceq $notice })
+    [void](WaitFor 'pane notice before card open' { (FindId PaneStatus).Current.Name -ceq $notice })
     InvokeButton SpaceBackstage
     [void](WaitFor 'picker over disconnected pane' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'Fixture t85')
-    if (FindId WorkspaceStatus) { throw 'Workspace notice overlaps the Backstage terminal' }
+    if (FindId PaneStatus) { throw 'Pane notice overlaps the Backstage terminal' }
     $toggle.Toggle()
-    [void](WaitFor 'sidebar retains the workspace notice' { (FindId Status).Current.Name -ceq $notice })
+    [void](WaitFor 'sidebar retains the pane notice' { (FindId Status).Current.Name -ceq $notice })
     $toggle.Toggle()
     [void](WaitFor 'sidebar collapsed over live card' { !(FindId MachineBrowser) })
-    if (FindId WorkspaceStatus) { throw 'Collapsing the sidebar put the workspace notice over the card' }
+    if (FindId PaneStatus) { throw 'Collapsing the sidebar put the pane notice over the card' }
     SendCatalogEdit stream-end t85 @{reason='exited'; exit_code=0}
     [void](WaitFor 'card exit banner' { FindId DismissExit })
-    if (FindId WorkspaceStatus) { throw 'Workspace notice overlaps the exit banner' }
+    if (FindId PaneStatus) { throw 'Pane notice overlaps the exit banner' }
     InvokeButton DismissExit
-    [void](WaitFor 'workspace notice restored on dismissal' {
-        !(FindId BackstageCard) -and (FindId WorkspaceStatus).Current.Name -ceq $notice
+    [void](WaitFor 'pane notice restored on dismissal' {
+        !(FindId BackstageCard) -and (FindId PaneStatus).Current.Name -ceq $notice
     })
 }
 
@@ -203,12 +203,12 @@ Invoke-SmokeFixture -BeforeConnect {
     $aux.expectInputByte = 27
     SendFixtureKey $root Escape
     [void](WaitFor 'Escape passes through to the card' { $null -eq $aux.expectInputByte })
-    ToggleSidebarWithViewer
+    ToggleSidebarWithPane
     CheckCard core-studio/t85
     $aux.expectDetach = $true
     InvokeButton DismissBackstage
     CheckTerminalFocus t74
-    if (!$original.Current.IsEnabled -or !$original.Current.HasKeyboardFocus) { throw 'Dismissal replaced the covered viewer' }
+    if (!$original.Current.IsEnabled -or !$original.Current.HasKeyboardFocus) { throw 'Dismissal replaced the covered terminal view' }
 
     # The card can outlive both its own process and its last live ancestor.
     InvokeButton SpaceBackstage
@@ -217,16 +217,16 @@ Invoke-SmokeFixture -BeforeConnect {
     SendFixtureKey $root Enter
     CheckCard core-studio/t85
     SendCatalogEdit finish-terminal,stream-end core-studio/t85 @{reason='exited'; exit_code=0}
-    [void](WaitFor 'retained final output with a live root' { (FindId DismissExit) -and (FindId Crumb-session/core-local/t74) })
+    [void](WaitFor 'retained final output with a live origin pane' { (FindId DismissExit) -and (FindId Crumb-session/core-local/t74) })
     AuthorizeAttach t76
     SendCatalogEdit stream-end,finish-terminal t74 @{reason='exited'; exit_code=0}
-    [void](WaitFor 'no stale root link on the exit banner' { (PaneMatches t76 $localWork.t76) -and !(FindId Crumb-session/core-local/t74) })
+    [void](WaitFor 'no stale origin pane link on the exit banner' { (PaneMatches t76 $localWork.t76) -and !(FindId Crumb-session/core-local/t74) })
     [void](WaitForTerminalText BackstageCard $root 'Fixture core-studio/t85')
     InvokeButton DismissExit
     CheckTerminalFocus t76
 }
 
-# An agent picker on a different machine shows the origin above the Local workspace.
+# An agent picker on a different machine shows the origin above the Local pane.
 Invoke-SmokeFixture -BeforeConnect {
     $state.extraMachines = @(@{id='core-dialing'; name='dialing'; state='connecting'})
     $state.extraTargets = @{
@@ -254,7 +254,7 @@ Invoke-SmokeFixture -BeforeConnect {
     })
     CheckCard core-studio/t85
     SendMachineEdit drop core-studio -Status unreachable
-    [void](WaitFor 'drop dismisses the card and restores the covered Local Root' {
+    [void](WaitFor 'drop dismisses the card and restores the covered Local pane' {
         !(FindId BackstageCard) -and !$state.auxiliary.activeAddress -and $original.Current.IsEnabled -and $original.Current.HasKeyboardFocus
     })
     (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
@@ -286,7 +286,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SendFixtureKey $root Enter
     [void](WaitFor 'pending card attach without switching Spaces' { !$aux.holdAttach -and !$original.Current.IsEnabled -and (FindId Crumb-session/core-local/t75) -and (FindId Crumb-session/core-local/t83) -and !(FindId Crumb-session/core-local/t84) })
     SendAgentEvent status t74 @{status=@{state='working'}}
-    [void](WaitFor 'covered root working' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Working,*' })
+    [void](WaitFor 'covered pane working' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Working,*' })
     SendAgentEvent status t74 @{status=@{state='idle'}}
     SendAgentEvent turn t74 @{turn=1}
     [void](WaitFor 'covered completion is unread with foreground notice above veil' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Done,*' -and (FindId ActivateNotice) })
@@ -310,10 +310,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SendCatalogEdit stream-end t83 @{reason='exited'; exit_code=7}
     [void](WaitFor 'exit banner' { (FindId ExitMessage).Current.Name -eq 'Program exited (code 7).' })
     [void](WaitForTerminalText BackstageCard $root @('Fixture t83', "Final: `u{FFFD}"))
-    if ($original.Current.IsEnabled -or $state.focusedAddress) { throw 'Exit redirected input to the workspace' }
+    if ($original.Current.IsEnabled -or $state.focusedAddress) { throw 'Exit redirected input to the covered pane' }
     InvokeButton DismissExit
     CheckTerminalFocus t74
-    [void](WaitFor 'dismissal watches the same workspace' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Idle,*' -and !(FindId ActivateNotice) })
+    [void](WaitFor 'dismissal watches the same pane' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Idle,*' -and !(FindId ActivateNotice) })
     (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
     [void](WaitFor 'remaining two children on Machine stack' { (FindId MachineBackstage-core-local).Current.Name -ceq 'Machine Backstage, 2' })
     InvokeButton MachineBackstage-core-local
@@ -328,7 +328,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     if (FindId BackstageCard) { throw 'Explicit navigation left the card open' }
 }
 
-# V visited Roots stay mounted while all descendants share one renderer and one wire slot.
+# Visited panes keep their terminal views while Backstage cards share one renderer and one attachment slot.
 Invoke-SmokeFixture -BeforeConnect {
     $state.extraTargets = @{}
     foreach ($n in 81..100) {
@@ -352,28 +352,28 @@ Invoke-SmokeFixture -BeforeConnect {
         if ($n -eq 81) { InvokeButton SpaceBackstage }
         else { $state.auxiliary.expectDetach = $true; InvokeButton CardSwitcher }
         SelectChild $n
-        if ([ViewerRendererThreads]::Count($viewer) -ne 3) { throw 'Expected two retained Roots and one Backstage renderer' }
+        if ([ViewerRendererThreads]::Count($viewer) -ne 3) { throw 'Expected two retained pane renderers and one Backstage renderer' }
     }
     $state.auxiliary.expectDetach = $true
     InvokeButton DismissBackstage
     CheckTerminalFocus t74
-    [void](WaitFor 'only the two retained Roots after dismissal' { !$state.auxiliary.activeAddress -and [ViewerRendererThreads]::Count($viewer) -eq 2 })
+    [void](WaitFor 'only the two retained pane renderers after dismissal' { !$state.auxiliary.activeAddress -and [ViewerRendererThreads]::Count($viewer) -eq 2 })
 
     InvokeButton SpaceBackstage
     SelectChild 81
     $toggle.Toggle()
     [void](WaitFor 'sidebar hidden before gateway loss' { !(FindId MachineBrowser) })
     SendCatalogEdit disconnect -NoWait
-    [void](WaitFor 'gateway loss clears Backstage and the workspace and shows the disconnect' {
-        $status = FindId WorkspaceStatus
+    [void](WaitFor 'disconnect clears Backstage and the terminal area and shows the status' {
+        $status = FindId PaneStatus
         $status -and !$status.Current.IsOffscreen -and $status.Current.Name -like 'Connection lost*' -and
             !(FindId BackstageCard) -and !(FindId TerminalTabs).Current.IsEnabled -and (PaneMatches $null '')
     })
     [void](WaitFor 'all three renderers retire after gateway loss' { [ViewerRendererThreads]::Count($viewer) -eq 0 })
     $toggle.Toggle()
-    [void](WaitFor 'disconnect moves to the sidebar' { (FindId Status).Current.Name -like 'Connection lost*' -and !(FindId WorkspaceStatus) })
+    [void](WaitFor 'disconnect moves to the sidebar' { (FindId Status).Current.Name -like 'Connection lost*' -and !(FindId PaneStatus) })
     $toggle.Toggle()
-    [void](WaitFor 'disconnect remains visible after collapsing the sidebar' { (FindId WorkspaceStatus).Current.Name -like 'Connection lost*' })
+    [void](WaitFor 'disconnect remains visible after collapsing the sidebar' { (FindId PaneStatus).Current.Name -like 'Connection lost*' })
 }
 
 # Only the live target's origin can supply a missing placement. Neither an
@@ -409,7 +409,7 @@ Invoke-SmokeFixture -SelectAddress 'studio/t85' -BeforeConnect {
     [void](WaitFor 'covered tab handoff' { PaneMatches t76 $localWork.t76 })
     $original = (WaitForTerminalText PaneHost $root 'Fixture t76').DocumentRange.GetEnclosingElement()
     CheckCard core-studio/t85
-    if (FindId Crumb-session/core-local/t74) { throw 'Exited root is still in the breadcrumb' }
+    if (FindId Crumb-session/core-local/t74) { throw 'The exited session still has a pane breadcrumb' }
     InvokeButton CardSwitcher
     [void](WaitFor 'switcher search after handoff' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     CheckGroupHeader 'work sibling'

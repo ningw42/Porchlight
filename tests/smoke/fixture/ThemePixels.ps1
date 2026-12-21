@@ -195,7 +195,7 @@ function WaitForMainWindowTheme([ValidateSet('Light','Dark')]$expected, [string]
             [void](WaitFor "$label MainWindow chrome ($expected)" {
                 $btnEl = FindId SettingsButton
                 $browserEl = FindId MachineBrowser
-                $frameEl = FindId WorkspaceFrame
+                $frameEl = FindId TerminalArea
                 $toggleEl = FindId SidebarToggle
                 $closeEl = FindId Close
                 if (!$btnEl -or !$browserEl -or !$frameEl -or !$toggleEl -or !$closeEl) { return }
@@ -218,7 +218,7 @@ function WaitForMainWindowTheme([ValidateSet('Light','Dark')]$expected, [string]
 
                 # Once mounted, the terminal covers the frame and uses its own color scheme.
                 $mounted = $frameEl.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))
-                $workspace = if (!$mounted) {
+                $terminalArea = if (!$mounted) {
                     MeasureThemeRegion $hwnd (NewScreenRect ($frame.Left + $frame.Width / 2) ($frame.Top + $frame.Height / 2) 8 8)
                 }
 
@@ -240,13 +240,13 @@ function WaitForMainWindowTheme([ValidateSet('Light','Dark')]$expected, [string]
                     Expected = $expected
                     TitleBarDrag = $titleBarDrag
                     Sidebar = $sidebar
-                    WorkspaceFrame = $workspace
+                    TerminalArea = $terminalArea
                     SidebarToggle = $sidebarToggle
                     CloseButton = $closeButton
                 }
                 (Test-SurfacePolarity $titleBarDrag $expected) -and
                     (Test-SurfacePolarity $sidebar $expected) -and
-                    ($mounted -or (Test-SurfacePolarity $workspace $expected)) -and
+                    ($mounted -or (Test-SurfacePolarity $terminalArea $expected)) -and
                     (Test-SurfacePolarity $sidebarToggle $expected -requireGlyphContrast) -and
                     (Test-SurfacePolarity $closeButton $expected -requireGlyphContrast)
             })

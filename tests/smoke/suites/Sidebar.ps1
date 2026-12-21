@@ -1,7 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
+. "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 
 function MainWindowFooterDragPoint {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
@@ -18,7 +18,7 @@ function InspectMainWindowMaximizedChrome($monitor, [string]$firstTabLabel) {
     $tabsRect = if ($tabsEl) { $tabsEl.Current.BoundingRectangle }
     $tabItem = if ($tabsEl) { Find-TerminalItem $tabsEl $viewer.Id $firstTabLabel }
     $tabRect = if ($tabItem) { $tabItem.Current.BoundingRectangle }
-    $frameRect = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $frameRect = (FindId TerminalArea).Current.BoundingRectangle
     $minRect = (FindId Minimize).Current.BoundingRectangle
     if (!$titleRow -or $titleRow.IsEmpty -or !$toggleRect -or $toggleRect.IsEmpty -or
         !$tabsRect -or $tabsRect.IsEmpty -or !$tabRect -or $tabRect.IsEmpty -or
@@ -132,14 +132,14 @@ Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
 
     # The fixture starts in multi-tab Work, but --select and --browse do not select its first tab.
     if ($startupTerminal -cne 't74') { CommitTerminal $localWork t74 }
-    [void](WaitFor 'selected first tab aligned with the workspace' { TabsInCaption $localWork.t74 })
+    [void](WaitFor 'selected first tab aligned with the terminal area' { TabsInCaption $localWork.t74 })
 
     SelectSpace core-local Archive @{}
-    [void](WaitFor 'draggable title bar above the open sidebar and the empty workspace' { TabsInCaption })
+    [void](WaitFor 'draggable title bar above the open sidebar and the empty terminal area' { TabsInCaption })
     # Check first-tab alignment with a strip that fits. WinUI adds scroll buttons before overflowing tabs.
     SelectSpace core-local Personal $personal t75
     # These headers round in opposite directions at 200% DPI. UIA includes the visible corner in the tab bounds.
-    [void](WaitFor 'ScopeJobs tab corner at the workspace edge' { TabsInCaption $personal.t75 })
+    [void](WaitFor 'ScopeJobs tab corner at the terminal area edge' { TabsInCaption $personal.t75 })
 
     SendCatalogEdit retitle -NoWait
     $personal.t75 = 't75 · π - Porchlight'
@@ -148,7 +148,7 @@ Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
 
     $openSides = WaitFor 'selected tab outline with the sidebar open' { SelectedTabSides $personal.t75 }
     $toggleBounds = (FindId SidebarToggle).Current.BoundingRectangle
-    ToggleSidebarWithViewer
+    ToggleSidebarWithPane
     [void](WaitFor 'hidden sidebar with toggle unmoved' {
         $group = FindId MachineGroup-core-studio
         $toggle.Current.ToggleState -eq 'Off' -and (!$group -or $group.Current.IsOffscreen) -and
@@ -160,7 +160,7 @@ Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
         $sides -and [Math]::Abs(($sides.Left - $openSides.Left) - 4 * $scale) -le 1 -and
             [Math]::Abs($sides.Right - $openSides.Right) -le 1
     })
-    ToggleSidebarWithViewer
+    ToggleSidebarWithPane
     [void](WaitFor 'visible sidebar with toggle unmoved' {
         $group = FindId MachineGroup-core-studio
         $toggle.Current.ToggleState -eq 'On' -and $group -and !$group.Current.IsOffscreen -and
@@ -184,7 +184,7 @@ Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
 
 function CheckSidebarClearance($browser, $scale) {
     $view = $browser.Current.BoundingRectangle
-    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $frame = (FindId TerminalArea).Current.BoundingRectangle
     $settings = (FindId SettingsButton).Current.BoundingRectangle
     if ($view.Right -gt (FindId TerminalTabs).Current.BoundingRectangle.Left -or
         [Math]::Abs($frame.Left - $view.Right - $scale) -gt 1) { throw "MachineBrowser must end at the sidebar's inner border: $view vs $frame" }

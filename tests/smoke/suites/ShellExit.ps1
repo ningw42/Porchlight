@@ -100,14 +100,14 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckScope core-local Personal $personal t75 # nearest above, not the first live space (Work)
     if ($CheckFocus) { CheckTerminalFocus t75 }
 
-    # Pruning overtakes the stream CLOSE. The gateway reports the real exit as the viewer detaches.
+    # The space disappears before the attachment ends. The multiplexer reports exit during detach.
     $route = $startupTerminal ?? 't74'
     $state.endOnDetach = @{route='t75'; end=@{reason='exited'; exit_code=4}}
     $state.holdAttach = !$startupTerminal; AuthorizeAttach $route
     if ($CheckFocus) { $sidebar.SetFocus() }
     SendCatalogEdit finish-terminal t75
     if (!$startupTerminal) {
-        [void](WaitFor 'held attachment after the retired viewer confirmed exit' { !$state.holdAttach })
+        [void](WaitFor 'held attachment after the previous attachment confirmed exit' { !$state.holdAttach })
         SendCatalogEdit grant-attach
     }
     CheckScope core-local Work $localWork $route
@@ -119,7 +119,7 @@ Invoke-SmokeFixture -BeforeConnect {
     })
     $toggle.Toggle()
     [void](WaitFor 'stream loss remains visible without the sidebar' {
-        (FindId WorkspaceStatus).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
+        (FindId PaneStatus).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
     })
 }
 

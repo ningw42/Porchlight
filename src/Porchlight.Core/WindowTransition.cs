@@ -3,24 +3,24 @@ using Porchlight.Multiplexer;
 namespace Porchlight.Core;
 
 public enum HandoffFocus { None, FromPane, FromClose, FromSelection }
-public enum NoticeScope { Sidebar, Workspace }
+public enum NoticeScope { Sidebar, Pane }
 
-public readonly record struct ViewerToken
+public readonly record struct TerminalViewToken
 {
     readonly long value;
-    internal ViewerToken(long value) => this.value = value;
+    internal TerminalViewToken(long value) => this.value = value;
 }
 
-public abstract record ViewerTransition
+public abstract record TerminalViewTransition
 {
-    private protected ViewerTransition() { }
-    public sealed record Keep : ViewerTransition;
-    public sealed record Clear : ViewerTransition;
-    public sealed record Release : ViewerTransition;
-    public sealed record Select(TerminalSessionId Pane, ViewerToken Token, HandoffFocus Focus = HandoffFocus.FromSelection,
-        bool Renew = false, MachineId? ExpandMachine = null) : ViewerTransition
+    private protected TerminalViewTransition() { }
+    public sealed record Keep : TerminalViewTransition;
+    public sealed record Clear : TerminalViewTransition;
+    public sealed record Release : TerminalViewTransition;
+    public sealed record Select(TerminalSessionId Pane, TerminalViewToken Token, HandoffFocus Focus = HandoffFocus.FromSelection,
+        bool Renew = false, MachineId? ExpandMachine = null) : TerminalViewTransition
     {
-        public ViewerToken Token { get; } = Token != default ? Token : throw new ArgumentException(nameof(Token));
+        public TerminalViewToken Token { get; } = Token != default ? Token : throw new ArgumentException(nameof(Token));
         public TerminalSessionId Pane { get; } = Pane != default ? Pane : throw new ArgumentException(nameof(Pane));
         public MachineId? ExpandMachine { get; } = ExpandMachine != default(MachineId) ? ExpandMachine :
             throw new ArgumentException(nameof(ExpandMachine));
@@ -47,22 +47,22 @@ public abstract record NoticeTransition
     }
 }
 
-public sealed record WorkspaceTransition
+public sealed record WindowTransition
 {
     public MultiplexerSnapshot Snapshot { get; }
-    public ViewerTransition Viewer { get; }
+    public TerminalViewTransition TerminalView { get; }
     public NoticeTransition Notice { get; }
     public TerminalSessionId? Card { get; }
 
-    public WorkspaceTransition(MultiplexerSnapshot snapshot, ViewerTransition viewer, NoticeTransition notice, TerminalSessionId? card = null)
+    public WindowTransition(MultiplexerSnapshot snapshot, TerminalViewTransition terminalView, NoticeTransition notice, TerminalSessionId? card = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         Snapshot = snapshot;
-        ArgumentNullException.ThrowIfNull(viewer);
+        ArgumentNullException.ThrowIfNull(terminalView);
         ArgumentNullException.ThrowIfNull(notice);
-        if (card == default(TerminalSessionId) || card != null && viewer is ViewerTransition.Keep or ViewerTransition.Release)
-            throw new ArgumentException("A card requires a session and a workspace destination.", nameof(card));
-        Viewer = viewer;
+        if (card == default(TerminalSessionId) || card != null && terminalView is TerminalViewTransition.Keep or TerminalViewTransition.Release)
+            throw new ArgumentException("A Backstage card requires a session ID and a Select or Clear terminal view transition.", nameof(card));
+        TerminalView = terminalView;
         Notice = notice;
         Card = card;
     }

@@ -44,16 +44,16 @@ function CheckCatalogOrder {
 }
 
 function CheckAttachmentFailure($message) {
-    [void](WaitFor "workspace cleared without handoff: $message" {
+    [void](WaitFor "terminal area cleared without handoff: $message" {
         (FindId Status).Current.Name -ceq $message -and !(StatusHidden) -and
             (FindId MachineBrowser).Current.IsEnabled -and (Selected Space-z:work) -and
             (TabsMatch @('Zulu','Atlas') '') -and !(FindId PaneHost).Current.Name
     })
     CheckCatalogOrder
     $toggle.Toggle()
-    [void](WaitFor 'workspace status with sidebar hidden' { (FindId WorkspaceStatus).Current.Name -ceq $message })
+    [void](WaitFor 'pane status with sidebar hidden' { (FindId PaneStatus).Current.Name -ceq $message })
     $toggle.Toggle()
-    [void](WaitFor 'status returns to sidebar' { (FindId Status).Current.Name -ceq $message -and !(FindId WorkspaceStatus) })
+    [void](WaitFor 'status returns to sidebar' { (FindId Status).Current.Name -ceq $message -and !(FindId PaneStatus) })
 }
 
 function CloseGlyph($tab) {
@@ -104,7 +104,7 @@ function OpenBackstage {
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'VT zinc:6')
     [void](WaitFor 'execution machine badge on the card' {
-        (FindId CardSwitcher).Current.Name -ceq 'Alpine · Zinc' -and (FindId ExecutionHost).Current.Name -ceq 'Alpine'
+        (FindId CardSwitcher).Current.Name -ceq 'Alpine · Zinc' -and (FindId ExecutionMachine).Current.Name -ceq 'Alpine'
     })
 }
 
@@ -321,7 +321,7 @@ Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'ambe
     [void](WaitFor 'dismissed space picker' { !(FindId BackstageSearch) })
     $original = (WaitForTerminalText PaneHost $root 'DSR ok').DocumentRange.GetEnclosingElement()
     $original.SetFocus()
-    [void](WaitFor 'focused workspace' { $original.Current.HasKeyboardFocus })
+    [void](WaitFor 'focused pane' { $original.Current.HasKeyboardFocus })
     ResizeFixtureInDips 1010 660
     SendFixtureKey $root Enter
     [void](WaitForTerminalText PaneHost $root 'Enter 1')
@@ -382,7 +382,7 @@ Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'ambe
     CheckPane 'a@two' 'amber:4'
     $covered = (WaitForTerminalText PaneHost $root 'VT amber:4').DocumentRange.GetEnclosingElement()
     OpenBackstage
-    if ($covered.Current.IsEnabled) { throw 'Backstage did not disable the workspace' }
+    if ($covered.Current.IsEnabled) { throw 'Backstage did not disable the covered pane' }
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'Enter 1')
     $settings = OpenSettings
@@ -404,7 +404,7 @@ Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'ambe
     Step exit-card
     [void](WaitFor 'Backstage exit banner' { (FindId ExitMessage).Current.Name -ceq 'Zinc finished.' })
     [void](WaitForTerminalText BackstageCard $root @('VT zinc:6', "Final: `u{FFFD}"))
-    if ($covered.Current.IsEnabled) { throw 'Exit unblocked the workspace' }
+    if ($covered.Current.IsEnabled) { throw 'Exit unblocked the covered pane' }
     InvokeButton DismissExit
     [void](WaitFor 'same pane ready after dismissal' { $covered.Current.IsEnabled -and $covered.Current.HasKeyboardFocus })
     SendFixtureKey $root Enter

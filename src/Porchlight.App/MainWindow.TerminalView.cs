@@ -12,76 +12,76 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     readonly TerminalOptionsState terminalOptions = new();
-    (ViewerToken Token, object? Marker)? focusOnReady;
+    (TerminalViewToken Token, object? Marker)? focusOnReady;
     TerminalSessionId? requested;
-    readonly Dictionary<TerminalSessionId, ViewerHost> roots = [];
+    readonly Dictionary<TerminalSessionId, TerminalViewHost> paneViewHosts = [];
     readonly Dictionary<TerminalSessionId, Task> retiringViews = [];
-    ViewerHost? viewerHost;
+    TerminalViewHost? terminalViewHost;
     object? releasedPaneFocus; // Where XAML put focus when it hid the focused terminal.
-    ViewerToken activeToken;
+    TerminalViewToken activeToken;
 
-    object? WorkspaceFocus() => ViewerHost.SafeFocusMarker(viewerHost?.Host ?? PaneHost);
+    object? WindowFocusMarker() => TerminalViewHost.SafeFocusMarker(terminalViewHost?.Host ?? PaneHost);
 
     void ApplyLiveTerminalOptions(TerminalOptions next)
     {
         if (closing) return;
         const string failure = "Could not apply the appearance to this terminal.";
         bool failed = false, changed = false;
-        void Apply(ViewerHost? host)
+        void Apply(TerminalViewHost? host)
         {
             try { changed |= host?.ApplyOptions(next) == true; }
             catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { failed = true; }
         }
-        foreach (var host in roots.Values) Apply(host);
+        foreach (var host in paneViewHosts.Values) Apply(host);
         Apply(cardView);
         if (failed) ShowStatus(failure);
         else if (changed && Status.Text == failure) ShowStatus();
     }
 
-    void ApplyViewer(ViewerTransition change, out bool captureCloseFocus)
+    void ApplyTerminalView(TerminalViewTransition change, out bool captureCloseFocus)
     {
         captureCloseFocus = false;
         switch (change)
         {
-            case ViewerTransition.Clear:
+            case TerminalViewTransition.Clear:
                 activeToken = default;
-                RequestViewer(null);
+                RequestTerminalView(null);
                 break;
             // A removed pane can still receive trailing output. Once its stream
             // starts ending, unmount it but keep the token until the drain finishes.
-            case ViewerTransition.Keep when requested is { } pane && shown.FindPlacement(pane) == null && viewerHost?.Mounted?.Retiring == true:
-            case ViewerTransition.Release:
-                var retiring = viewerHost?.Mounted;
-                bool focused = mainActive && retiring != null && FocusedViewer() == retiring;
+            case TerminalViewTransition.Keep when requested is { } pane && shown.FindPlacement(pane) == null && terminalViewHost?.Mounted?.Retiring == true:
+            case TerminalViewTransition.Release:
+                var retiring = terminalViewHost?.Mounted;
+                bool focused = mainActive && retiring != null && FocusedTerminalView() == retiring;
                 var outgoing = requested;
-                RequestViewer(null);
-                if (outgoing is { } id) EvictRoot(id);
+                RequestTerminalView(null);
+                if (outgoing is { } id) EvictPaneView(id);
                 if (retiring != null) _ = FinishRetiredPane(retiring, activeToken, focused);
                 break;
-            case ViewerTransition.Select select:
+            case TerminalViewTransition.Select select:
                 var focus = card == null ? select.Focus : HandoffFocus.None;
                 if (focus == HandoffFocus.FromClose)
                 {
-                    var current = WorkspaceFocus();
+                    var current = WindowFocusMarker();
                     if (current != null && current != closeFocus && current != releasedPaneFocus &&
-                        !ReferenceEquals(current, viewerHost?.Host) && current != TerminalTabs.SelectedItem)
+                        !ReferenceEquals(current, terminalViewHost?.Host) && current != TerminalTabs.SelectedItem)
                         focus = HandoffFocus.None;
                 }
                 closeFocus = null;
                 activeToken = select.Token;
-                RequestViewer(select.Pane, focus, select.Renew);
+                RequestTerminalView(select.Pane, focus, select.Renew);
                 captureCloseFocus = focus == HandoffFocus.FromClose && viewed == null;
                 break;
         }
     }
 
-    void RequestViewer(TerminalSessionId? target, HandoffFocus focus = HandoffFocus.None, bool renew = false)
+    void RequestTerminalView(TerminalSessionId? target, HandoffFocus focus = HandoffFocus.None, bool renew = false)
     {
         if (requested == null && target == null) return;
         requested = target;
-        notifications?.SuspendWatch(); // Stop attributing turns to the outgoing Root before XAML moves focus or lays out its successor.
-        if (viewerHost != null) releasedPaneFocus = viewerHost.Hide();
-        viewerHost = null;
+        notifications?.SuspendWatch(); // Stop attributing turns to the outgoing pane before XAML moves focus or lays out its successor.
+        if (terminalViewHost != null) releasedPaneFocus = terminalViewHost.Hide();
+        terminalViewHost = null;
         viewed = null;
         AutomationProperties.SetName(PaneHost, "");
         if (target is not { } id || !Connected)
@@ -89,24 +89,24 @@ public sealed partial class MainWindow
             SyncNotifications();
             return;
         }
-        // A drop and reconnect can share a repaint. The same Root then needs a fresh attachment.
-        if (renew) EvictRoot(id);
-        ShowStatus(viewerNotice.Text ?? "", viewerNotice.Scope);
+        // A drop and reconnect can share a repaint. The same pane then needs a fresh attachment.
+        if (renew) EvictPaneView(id);
+        ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
         // Both visibility changes for a warm switch belong to this XAML turn.
-        _ = ShowRoot(id, activeToken, focus);
+        _ = ShowPane(id, activeToken, focus);
         if (viewed == null) SyncNotifications();
     }
 
-    async Task ShowRoot(TerminalSessionId target, ViewerToken token, HandoffFocus focus)
+    async Task ShowPane(TerminalSessionId target, TerminalViewToken token, HandoffFocus focus)
     {
         bool Current() => !closing && Connected && activeToken == token && requested == target;
         try
         {
             var expectedFocus = releasedPaneFocus;
             releasedPaneFocus = null;
-            if (roots.TryGetValue(target, out var host) && host.Mounted?.Retiring != false)
+            if (paneViewHosts.TryGetValue(target, out var host) && host.Mounted?.Retiring != false)
             {
-                EvictRoot(target);
+                EvictPaneView(target);
                 host = null;
             }
             // A warm close can focus synchronously. For a cold close, Apply records XAML's
@@ -115,7 +115,7 @@ public sealed partial class MainWindow
                 focus = host == null ? HandoffFocus.None : HandoffFocus.FromSelection;
             if (host == null) await Task.Yield();
             if (!Current()) return;
-            if (focus == HandoffFocus.FromSelection) expectedFocus = WorkspaceFocus();
+            if (focus == HandoffFocus.FromSelection) expectedFocus = WindowFocusMarker();
             PaneConnection bridge;
             if (host == null)
             {
@@ -124,23 +124,23 @@ public sealed partial class MainWindow
                 if (!Current()) return;
                 if (shown.FindPlacement(target) is not { } placement || placement.Space.Id != SelectedSpace?.Id)
                 {
-                    Apply(selection.ViewerHostingFailed(token, "That terminal or space is no longer available. Choose a live terminal."));
+                    Apply(selection.TerminalViewHostingFailed(token, "That terminal or space is no longer available. Choose a live terminal."));
                     return;
                 }
                 host = new(new Border());
-                roots.Add(target, host);
-                WorkspaceViews.Children.Add(host.Host);
+                paneViewHosts.Add(target, host);
+                PaneViews.Children.Add(host.Host);
                 host.Activate(mainActive);
                 host.SetInteractive(card == null);
-                bridge = MountViewer(host, placement.Session);
-                viewerHost = host; // An immediately rejected handle may already have completed.
-                _ = ObserveRoot(target, host, bridge);
+                bridge = MountTerminalView(host, placement.Session);
+                terminalViewHost = host; // An immediately rejected handle may already have completed.
+                _ = ObservePane(target, host, bridge);
             }
             else
             {
                 if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
                 host.Reveal(mainActive, card == null);
-                viewerHost = host;
+                terminalViewHost = host;
                 bridge = host.Mounted!;
             }
             if (!await bridge.Ready || !Current() || bridge.Retiring) return;
@@ -149,7 +149,7 @@ public sealed partial class MainWindow
             UpdatePaneName();
             // Give a ready neighbor focus before ShowTerminalTabs removes the focused
             // header. A later dispatcher turn can't distinguish XAML fallback from a user click.
-            var focused = WorkspaceFocus();
+            var focused = WindowFocusMarker();
             bool restore = focusOnReady is { } pending && pending.Token == token && pending.Marker == focused;
             focusOnReady = null;
             if (mainActive && card == null && picker == null && (restore || focus switch {
@@ -164,19 +164,19 @@ public sealed partial class MainWindow
         {
             if (!Current()) return;
             if (viewed == target) { ShowStatus("Could not focus the terminal."); return; }
-            Apply(selection.ViewerHostingFailed(token,
+            Apply(selection.TerminalViewHostingFailed(token,
                 "Could not host the terminal. Check the native helper and Windows App Runtime, then select a terminal again."));
-            EvictRoot(target);
+            EvictPaneView(target);
         }
     }
 
-    PaneConnection MountViewer(ViewerHost host, TerminalSessionSnapshot terminal)
+    PaneConnection MountTerminalView(TerminalViewHost host, TerminalSessionSnapshot terminal)
     {
         bool isLocal = shown.FindMachine(terminal.ExecutionMachineId)!.IsLocal;
         // Settle any transition started while waiting for settings or the outgoing renderer.
         if (sidebarAnimation != null || instantCollapse != InstantCollapse.None) UpdateSidebar();
         // TermControl requires native settings at construction. Give the same snapshot to the
-        // connection before Start, so its initial blink precedes the program's first DATA.
+        // connection before Start, so its initial blink precedes the program's first output.
         var initial = terminalOptions.Current;
         var bridge = new PaneConnection(multiplexer!, terminal.Id, initial);
         bool Current() => !closing && host.AcceptsGestures(bridge);
@@ -214,36 +214,36 @@ public sealed partial class MainWindow
     }
 
     // One completion observer per mounted control, independent of how often it is selected.
-    async Task ObserveRoot(TerminalSessionId target, ViewerHost host, PaneConnection bridge)
+    async Task ObservePane(TerminalSessionId target, TerminalViewHost host, PaneConnection bridge)
     {
         await Task.Yield(); // A synchronous rejection must not re-enter Apply while mounting.
         var end = await bridge.Completion;
-        if (closing || !roots.TryGetValue(target, out var current) || current != host) return;
-        // Warm roots can acquire a new token on every reveal. Only the displayed host owns it.
-        if (host == viewerHost)
-            Apply(selection.AttachmentEnded(activeToken, end, mainActive && FocusedViewer() == bridge));
-        EvictRoot(target);
+        if (closing || !paneViewHosts.TryGetValue(target, out var current) || current != host) return;
+        // Warm terminal views can acquire a new token on every reveal. Only the displayed host owns it.
+        if (host == terminalViewHost)
+            Apply(selection.AttachmentEnded(activeToken, end, mainActive && FocusedTerminalView() == bridge));
+        EvictPaneView(target);
     }
 
-    void EvictRoots(MultiplexerSnapshot snapshot)
+    void EvictPaneViews(MultiplexerSnapshot snapshot)
     {
-        foreach (var target in roots.Keys.ToArray())
-            if (target != requested && snapshot.FindPlacement(target) == null) EvictRoot(target);
+        foreach (var target in paneViewHosts.Keys.ToArray())
+            if (target != requested && snapshot.FindPlacement(target) == null) EvictPaneView(target);
     }
 
-    async void EvictRoot(TerminalSessionId target)
+    async void EvictPaneView(TerminalSessionId target)
     {
-        if (!roots.Remove(target, out var host)) return;
+        if (!paneViewHosts.Remove(target, out var host)) return;
         var stopping = host.DismissAsync();
         retiringViews.Add(target, stopping);
         await stopping;
         retiringViews.Remove(target);
-        WorkspaceViews.Children.Remove(host.Host);
+        PaneViews.Children.Remove(host.Host);
     }
 
-    async Task FinishRetiredPane(PaneConnection retiring, ViewerToken token, bool focused)
+    async Task FinishRetiredPane(PaneConnection retiring, TerminalViewToken token, bool focused)
     {
-        await Task.Yield(); // Finish publishing the empty strip even if CLOSE already arrived.
+        await Task.Yield(); // Finish publishing the empty strip even if the attachment already ended.
         var end = await retiring.Completion;
         if (!closing && Connected && token == activeToken)
             Apply(selection.AttachmentEnded(token, end, focused));
@@ -261,15 +261,15 @@ public sealed partial class MainWindow
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(destination) { UseShellExecute = true, ErrorDialog = false })?.Dispose();
 #endif
 
-    PaneConnection? FocusedViewer()
+    PaneConnection? FocusedTerminalView()
     {
-        var view = cardView ?? viewerHost;
+        var view = cardView ?? terminalViewHost;
         return !closing && view?.Mounted != null && view.HasKeyboardFocus() ? view.Mounted : null;
     }
 
     void RestorePaneFocus(PaneConnection? captured)
     {
-        var view = cardView ?? viewerHost;
+        var view = cardView ?? terminalViewHost;
         if (closing || captured == null || view == null || captured != view.Mounted) return;
         try { view.Focus(); }
         catch (Exception ex) when (TerminalHost.IsNativeFailure(ex)) { System.Diagnostics.Debug.WriteLine(ex); }

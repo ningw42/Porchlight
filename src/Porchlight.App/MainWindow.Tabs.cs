@@ -49,7 +49,7 @@ public sealed partial class MainWindow
             previousStrip = Connected ? shownTabs : [];
             TerminalTabs.TabItemsSource = shownTabs = next;
         }
-        // Only reflect the requested viewer. A refresh (including the selected terminal's exit) never picks one here.
+        // Only reflect the requested terminal view. A refresh (including the selected terminal's exit) never picks one here.
         TerminalTabs.SelectedItem = selected;
         UpdatePaneName();
     }
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
     void TerminalCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs e)
     {
         if (updatingSelection || closing || !shownTabs.Contains(e.Tab) || e.Tab.Tag is not TabId id || !selection.CanCloseTab(id)) return;
-        if (selection.Tab == id) closeFocus = WorkspaceFocus();
+        if (selection.Tab == id) closeFocus = WindowFocusMarker();
         Apply(selection.BeginCloseTab(id));
     }
 }

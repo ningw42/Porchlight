@@ -16,7 +16,7 @@ try {
         ActivateFixtureWindow
         $state.supportsRun = $true
     } -Test {
-        # Both later prompts must come from already-attached, hidden Roots.
+        # Both later prompts must come from hidden panes with open attachments.
         SelectSpace core-local Tools $tools t77
         SelectSpace core-local Personal $personal t75
         SelectSpace core-local Work $localWork t74

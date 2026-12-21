@@ -6,12 +6,12 @@ using Porchlight.Multiplexer;
 namespace Porchlight.Core.Tests;
 
 [TestClass]
-public partial class WorkspaceSelectionTests
+public partial class WindowSelectionTests
 {
     readonly FakeTimeProvider clock = new();
     int wakes;
     readonly FakeMultiplexer mux = new(Connecting);
-    WorkspaceSelection OpenWindow(bool browse = false) => new(mux, clock, () => wakes++, browse);
+    WindowSelection OpenWindow(bool browse = false) => new(mux, clock, () => wakes++, browse);
 
     [TestMethod]
     public void RefreshFoldsTheCursorThroughTheLatestRevisionAndDisposalStopsInvalidations()
@@ -25,7 +25,7 @@ public partial class WorkspaceSelectionTests
         var change = window.Refresh();
         Assert.AreSame(latest, change.Snapshot);
         Assert.AreSame(latest, window.Snapshot);
-        Assert.AreEqual(Prompt, Assert.IsInstanceOfType<ViewerTransition.Select>(change.Viewer).Pane);
+        Assert.AreEqual(Prompt, Assert.IsInstanceOfType<TerminalViewTransition.Select>(change.TerminalView).Pane);
         window.Dispose();
         mux.Publish(WithSplit(latest));
         Assert.AreEqual(2, wakes);
@@ -35,7 +35,7 @@ public partial class WorkspaceSelectionTests
     public void DisposalKeepsOnlyTheObservedSnapshotNotTheCursorOrQueuedReplies()
     {
         using var window = OpenWindow();
-        var observed = WritableWorkspace();
+        var observed = WritableSnapshot();
         mux.Publish(observed);
         window.Refresh();
         var reply = QueueReply(window);
@@ -51,7 +51,7 @@ public partial class WorkspaceSelectionTests
         GC.KeepAlive(window);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        WeakReference QueueReply(WorkspaceSelection selection)
+        WeakReference QueueReply(WindowSelection selection)
         {
             var failure = new CreateResult.Failed("Not available");
             mux.Launch.SetResult(failure);
@@ -80,21 +80,21 @@ public partial class WorkspaceSelectionTests
         GC.KeepAlive(window);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static (WorkspaceSelection, WeakReference) ReleasePublisher()
+        static (WindowSelection, WeakReference) ReleasePublisher()
         {
             var publisher = new FakeMultiplexer(Connecting);
-            var window = new WorkspaceSelection(publisher, TimeProvider.System, () => _ = publisher.CurrentSnapshot);
+            var window = new WindowSelection(publisher, TimeProvider.System, () => _ = publisher.CurrentSnapshot);
             window.Dispose();
-            publisher.Publish(WritableWorkspace());
+            publisher.Publish(WritableSnapshot());
             return (window, new(publisher.CurrentSnapshot));
         }
     }
 
-    static ViewerTransition.Select Selected(TerminalSessionId pane, WorkspaceTransition change,
+    static TerminalViewTransition.Select Selected(TerminalSessionId pane, WindowTransition change,
         HandoffFocus focus = HandoffFocus.FromSelection, bool renew = false, MachineId? expandMachine = null,
         TerminalSessionId? card = null, NoticeTransition? notice = null)
     {
-        var selected = Assert.IsInstanceOfType<ViewerTransition.Select>(change.Viewer);
+        var selected = Assert.IsInstanceOfType<TerminalViewTransition.Select>(change.TerminalView);
         Assert.AreEqual(pane, selected.Pane);
         Assert.AreNotEqual(default, selected.Token);
         Assert.AreEqual(focus, selected.Focus);
@@ -105,16 +105,16 @@ public partial class WorkspaceSelectionTests
         return selected;
     }
 
-    static void Kept(WorkspaceTransition change, NoticeTransition? notice = null)
+    static void Kept(WindowTransition change, NoticeTransition? notice = null)
     {
-        Assert.IsInstanceOfType<ViewerTransition.Keep>(change.Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Keep>(change.TerminalView);
         Assert.AreEqual(notice ?? new NoticeTransition.Keep(), change.Notice);
         Assert.IsNull(change.Card);
     }
 
-    static void Cleared(WorkspaceTransition change, NoticeTransition? notice = null, TerminalSessionId? card = null)
+    static void Cleared(WindowTransition change, NoticeTransition? notice = null, TerminalSessionId? card = null)
     {
-        Assert.IsInstanceOfType<ViewerTransition.Clear>(change.Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Clear>(change.TerminalView);
         Assert.AreEqual(notice ?? new NoticeTransition.Clear(), change.Notice);
         Assert.AreEqual(card, change.Card);
     }
@@ -134,20 +134,20 @@ public partial class WorkspaceSelectionTests
     static readonly TerminalSessionSnapshot[] BothMachines = [new(Left, Remote, ""), new(Prompt, Remote, ""), new(Map, Home, "")];
 
     [TestMethod]
-    public void TransitionsRequireLiveIdentitiesAndExplicitViewerAndNoticeDecisions()
+    public void TransitionsRequireLiveIdentitiesAndExplicitTerminalViewAndNoticeDecisions()
     {
         using var window = OpenWindow();
         mux.Publish(WithSplit(Connecting));
         var token = Selected(Prompt, window.Refresh()).Token;
-        Assert.Throws<ArgumentException>(() => new ViewerTransition.Select(default, token));
-        Assert.Throws<ArgumentException>(() => new ViewerTransition.Select(Left, token, ExpandMachine: default(MachineId)));
-        Assert.Throws<ArgumentException>(() => new ViewerTransition.Select(Left, default));
+        Assert.Throws<ArgumentException>(() => new TerminalViewTransition.Select(default, token));
+        Assert.Throws<ArgumentException>(() => new TerminalViewTransition.Select(Left, token, ExpandMachine: default(MachineId)));
+        Assert.Throws<ArgumentException>(() => new TerminalViewTransition.Select(Left, default));
         Assert.Throws<ArgumentException>(() => new NoticeTransition.Show(" "));
         Assert.Throws<ArgumentException>(() => new NoticeTransition.Clear(""));
-        Assert.Throws<ArgumentNullException>(() => new WorkspaceTransition(Connecting, null!, new NoticeTransition.Keep()));
-        Assert.Throws<ArgumentNullException>(() => new WorkspaceTransition(Connecting, new ViewerTransition.Clear(), null!));
-        Assert.Throws<ArgumentException>(() => new WorkspaceTransition(Connecting, new ViewerTransition.Clear(), new NoticeTransition.Clear(), default(TerminalSessionId)));
-        Assert.Throws<ArgumentException>(() => new WorkspaceTransition(Connecting, new ViewerTransition.Keep(), new NoticeTransition.Keep(), Child));
+        Assert.Throws<ArgumentNullException>(() => new WindowTransition(Connecting, null!, new NoticeTransition.Keep()));
+        Assert.Throws<ArgumentNullException>(() => new WindowTransition(Connecting, new TerminalViewTransition.Clear(), null!));
+        Assert.Throws<ArgumentException>(() => new WindowTransition(Connecting, new TerminalViewTransition.Clear(), new NoticeTransition.Clear(), default(TerminalSessionId)));
+        Assert.Throws<ArgumentException>(() => new WindowTransition(Connecting, new TerminalViewTransition.Keep(), new NoticeTransition.Keep(), Child));
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
@@ -221,7 +221,7 @@ public partial class WorkspaceSelectionTests
         Assert.AreEqual(Remote, normal.Machine);
         Assert.AreEqual(Work, normal.Space);
 
-        using var exact = new WorkspaceSelection(new FakeMultiplexer(WithSplit(Connecting, new(Remote, Right, Exact: true))), clock, () => wakes++, browse);
+        using var exact = new WindowSelection(new FakeMultiplexer(WithSplit(Connecting, new(Remote, Right, Exact: true))), clock, () => wakes++, browse);
         var entry = exact.Refresh();
         if (browse) Cleared(entry); else Selected(Right, entry);
         Assert.AreEqual(Work, exact.Space);
@@ -269,7 +269,7 @@ public partial class WorkspaceSelectionTests
             settling ? BothMachines : [.. BothMachines, new(Child, Remote, "")],
             settling ? [] : [new(Child, Home, Other, Map)], [], launch: new(Remote, Child, Exact: true, Settling: settling));
 
-    MultiplexerSnapshot WaitForBackstageOrigin(WorkspaceSelection window)
+    MultiplexerSnapshot WaitForBackstageOrigin(WindowSelection window)
     {
         var pending = CrossMachine(Connecting, settling: true);
         mux.Publish(pending);
@@ -388,7 +388,7 @@ public partial class WorkspaceSelectionTests
         [RemoteMachine with { State = MachineState.Unavailable, Spaces = [], OfflineGuidance = "Try again later" }], [], [], []);
 
     [TestMethod, DataRow(true), DataRow(false)]
-    public void ReconnectRestoresTheSplitPaneAndRenewsAViewerAcrossACoalescedDrop(bool coalesced)
+    public void ReconnectRestoresTheSplitPaneAndRenewsATerminalViewAcrossACoalescedDrop(bool coalesced)
     {
         using var window = OpenWindow();
         var live = WithSplit(Connecting);
@@ -426,7 +426,7 @@ public partial class WorkspaceSelectionTests
         mux.Publish(pending);
         Kept(window.Refresh());
         Assert.IsNull(window.Space);
-        window.CancelStartup(); // Opening a card is not workspace navigation.
+        window.CancelStartup(); // Opening a card does not change the selected pane.
         if (navigate) window.EnterSpace(Home, Other);
         clock.Advance(TimeSpan.FromMilliseconds(2999));
         Kept(window.Refresh());
@@ -458,7 +458,7 @@ public partial class WorkspaceSelectionTests
         var pending = offline.Next(default, [remote], fallback ? [new(Prompt, Remote, "")] : [], [], []);
         mux.Publish(offline);
         mux.Publish(pending);
-        Cleared(window.Refresh()); // Clear the dead viewer immediately.
+        Cleared(window.Refresh()); // Clear the ended terminal view immediately.
         clock.Advance(TimeSpan.FromMilliseconds(2999));
         Kept(window.Refresh());
         Assert.AreEqual(3, wakes);
@@ -478,7 +478,7 @@ public partial class WorkspaceSelectionTests
     }
 
     [TestMethod]
-    public void ADisplayRenameKeepsTheViewerAndOnlyASurvivingSplitCanSupplyAReplacement()
+    public void ADisplayRenameKeepsTheTerminalViewAndOnlyASurvivingSplitCanSupplyAReplacement()
     {
         using var window = OpenWindow();
         var live = WithSplit(Connecting);
@@ -506,7 +506,7 @@ public partial class WorkspaceSelectionTests
         Assert.IsNull(window.Focus);
         var pruned = exited.Next(default, [RemoteMachine with { Spaces = [] }], [], [], []);
         mux.Publish(pruned);
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         Assert.IsNull(window.Space);
     }
 
@@ -599,7 +599,7 @@ public partial class WorkspaceSelectionTests
 
     static readonly MultiplexerCapabilities Writable = new(true, true, false);
 
-    static MultiplexerSnapshot WritableWorkspace() => Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
+    static MultiplexerSnapshot WritableSnapshot() => Connecting.Next(Writable, [RemoteMachine, Local], BothMachines, [], []);
 
     [TestMethod]
     public void UnavailableTargetsNeverDispatchCommands()
@@ -695,7 +695,7 @@ public partial class WorkspaceSelectionTests
     [TestMethod, DataRow(true), DataRow(false)]
     public void PatienceSurvivesAnEarlyWakeButNeverBeatsACompletedLaunch(bool settled)
     {
-        using var window = new WorkspaceSelection(mux, new EarlyTimerClock(clock), () => wakes++, false);
+        using var window = new WindowSelection(mux, new EarlyTimerClock(clock), () => wakes++, false);
         var empty = Connecting.Next(Writable, [RemoteMachine with { Spaces = [Project with { Tabs = [] }] }], [], [], []);
         mux.Publish(empty);
         window.Refresh();
@@ -723,7 +723,7 @@ public partial class WorkspaceSelectionTests
     public void NavigationDisarmsSelectionAndFeedbackButDoesNotReleaseTheLaunch(string destination)
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Publish(live);
         window.Refresh();
         window.FocusPane(Left);
@@ -761,7 +761,7 @@ public partial class WorkspaceSelectionTests
     public void OpeningACardClearsOnlyTheSlowNoticeAndDoesNotCancelReconnectRecovery()
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Publish(live);
         window.Refresh();
         window.FocusPane(Prompt);
@@ -786,7 +786,7 @@ public partial class WorkspaceSelectionTests
     public void UnmatchedConfirmationEndsCreationWithoutChangingSelection(UnmatchedPlacement reason)
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Publish(live);
         window.Refresh();
         window.FocusPane(Prompt);
@@ -820,7 +820,7 @@ public partial class WorkspaceSelectionTests
     public void EndedWinsOverPendingPatienceAndSettledErrors(bool failed)
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Publish(live);
         window.Refresh();
         window.BeginCreateTab(Other);
@@ -828,7 +828,7 @@ public partial class WorkspaceSelectionTests
         if (failed) mux.Launch.SetResult(new CreateResult.Failed("Too late"));
         var ended = MultiplexerSnapshot.Ended("Disconnected");
         mux.Publish(ended);
-        Cleared(window.Refresh(), new NoticeTransition.Show("Disconnected", NoticeScope.Workspace));
+        Cleared(window.Refresh(), new NoticeTransition.Show("Disconnected", NoticeScope.Pane));
         Assert.IsFalse(window.AwaitingCreatedSelection);
         Assert.IsFalse(window.IsCreating);
         Assert.IsNull(window.Focus);
@@ -887,7 +887,7 @@ public partial class WorkspaceSelectionTests
     public void AlreadyCompletedCreationStillPostsOnePullWithoutAPatienceTimer()
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Launch.SetResult(new CreateResult.Failed("Unavailable"));
         mux.Publish(live);
         window.Refresh();
@@ -902,7 +902,7 @@ public partial class WorkspaceSelectionTests
     public void CompletionAndPlacementAreFoldedBeforeALaterMoveInTheSameRepaint()
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Publish(live);
         window.Refresh();
         window.FocusPane(Prompt);
@@ -962,7 +962,7 @@ public partial class WorkspaceSelectionTests
     public void ReconnectCannotUseAnUnconfirmedNewSpaceAsFallbackForAPrunedOne()
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Publish(live);
         window.Refresh();
         window.FocusPane(Left);
@@ -983,11 +983,11 @@ public partial class WorkspaceSelectionTests
     public void RefocusingTheSamePaneClearsOnlyLaunchFeedback(bool viaTab)
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Publish(live);
         window.Refresh();
         window.FocusPane(Left);
-        WorkspaceTransition Refocus() => viaTab ? window.ChooseTab(Editor) : window.FocusPane(Left);
+        WindowTransition Refocus() => viaTab ? window.ChooseTab(Editor) : window.FocusPane(Left);
 
         // A close refusal or a pending kill belongs to the existing selection.
         Assert.AreEqual(new NoticeTransition.Keep(), Refocus().Notice);
@@ -1011,12 +1011,12 @@ public partial class WorkspaceSelectionTests
     public void FailureMatchingTheSlowNoticeDoesNotCountAsFeedbackForTheNextLaunch(bool openCard)
     {
         using var window = OpenWindow();
-        var live = WritableWorkspace();
+        var live = WritableSnapshot();
         mux.Publish(live);
         window.Refresh();
         window.FocusPane(Left);
         window.BeginCreateTab(Work);
-        mux.Launch.SetResult(new CreateResult.Failed(WorkspaceSelection.CreationSlowNotice));
+        mux.Launch.SetResult(new CreateResult.Failed(WindowSelection.CreationSlowNotice));
         Assert.AreEqual(new NoticeTransition.Show(Slow), window.Refresh().Notice);
 
         mux.Launch = new();
@@ -1067,7 +1067,7 @@ public partial class WorkspaceSelectionTests
     [TestMethod]
     public void AnEarlyTimerWakeDoesNotStrandAnExactPaneWaitingOnAnOptionalLayout()
     {
-        using var window = new WorkspaceSelection(mux, new EarlyTimerClock(clock), () => wakes++, false);
+        using var window = new WindowSelection(mux, new EarlyTimerClock(clock), () => wakes++, false);
         var pending = WithSplit(Connecting, new(Remote, Right, Exact: true, Settling: true));
         mux.Publish(pending);
         Kept(window.Refresh());

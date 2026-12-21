@@ -16,7 +16,7 @@ public sealed partial class MainWindow : Window
     readonly CancellationTokenSource lifetime = new();
     readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
-    WorkspaceSelection selection = null!;
+    WindowSelection selection = null!;
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
@@ -34,9 +34,9 @@ public sealed partial class MainWindow : Window
     SpaceSnapshot? SelectedSpace => selection?.Space is { } space ? shown.FindSpace(space) : null;
     Task<SettingsStore>? loadingSettings;
     bool closing, mayClose, updatingSelection;
-    enum StatusScope { Sidebar, Workspace, Backstage }
+    enum StatusScope { Sidebar, Pane, Backstage }
     StatusScope statusScope;
-    (string? Text, StatusScope Scope) viewerNotice;
+    (string? Text, StatusScope Scope) windowNotice;
 
     public MainWindow()
     {
@@ -48,14 +48,14 @@ public sealed partial class MainWindow : Window
 
         InitializeComponent();
         inApp = new(NoticeHost, PaneHost);
-        WorkspaceFrame.SizeChanged += (_, e) =>
+        TerminalArea.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
-        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = cardView != null && e.FocusState != FocusState.Keyboard ? FocusedViewer() : null;
+        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = cardView != null && e.FocusState != FocusState.Keyboard ? FocusedTerminalView() : null;
         SidebarToggle.LostFocus += (_, _) => typingBeforeToggle = null;
         SidebarToggle.PreviewKeyDown += (_, _) => typingBeforeToggle = null;
         // UI Automation can focus a segment before selecting it even with pointer focus disabled.
         PaneConnection? typingPane = null;
-        SidebarMode.GettingFocus += (_, e) => typingPane = e.FocusState == FocusState.Keyboard ? null : FocusedViewer();
+        SidebarMode.GettingFocus += (_, e) => typingPane = e.FocusState == FocusState.Keyboard ? null : FocusedTerminalView();
         SidebarMode.SelectionChanged += (_, e) =>
         {
             // Single-selection ListView permits Ctrl-click to deselect. A mode is always required.
@@ -63,7 +63,7 @@ public sealed partial class MainWindow : Window
             RestorePaneFocus(typingPane);
         };
         SidebarMode.LostFocus += (_, _) => typingPane = null;
-        SettingsButton.AutomationFocusRequested += () => paneBeforeSettingsFocus = FocusedViewer();
+        SettingsButton.AutomationFocusRequested += () => paneBeforeSettingsFocus = FocusedTerminalView();
         SettingsButton.LosingFocus += (_, _) => paneBeforeSettingsFocus = null;
         // A physical press on the already-focused button is a new interaction, not that Invoke.
         SettingsButton.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) => paneBeforeSettingsFocus = null);
@@ -74,7 +74,7 @@ public sealed partial class MainWindow : Window
         {
             if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveActivationClick();
             mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
-            viewerHost?.Activate(mainActive);
+            terminalViewHost?.Activate(mainActive);
             cardView?.Activate(mainActive);
             SyncNotifications();
         };
@@ -90,8 +90,8 @@ public sealed partial class MainWindow : Window
             var stop = multiplexer?.DisposeAsync() ?? ValueTask.CompletedTask;
             settingsWindow?.Close(); Controls(); lifetime.Cancel();
             var stopCard = RetireCardView();
-            RequestViewer(null);
-            foreach (var id in roots.Keys.ToArray()) EvictRoot(id);
+            RequestTerminalView(null);
+            foreach (var id in paneViewHosts.Keys.ToArray()) EvictPaneView(id);
             await Task.Yield(); // leave this synchronous cancellable event before calling Close
             var flush = FlushSettingsOnCloseAsync();
             await Task.WhenAll(retiringViews.Values.Append(stopCard));
@@ -212,12 +212,12 @@ public sealed partial class MainWindow : Window
         switch (notice)
         {
             case NoticeTransition.Show show:
-                viewerNotice = (show.Message, show.Scope == NoticeScope.Workspace ? StatusScope.Workspace : StatusScope.Sidebar);
-                if (requested != null || !Connected) ShowStatus(show.Message, viewerNotice.Scope);
+                windowNotice = (show.Message, show.Scope == NoticeScope.Pane ? StatusScope.Pane : StatusScope.Sidebar);
+                if (requested != null || !Connected) ShowStatus(show.Message, windowNotice.Scope);
                 break;
-            case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == viewerNotice.Text:
-                if (viewerNotice.Text == Status.Text) ShowStatus();
-                viewerNotice = default;
+            case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == windowNotice.Text:
+                if (windowNotice.Text == Status.Text) ShowStatus();
+                windowNotice = default;
                 break;
         }
     }
@@ -227,16 +227,16 @@ public sealed partial class MainWindow : Window
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         statusScope = scope;
-        UpdateWorkspaceStatus();
+        UpdatePaneStatus();
     }
 
-    void DismissWorkspaceStatusClicked(object sender, RoutedEventArgs e)
+    void DismissPaneStatusClicked(object sender, RoutedEventArgs e)
     {
-        if (viewerNotice.Text == Status.Text) viewerNotice = default;
+        if (windowNotice.Text == Status.Text) windowNotice = default;
         ShowStatus();
     }
 
-    void UpdateWorkspaceStatus(bool oneShot = false) => WorkspaceStatusHost.Visibility =
+    void UpdatePaneStatus(bool oneShot = false) => PaneStatusHost.Visibility =
         (oneShot || (card == null && statusScope != StatusScope.Sidebar)) && SidebarToggle.IsChecked != true
             ? Visibility.Visible : Visibility.Collapsed;
 
@@ -270,7 +270,7 @@ public sealed partial class MainWindow : Window
     void SidebarToggled(object sender, RoutedEventArgs e)
     {
         if (SidebarSlot?.IsLoaded != true) return;
-        UpdateWorkspaceStatus();
+        UpdatePaneStatus();
         UpdateSidebar(toggled: true);
         RestorePaneFocus(typingBeforeToggle);
         typingBeforeToggle = null;
@@ -291,12 +291,12 @@ public sealed partial class MainWindow : Window
             previous.Stop();
             sidebarAnimation = null;
         }
-        viewerHost?.EndSidebarTransition();
+        terminalViewHost?.EndSidebarTransition();
         cardView?.EndSidebarTransition();
         bool slideEnabled = toggled && !options.NoSidebarAnimation && uiSettings.AnimationsEnabled;
         if (toggled && !open && from > 0 && !slideEnabled)
         {
-            bool staged = viewerHost?.StageCollapse(from) == true;
+            bool staged = terminalViewHost?.StageCollapse(from) == true;
             if (cardView != null) staged |= cardView.StageCollapse(from);
             if (staged)
             {
@@ -313,8 +313,8 @@ public sealed partial class MainWindow : Window
         }
 
         Sidebar.Visibility = Visibility.Visible;
-        double fullWidth = Math.Max(0, Workspace.ActualWidth - WorkspaceFrame.Padding.Left - WorkspaceFrame.Padding.Right);
-        viewerHost?.Slide(open, fullWidth);
+        double fullWidth = Math.Max(0, WindowBody.ActualWidth - TerminalArea.Padding.Left - TerminalArea.Padding.Right);
+        terminalViewHost?.Slide(open, fullWidth);
         cardView?.Slide(open, fullWidth, BackstageCard.BorderThickness);
         var slide = new DoubleAnimation { From = from, To = to, Duration = TimeSpan.FromMilliseconds(open ? 220 : 140),
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }, EnableDependentAnimation = true };
@@ -342,14 +342,14 @@ public sealed partial class MainWindow : Window
         if (!closing && refreshes != null) Apply(selection.Refresh());
     }
 
-    void Apply(WorkspaceTransition change)
+    void Apply(WindowTransition change)
     {
         // Carry XAML's own focus relocation across strip and add-button removal, not a user click between repaints.
-        bool preserveCloseFocus = closeFocus != null && WorkspaceFocus() == closeFocus;
+        bool preserveCloseFocus = closeFocus != null && WindowFocusMarker() == closeFocus;
         var snapshot = change.Snapshot;
         if (shown.Connection == ConnectionState.Connecting && snapshot.Connection == ConnectionState.Connected)
         {
-            viewerNotice = default;
+            windowNotice = default;
             ShowStatus();
         }
         shown = snapshot;
@@ -359,23 +359,23 @@ public sealed partial class MainWindow : Window
         try
         {
             ShowLayoutWarning(snapshot.DiagnosticWarning);
-            ApplyViewer(change.Viewer, out captureCloseFocus);
+            ApplyTerminalView(change.TerminalView, out captureCloseFocus);
             ApplyNotice(change.Notice);
-            EvictRoots(snapshot);
+            EvictPaneViews(snapshot);
             var selected = SelectedSpace;
             ShowTerminalTabs(selected?.Tabs ?? []);
             SpaceBackstage.Display("Space", selected == null ? 0 :
                 snapshot.Backstage.Count(new BackstageScope(selected.MachineId, selected.Id).Contains));
             SyncNotifications();
             ShowMachineGroups(snapshot, selected?.Id);
-            if (change.Viewer is ViewerTransition.Select { ExpandMachine: { } owner }) ExpandMachine(owner);
+            if (change.TerminalView is TerminalViewTransition.Select { ExpandMachine: { } owner }) ExpandMachine(owner);
             ShowAgents(snapshot);
             RefreshBackstage(snapshot);
         }
         finally { updatingSelection = false; }
         SelectionStatus(); Controls();
-        if (captureCloseFocus) focusOnReady = (activeToken, WorkspaceFocus());
-        if (preserveCloseFocus && closeFocus != null) closeFocus = WorkspaceFocus();
+        if (captureCloseFocus) focusOnReady = (activeToken, WindowFocusMarker());
+        if (preserveCloseFocus && closeFocus != null) closeFocus = WindowFocusMarker();
         if (change.Card is { } child) OpenCard(child);
     }
 
@@ -495,8 +495,8 @@ public sealed partial class MainWindow : Window
     void SelectionStatus()
     {
         if (requested != null || card != null || !Connected || closing) return;
-        if (SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Workspace);
-        else ShowStatus(viewerNotice.Text ?? "", viewerNotice.Scope);
+        if (SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
+        else ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
     }
     void Controls()
     {
