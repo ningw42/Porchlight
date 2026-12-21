@@ -44,7 +44,7 @@ Omit `-Suite` when changing startup, window lifecycle, or shared fixture code. S
 
 ### Special opt-in desktop suites
 
-**Backend independence (`MultiplexerFixture` build):** Build the real shell without the shipping adapter. Run this suite alone in the foreground. The runner opens two windows in succession against an in-process test multiplexer, with a private step pipe, isolated settings and a notification log. No gateway is needed. It checks remote-only catalogs, independent capabilities, split-pane navigation, terminal I/O, Backstage, creation, closure, attention, shutdown and disconnect during pending requests.
+**Backend independence (`MultiplexerFixture` build):** Build the real shell without the shipping adapter. Run this suite alone in the foreground. Each launch uses a private step pipe, isolated settings and a notification log path. The suite checks that `--pipe` is rejected before connection or log creation. The test multiplexer resolves `--machine` by display name and `--select` by terminal session ID. The suite checks exact pane and Backstage launches, missing targets, browsing without attaching, remote-only catalogs, independent capabilities, split-pane navigation, terminal I/O, Backstage, creation, closure, attention, shutdown and disconnect during pending requests.
 
 ```powershell
 $project = './src/Porchlight.App/Porchlight.App.csproj'

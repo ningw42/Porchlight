@@ -14,9 +14,16 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
     internal Func<Task> ToggleSystemTheme = null!;
     readonly Dictionary<TerminalSessionId, ScriptedAttachment> attachments = [];
     string? failure;
-    int closeCalls, expectedCloses;
+    int attachCalls, closeCalls, expectedCloses;
+    readonly string? requestedMachine, requestedSession;
 
-    internal ScriptedMultiplexer(string? name) => worker = Task.Run(() => Run(name));
+    internal ScriptedMultiplexer(string? name, string? machine, string? select)
+    {
+        requestedMachine = machine;
+        requestedSession = select;
+        worker = Task.Run(() => Run(name));
+    }
+
     public MultiplexerSnapshot CurrentSnapshot => timeline.Current;
     public SnapshotCursor OpenCursor() => timeline.OpenCursor();
     public event Action? SnapshotChanged;
@@ -41,6 +48,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         ArgumentNullException.ThrowIfNull(output);
         lock (gate)
         {
+            attachCalls++;
             if (CurrentSnapshot.Connection == ConnectionState.Ended)
                 return new ScriptedAttachment(sessionId, output, new(AttachmentEndKind.Disconnected, "Test multiplexer offline."));
             if (CurrentSnapshot.FindSession(sessionId) == null || attachments.ContainsKey(sessionId))
