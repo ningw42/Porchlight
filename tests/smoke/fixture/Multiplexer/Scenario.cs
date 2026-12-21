@@ -43,12 +43,12 @@ internal sealed partial class ScriptedMultiplexer
             new(Alpine, "Alpine", false, MachineState.Connected, "Ready", null, alpineSpaces),
             new(Mesa, "Mesa", false, MachineState.Unavailable, "Behind schedule", "Wait for Mesa.", [])
         ];
-        var panes = from machine in machines
-                    from space in machine.Spaces
-                    from tab in space.Tabs
-                    from id in tab.Layout.Panes()
-                    select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}");
-        var sessions = panes.Concat(backstage).ToArray();
+        var placedSessions = from machine in machines
+                             from space in machine.Spaces
+                             from tab in space.Tabs
+                             from id in tab.Layout.Panes()
+                             select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}");
+        var sessions = placedSessions.Concat(backstage).ToArray();
         var previous = CurrentSnapshot;
         var launch = previous.Connection == ConnectionState.Connecting ? BindLaunch(machines, sessions) : previous.Launch;
         Publish(previous.Next(capabilities ?? previous.Capabilities, machines, sessions,
@@ -78,10 +78,10 @@ internal sealed partial class ScriptedMultiplexer
             Catalog(new(true, true, true));
         }
 
-        if (firstStep is "launch" or "launch-empty")
+        if (firstStep is "launch" or "launch-unattached")
         {
             yield return (firstStep, Launch);
-            if (firstStep == "launch-empty")
+            if (firstStep == "launch-unattached")
                 yield return ("unattached", () => Require(attachCalls == 0, "Unexpected startup attachment"));
             yield break;
         }

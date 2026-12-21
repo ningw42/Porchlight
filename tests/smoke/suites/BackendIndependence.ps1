@@ -31,6 +31,12 @@ function CheckOrder($container, $prefix, $expected) {
     if (($ids -join ',') -cne $expected) { throw "Wrong order in $container : $ids" }
 }
 
+function CollapseMachine($id) {
+    $group = Pattern "MachineGroup-$id" ([ExpandCollapsePattern]::Pattern)
+    $group.Collapse()
+    [void](WaitFor "collapsed machine $id" { $group.Current.ExpandCollapseState -eq 'Collapsed' })
+    $group
+}
 function CheckCatalogOrder {
     CheckOrder MachineBrowser 'MachineGroup-' 'MachineGroup-z:9,MachineGroup-a:1,MachineGroup-k:0'
     CheckOrder Spaces-z:9 'Space-' 'Space-z:work,Space-a:lab'
@@ -94,8 +100,8 @@ function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments
         $start.UseShellExecute = $false
         $start.Environment['PORCHLIGHT_MUX_FIXTURE'] = $name
         Set-Content -LiteralPath $config -Value '[appearance]','mode = "Dark"'
-        foreach ($arg in "--settings=$config","--notification-log=$log",'--no-sidebar-animation') { $start.ArgumentList.Add($arg) }
-        foreach ($arg in $ExtraArguments) { $start.ArgumentList.Add($arg) }
+        $launchArgs = "--settings=$config","--notification-log=$log",'--no-sidebar-animation'
+        foreach ($arg in $launchArgs + $ExtraArguments) { $start.ArgumentList.Add($arg) }
         $connected = $pipe.WaitForConnectionAsync()
         $viewer = [Diagnostics.Process]::Start($start)
         . InitializeFixtureWindow
@@ -144,7 +150,7 @@ Invoke-MultiplexerFixture -ExtraArguments '--machine=Alpine','--select=argon:8' 
 }
 
 Invoke-MultiplexerFixture -ExtraArguments '--select=missing' -Test {
-    Step launch-empty
+    Step launch-unattached
     [void](WaitFor 'exact miss without a substitute terminal' {
         (FindId SettingsButton).Current.IsEnabled -and
             (FindId Status).Current.Name -ceq 'The requested terminal is not live on this machine.' -and
@@ -154,10 +160,17 @@ Invoke-MultiplexerFixture -ExtraArguments '--select=missing' -Test {
 }
 
 Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
-    Step launch-empty
+    Step launch-unattached
     [void](WaitFor 'interactive catalog after settings resolve' {
         (FindId SettingsButton).Current.IsEnabled -and (FindId MachineBrowser).Current.IsEnabled -and (Selected Space-z:work)
     })
+    $group = CollapseMachine 'z:9'
+    $group.Expand()
+    [void](WaitFor 'expanded Zephyr spaces' { $group.Current.ExpandCollapseState -eq 'Expanded' -and (FindId Space-a:lab) })
+    SelectItem AgentsMode
+    [void](WaitFor 'agent on the other space' { FindId AgentRow-east:9 })
+    SelectItem SpacesMode
+    [void](WaitFor 'returned to Work' { Selected Space-z:work })
     CheckCatalogOrder
     OpenBackstagePicker
     SendFixtureKey $root Escape
@@ -238,9 +251,7 @@ Invoke-MultiplexerFixture {
     Step accept-close
     CheckPane 'a@two' 'amber:4'
 
-    $group = Pattern MachineGroup-a:1 ([ExpandCollapsePattern]::Pattern)
-    $group.Collapse()
-    [void](WaitFor 'collapsed Alpine' { $group.Current.ExpandCollapseState -eq 'Collapsed' })
+    $group = CollapseMachine 'a:1'
     (SpaceButton Alpine).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'pending Alpine space' { !(SpaceButton Alpine) })
     Step create-space
