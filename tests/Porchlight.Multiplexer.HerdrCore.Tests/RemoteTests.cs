@@ -493,10 +493,12 @@ public class RemoteTests
         await p.Write(9,0,[..evt,10]); await p.Credit(9,evt.Length+1);
         Assert.AreEqual(2, s.Directory.Terminals.Count); // A rename can still follow this removal.
         await p.ListMachines(Peer.Machine()); await p.Fence();
-        Assert.AreEqual(Local,s.Directory.Terminals.Single().Address);
+        var directory = s.Directory;
+        Assert.AreEqual(Local, directory.Terminals.Single().Address);
         // Late close feedback still needs to distinguish the removed remote from its local twin.
-        Assert.AreEqual(Remote, s.Directory.AddressOf(new(Id, Local)));
-        Assert.AreEqual(Local, s.Directory.AddressOf(new(s.Identity.Id, Local)));
+        var localMachine = directory.Machines.Single(m => m.IsLocal);
+        Assert.AreEqual(Remote, directory.AddressOf(new(Id, Local)));
+        Assert.AreEqual(Local, directory.AddressOf(new(localMachine.Id, Local)));
         local.Focus(true); CollectionAssert.AreEqual(new byte[]{1},await p.Expect(4,4));
         await p.Detach(local,4);
     }

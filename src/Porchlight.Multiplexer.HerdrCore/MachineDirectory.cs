@@ -109,9 +109,9 @@ internal sealed class MachineDirectory(IReadOnlyList<Machine> machines, IReadOnl
         ? PendingPlacements.Contains(target)
         : IsAvailable(machine.Id) && ExpectsLayouts && !LayoutSpaces.ContainsKey(machine.Id);
 
-    internal static GatewayRoutes ReadRoutes(CoreIdentity gateway, JsonElement? listing)
+    internal static GatewayRoutes ReadRoutes(Machine local, JsonElement? listing)
     {
-        var machines = new List<Machine> { new(gateway.Id, gateway.Name, "connected", true) };
+        var machines = new List<Machine> { local };
         if (listing is { } result)
         {
             foreach (var entry in result.GetProperty("machines").EnumerateArray())

@@ -368,9 +368,11 @@ public class TerminalOwnershipTests
             Agent("studio/t7", "t2"), Agent("core-studio/t7", "t2"),
             Agent("t8", labels: Peer.Labels), Agent("peer/t8", labels: Peer.Labels)
         ], docs: true, remote: true);
-        var remote = s.Directory.FindMachine(Peer.Studio)!;
-        Assert.IsFalse(s.Directory.AwaitingLayout(remote, new(Peer.Studio, "t5")));
-        Assert.IsFalse(s.Directory.AwaitingLayout(remote, new(s.Identity.Id, "t6")));
+        var initial = s.Directory;
+        var remote = initial.FindMachine(Peer.Studio)!;
+        var local = initial.Machines.Single(m => m.IsLocal);
+        Assert.IsFalse(initial.AwaitingLayout(remote, new(Peer.Studio, "t5")));
+        Assert.IsFalse(initial.AwaitingLayout(remote, new(local.Id, "t6")));
         await p.ReplyLayout();
         await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(
             Peer.Space("work", "", "t1"), Peer.Space("children", "", "t3", "t5", "t7")));

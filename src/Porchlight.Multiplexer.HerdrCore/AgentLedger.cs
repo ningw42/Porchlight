@@ -302,7 +302,7 @@ internal sealed class AgentLedger(Func<Func<bool>, ITimer> scheduleSettle, Func<
     public IReadOnlyList<Agent> Agents(MachineDirectory directory)
     {
         if (directory == projected) return agents;
-        var rows = from m in directory.Machines from t in directory.On(m)
+        var rows = from t in directory.Terminals
                    where t.Report.State.HasValue
                    let status = entries[t.Target].Status(t.Target == watched)
                    let statusMs = status is AgentStatus.NeedsInput or AgentStatus.Done ? t.Report.StatusMs : null

@@ -180,7 +180,7 @@ public class WindowsLaunchTests
     public async Task OpenPipeReturnsNullOnlyForConfirmedAbsentPipeAndThrowsTimeoutForBusyPipe()
     {
         var absentEndpoint = CoreEndpoint.Select(CoreEndpoint.Prefix + "porchlight-winlaunch-absent-" + Guid.NewGuid().ToString("N"));
-        var absent = await WindowsLaunch.OpenPipeAsync(absentEndpoint, 80, CancellationToken.None).WaitAsync(Limit);
+        var absent = await WindowsIo.OpenPipe(absentEndpoint, 80, CancellationToken.None).WaitAsync(Limit);
         Assert.IsNull(absent);
 
         string busyName = "porchlight-winlaunch-busy-" + Guid.NewGuid().ToString("N");
@@ -202,7 +202,7 @@ public class WindowsLaunchTests
         await accept.WaitAsync(Limit);
 
         await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
-            WindowsLaunch.OpenPipeAsync(busyEndpoint, 100, CancellationToken.None).WaitAsync(Limit));
+            WindowsIo.OpenPipe(busyEndpoint, 100, CancellationToken.None).WaitAsync(Limit));
     }
 
     [TestMethod]
@@ -215,14 +215,14 @@ public class WindowsLaunchTests
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
         await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() =>
-            WindowsLaunch.OpenPipeAsync(endpoint, 100, CancellationToken.None).WaitAsync(Limit));
+            WindowsIo.OpenPipe(endpoint, 100, CancellationToken.None).WaitAsync(Limit));
     }
 
     [TestMethod]
     public async Task OpenPipeConnectsToListeningSameUserPipe()
     {
         using var peer = new Peer();
-        var openTask = WindowsLaunch.OpenPipeAsync(CoreEndpoint.Select(peer.PipePath), 2000, CancellationToken.None);
+        var openTask = WindowsIo.OpenPipe(CoreEndpoint.Select(peer.PipePath), 2000, CancellationToken.None);
         var acceptTask = peer.ReadHelloRequestAsync();
         using var stream = await openTask.WaitAsync(Limit);
         Assert.IsNotNull(stream);
