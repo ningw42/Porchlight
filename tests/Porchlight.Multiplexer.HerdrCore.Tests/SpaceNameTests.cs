@@ -82,7 +82,7 @@ public class SpaceNameTests
         object Terminal(string address, string cwd) => new { address, state = "live", cwd, labels };
         await using var s = await p.OpenSnapshot([Terminal("t3", "/later"), Terminal("t1", "/moved"), Terminal("t2", "/repo/src")], docs: true);
         await p.ReplyLayout(Peer.Space("other", "", "t1")); await p.Fence();
-        Assert.AreEqual("moved", s.Terminals.Single(t => t.Address == "t1").Space.DisplayName);
-        CollectionAssert.AreEqual(new[] { "t2", "t3" }, s.Terminals.Where(t => t.Space.DisplayName == "src").Select(t => t.Address).ToArray());
+        Assert.AreEqual("moved", s.Directory.Terminals.Single(t => t.Address == "t1").Space.DisplayName);
+        CollectionAssert.AreEqual(new[] { "t2", "t3" }, s.Directory.Terminals.Where(t => t.Space.DisplayName == "src").Select(t => t.Address).ToArray());
     }
 }

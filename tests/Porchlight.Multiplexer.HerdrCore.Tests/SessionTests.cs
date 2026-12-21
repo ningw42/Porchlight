@@ -10,7 +10,7 @@ public class SessionTests
     public async Task OrderedInputResizeAndCreditsAfterRender(bool hello, bool attach)
     {
         using var p = new Peer(); await using var s = await p.Connect(hello);
-        Assert.AreEqual(Peer.Address,s.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address,s.Directory.Terminals.Single().Address);
         await using var mux = new HerdrCoreMultiplexer(s);
         using var rendered = new BlockedOutput();
         var lease = mux.Attach(mux.SessionId(), new(27, 92), rendered);
@@ -51,13 +51,13 @@ public class SessionTests
         Assert.AreEqual(AttachmentEndKind.Unavailable, (await missing.Completion).Kind);
         var created = Line("event",new {seq=81,type="created",terminal="t8",data=Peer.Owned("t8")});
         byte[] rest = [..stale[8..],..created]; await p.Write(9,0,rest); await p.Credit(9,rest.Length);
-        Assert.AreEqual(2,s.Terminals.Count);
+        Assert.AreEqual(2,s.Directory.Terminals.Count);
         var finished = Line("event",new {seq=82,type="finished",terminal="t8"}); await p.Write(9,0,finished); await p.Credit(9,finished.Length);
-        Assert.AreEqual(Peer.Address,s.Terminals.Single().Address);
+        Assert.AreEqual(Peer.Address,s.Directory.Terminals.Single().Address);
         var missed = Line("missed",new {seq=99,terminals=new[]{Peer.Owned("t11")} }); await p.Write(9,0,missed); await p.Credit(9,missed.Length);
-        Assert.AreEqual("t11",s.Terminals.Single().Address);
+        Assert.AreEqual("t11",s.Directory.Terminals.Single().Address);
         var older = Line("missed",new {seq=80,terminals=new[]{Peer.Owned()} }); await p.Write(9,0,older); await p.Credit(9,older.Length);
-        Assert.AreEqual("t11",s.Terminals.Single().Address);
+        Assert.AreEqual("t11",s.Directory.Terminals.Single().Address);
     }
     static byte[] Line(string method,object args) => [..JsonSerializer.SerializeToUtf8Bytes(new {jsonrpc="2.0",method,@params=args}),10];
 
@@ -127,6 +127,32 @@ public class SessionTests
         await p.Hello(); await p.Call("events.subscribe"); cancel.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(() => connecting.WaitAsync(TimeSpan.FromSeconds(3)));
     }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public async Task RejectsMissingOrNumericHelloVersionBeforeSubscribing(bool missing)
+    {
+        using var p = new Peer();
+        var connecting = p.Open();
+        await p.Hello(customize: hello => {
+            if (missing) hello.Remove("version");
+            else hello["version"] = 1;
+        });
+        await p.ExpectEnd();
+        await Assert.ThrowsExactlyAsync<CoreException>(() => connecting);
+    }
+
+    [TestMethod]
+    public async Task AcceptsNullHelloVersion()
+    {
+        using var p = new Peer();
+        var connecting = p.Open();
+        await p.Hello(customize: hello => hello["version"] = null);
+        await p.Call("events.subscribe");
+        await p.Subscribe();
+        await using var session = await connecting;
+        Assert.AreEqual(Peer.Address, session.Directory.Terminals.Single().Address);
+    }
+
     [TestMethod]
     public async Task RejectUnnegotiatedGeneration()
     {

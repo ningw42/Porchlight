@@ -22,7 +22,7 @@ internal static class WindowsLaunch
     static bool IsMissingWin32Error(WIN32_ERROR error) =>
         error is ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND or ERROR_INVALID_NAME;
 
-    internal static async Task<Stream?> OpenPipeAsync(CoreEndpoint endpoint, int timeoutMs, CancellationToken cancellationToken)
+    static async Task<Stream?> OpenPipeAsync(CoreEndpoint endpoint, int timeoutMs, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         cancellationToken.ThrowIfCancellationRequested();
@@ -72,16 +72,13 @@ internal static class WindowsLaunch
         }
     }
 
-    internal static Task<HcRunResult> RunHcAsync(string executablePath, HcCommand command, CancellationToken cancellationToken) =>
-        RunHcAsync(executablePath, command, cancellationToken, CheckExecutableExists, HcProcess.Start);
-
     internal static async Task<HcRunResult> RunHcAsync(
         string executablePath,
         HcCommand command,
         CancellationToken cancellationToken,
         Func<string, bool> preflightPath,
         Func<string, HcCommand, CancellationToken, HcProcess> startProcess,
-        Action<Task>? trackWorker = null)
+        Action<Task>? trackWorker)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var process = await AcquireProcessAsync(

@@ -3,7 +3,6 @@ using System.Threading.Channels;
 
 namespace Porchlight.Multiplexer.HerdrCore;
 
-internal sealed record CoreIdentity(string Name, string Id, string Version);
 internal enum EndKind { Detached, Disconnected }
 internal sealed record SessionEnd(EndKind Kind, string Message);
 
@@ -29,6 +28,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
     bool helloAuto, closing, finished;
     bool Stopping => closing || finished || stop.IsCancellationRequested; // Under gate.
     const int MachineListId = 4;
+    Machine localMachine = null!;
     MachineDirectory directory = new([], []);
     readonly TimeProvider time;
     MachineWatch? machineWatch;
@@ -43,9 +43,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
     readonly Dictionary<int, Mutation> mutations = [];
     readonly CheckoutNames checkoutNames;
     int NextMetadataId() { int id = nextMetadataId; nextMetadataId = checked(id + 2); return id; }
-    public bool SupportsMachineList { get; private set; }
     public MachineDirectory Directory { get { lock (gate) return directory; } }
-    public IReadOnlyList<LiveTerminal> Terminals => Directory.Terminals;
     readonly AgentLedger ledger;
 
     // Capture under gate, including the first read. Only immutable inputs cross to the publisher;
@@ -130,7 +128,6 @@ internal sealed partial class CoreSession : IAsyncDisposable
         }
     }
     internal KeyValuePair<TerminalRef, AgentLedger.Arrival?>[] DrainAttention() { lock (gate) return ledger.Drain(); }
-    public CoreIdentity Identity { get; private set; } = null!;
     /// The pipe is closed and the live catalog is empty. Render callbacks may still be running.
     public Task<SessionEnd> GatewayEnded => gatewayEnded.Task;
     /// Full teardown, including all attachment render workers.
@@ -194,9 +191,10 @@ internal sealed partial class CoreSession : IAsyncDisposable
         var core = h.GetProperty("core");
         var id = core.GetProperty("id").GetString();
         if (!Machine.ValidId(id)) throw new InvalidDataException();
-        Identity = new(core.GetProperty("name").GetString() ?? "unnamed", id, h.GetProperty("version").GetString() ?? "unknown");
+        _ = h.GetProperty("version").GetString(); // Required on the wire, but may be JSON null.
+        localMachine = new(id, core.GetProperty("name").GetString() ?? "unnamed", "connected", IsLocal: true);
         helloAuto = Wire.Contains(h,"features","automatic_input");
-        SupportsMachineList = Wire.Contains(h, "methods", "machine.list");
+        bool supportsMachineList = Wire.Contains(h, "methods", "machine.list");
         supportsKill = Wire.Contains(h, "methods", "terminal.kill");
         supportsLabel = Wire.Contains(h, "methods", "terminal.label");
         supportsCreate = Wire.Contains(h, "methods", "terminal.run");
@@ -205,7 +203,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         supportsTerminalGet = Wire.Contains(h, "methods", "terminal.get");
         supportsCheckout = supportsDocuments && Wire.Contains(h, "methods", "machine.exec");
         JsonElement? listing = null;
-        if (SupportsMachineList)
+        if (supportsMachineList)
         {
             // Before subscribing, so this reply cannot race any stream traffic.
             await Wire.WriteAsync(pipe, MachineListRequest(), ct).ConfigureAwait(false);
@@ -213,7 +211,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
             if (reply.Channel != 0 || reply.Kind != Kind.Data) throw new InvalidDataException();
             listing = Wire.Result(reply.Bytes, MachineListId, "machine.list");
         }
-        catalog.Routes = MachineDirectory.ReadRoutes(Identity, listing);
+        catalog.Routes = MachineDirectory.ReadRoutes(localMachine, listing);
         await Wire.WriteAsync(pipe, new(0, Kind.Data, Wire.Request(2, "events.subscribe", new { })), ct).ConfigureAwait(false);
         // Event stream (unlike attach) can beat the RPC result. Buffer at most its initial credit.
         int bytes = 0;
@@ -227,7 +225,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         var sub = Wire.Result(f.Bytes, 2, "events.subscribe");
         events = Wire.Channel(sub); catalog.Snapshot(sub);
         machinesConfirmedThrough = catalog.Sequence;
-        if (SupportsMachineList)
+        if (supportsMachineList)
         {
             machineWatch = new(time, gate, () => { if (!Stopping) Enqueue(MachineListRequest()); });
             catalog.TerminalHeld += target => { lock (gate) ledger.Hold(target); };
@@ -569,7 +567,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         lock (gate)
         {
             requestedAt = machineWatch?.RequestedAt ?? throw new InvalidDataException();
-            catalog.Routes = MachineDirectory.ReadRoutes(Identity, Wire.Result(reply, MachineListId, "machine.list"));
+            catalog.Routes = MachineDirectory.ReadRoutes(localMachine, Wire.Result(reply, MachineListId, "machine.list"));
         }
         if (machineWatch.PassivePoll) catalog.ExpireUnpairedRemovals(requestedAt);
         var current = previous.Machines.SequenceEqual(catalog.Routes.Machines) ? null : catalog.Routes.Machines.ToDictionary(m => m.Id);

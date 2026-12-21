@@ -40,7 +40,7 @@ public class TerminalOwnershipTests
             Agent("t3"), Agent("t4", "t3", Peer.Labels), Agent("t5", "t6", Peer.Labels),
             Agent("t7", "t7", Peer.Labels), Agent("t8", " ", Peer.Labels)
         ], docs: false);
-        Assert.AreEqual("t1", s.Terminals.Single().Address);
+        Assert.AreEqual("t1", s.Directory.Terminals.Single().Address);
         await using IMultiplexer mux = new HerdrCoreMultiplexer(s);
         Assert.AreEqual(mux.SessionId("t1"), mux.CurrentSnapshot.Agents.Single().SessionId);
     }
@@ -368,9 +368,11 @@ public class TerminalOwnershipTests
             Agent("studio/t7", "t2"), Agent("core-studio/t7", "t2"),
             Agent("t8", labels: Peer.Labels), Agent("peer/t8", labels: Peer.Labels)
         ], docs: true, remote: true);
-        var remote = s.Directory.FindMachine(Peer.Studio)!;
-        Assert.IsFalse(s.Directory.AwaitingLayout(remote, new(Peer.Studio, "t5")));
-        Assert.IsFalse(s.Directory.AwaitingLayout(remote, new(s.Identity.Id, "t6")));
+        var initial = s.Directory;
+        var remote = initial.FindMachine(Peer.Studio)!;
+        var local = initial.Machines.Single(m => m.IsLocal);
+        Assert.IsFalse(initial.AwaitingLayout(remote, new(Peer.Studio, "t5")));
+        Assert.IsFalse(initial.AwaitingLayout(remote, new(local.Id, "t6")));
         await p.ReplyLayout();
         await p.Reply(await p.ReadDocument(Peer.Studio), Peer.Layout(
             Peer.Space("work", "", "t1"), Peer.Space("children", "", "t3", "t5", "t7")));
@@ -449,7 +451,7 @@ public class TerminalOwnershipTests
         await p.TerminalEvent(81, "studio/t1", "created", Peer.Owned("studio/t1"));
         void Check(string alias)
         {
-            CollectionAssert.AreEqual(new[] { alias + "/t9", alias + "/t1" }, s.Terminals.Select(t => t.Address).ToArray());
+            CollectionAssert.AreEqual(new[] { alias + "/t9", alias + "/t1" }, s.Directory.Terminals.Select(t => t.Address).ToArray());
             var leaf = s.Directory.Backstage.Single(t => t.Address == "t5");
             Assert.AreEqual("t3", leaf.Parent?.Address);
             Assert.AreEqual(alias + "/t9", leaf.Root?.Address);
@@ -488,7 +490,7 @@ public class TerminalOwnershipTests
         await p.ListMachines(Peer.Machine("office")); await p.Fence();
         void Check()
         {
-            CollectionAssert.AreEqual(new[] { "office/t9", "office/t1" }, s.Terminals.Select(t => t.Address).ToArray());
+            CollectionAssert.AreEqual(new[] { "office/t9", "office/t1" }, s.Directory.Terminals.Select(t => t.Address).ToArray());
             var orphan = s.Directory.Backstage.Single();
             Assert.IsNull(orphan.Root); Assert.AreEqual("work", orphan.Space?.Id);
             Assert.AreEqual("office", orphan.Origin.Name);
@@ -514,7 +516,7 @@ public class TerminalOwnershipTests
         await p.ReplyMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
         Assert.AreEqual("t3", s.Directory.Backstage.Single().Address);
-        Assert.AreEqual("studio/t1", s.Terminals.Single().Address);
+        Assert.AreEqual("studio/t1", s.Directory.Terminals.Single().Address);
     }
 
     [TestMethod]
@@ -538,7 +540,7 @@ public class TerminalOwnershipTests
         await p.Missed(81, root, Agent(child, "studio/t1"));
         await p.ListMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
-        Assert.AreEqual("replacement", s.Terminals.Single().Target.MachineId);
+        Assert.AreEqual("replacement", s.Directory.Terminals.Single().Target.MachineId);
         Assert.IsEmpty(s.Directory.Backstage);
     }
 
@@ -580,9 +582,9 @@ public class TerminalOwnershipTests
         p.AdvancePoll();
         await p.ListMachines(Peer.Machine(id: "replacement"));
         await p.Fence();
-        Assert.IsEmpty(s.Terminals);
+        Assert.IsEmpty(s.Directory.Terminals);
         await p.TerminalEvent(81, "studio/t1", "created", Agent("studio/t1", labels: Peer.Labels));
-        Assert.AreEqual("studio/t1", s.Terminals.Single().Address);
+        Assert.AreEqual("studio/t1", s.Directory.Terminals.Single().Address);
         Assert.AreNotEqual(before.Agents.Single().SessionId, mux.CurrentSnapshot.Agents.Single().SessionId);
         Assert.IsEmpty(mux.CurrentSnapshot.Backstage);
     }
