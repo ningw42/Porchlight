@@ -42,7 +42,7 @@ public partial class DesktopApp
 {
     internal static partial Func<IMultiplexer> ParseMultiplexer(LaunchOptions options, IReadOnlyList<string> backendArgs)
     {
-        if (backendArgs.Count != 0) throw new FormatException("Unknown launch option. See README.");
+        if (backendArgs.Count != 0) throw new FormatException("Unknown launch option. See build-and-run.md.");
         return () => new ScriptedMultiplexer(Environment.GetEnvironmentVariable("PORCHLIGHT_MUX_FIXTURE"));
     }
 }

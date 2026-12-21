@@ -92,21 +92,23 @@ try {
     $unusedLog = Join-Path $scratch 'unused.jsonl'
     Invoke-OfflineFixture -NotificationLog $unusedLog -TestAndClose { (Pattern Close ([InvokePattern]::Pattern)).Invoke() }
     if ((Get-Item -LiteralPath $unusedLog).Length) { throw 'Shutdown withdrew a background notification that was never sent' }
-    $expectLaunchError = {
-        [void](WaitFor 'invalid options rejected before settings and gateway startup' {
-            (FindId Status).Current.Name -clike 'Launch settings:*' -and !(FindId SettingsButton).Current.IsEnabled
+    function Assert-LaunchError($message) {
+        [void](WaitFor "launch rejected before settings startup: $message" {
+            (FindId Status).Current.Name -ceq "Launch settings: $message Correct the options and reopen Porchlight." -and
+                !(FindId SettingsButton).Current.IsEnabled
         })
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     Invoke-OfflineFixture -NotificationLog "$scratch\invalid.jsonl" -ExtraArguments '--unknown=value' -TestAndClose {
-        [void](WaitFor 'unknown backend option rejected before opening the log' {
-            (FindId Status).Current.Name -ceq 'Launch settings: Unknown launch option. See README. Correct the options and reopen Porchlight.'
-        })
-        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
+        Assert-LaunchError 'Unknown launch option. See build-and-run.md.'
     }
     if (Test-Path -LiteralPath "$scratch\invalid.jsonl") { throw 'Invalid backend arguments opened a notification log' }
-    Invoke-OfflineFixture -NotificationLog '' -TestAndClose $expectLaunchError
-    Invoke-OfflineFixture -ExtraArguments "--notification-log=$scratch\invalid.jsonl" -TestAndClose $expectLaunchError
+    Invoke-OfflineFixture -NotificationLog '' -TestAndClose {
+        Assert-LaunchError 'Expected --option=value. See build-and-run.md.'
+    }
+    Invoke-OfflineFixture -ExtraArguments "--notification-log=$scratch\invalid.jsonl" -TestAndClose {
+        Assert-LaunchError '--no-notifications and --notification-log cannot be combined.'
+    }
     if (Test-Path -LiteralPath "$scratch\invalid.jsonl") { throw 'Conflicting flags opened a notification log' }
     Invoke-OfflineFixture -ExpectRelaunch -ExtraArguments '----AppNotificationActivated:old-instance','-Embedding' -TestAndClose {
         if ($adoptedCommandLine -match '----AppNotificationActivated:|-Embedding') { throw 'Windows can still see an orphan activation marker' }

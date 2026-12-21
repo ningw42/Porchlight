@@ -1,14 +1,14 @@
 # Separate the terminal surface from the session and the WinUI view
 
-`herdr-core` keeps a [terminal session](../../GLOSSARY.md#language) alive when a pane closes, while previews and development tools need a working terminal without `herdr-core`. For the replacement viewer, isolate terminal behavior in a reusable Windows **terminal surface** backed by `libghostty-vt` and an internal Windows renderer, hosted first by a WinUI 3 **terminal view**.
+Detaching a terminal view must not end the [terminal session](../../GLOSSARY.md#language). Previews and development tools need a working terminal without a multiplexer. For the replacement viewer, isolate terminal behavior in a reusable Windows **terminal surface** backed by `libghostty-vt` and an internal Windows renderer, hosted first by a WinUI 3 **terminal view**.
 
 ## Responsibilities
 
-Boxes and arrows show target dependency direction, not concrete package, DLL, or type names.
+For live sessions, `Porchlight.App` connects the view to a backend-neutral `Porchlight.Multiplexer` attachment (see [ADR-0002](0002-multiplexer.md)). The diagram shows dependency direction, not concrete package, DLL, or type names.
 
 ```mermaid
 flowchart TD
-    Host["Host app (Porchlight or tool host)"] --> Transport["Byte source (herdr-core attachment, ConPTY, or fixture)"]
+    Host["Host app (Porchlight or tool host)"] --> Transport["Byte source (multiplexer attachment, ConPTY, or fixture)"]
     Host --> View["Terminal view (WinUI 3)"]
     View --> Surface["Terminal surface (Windows, UI-agnostic)"]
     Surface --> VT["libghostty-vt"]
@@ -18,7 +18,7 @@ flowchart TD
 | Layer | Owns |
 | --- | --- |
 | Host app | Selects the session, local shell, or sample; wires the byte source to the view; applies settings; authorizes clipboard and link actions. |
-| Byte source | Session lifecycle, transport framing, flow control, and process or `herdr-core` routing. Knows neither Ghostty nor rendering. |
+| Byte source | Stream lifetime, transport framing, flow control, and routing to a local process or a terminal session. Knows neither Ghostty nor rendering. |
 | Terminal view | XAML layout, presentation surface, focus, pointer capture, keyboard and IME plumbing, scrollbar chrome, and UI Automation. |
 | Terminal surface | One local terminal instance, shared cell geometry for drawing and hit testing, gesture semantics (such as scrollback vs. mouse reporting), resize coordination, and frame scheduling. |
 | `libghostty-vt` | VT parsing, primary/alternate grids, scrollback, terminal modes, render state, input encoding, and protocol replies. |
@@ -26,7 +26,7 @@ flowchart TD
 
 ## Boundary Guidelines
 
-- **Keep layers decoupled:** The surface builds without WinUI or `herdr-core`; the WinUI view builds without `herdr-core` or `Porchlight.Core`. Only the host connects a view to a byte source.
+- **Keep layers decoupled:** Neither the surface nor the WinUI view depends on `Porchlight.Core`, `Porchlight.Multiplexer`, or its adapters. The surface also builds without WinUI. Only the host connects a view to a byte source.
 - **Separate output, input, and replies:** Byte sources feed ordered raw VT bytes into the surface. The surface emits user input (including paste), automatic protocol replies, and grid-size changes separately, and credits bytes once accepted rather than waiting for GPU presentation.
 - **Keep policy in the host:** The surface raises requests (clipboard writes, link opens, title changes, bells) rather than executing OS actions directly. Disposing a view detaches or retires its surface without ending a persistent session.
 - **Account for dual VT state:** `herdr-core` maintains the session’s persistent Ghostty screen and sends an initial VT repaint followed by live bytes on each [attachment](../../GLOSSARY.md#language). Each attached surface still keeps its own local `libghostty-vt` state for live updates, viewport scrolling, selection, and mode-aware input.

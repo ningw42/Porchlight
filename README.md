@@ -6,7 +6,7 @@ Switching tabs or closing the window leaves programs running. **Closing a tab is
 
 ## Getting started
 
-You need a Windows ARM64 or x64 desktop and `herdr-core` (`hc`) installed. Porchlight starts the local core automatically when needed. Follow [Build and launch](build-and-run.md) to install Porchlight in your Start menu, run a development build, or configure launch options.
+You need a Windows ARM64 or x64 desktop and `herdr-core` (`hc`) installed. Porchlight starts the local core automatically when needed. Follow [Build and launch](build-and-run.md) to install Porchlight in your Start menu, run a development build, or [choose a local core and terminal](build-and-run.md#choose-a-local-core-and-terminal).
 
 Use [Settings → Notifications](build-and-run.md#agent-notifications) to pause agent alerts, keep only input requests or completed turns, or choose a different Windows sound for each. **Agents** still shows what needs your attention.
 
@@ -15,7 +15,7 @@ Use [Settings → Notifications](build-and-run.md#agent-notifications) to pause 
 - [Porchlight.App](src/Porchlight.App) is the WinUI 3 shell. Startup selects one multiplexer per window. The shell renders its catalog, keeps visited pane views warm, and hosts Backstage, Settings, and Windows notifications.
 - [Porchlight.Core](src/Porchlight.Core) manages window-local selection, agent notification rules, terminal stream helpers, and local settings. It has no dependency on a specific backend.
 - [Porchlight.Multiplexer](src/Porchlight.Multiplexer) defines the [contract](docs/adr/0002-multiplexer.md): immutable snapshots of machines, spaces, tabs, panes, sessions, Backstage and agents, plus capabilities, operations and attachments.
-- [Porchlight.Multiplexer.HerdrCore](src/Porchlight.Multiplexer.HerdrCore) finds or starts the local gateway, carries catalog updates and terminal streams over one pipe, and stores layouts and agent read status on each core. The gateway relays remote connections; Porchlight never opens SSH connections itself.
+- [Porchlight.Multiplexer.HerdrCore](src/Porchlight.Multiplexer.HerdrCore) finds or starts the local `herdr-core` daemon, carries catalog updates and terminal streams over one pipe, and stores layouts and agent read status on each core. The local core relays remote connections; Porchlight never opens SSH connections itself.
 - The shell connects each attachment to Windows Terminal’s `TermControl` (via `XamlToolkit.WinUI.Terminal`) for emulation and rendering. The Settings preview uses the same control with sample output.
 
 ## Credits

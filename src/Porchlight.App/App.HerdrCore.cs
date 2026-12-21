@@ -11,7 +11,7 @@ public partial class DesktopApp
         string? pipe = null;
         foreach (var arg in backendArgs)
         {
-            if (!arg.StartsWith(prefix, StringComparison.Ordinal)) throw new FormatException("Unknown launch option. See README.");
+            if (!arg.StartsWith(prefix, StringComparison.Ordinal)) throw new FormatException("Unknown launch option. See build-and-run.md.");
             pipe = arg[prefix.Length..];
         }
         return () => HerdrCoreMultiplexer.Open(new(pipe, options.Machine, options.Select));
