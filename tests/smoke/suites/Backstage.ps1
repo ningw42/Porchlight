@@ -24,6 +24,11 @@ function Results {
     if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
 }
 
+function HasExecutionBadge($row, $icon, $machine) {
+    $badges = $row.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, $machine))
+    $badges.Count -eq 1 -and $badges[0].Current.AutomationId -ceq $icon -and !$badges[0].Current.IsOffscreen
+}
+
 function CheckGroupHeader($name) {
     $byName = [PropertyCondition]::new([AutomationElement]::NameProperty, $name)
     # The flyout can still be sliding when UIA first exposes its children.
@@ -73,7 +78,7 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'local execution cue in remote agent picker' {
         $row = @(Results)[0]
         $row -and $row.Current.Name -ceq 'local helper, t85' -and
-            $row.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Local'))
+            (HasExecutionBadge $row LocalExecutionIcon Local)
     })
     SendFixtureKey $root Escape
 }
@@ -173,7 +178,11 @@ Invoke-SmokeFixture -BeforeConnect {
     $original.SetFocus()
     ActivateFixtureWindow
     InvokeButton SpaceBackstage
-    [void](WaitFor 'single-item picker before attaching' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results)[0].Current.Name -like 'worker, studio/t85*' })
+    [void](WaitFor 'single-item picker with remote execution cue before attaching' {
+        $row = @(Results)[0]
+        (FindId BackstageSearch).Current.HasKeyboardFocus -and $row.Current.Name -like 'worker, studio/t85*' -and
+            (HasExecutionBadge $row RemoteExecutionIcon studio)
+    })
     if (FindId BackstageCard) { throw 'A single item bypassed the picker' }
     CheckGroupHeader pwsh
     SendFixtureKey $root Escape
@@ -237,6 +246,8 @@ Invoke-SmokeFixture -BeforeConnect {
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
     InvokeButton AgentBackstage-session/core-studio/t74
     [void](WaitFor 'remote picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 1 })
+    $row = @(Results)[0]
+    if ((FindId LocalExecutionIcon $row) -or (FindId RemoteExecutionIcon $row)) { throw 'Same-machine row has an execution badge' }
     SendFixtureKey $root Enter
     CheckCard core-studio/t85
     $child = (WaitForTerminalText BackstageCard $root 'Fixture core-studio/t85').DocumentRange.GetEnclosingElement()

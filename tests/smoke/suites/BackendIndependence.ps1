@@ -61,11 +61,12 @@ function OpenBackstage {
         (FindId MachineBackstage-z:9).Current.Name -ceq 'Machine Backstage, 2' -and !(FindId MachineBackstage-a:1)
     })
     InvokeButton MachineBackstage-z:9
-    [void](WaitFor 'flat picker in adapter order' {
+    [void](WaitFor 'flat picker in adapter order with a remote-to-remote execution badge' {
         $list = FindId Results
         if (!$list -or !(FindId BackstageSearch).Current.HasKeyboardFocus) { return }
         $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
-        $rows.Count -eq 2 -and $rows[0].Current.Name -ceq 'Zinc' -and $rows[1].Current.Name -ceq 'Argon'
+        $rows.Count -eq 2 -and $rows[0].Current.Name -ceq 'Zinc' -and $rows[1].Current.Name -ceq 'Argon' -and
+            (FindId RemoteExecutionIcon $rows[0]).Current.Name -ceq 'Alpine'
     })
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'VT zinc:6')
