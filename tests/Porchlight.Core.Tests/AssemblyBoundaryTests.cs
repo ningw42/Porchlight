@@ -6,28 +6,18 @@ namespace Porchlight.Core.Tests;
 public class AssemblyBoundaryTests
 {
     [TestMethod]
-    public void ShellCoreReferencesTheContractButNoAdapter()
+    public void ShellCoreReferencesTheContractAndOnlyApprovedDependencies()
     {
-        var references = typeof(WorkspaceSelection).Assembly.GetReferencedAssemblies().Select(a => a.Name).ToArray();
-        Assert.Contains("Porchlight.Multiplexer", references);
-        Assert.IsEmpty(references.Where(name => name?.StartsWith("Porchlight.Multiplexer.", StringComparison.Ordinal) == true));
-    }
-
-    [TestMethod]
-    public void ShellCoreDoesNotReferenceWindowsUiOrTerminalControls()
-    {
-        // The Windows App SDK also ships projections outside Microsoft.Windows.*.
-        string[] forbidden = [
-            "Windows", "WinRT", "Microsoft.UI", "Microsoft.WinUI", "Microsoft.Windows",
-            "Microsoft.WindowsAppSDK", "Microsoft.WindowsAppRuntime", "Microsoft.InteractiveExperiences",
-            "Microsoft.Graphics", "Microsoft.Security.Authentication.OAuth",
-            "Microsoft.Terminal", "XamlToolkit.WinUI", "CommunityToolkit.WinUI"
+        const string contract = "Porchlight.Multiplexer";
+        string[] allowed = [
+            contract, "Tomlyn", "Microsoft.Win32.Primitives",
+            "System.Collections", "System.Collections.Immutable", "System.Linq", "System.Memory",
+            "System.Runtime", "System.Runtime.InteropServices", "System.Text.Encoding.Extensions",
+            "System.Text.Json", "System.Threading"
         ];
-        foreach (var reference in typeof(WorkspaceSelection).Assembly.GetReferencedAssemblies())
-        {
-            var name = reference.Name!;
-            Assert.IsFalse(forbidden.Any(root => name == root || name.StartsWith(root + ".", StringComparison.Ordinal)),
-                $"Unexpected UI assembly: {name}");
-        }
+        var references = typeof(WorkspaceSelection).Assembly.GetReferencedAssemblies().Select(a => a.Name).ToArray();
+        Assert.Contains(contract, references);
+        foreach (var name in references)
+            Assert.Contains(name, allowed);
     }
 }

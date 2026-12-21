@@ -779,20 +779,32 @@ public partial class WorkspaceSelectionTests
         Assert.IsFalse(window.AwaitingCreatedSelection);
     }
 
-    [TestMethod]
-    public void CreatedWithoutPublishedPlacementEndsCreationWithoutChangingSelection()
+    public enum UnmatchedPlacement { Missing, Gone, Moved, OtherSpace, OtherMachine }
+
+    [TestMethod, DataRow(UnmatchedPlacement.Missing), DataRow(UnmatchedPlacement.Gone), DataRow(UnmatchedPlacement.Moved)]
+    [DataRow(UnmatchedPlacement.OtherSpace), DataRow(UnmatchedPlacement.OtherMachine)]
+    public void UnmatchedConfirmationEndsCreationWithoutChangingSelection(UnmatchedPlacement reason)
     {
         using var window = OpenWindow();
         var live = WritableWorkspace();
         mux.Publish(live);
         window.Refresh();
         window.FocusPane(Prompt);
-        window.BeginCreateTab(Work);
+        if (reason == UnmatchedPlacement.OtherMachine) window.BeginCreateSpace(Home);
+        else window.BeginCreateTab(Work);
         clock.Advance(TimeSpan.FromSeconds(10));
         Kept(window.Refresh(), new NoticeTransition.Show(Slow));
 
-        // Deliberately violate the adapter contract: no placement preceded Created.
-        mux.Launch.SetResult(new CreateResult.Created(Work, NewTab));
+        bool inNewSpace = reason is UnmatchedPlacement.OtherSpace or UnmatchedPlacement.OtherMachine;
+        // Missing deliberately violates the adapter contract: placement must precede Created.
+        if (reason != UnmatchedPlacement.Missing)
+        {
+            var placed = Placed(live, inNewSpace);
+            mux.Publish(placed);
+            if (reason == UnmatchedPlacement.Gone) mux.Publish(placed.Next(Writable, live.Machines, BothMachines, [], []));
+            if (reason == UnmatchedPlacement.Moved) mux.Publish(Placed(placed, newSpace: true));
+        }
+        mux.Launch.SetResult(new CreateResult.Created(inNewSpace ? NewSpace : Work, NewTab));
         Kept(window.Refresh(), new NoticeTransition.Clear(Slow));
         Assert.AreEqual(Shell, window.Tab);
         Assert.AreEqual(Prompt, window.Focus);
@@ -800,34 +812,8 @@ public partial class WorkspaceSelectionTests
         Assert.IsFalse(window.AwaitingCreatedSelection);
         Assert.IsTrue(window.CanCreateTab(Work));
 
-        mux.Publish(Placed(live, newSpace: false));
+        mux.Publish(Placed(mux.CurrentSnapshot, newSpace: false));
         Kept(window.Refresh());
-    }
-
-    public enum StalePlacement { Gone, Moved, OtherSpace, OtherMachine }
-
-    [TestMethod, DataRow(StalePlacement.Gone), DataRow(StalePlacement.Moved)]
-    [DataRow(StalePlacement.OtherSpace), DataRow(StalePlacement.OtherMachine)]
-    public void AStaleOrMismatchedConfirmationOnlyClearsItsOwnSlowNotice(StalePlacement reason)
-    {
-        using var window = OpenWindow();
-        var live = WritableWorkspace();
-        mux.Publish(live);
-        window.Refresh();
-        window.FocusPane(Prompt);
-        if (reason == StalePlacement.OtherMachine) window.BeginCreateSpace(Home);
-        else window.BeginCreateTab(Work);
-        clock.Advance(TimeSpan.FromSeconds(10));
-        Assert.AreEqual(new NoticeTransition.Show(Slow), window.Refresh().Notice);
-        bool different = reason is StalePlacement.OtherSpace or StalePlacement.OtherMachine;
-        var placed = Placed(live, different);
-        mux.Publish(placed);
-        if (reason == StalePlacement.Gone) mux.Publish(placed.Next(Writable, live.Machines, BothMachines, [], []));
-        if (reason == StalePlacement.Moved) mux.Publish(Placed(placed, true));
-        mux.Launch.SetResult(new CreateResult.Created(different ? NewSpace : Work, NewTab));
-        Kept(window.Refresh(), new NoticeTransition.Clear(Slow));
-        Assert.AreEqual(Prompt, window.Focus);
-        Assert.IsFalse(window.IsCreating);
     }
 
     [TestMethod, DataRow(true), DataRow(false)]
