@@ -43,6 +43,19 @@ function CheckCatalogOrder {
     CheckOrder TerminalTabs 'TerminalTab-' 'TerminalTab-z@nine,TerminalTab-a@two'
 }
 
+function CheckStreamLoss($message) {
+    [void](WaitFor "workspace cleared without handoff: $message" {
+        (FindId Status).Current.Name -ceq $message -and !(StatusHidden) -and
+            (FindId MachineBrowser).Current.IsEnabled -and (Selected Space-z:work) -and
+            (TabsMatch @('Zulu','Atlas') '') -and !(FindId PaneHost).Current.Name
+    })
+    CheckCatalogOrder
+    $toggle.Toggle()
+    [void](WaitFor 'workspace status with sidebar hidden' { (FindId WorkspaceStatus).Current.Name -ceq $message })
+    $toggle.Toggle()
+    [void](WaitFor 'status returns to sidebar' { (FindId Status).Current.Name -ceq $message -and !(FindId WorkspaceStatus) })
+}
+
 function CloseGlyph($tab) {
     $item = FindId "TerminalTab-$tab"
     if ($item) { $item.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) }
@@ -72,12 +85,17 @@ function OpenBackstagePicker {
     [void](WaitFor 'both Backstage sessions counted on their origin' {
         (FindId MachineBackstage-z:9).Current.Name -ceq 'Machine Backstage, 2' -and !(FindId MachineBackstage-a:1)
     })
-    InvokeButton MachineBackstage-z:9
-    [void](WaitFor 'flat picker in adapter order with a remote-to-remote execution badge' {
+    OpenFlatPicker MachineBackstage-z:9 Zinc Argon
+}
+function OpenFlatPicker($button, $first, $second) {
+    InvokeButton $button
+    [void](WaitFor "flat $button in adapter order with a remote-to-remote execution badge" {
         $list = FindId Results
         if (!$list -or !(FindId BackstageSearch).Current.HasKeyboardFocus) { return }
         $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
-        $rows.Count -eq 2 -and $rows[0].Current.Name -ceq 'Zinc' -and $rows[1].Current.Name -ceq 'Argon' -and
+        $rows.Count -eq 2 -and $rows[0].Current.Name -ceq $first -and $rows[1].Current.Name -ceq $second -and
+            !$list.FindFirst('Children', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Group)) -and
+            !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Closed Terminals')) -and
             (HasExecutionBadge $rows[0] RemoteExecutionIcon Alpine)
     })
 }
@@ -185,6 +203,31 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
 }
 
 Invoke-MultiplexerFixture {
+    Step reject
+    CheckStreamLoss 'Pane access refused.'
+    SelectItem 'TerminalTab-a@two'
+    CheckPane 'a@two' 'amber:4'
+    [void](WaitFor 'cleared refusal' { StatusHidden })
+    Step recovered
+}
+
+Invoke-MultiplexerFixture {
+    Step streams
+    CheckPane 'z@nine' 'olive:7'
+    SelectItem 'TerminalTab-a@two'
+    CheckPane 'a@two' 'amber:4'
+    Step lose-stream
+    CheckStreamLoss 'Pane stream interrupted.'
+    Step remove-lost-tab
+    [void](WaitFor 'no exit handoff even after layout removal' {
+        (TabsMatch @('Zulu') '') -and !(FindId PaneHost).Current.Name
+    })
+    SelectItem 'TerminalTab-z@nine'
+    CheckPane 'z@nine' 'olive:7'
+    Step warm-sibling
+}
+
+Invoke-MultiplexerFixture {
     Step catalog
     [void](WaitFor 'browsable catalog before settings' { (FindId MachineBrowser).Current.IsEnabled -and (FindId 'TerminalTab-a@two') })
     SelectItem 'TerminalTab-a@two'
@@ -201,6 +244,9 @@ Invoke-MultiplexerFixture {
     })
     CheckCatalogOrder
 
+    OpenFlatPicker SpaceBackstage Ruby Jade
+    SendFixtureKey $root Escape
+    [void](WaitFor 'dismissed space picker' { !(FindId BackstageSearch) })
     $original = (WaitForTerminalText PaneHost $root 'DSR ok').DocumentRange.GetEnclosingElement()
     $original.SetFocus()
     [void](WaitFor 'focused workspace' { $original.Current.HasKeyboardFocus })

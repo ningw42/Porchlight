@@ -13,6 +13,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
     internal readonly TaskCompletionSource SettingsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Func<Task> ToggleSystemTheme = null!;
     readonly Dictionary<TerminalSessionId, ScriptedAttachment> attachments = [];
+    TerminalSessionId? rejectedSession;
     string? failure;
     int attachCalls, closeCalls, expectedCloses;
     readonly string? requestedMachine, requestedSession;
@@ -58,7 +59,8 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
             }
             if (display?.Cell == null || display with { Cell = null } != launchDisplay)
                 failure ??= "Expected resolved launch colors and measured cell pixels on attach";
-            return attachments[sessionId] = new(sessionId, output, null, display);
+            AttachmentEnd? rejection = sessionId == rejectedSession ? new(AttachmentEndKind.Unavailable, "Pane access refused.") : null;
+            return attachments[sessionId] = new(sessionId, output, rejection, display);
         }
     }
 
@@ -71,6 +73,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         if (sessionId is { } id) ArgumentOutOfRangeException.ThrowIfEqual(id, default);
         lock (gate)
         {
+            if (sessionId != null && sessionId == rejectedSession) failure ??= "Attempted to watch a rejected pane";
             if (sessionId is { } target && (CurrentSnapshot.FindPlacement(target) == null ||
                 !attachments.TryGetValue(target, out var attachment) || attachment.IsEnding ||
                 !attachment.Ready.IsCompletedSuccessfully || !attachment.Ready.Result)) sessionId = null;
@@ -262,8 +265,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
     {
         // Window shutdown starts DisposeAsync before retiring the attachments. Don't
         // disconnect them ourselves: their completions must prove local detach.
-        AttachmentEnd[] outcomes;
-        try { outcomes = await AttachmentCompletions().WaitAsync(TimeSpan.FromSeconds(3)); }
+        try { await AttachmentCompletions().WaitAsync(TimeSpan.FromSeconds(3)); }
         catch (TimeoutException)
         {
             lock (gate) failure ??= "Window did not detach its attachments";
@@ -274,7 +276,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
             if (closeCalls != expectedCloses) failure ??= "Unexpected CloseTabAsync call count";
             if (creating != null || closing != null) failure ??= "Unexpected pending operation";
             if (CurrentSnapshot.Connection != ConnectionState.Ended &&
-                outcomes.Any(e => e.Kind is not (AttachmentEndKind.Detached or AttachmentEndKind.Exited)))
+                attachments.Values.Any(attachment => !attachment.EndedAsExpected))
                 failure ??= "Unexpected attachment outcome";
         }
     }

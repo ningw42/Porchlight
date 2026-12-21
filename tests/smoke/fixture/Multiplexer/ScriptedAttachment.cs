@@ -12,6 +12,7 @@ internal sealed class ScriptedAttachment : ITerminalAttachment
     readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly ITerminalOutput output;
     volatile AttachmentEnd? end;
+    AttachmentEnd? expectedFailure;
     internal readonly ConcurrentQueue<TerminalSize> Sizes = new();
     internal readonly ConcurrentQueue<bool> FocusChanges = new();
     internal volatile int Inputs, Replies;
@@ -25,10 +26,15 @@ internal sealed class ScriptedAttachment : ITerminalAttachment
     {
         InitialDisplay = display;
         this.output = output;
+        expectedFailure = rejection;
         if (rejection != null) End(rejection);
         else commands.Writer.TryWrite(() => output.Write(Encoding.UTF8.GetBytes($"VT {id.Value}\r\n\e[5n")));
         Completion = Task.Run(Run);
     }
+
+    internal bool EndedAsExpected => Completion.IsCompletedSuccessfully && (expectedFailure != null
+        ? Completion.Result == expectedFailure
+        : Completion.Result.Kind is AttachmentEndKind.Detached or AttachmentEndKind.Exited);
 
     public bool IsEnding => end != null;
     public Task<bool> Ready => ready.Task;
@@ -51,6 +57,12 @@ internal sealed class ScriptedAttachment : ITerminalAttachment
     }
 
     internal void Exit(string message) => End(new(AttachmentEndKind.Exited, message));
+
+    internal void LoseStream(string message)
+    {
+        expectedFailure = new(AttachmentEndKind.Disconnected, message);
+        End(expectedFailure);
+    }
 
     internal void End(AttachmentEnd reason)
     {
