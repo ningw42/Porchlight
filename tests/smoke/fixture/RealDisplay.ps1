@@ -5,7 +5,7 @@ using namespace System.Windows.Automation
 
 $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
 $space = "sp$nonce"
-$name = "colors-$nonce"
+$name = "display-$nonce"
 $wire = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, 'InOut', 'Asynchronous,CurrentUserOnly', 'Identification')
 $reader = $terminal = $null
 function Call($method, $params) {
@@ -16,7 +16,7 @@ function Owned {
     $record = Call terminal.get @{terminal=$terminal.address}
     if ($record.address -cne $terminal.address -or $record.name -cne $name -or $record.created_ms -ne $terminal.created_ms -or
         $record.labels.'porchlight.space' -cne $space -or $record.labels.'porchlight-smoke' -cne $nonce) {
-        throw 'Color probe identity changed; refusing to act.'
+        throw 'Display probe identity changed; refusing to act.'
     }
     $record
 }
@@ -26,7 +26,7 @@ function SendProbeKey($stage, $key) {
     $text.DocumentRange.GetEnclosingElement().SetFocus()
     $tab = FindId "TerminalTab-tab/$ownedCoreId/$($terminal.address)"
     if (!$tab -or !$tab.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -or (Owned).state -ne 'live') {
-        throw 'Color probe is no longer selected.'
+        throw 'Display probe is no longer selected.'
     }
     SendFixtureKey $root $key
 }
@@ -42,21 +42,30 @@ try {
     SelectColorMode $settings Dark
     CloseSettings $settings
     $terminal = Call terminal.run @{
-        name=$name; argv=@($python,'-B',"$PSScriptRoot/colors.py",$nonce); no_parent=$true; no_notify=$true; wait=$false; keep=$false
+        name=$name; argv=@($python,'-B',"$PSScriptRoot/display.py",$nonce); no_parent=$true; no_notify=$true; wait=$false; keep=$false
         labels=@{'porchlight-smoke'=$nonce; 'porchlight.space'=$space}
     }
-    $row = WaitFor 'private color probe space' { FindId "Space-$ownedCoreId/$space" }
-    if ($row.Current.ProcessId -ne $viewer.Id -or (Owned).state -ne 'live') { throw 'Cannot select color probe.' }
+    $row = WaitFor 'private display probe space' { FindId "Space-$ownedCoreId/$space" }
+    if ($row.Current.ProcessId -ne $viewer.Id -or (Owned).state -ne 'live') { throw 'Cannot select display probe.' }
     $row.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     SendProbeKey ready K
-    [void](WaitForTerminalText PaneHost $root "Mocha $nonce")
+    $text = WaitForTerminalText PaneHost $root "Mocha $nonce"
+    $initial = WaitFor 'rendered cell on attach' { TerminalCellPixels $text 'ready' }
+    [void](WaitForTerminalText PaneHost $root "Mocha $nonce $initial")
     $settings = OpenSettings
+    SelectSettingsPage $settings Terminal
+    SetTerminalFontSize $settings 22
+    $edited = WaitFor 'changed physical cell after font edit' {
+        $cell = TerminalCellPixels $text 'ready'
+        if ($cell -ne $initial) { $cell }
+    }
+    SelectSettingsPage $settings Appearance
     SelectColorMode $settings Light
-    [void](WaitForTerminalText PaneHost $root "Latte $nonce")
+    [void](WaitForTerminalText PaneHost $root "Latte $nonce $edited")
     CloseSettings $settings
     SendProbeKey Latte Q
-    [void](WaitFor 'color probe exit' { (Owned).state -eq 'finished' })
-    'Passed: OSC 11 Mocha (1e1e/1e1e/2e2e), DEC 2031 light, OSC 11 Latte (efef/f1f1/f5f5).'
+    [void](WaitFor 'display probe exit' { (Owned).state -eq 'finished' })
+    "Passed: CSI 16 t ($initial -> $edited), OSC 11 Mocha (1e1e/1e1e/2e2e), DEC 2031 light, OSC 11 Latte (efef/f1f1/f5f5)."
 } finally {
     try {
         if ($terminal -and (Owned).state -eq 'live') { [void](Call terminal.kill @{terminal=$terminal.address}) }

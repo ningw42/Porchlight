@@ -12,12 +12,50 @@ function Drive($command, $expected) {
     if ($response -cne $expected) { throw "Unexpected response to $command" }
 }
 
-function RequestCard([switch]$Hold) {
-    $aux.nextTerminal = $remote
-    $aux.holdAttach = $Hold.IsPresent
+function CheckZoom($text, $view, $sibling, [scriptblock]$WhileZoomed) {
+    $originalCell = $view.cell; $colors = $view.colors; $updates = $view.factsCount
+    $otherUpdates = $sibling.factsCount
+    Drive zoom-in ok
+    [void](WaitFor 'Ctrl+wheel up FACTS matching the zoomed cell' {
+        $view.cell -cne $originalCell -and $view.cell -ceq (TerminalCellPixels $text 'Fixture')
+    })
+    if ($WhileZoomed) { & $WhileZoomed }
+    Drive zoom-out ok
+    [void](WaitFor 'Ctrl+wheel down FACTS matching the original cell' {
+        $view.cell -ceq $originalCell -and (TerminalCellPixels $text 'Fixture') -ceq $originalCell
+    })
+    if ($view.colors -cne $colors -or $view.factsCount -ne $updates + 2 -or $sibling.factsCount -ne $otherUpdates) {
+        throw 'Zoom in/out did not stay local to the target view'
+    }
+}
+
+function CheckSharedGeometry($text) {
+    $hidden = $state.roots.t76; $covered = $state.roots.t74
+    $resizes = $hidden.resizeCount; $cell = $aux.cell; $colors = $aux.colors
+    foreach ($change in 'scale','spacing') {
+        Drive $change ok
+        [void](WaitFor "$change FACTS on the hidden, covered and Backstage views" {
+            $aux.cell -cne $cell -and $aux.cell -ceq (TerminalCellPixels $text 'Fixture') -and
+                $hidden.cell -ceq $aux.cell -and $covered.cell -ceq $aux.cell
+        })
+        Drive "restore-$change" ok
+        [void](WaitFor "restored cells after $change" { $aux.cell -ceq $cell -and $hidden.cell -ceq $cell -and $covered.cell -ceq $cell })
+        if ($hidden.resizeCount -ne $resizes -or $hidden.colors -cne $colors -or $covered.colors -cne $colors -or $aux.colors -cne $colors) {
+            throw "$change resized the hidden grid or changed the colors"
+        }
+    }
+}
+
+function SelectCard {
     (Pattern SpaceBackstage ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'Backstage search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     SendFixtureKey $root Enter
+}
+
+function RequestCard([switch]$Hold) {
+    $aux.nextTerminal = $remote
+    $aux.holdAttach = $Hold.IsPresent
+    SelectCard
     [void](WaitFor 'card request covering the workspace' { !$aux.nextTerminal -and !$original.Current.IsEnabled })
 }
 
@@ -48,7 +86,31 @@ foreach ($instant in $false,$true) {
             CommitTerminal $localWork t76
             CommitTerminal $localWork t74
             FocusFixturePane t74
-            $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+            $paneText = WaitForTerminalText PaneHost $root 'Fixture t74'
+            $original = $paneText.DocumentRange.GetEnclosingElement()
+            CheckZoom $paneText $state.roots.t74 $state.roots.t76 -WhileZoomed {
+                $pane = $state.roots.t74
+                $zoomed = $pane.cell; $beforeEdit = $pane.factsCount
+                $settings = OpenSettings
+                SelectSettingsPage $settings Terminal
+                SelectSegmentedOption $settings CursorShapePicker Underscore 'cursor shape'
+                CloseSettings $settings
+                ActivateFixtureWindow
+                if ((TerminalCellPixels $paneText 'Fixture') -cne $zoomed -or $pane.factsCount -ne $beforeEdit) {
+                    throw 'Cursor edit changed zoom or emitted FACTS'
+                }
+                CommitTerminal $localWork t76
+                CommitTerminal $localWork t74
+                if ($pane.cell -cne $zoomed -or (TerminalCellPixels $paneText 'Fixture') -cne $zoomed) { throw 'Warm switch lost zoom' }
+            }
+            # Fail after subscribing, before parenting. No attach is authorized until the same host retries.
+            Drive fail-mount armed
+            SelectCard
+            [void](WaitFor 'failed native mount released before retry' {
+                $original.Current.IsEnabled -and !(FindId BackstageCard) -and [ViewerRendererThreads]::Count($viewer) -eq 2 -and
+                    (FindId Status).Current.Name -ceq 'Could not host the Backstage terminal.'
+            })
+            Drive check-fault-cleared ok
             $button = FindId SettingsButton
             RequestCard -Hold
             $button.SetFocus()
@@ -60,7 +122,10 @@ foreach ($instant in $false,$true) {
             if (!$button.Current.HasKeyboardFocus) { throw 'An attach refusal stole Settings focus' }
 
             RequestCard
-            $second = (WaitForTerminalText BackstageCard $root "Fixture $remote").DocumentRange.GetEnclosingElement()
+            $cardText = WaitForTerminalText BackstageCard $root "Fixture $remote"
+            $second = $cardText.DocumentRange.GetEnclosingElement()
+            CheckZoom $cardText $aux $state.roots.t74
+            CheckSharedGeometry $cardText
             [void](WaitFor 'only the auxiliary terminal to accept focus' {
                 !$state.focusedAddress -and !$original.Current.IsEnabled -and $second.Current.HasKeyboardFocus -and $aux.focusedAddress -ceq $remote
             })
@@ -153,6 +218,7 @@ foreach ($instant in $false,$true) {
             $button.SetFocus()
             DismissCard
             [void](WaitFor 'workspace renderers after a close error' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
+            Drive check-fault-cleared ok
 
             RequestCard -Hold
             $button.SetFocus()

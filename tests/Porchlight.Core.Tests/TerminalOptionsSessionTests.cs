@@ -19,7 +19,12 @@ public class TerminalOptionsSessionTests
         readonly List<Call> steps = [];
         public Call? FailOn { get; set; }
 
-        public void ReloadSettings(TerminalOptions options) => Record(new Reload(options));
+        public Action? DuringReload { get; set; }
+        public void ReloadSettings(TerminalOptions options)
+        {
+            Record(new Reload(options));
+            DuringReload?.Invoke();
+        }
         public void SetCursorBlink(bool enabled) => Record(new Blink(enabled));
         public void UpdateDisplay(TerminalDisplay display) => Record(new Display(display));
 
@@ -98,6 +103,50 @@ public class TerminalOptionsSessionTests
             Assert.IsTrue(session.Apply(options));
             target.AssertSteps(new Reload(options), new Display(expected));
         }
+    }
+
+    [TestMethod]
+    public void OnlyChangedPositiveMeasurementsPublishAndColorChangesKeepTheCell()
+    {
+        var initial = TerminalOptions.Default;
+        var target = new RecordingTarget();
+        var session = new TerminalOptionsSession(target, initial);
+        session.MeasureCell(0, 20);
+        session.MeasureCell(10, -1);
+        session.MeasureCell(9, 21);
+        session.MeasureCell(-1, 21);
+        session.MeasureCell(9, 0);
+        session.MeasureCell(9, 21);
+        target.AssertSteps(new Display(initial.Scheme.ToDisplay(new(9, 21))));
+
+        var next = initial with { Scheme = BuiltInTerminalSchemes.Latte };
+        session.Apply(next);
+        session.MeasureCell(9, 21);
+        session.MeasureCell(9, 22);
+        target.AssertSteps(new Reload(next), new Display(Latte.Value with { Cell = new(9, 21) }),
+            new Display(Latte.Value with { Cell = new(9, 22) }));
+    }
+
+    [TestMethod]
+    public void ReloadPublishesOnlyTheFinalCellWithTheAppliedColorsBeforeBlink()
+    {
+        var initial = TerminalOptions.Default with { Blink = true };
+        var target = new RecordingTarget();
+        var session = new TerminalOptionsSession(target, initial);
+        var next = initial with { Scheme = BuiltInTerminalSchemes.Latte, Font = initial.Font with { Size = 18m } };
+        target.DuringReload = () =>
+        {
+            session.MeasureCell(9, 20);
+            session.MeasureCell(14, 32);
+            session.MeasureCell(0, 0);
+            target.AssertSteps(new Reload(next));
+        };
+        session.Apply(next);
+        target.AssertSteps(new Display(Latte.Value with { Cell = new(14, 32) }), new Blink(true));
+
+        next = next with { Cursor = CursorShape.Bar };
+        session.Apply(next);
+        target.AssertSteps(); // Intermediate measurements returned to the published cell.
     }
 
     [TestMethod]
@@ -218,6 +267,26 @@ public class TerminalOptionsSessionTests
     public void LiveSessionRequiresTheMountedSnapshot()
     {
         Assert.ThrowsExactly<ArgumentNullException>(() => new TerminalOptionsSession(new RecordingTarget(), null!));
+    }
+
+    [TestMethod]
+    public void FailedReloadKeepsTheMeasuredCellButRetriesTheUnappliedColors()
+    {
+        var initial = TerminalOptions.Default;
+        var target = new RecordingTarget();
+        var session = new TerminalOptionsSession(target, initial);
+        var next = initial with { Scheme = BuiltInTerminalSchemes.Latte };
+        target.DuringReload = () =>
+        {
+            session.MeasureCell(11, 23);
+            throw new InvalidOperationException();
+        };
+        Assert.ThrowsExactly<InvalidOperationException>(() => session.Apply(next));
+        target.AssertSteps(new Reload(next), new Display(initial.Scheme.ToDisplay(new(11, 23))));
+
+        target.DuringReload = null;
+        session.Apply(next);
+        target.AssertSteps(new Reload(next), new Display(Latte.Value with { Cell = new(11, 23) }));
     }
 
     [TestMethod]

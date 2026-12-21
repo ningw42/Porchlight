@@ -18,6 +18,8 @@ internal sealed class ScriptedAttachment : ITerminalAttachment
 
     internal TerminalDisplay? InitialDisplay { get; }
     internal readonly ConcurrentQueue<TerminalDisplay> Updates = new();
+    internal bool HasDisplay(int updates, TerminalDisplay display) =>
+        Updates.Count == updates && (updates == 0 ? InitialDisplay : Updates.Last()) == display;
 
     public ScriptedAttachment(TerminalSessionId id, ITerminalOutput output, AttachmentEnd? rejection, TerminalDisplay? display = null)
     {

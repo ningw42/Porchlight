@@ -48,7 +48,8 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
                 failure ??= $"Unexpected attach: {sessionId.Value}";
                 return new ScriptedAttachment(sessionId, output, new(AttachmentEndKind.Unavailable, failure));
             }
-            if (display == null || display != launchDisplay) failure ??= "Attach did not use the resolved launch colors";
+            if (display?.Cell == null || display with { Cell = null } != launchDisplay)
+                failure ??= "Expected resolved launch colors and measured cell pixels on attach";
             return attachments[sessionId] = new(sessionId, output, null, display);
         }
     }

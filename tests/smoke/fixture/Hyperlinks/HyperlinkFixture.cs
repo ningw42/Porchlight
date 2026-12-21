@@ -12,6 +12,10 @@ public sealed partial class MainWindow
 {
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true)]
     static extern int ActivateFixtureLink(nint host);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true)]
+    static extern int ZoomFixture(nint host, int step);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true)]
+    static extern int ScaleFixture(nint host, float offset);
 
     TaskCompletionSource<string>? processed;
     string? shellDigest;
@@ -48,6 +52,36 @@ public sealed partial class MainWindow
             using var writer = new StreamWriter(pipe) { AutoFlush = true };
             while (await reader.ReadLineAsync(stop) is { } command)
             {
+                if (command is "zoom-in" or "zoom-out")
+                {
+                    var view = cardView ?? viewerHost!;
+                    using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
+                    int step = command == "zoom-in" ? 1 : -1;
+                    Marshal.ThrowExceptionForHR(ZoomFixture(host.ThisPtr, step));
+                    // Direct ControlInteractivity input bypasses the bubbling XAML wheel event.
+                    view.TrackZoom(step);
+                    await writer.WriteLineAsync("ok");
+                    continue;
+                }
+                if (command is "scale" or "restore-scale")
+                {
+                    foreach (var view in roots.Values.Append(cardView!))
+                    {
+                        using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
+                        Marshal.ThrowExceptionForHR(ScaleFixture(host.ThisPtr, command == "scale" ? 0.5f : 0));
+                    }
+                    await writer.WriteLineAsync("ok");
+                    continue;
+                }
+                if (command is "spacing" or "restore-spacing")
+                {
+                    var options = terminalOptions.Current;
+                    ApplyLiveTerminalOptions(command == "spacing"
+                        ? options with { Font = options.Font with { CellWidth = "1.3", CellHeight = "1.2" } }
+                        : options);
+                    await writer.WriteLineAsync("ok");
+                    continue;
+                }
                 if (command is "hold-hidden" or "hold-exit")
                 {
                     // Hold the real attachment callback after native delivery, without blocking the UI thread.
@@ -76,9 +110,14 @@ public sealed partial class MainWindow
                     }
                     continue;
                 }
-                if (command == "fail-close")
+                if (command == "check-fault-cleared")
                 {
-                    BackstageHost.Tag = "fail-close";
+                    await writer.WriteLineAsync(BackstageHost.Tag == null ? "ok" : "fault still armed");
+                    continue;
+                }
+                if (command is "fail-close" or "fail-mount")
+                {
+                    BackstageHost.Tag = command;
                     await writer.WriteLineAsync("armed");
                     continue;
                 }

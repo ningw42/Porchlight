@@ -11,12 +11,24 @@ function Refuse($id) {
 function WriteFrame([uint32]$channel, [byte]$kind, [byte[]]$bytes) {
     $writer.Write($channel); $writer.Write($kind); $writer.Write($bytes.Length); $writer.Write($bytes)
 }
-function DisplayColors($display) {
+function DisplayColors($display, $fields) {
     $colors = $display.fg, $display.bg, $display.cursor -join ' '
-    if (@($display.PSObject.Properties).Count -ne 3 -or $colors -cnotmatch '^#[0-9a-f]{6}( #[0-9a-f]{6}){2}\z') {
-        throw 'Expected complete lowercase fg, bg and cursor colors without cell pixels'
+    if (@($display.PSObject.Properties).Count -ne $fields -or $colors -cnotmatch '^#[0-9a-f]{6}( #[0-9a-f]{6}){2}\z') {
+        throw "Expected complete lowercase fg, bg and cursor colors in a $fields-field display"
     }
     $colors
+}
+function SetViewerDisplay($view, $display, [switch]$Attach) {
+    $colors = DisplayColors $display 4
+    $cell = $display.cell
+    if ($cell -isnot [array] -or $cell.Count -ne 2 -or $cell[0] -isnot [long] -or $cell[1] -isnot [long] -or
+        $cell[0] -le 0 -or $cell[1] -le 0) { throw 'Expected positive integer cell pixels [width, height]' }
+    $pixels = $cell -join 'x'
+    if ($Attach) { $view.factsCount = 0 }
+    elseif ($colors -ceq $view.colors -and $pixels -ceq $view.cell) { throw 'Duplicate FACTS' }
+    else { $view.factsCount++ }
+    $view.colors = $colors
+    $view.cell = $pixels
 }
 function PaintCells($view, [bool]$wide = $false) {
     # Keep row one for the banner. Cyan marks the leading cells, magenta the body. Only a
@@ -417,9 +429,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                 }
             }
             5 {
-                $colors = DisplayColors ($utf8.GetString($body) | ConvertFrom-Json)
-                if ($colors -ceq $view.colors) { throw "Duplicate FACTS on channel $channel" }
-                $view.colors = $colors
+                SetViewerDisplay $view ($utf8.GetString($body) | ConvertFrom-Json)
             }
             default { throw "Unexpected frame kind $kind on channel $channel" }
         }
@@ -462,7 +472,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                 $auxiliary = $granted; $view = $slot; $view.activeAddress = $address
             }
             $slot.nextTerminal = $null
-            $view.colors = DisplayColors $request.params.display
+            SetViewerDisplay $view $request.params.display -Attach
             $view.columns = $request.params.cols; $view.rows = $request.params.rows
             $result = @{ channel=$granted; terminal=$targets[$address]; automatic_input=[bool]$state.automaticInput }
             if ($slot.holdAttach) {
@@ -475,7 +485,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
         'terminal.run' {
             if (!$state.supportsRun -or !$state.expectRun -or $run) { throw 'Unexpected or duplicate terminal.run' }
             $run = $state.expectRun; $state.expectRun = $null
-            $state.runColors = DisplayColors $request.params.display
+            $state.runColors = DisplayColors $request.params.display 3
             $p = $request.params; $keys = $p.PSObject.Properties.Name
             if ('argv' -in $keys -or 'line' -in $keys -or $p.keep -isnot [bool] -or !$p.keep -or
                 $p.no_parent -isnot [bool] -or !$p.no_parent) { throw 'Expected a kept, parentless default shell' }

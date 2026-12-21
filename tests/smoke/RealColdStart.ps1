@@ -4,7 +4,7 @@
 # Stops ONLY the verified scratch core via direct RPC on its original pipe, and retains scratch state on uncertain teardown.
 [CmdletBinding()]
 param(
-    [switch]$CheckColors,
+    [switch]$CheckDisplay,
     [ValidateSet('Debug','Release')][string]$Configuration = 'Debug',
     [ValidateSet('ARM64','x64')][string]$Platform = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 )
@@ -211,7 +211,7 @@ try {
         throw "Connected to $connectedGroupId, but never observed '$startingStatus' during cold start."
     }
 
-    if ($CheckColors) { & "$PSScriptRoot/fixture/RealColors.ps1" }
+    if ($CheckDisplay) { & "$PSScriptRoot/fixture/RealDisplay.ps1" }
 
     Check-Owner $viewer.MainWindowHandle $viewer.Id
     if (!$viewer.CloseMainWindow() -or !$viewer.WaitForExit(6000)) {
