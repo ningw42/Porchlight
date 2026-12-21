@@ -13,7 +13,7 @@ public sealed partial class MainWindow
 {
     // Only the ready pane is being viewed. A selection still waiting to attach is not seen.
     TerminalSessionId? viewed, shownViewed;
-    TerminalSessionId? ReadyPane => viewerHost?.Mounted?.Retiring == false ? viewed : null;
+    TerminalSessionId? ReadyPane => terminalViewHost?.Mounted?.Retiring == false ? viewed : null;
     bool mainActive, settingsActive;
 
     void SizeAttentionBadge(object sender, SizeChangedEventArgs e)
@@ -43,15 +43,15 @@ public sealed partial class MainWindow
             presenter.Restore();
         PInvoke.SetForegroundWindow((HWND)WinRT.Interop.WindowNative.GetWindowHandle(this));
         if (activation is not NotificationActivation.Navigate target || requested != target.SessionId) return;
-        if (ReadyPane == target.SessionId) RestorePaneFocus(viewerHost?.Mounted);
-        else focusOnReady = (activeToken, WorkspaceFocus());
+        if (ReadyPane == target.SessionId) RestorePaneFocus(terminalViewHost?.Mounted);
+        else focusOnReady = (activeToken, WindowFocusMarker());
     }
 
     void ShowUnavailable(string message)
     {
-        viewerNotice = (message, StatusScope.Sidebar);
+        terminalViewNotice = (message, StatusScope.Sidebar);
         ShowStatus(message);
-        UpdateWorkspaceStatus(oneShot: true);
+        UpdatePaneStatus(oneShot: true);
     }
 
     void JumpTo(TerminalSessionId id)
@@ -65,9 +65,9 @@ public sealed partial class MainWindow
         Apply(selection.FocusPane(id));
         DismissCard();
         if (Status.Text == NotificationCenter.StaleSessionNotice) ShowStatus();
-        if (viewerNotice.Text == NotificationCenter.StaleSessionNotice) viewerNotice = default;
+        if (terminalViewNotice.Text == NotificationCenter.StaleSessionNotice) terminalViewNotice = default;
         ExpandMachine(selection.Machine!.Value);
-        if (viewed == id && mainActive) RestorePaneFocus(viewerHost?.Mounted);
+        if (viewed == id && mainActive) RestorePaneFocus(terminalViewHost?.Mounted);
     }
 
     void SyncNotifications()

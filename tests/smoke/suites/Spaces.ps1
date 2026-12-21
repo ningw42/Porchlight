@@ -66,7 +66,7 @@ function CheckLateCreate($terminals, $address) {
     [void](WaitFor 'delayed launch notice in the sidebar' {
         $s = FindId Status
         $s -and !$s.Current.IsOffscreen -and !$s.Current.BoundingRectangle.IsEmpty -and
-            $s.Current.BoundingRectangle.Right -le (FindId WorkspaceFrame).Current.BoundingRectangle.Left -and
+            $s.Current.BoundingRectangle.Right -le (FindId TerminalArea).Current.BoundingRectangle.Left -and
             $s.Current.Name -ceq 'Still waiting for the new shell. Check the machine before trying again.'
     })
     CheckViewerTabs $terminals $address
@@ -329,7 +329,7 @@ function CheckGroupOrder($expected) {
     if (($groups -join ',') -cne $expected) { throw "Wrong machine order: $($groups -join ',')" }
 }
 
-function EmptyWorkspace {
+function EmptyTerminalArea {
     $strip = FindId TerminalTabs
     $strip -and !$strip.Current.IsEnabled -and !(FindId AddButton $strip) -and
         !$strip.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::TabItem)) -and
@@ -369,7 +369,7 @@ Invoke-SmokeFixture -BeforeConnect {
         $caption = $stateName.Replace('_',' ')
         [void](WaitFor "lab $caption with no live tabs or viewers" {
             (FindId MachineGroup-core-lab).Current.Name -ceq "lab, $caption" -and !(FindId Spaces-core-lab) -and
-                !$state.roots['core-lab/t2'] -and !$state.roots['core-lab/t3'] -and (EmptyWorkspace)
+                !$state.roots['core-lab/t2'] -and !$state.roots['core-lab/t3'] -and (EmptyTerminalArea)
         })
         $action = if ($stateName -eq 'needs_login') { 'hc machine login lab' } else { 'hc machine ls' }
         $status = (FindId Status).Current.Name
@@ -377,9 +377,9 @@ Invoke-SmokeFixture -BeforeConnect {
             throw "Expected $action after $stateName, got '$status'"
         }
         $toggle.Toggle()
-        [void](WaitFor 'same offline guidance with sidebar hidden' { (FindId WorkspaceStatus).Current.Name -ceq $status })
+        [void](WaitFor 'same offline guidance with sidebar hidden' { (FindId PaneStatus).Current.Name -ceq $status })
         $toggle.Toggle()
-        [void](WaitFor 'offline guidance returns to the sidebar' { (FindId Status).Current.Name -ceq $status -and !(FindId WorkspaceStatus) })
+        [void](WaitFor 'offline guidance returns to the sidebar' { (FindId Status).Current.Name -ceq $status -and !(FindId PaneStatus) })
         AuthorizeAttach core-lab/t3
         SendMachineEdit reconnect core-lab
         CheckScope core-lab Second $second core-lab/t3
@@ -389,7 +389,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # A recovery in the background must not reselect, attach, or move typing focus.
     SendMachineEdit drop core-lab -Status needs_login
-    [void](WaitFor 'lab offline again' { !$state.roots['core-lab/t3'] -and (EmptyWorkspace) })
+    [void](WaitFor 'lab offline again' { !$state.roots['core-lab/t3'] -and (EmptyTerminalArea) })
     SelectSpace core-local Work $localWork t74
     SendMachineEdit reconnect core-lab
     [void](WaitFor 'saved lab spaces restored in the background' { SpaceItem core-lab Second })
@@ -435,7 +435,7 @@ Invoke-SmokeFixture -BeforeConnect {
     SendMachineEdit remove core-studio
     [void](WaitFor 'selected machine removed, both Roots retired and no stale selection or notice' {
         !(FindId MachineGroup-core-studio) -and !$state.roots['core-studio/t74'] -and !$state.roots['core-studio/t76'] -and
-            (EmptyWorkspace) -and (StatusHidden) -and !(SpacePattern core-local Work).Current.IsSelected
+            (EmptyTerminalArea) -and (StatusHidden) -and !(SpacePattern core-local Work).Current.IsSelected
     })
     if (IsExpanded core-extra) { throw 'Removing studio expanded extra' }
     SelectSpace core-local Work $localWork t74

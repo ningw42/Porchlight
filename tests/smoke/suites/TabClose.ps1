@@ -3,7 +3,7 @@ using namespace System.Windows.Automation
 function SidebarStatus {
     $status = FindId Status
     if ($status -and !$status.Current.IsOffscreen -and !$status.Current.BoundingRectangle.IsEmpty -and
-        $status.Current.BoundingRectangle.Right -le (FindId WorkspaceFrame).Current.BoundingRectangle.Left) { $status.Current.Name }
+        $status.Current.BoundingRectangle.Right -le (FindId TerminalArea).Current.BoundingRectangle.Left) { $status.Current.Name }
 }
 # Click × on the tab for $route. The fixture accepts one terminal.kill for exactly that route and
 # sends the signals in -Now at once: catalog removal (finished), stream CLOSE, accept or refuse.
@@ -43,7 +43,7 @@ Invoke-SmokeFixture -BeforeConnect {
     if ((SidebarStatus) -cne $notice) { throw 'Opening a card cleared an unrelated close refusal' }
     $toggle.Toggle()
     [void](WaitFor 'collapsed sidebar after close refusal' { !(FindId MachineBrowser) })
-    if (FindId WorkspaceStatus) { throw 'A close refusal was replayed as an attachment failure' }
+    if (FindId PaneStatus) { throw 'A close refusal was replayed as an attachment failure' }
 }
 
 Invoke-SmokeFixture -BeforeConnect {

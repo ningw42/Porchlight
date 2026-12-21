@@ -3,7 +3,7 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core.Tests;
 
-public partial class WorkspaceSelectionTests
+public partial class WindowSelectionTests
 {
     static readonly MultiplexerCapabilities Full = new(true, true, true);
     static readonly TabSnapshot Third = new(NewTab, Work, "Private title", "Third", new PaneNode(First));
@@ -56,7 +56,7 @@ public partial class WorkspaceSelectionTests
         var remaining = Strip with { Tabs = [Edit, Third] };
         if (streamFirst)
         {
-            Cleared(window.AttachmentEnded(token, Exited, focused), new NoticeTransition.Show("Program exited.", NoticeScope.Workspace));
+            Cleared(window.AttachmentEnded(token, Exited, focused), new NoticeTransition.Show("Program exited.", NoticeScope.Pane));
             Assert.IsNull(window.Tab);
             Publish(remaining);
         }
@@ -70,9 +70,9 @@ public partial class WorkspaceSelectionTests
             focused ? HandoffFocus.FromPane : HandoffFocus.None);
         Assert.AreNotEqual(token, next.Token);
         Kept(window.AttachmentEnded(token, Exited, true));
-        Kept(window.ViewerHostingFailed(token, "Stale."));
+        Kept(window.TerminalViewHostingFailed(token, "Stale."));
         Assert.AreEqual(First, window.Focus);
-        Cleared(window.ViewerHostingFailed(next.Token, "Could not host."), new NoticeTransition.Show("Could not host."));
+        Cleared(window.TerminalViewHostingFailed(next.Token, "Could not host."), new NoticeTransition.Show("Could not host."));
         Assert.IsNull(window.Tab);
     }
 
@@ -113,7 +113,7 @@ public partial class WorkspaceSelectionTests
         window.FocusPane(First);
         window.BeginCloseTab(Editor);
         Publish(Project with { Tabs = [Split, Run] });
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         Assert.IsNull(window.Focus);
         mux.Closes[Editor].SetResult(refused ? new CloseResult.Failed("Refused.") : new CloseResult.Accepted());
         if (refused)
@@ -157,10 +157,10 @@ public partial class WorkspaceSelectionTests
                 backstage ? [new(Right, Remote)] : [], [], disownedSessions: backstage ? [] : [Right]));
         }
         Publish(remaining); // Overtake the only revision that explains the loss.
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         Assert.IsNull(window.Tab);
         Cleared(window.AttachmentEnded(token, new(AttachmentEndKind.Unavailable, "Detached."), true),
-            new NoticeTransition.Show("Detached.", NoticeScope.Workspace));
+            new NoticeTransition.Show("Detached.", NoticeScope.Pane));
         Kept(window.Refresh());
     }
 
@@ -196,7 +196,7 @@ public partial class WorkspaceSelectionTests
             window.BeginCloseTab(Editor);
             if (outcome == "early") mux.Closes[Editor].SetResult(new CloseResult.Accepted());
             Cleared(window.AttachmentEnded(token, new(kind, "Stream lost."), true),
-                new NoticeTransition.Show("Stream lost.", NoticeScope.Workspace));
+                new NoticeTransition.Show("Stream lost.", NoticeScope.Pane));
             if (outcome != "early")
                 mux.Closes[Editor].SetResult(outcome == "late" ? new CloseResult.Accepted() : new CloseResult.Failed("No."));
             Kept(window.Refresh());
@@ -210,7 +210,7 @@ public partial class WorkspaceSelectionTests
     public void BackgroundClosesAreIndependentAcrossStripDisplacementAndUnrelatedFeedbackSurvivesRefocus()
     {
         using var window = OpenWindow();
-        mux.Publish(WritableWorkspace());
+        mux.Publish(WritableSnapshot());
         window.Refresh();
         Assert.IsFalse(window.CanCloseTab(Editor));
         Kept(window.BeginCloseTab(Editor));
@@ -263,7 +263,7 @@ public partial class WorkspaceSelectionTests
         else window.AttachmentEnded(token, Exited, true);
         Publish(Above, Checking);
         var checking = window.Refresh();
-        if (accepted) Assert.IsInstanceOfType<ViewerTransition.Release>(checking.Viewer);
+        if (accepted) Assert.IsInstanceOfType<TerminalViewTransition.Release>(checking.TerminalView);
         Assert.AreEqual(Work, window.Space);
         Assert.IsNull(window.Focus);
         Publish(Above, Empty with { Id = new("gone") }, Checking, Recovering, Below);
@@ -324,7 +324,7 @@ public partial class WorkspaceSelectionTests
         var token = Selected(Left, window.EnterSpace(Remote, Work)).Token;
         if (kind != AttachmentEndKind.Exited) window.BeginCloseTab(Editor);
         Publish(Below, Above, Recovering);
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         var change = window.AttachmentEnded(token, kind == AttachmentEndKind.Detached ? Detached : new(kind, "Ended."), false);
         if (kind == AttachmentEndKind.Exited) Selected(First, change, HandoffFocus.None);
         else
@@ -344,11 +344,11 @@ public partial class WorkspaceSelectionTests
         var token = Selected(Left, window.Refresh()).Token;
         window.BeginCloseTab(Editor);
         Publish(Below);
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         mux.Closes[Editor].SetResult(new CloseResult.Failed("No."));
         Kept(window.Refresh());
         var kind = disconnected ? AttachmentEndKind.Disconnected : AttachmentEndKind.Unavailable;
-        Cleared(window.AttachmentEnded(token, new(kind, "Lost."), true), new NoticeTransition.Show("Lost.", NoticeScope.Workspace));
+        Cleared(window.AttachmentEnded(token, new(kind, "Lost."), true), new NoticeTransition.Show("Lost.", NoticeScope.Pane));
         Assert.IsNull(window.Space);
     }
 
@@ -377,13 +377,13 @@ public partial class WorkspaceSelectionTests
         if (pruned)
         {
             Publish(Below);
-            Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+            Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         }
         window.BeginCreateSpace(Remote);
         mux.Launch.SetResult(new CreateResult.Failed("Failed."));
         mux.Closes[Editor].SetResult(new CloseResult.Accepted());
         if (!pruned) Publish(Project with { Tabs = [Run] }, Below);
-        Assert.IsFalse(window.Refresh().Viewer is ViewerTransition.Select);
+        Assert.IsFalse(window.Refresh().TerminalView is TerminalViewTransition.Select);
         Assert.IsNull(window.Focus);
     }
 
@@ -404,7 +404,7 @@ public partial class WorkspaceSelectionTests
         }
         Publish(Project with { Tabs = [Run] }, Below);
         mux.Closes[Editor].SetResult(new CloseResult.Accepted());
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         Assert.IsNull(window.Focus);
     }
 
@@ -454,7 +454,7 @@ public partial class WorkspaceSelectionTests
         if (loss == "pruned")
         {
             Publish(Below);
-            Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+            Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         }
         var before = mux.CurrentSnapshot;
         mux.Publish(loss switch {
@@ -464,7 +464,7 @@ public partial class WorkspaceSelectionTests
         });
         mux.Closes[Editor].SetResult(new CloseResult.Accepted());
         Publish(Project with { Tabs = [Run] }, Below);
-        Assert.IsFalse(window.Refresh().Viewer is ViewerTransition.Select);
+        Assert.IsFalse(window.Refresh().TerminalView is TerminalViewTransition.Select);
         Assert.IsNull(window.Focus);
     }
 
@@ -479,7 +479,7 @@ public partial class WorkspaceSelectionTests
         if (!dispose)
         {
             mux.Publish(MultiplexerSnapshot.Ended("Offline."));
-            Cleared(window.Refresh(), new NoticeTransition.Show("Offline.", NoticeScope.Workspace));
+            Cleared(window.Refresh(), new NoticeTransition.Show("Offline.", NoticeScope.Pane));
         }
         window.Dispose();
         int before = wakes;
@@ -507,13 +507,13 @@ public partial class WorkspaceSelectionTests
         window.Refresh();
         window.BeginCloseTab(Editor);
         Publish(Project with { Tabs = [Edit with { Layout = new PaneNode(First) }, Run] });
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         clock.Advance(TimeSpan.FromSeconds(10));
         Kept(window.Refresh(), new NoticeTransition.Show("Still waiting to close this tab. Check the machine before trying again."));
         mux.Closes[Editor].SetResult(new CloseResult.Accepted());
         mux.Publish(mux.CurrentSnapshot.Next(Full, [RemoteMachine with { Spaces = [Project with { Tabs = [Run] }] }],
             [new(Prompt, Remote, "")], [], [], disownedSessions: [First]));
-        Assert.IsFalse(window.Refresh().Viewer is ViewerTransition.Select);
+        Assert.IsFalse(window.Refresh().TerminalView is TerminalViewTransition.Select);
         Assert.IsNull(window.Focus);
     }
 
@@ -545,7 +545,7 @@ public partial class WorkspaceSelectionTests
         mux.Publish(mux.CurrentSnapshot.Next(Full, [RemoteMachine with { Spaces = [partial] }],
             [new(survivor, Remote, ""), new(Prompt, Remote, "")], [], [], disownedSessions: [focusedLeaf ? Left : Right]));
         Publish(Project with { Tabs = [Run] });
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         Assert.IsNull(window.Focus);
     }
 
@@ -562,7 +562,7 @@ public partial class WorkspaceSelectionTests
         else
         {
             Publish(Project with { Tabs = [Run, Edit with { Layout = new PaneNode(Right) }] });
-            Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+            Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
             window.AttachmentEnded(token, Detached, true);
         }
         mux.Closes[Editor].SetResult(new CloseResult.Failed("Busy."));
@@ -596,7 +596,7 @@ public partial class WorkspaceSelectionTests
         window.BeginCloseTab(Editor);
         mux.Closes[Editor].SetResult(new CloseResult.Accepted());
         Publish(Checking, Below);
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         Publish(Alone, Below);
         Publish(Below);
         Kept(window.Refresh());
@@ -612,7 +612,7 @@ public partial class WorkspaceSelectionTests
         window.BeginCloseTab(Editor);
         Publish(Project with { Tabs = [Run] });
         Kept(window.Refresh());
-        window.ViewerHostingFailed(token, "No longer placed.");
+        window.TerminalViewHostingFailed(token, "No longer placed.");
         mux.Closes[Editor].SetResult(new CloseResult.Accepted());
         Selected(Prompt, window.Refresh(), HandoffFocus.FromClose);
     }
@@ -628,7 +628,7 @@ public partial class WorkspaceSelectionTests
         var token = Selected(Left, window.Refresh()).Token;
         var offline = live.Next(Full, [owner with { Spaces = [] }, executor with { State = MachineState.Unavailable }], [], [], []);
         mux.Publish(offline);
-        Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         window.AttachmentEnded(token, Detached, false);
         mux.Publish(offline.Next(Full, live.Machines, live.Sessions.Values, [], []));
         Selected(Left, window.Refresh(), renew: true);
@@ -699,14 +699,14 @@ public partial class WorkspaceSelectionTests
             wholeTab ? [new(Prompt, Remote, "")] : [new(Left, Remote, ""), new(Prompt, Remote, "")],
             [], [], disownedSessions: wholeTab ? [Left, Right] : [Right]));
         mux.Closes[Editor].SetResult(new CloseResult.Failed("Busy."));
-        if (wholeTab) Assert.IsInstanceOfType<ViewerTransition.Release>(window.Refresh().Viewer);
+        if (wholeTab) Assert.IsInstanceOfType<TerminalViewTransition.Release>(window.Refresh().TerminalView);
         else Kept(window.Refresh(), new NoticeTransition.Show("Could not confirm closing this tab. Busy."));
 
         Publish(remaining); // The disownment edge is gone before the attachment reports its exit.
         var change = window.AttachmentEnded(token, Exited, true);
         if (wholeTab)
         {
-            Cleared(change, new NoticeTransition.Show("Program exited.", NoticeScope.Workspace));
+            Cleared(change, new NoticeTransition.Show("Program exited.", NoticeScope.Pane));
             Assert.IsNull(window.Focus);
         }
         else Selected(Prompt, change, HandoffFocus.FromPane);

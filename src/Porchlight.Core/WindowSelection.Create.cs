@@ -2,7 +2,7 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-public sealed partial class WorkspaceSelection
+public sealed partial class WindowSelection
 {
     sealed record Creation(MachineId? Machine, SpaceId? Space);
     Creation? creation;
@@ -18,13 +18,13 @@ public sealed partial class WorkspaceSelection
     public bool CanCreateTab(SpaceId space) => Snapshot.Capabilities.CanCreateTab &&
         Snapshot.FindSpace(space) is { } target && CanCreateOn(target.MachineId);
 
-    public WorkspaceTransition BeginCreateSpace(MachineId machine)
+    public WindowTransition BeginCreateSpace(MachineId machine)
     {
         if (CanCreateSpace(machine)) Begin(new(machine, null));
         return Finish();
     }
 
-    public WorkspaceTransition BeginCreateTab(SpaceId space)
+    public WindowTransition BeginCreateTab(SpaceId space)
     {
         if (CanCreateTab(space)) Begin(new(null, space));
         return Finish();

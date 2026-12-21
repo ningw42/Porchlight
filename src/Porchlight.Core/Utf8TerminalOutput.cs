@@ -3,8 +3,8 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-// One decoder per TermControl view. Only a confirmed exit flushes an incomplete scalar.
-public sealed class TermControlOutput(CursorBlinkStream stream) : ITerminalOutput
+// One decoder per terminal view. Only a confirmed exit flushes an incomplete scalar.
+public sealed class Utf8TerminalOutput(CursorBlinkStream stream) : ITerminalOutput
 {
     readonly Decoder decoder = Encoding.UTF8.GetDecoder();
 

@@ -2,7 +2,7 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-public sealed partial class WorkspaceSelection : IDisposable
+public sealed partial class WindowSelection : IDisposable
 {
     public const string CreationSlowNotice = "Still waiting for the new shell. Check the machine before trying again.";
     static readonly TimeSpan FeedbackWait = TimeSpan.FromSeconds(10);
@@ -57,7 +57,7 @@ public sealed partial class WorkspaceSelection : IDisposable
     volatile Action? wake;
     readonly Deadline settlingDeadline, creationFeedbackDeadline;
 
-    public WorkspaceSelection(IMultiplexer multiplexer, TimeProvider time, Action wake, bool browse = false)
+    public WindowSelection(IMultiplexer multiplexer, TimeProvider time, Action wake, bool browse = false)
     {
         this.multiplexer = multiplexer;
         this.time = time;
@@ -83,15 +83,15 @@ public sealed partial class WorkspaceSelection : IDisposable
     long nextToken;
     long? observed;
 
-    // A fold can cross several destinations. Only the final viewer and notice reach the window.
-    ViewerTransition viewer = new ViewerTransition.Keep();
+    // A fold can cross several destinations. Only the final terminal view and notice reach the window.
+    TerminalViewTransition terminalView = new TerminalViewTransition.Keep();
     NoticeTransition notice = new NoticeTransition.Keep();
     TerminalSessionId? card;
 
-    WorkspaceTransition Finish()
+    WindowTransition Finish()
     {
-        var change = new WorkspaceTransition(Snapshot, viewer, notice, card);
-        viewer = new ViewerTransition.Keep();
+        var change = new WindowTransition(Snapshot, terminalView, notice, card);
+        terminalView = new TerminalViewTransition.Keep();
         notice = new NoticeTransition.Keep();
         card = null;
         return change;
@@ -112,7 +112,7 @@ public sealed partial class WorkspaceSelection : IDisposable
         Wake();
     }
 
-    public WorkspaceTransition Refresh()
+    public WindowTransition Refresh()
     {
         Fold();
         if (connected)
@@ -160,7 +160,7 @@ public sealed partial class WorkspaceSelection : IDisposable
         {
             CancelRequests();
             Enter(null, null);
-            notice = new NoticeTransition.Show(Snapshot.Status!, connected ? NoticeScope.Workspace : NoticeScope.Sidebar);
+            notice = new NoticeTransition.Show(Snapshot.Status!, connected ? NoticeScope.Pane : NoticeScope.Sidebar);
             connected = false;
             return;
         }
@@ -255,7 +255,7 @@ public sealed partial class WorkspaceSelection : IDisposable
         settlingDeadline.Cancel();
     }
 
-    public WorkspaceTransition EnterBackstage()
+    public WindowTransition EnterBackstage()
     {
         CancelStartup();
         if (slowNotice) notice = new NoticeTransition.Clear(CreationSlowNotice);
@@ -263,7 +263,7 @@ public sealed partial class WorkspaceSelection : IDisposable
         return Finish();
     }
 
-    public WorkspaceTransition EnterSpace(MachineId? machine, SpaceId? space = null)
+    public WindowTransition EnterSpace(MachineId? machine, SpaceId? space = null)
     {
         DisarmCreation();
         var owner = machine is { } id ? Snapshot.FindMachine(id) : null;
@@ -272,13 +272,13 @@ public sealed partial class WorkspaceSelection : IDisposable
         return Finish();
     }
 
-    public WorkspaceTransition ChooseTab(TabId tab)
+    public WindowTransition ChooseTab(TabId tab)
     {
         if (Snapshot.FindTab(tab) is { } page) ChoosePane(Snapshot.FindSpace(page.SpaceId)!, page);
         return Finish();
     }
 
-    public WorkspaceTransition FocusPane(TerminalSessionId pane)
+    public WindowTransition FocusPane(TerminalSessionId pane)
     {
         if (Snapshot.FindPlacement(pane) is { } live) ChoosePane(live.Space, live.Tab, pane);
         return Finish();
@@ -298,7 +298,7 @@ public sealed partial class WorkspaceSelection : IDisposable
         exit = null;
         Tab = null;
         Focus = null;
-        viewer = new ViewerTransition.Clear();
+        terminalView = new TerminalViewTransition.Clear();
         if (slowNotice) return;
         creationNotice = null;
         notice = new NoticeTransition.Clear();
@@ -329,9 +329,9 @@ public sealed partial class WorkspaceSelection : IDisposable
             Snapshot.FindPlacement(previous)?.Tab.Id == tab.Id) pane = previous;
         Tab = last.Tabs[space.Id] = tab.Id;
         Focus = last.Panes[tab.Id] = pane ?? tab.Layout.FirstPane();
-        var token = new ViewerToken(++nextToken);
+        var token = new TerminalViewToken(++nextToken);
         exit = new(tab, space, Snapshot.FindMachine(space.MachineId)!, Snapshot.FindSession(Focus.Value)!, token, Snapshot.Revision);
-        viewer = new ViewerTransition.Select(Focus.Value, token, focus, renew, expandMachine);
+        terminalView = new TerminalViewTransition.Select(Focus.Value, token, focus, renew, expandMachine);
     }
 
     void CancelRequests()

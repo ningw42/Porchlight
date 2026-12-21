@@ -36,12 +36,12 @@ Invoke-SmokeFixture -Test {
     # The fixture banner starts in row 1, column 1. Check the rendered cell and the
     # control bounds separately so either terminal padding or an outer inset is caught.
     $text = WaitForTerminalText PaneHost $root "Fixture $address"
-    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $frame = (FindId TerminalArea).Current.BoundingRectangle
     $pane = $text.DocumentRange.GetEnclosingElement().Current.BoundingRectangle
     $first = $text.DocumentRange.FindText('F', $false, $false).GetBoundingRectangles()
     if ($pane -ne $frame -or $first.Count -ne 1 -or [Math]::Abs($first[0].Left - $frame.Left) -gt 1 -or
         [Math]::Abs($first[0].Top - $frame.Top) -gt 1) {
-        throw "Expected a flush terminal and first cell: workspace $frame, terminal $pane, first cell $first"
+        throw "Expected a flush terminal and first cell: terminal area $frame, terminal $pane, first cell $first"
     }
 
     $cell = TerminalCellPixels $text 'Fixture'

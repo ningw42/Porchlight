@@ -9,7 +9,7 @@ using Windows.Foundation.Collections;
 
 namespace Porchlight.App;
 
-// One native control owns one attachment, never the gateway or the program.
+// One native control owns one attachment, never the multiplexer or the program.
 internal sealed partial class PaneConnection : ITerminalConnection
 {
     [ThreadStatic] static PaneConnection? dispatching;
@@ -52,10 +52,10 @@ internal sealed partial class PaneConnection : ITerminalConnection
             if (releasing || State != ConnectionState.NotConnected) return;
             State = ConnectionState.Connecting;
             // TermControl has installed its output handler and initialized the renderer.
-            // No native work runs inline here, nor can the first DATA beat the initial mode.
+            // No native work runs inline here, and the initial mode precedes the first terminal output.
             _ = ObserveLocal(output.StartAsync());
             sent = size;
-            attachment = stream = multiplexer.Attach(target, size, new TermControlOutput(output), display);
+            attachment = stream = multiplexer.Attach(target, size, new Utf8TerminalOutput(output), display);
         }
         bool ok = await stream.Ready;
         lock (gate)
@@ -78,7 +78,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
     internal void SetCursorBlink(bool enabled) => _ = ObserveLocal(output.SetCursorBlinkAsync(enabled));
 
     // An optional idle paint on a retiring renderer must not end the session (or
-    // throw on the UI thread). A remote render failure retires only its lease.
+    // throw on the UI thread). A remote render failure retires only its attachment.
     static async Task ObserveLocal(Task attempt)
     {
         try { await attempt.ConfigureAwait(false); }

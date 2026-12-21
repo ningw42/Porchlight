@@ -341,7 +341,7 @@ public class CursorBlinkStreamTests
     public async Task SplitUtf8ReachesTheBlinkStreamAsWholeScalarsAndFlushesOnlyAtExit()
     {
         var (stream, calls) = await StartRecording();
-        ITerminalOutput output = new TermControlOutput(stream);
+        ITerminalOutput output = new Utf8TerminalOutput(stream);
         output.Write("A"u8);
         output.Write([0xf0, 0x9f]);
         await stream.SetCursorBlinkAsync(false);
@@ -364,7 +364,7 @@ public class CursorBlinkStreamTests
             if (text.EndsWith('n')) calls.Add("automatic reply");
         }, null);
         await stream.StartAsync();
-        ITerminalOutput output = new TermControlOutput(stream);
+        ITerminalOutput output = new Utf8TerminalOutput(stream);
         output.Write("\x1b[6"u8);
         await stream.SetCursorBlinkAsync(false);
         output.Write("n\x1b[6n"u8);

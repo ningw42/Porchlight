@@ -19,7 +19,7 @@ public sealed partial class MainWindow
     bool? maximizedChrome;
     NonClientRegionKind? pressedCaption;
 
-    // At an open sidebar, align the tab fill and clip its 4-DIP overhang at the workspace edge.
+    // At an open sidebar, align the tab fill and clip its 4-DIP overhang at the terminal area edge.
     // Clip the strip, not each tab, so tabs away from the sidebar retain both curves.
     readonly RectangleGeometry tabViewportClip = new();
     RectangleGeometry? TabStripClip(bool? paneOpen) => paneOpen == true ? tabViewportClip : null;
@@ -81,7 +81,7 @@ public sealed partial class MainWindow
     }
 
     // Keyboard and automation invoke the same system commands as a native caption click,
-    // including the cancellable WM_CLOSE path that detaches the active viewer.
+    // including the cancellable WM_CLOSE path that detaches the active terminal view.
     void CaptionButtonClicked(object sender, RoutedEventArgs e)
     {
         var button = (Button)sender;

@@ -16,10 +16,10 @@ internal sealed record BackstageScope(MachineId MachineId, SpaceId? SpaceId = nu
 
 internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<BackstageChoice>(rows)
 {
-    public string Header => this[0].RootTitle ?? "Closed Terminals";
+    public string Header => this[0].PaneTitle ?? "Closed Terminals";
 }
 
-internal sealed record BackstageChoice(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane, string? RootTitle,
+internal sealed record BackstageChoice(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane, string? PaneTitle,
     string Path, MachineSnapshot? ExecutionMachine, bool Current)
 {
     public string Title => Session.Title;
@@ -71,11 +71,11 @@ public sealed partial class BackstagePicker : Grid
         }
         items = entries.Select(entry =>
         {
-            var root = entry.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Title : null;
+            var paneTitle = entry.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Title : null;
             var path = string.Join(" › ", Ancestors(snapshot, entry).Select(parent => snapshot.Sessions[parent].Title));
             var session = snapshot.Sessions[entry.SessionId];
             var machine = session.ExecutionMachineId == entry.OriginMachineId ? null : snapshot.FindMachine(session.ExecutionMachineId);
-            return new BackstageChoice(session, entry.OriginPaneSessionId, root, path, machine, entry.SessionId == current);
+            return new BackstageChoice(session, entry.OriginPaneSessionId, paneTitle, path, machine, entry.SessionId == current);
         }).ToArray();
         Filter();
     }
@@ -99,7 +99,7 @@ public sealed partial class BackstagePicker : Grid
         bool Matches(string? text) => text?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
         var previous = (Results.SelectedItem as BackstageChoice)?.Session.Id;
         var rows = items.Where(row => Matches(row.Title) || Matches(row.Session.DisplayLocator) || Matches(row.Session.Program) ||
-            Matches(row.Session.Folder) || Matches(row.RootTitle) || Matches(row.Path)).ToList();
+            Matches(row.Session.Folder) || Matches(row.PaneTitle) || Matches(row.Path)).ToList();
         if (grouped)
         {
             groups.Source = rows.GroupBy(r => r.OriginPane).Select(g => new BackstageGroup(g)).ToArray();

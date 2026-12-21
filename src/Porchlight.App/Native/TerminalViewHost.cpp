@@ -23,10 +23,10 @@ template<typename T> static T fromAbi(void* ptr)
 }
 
 // The active control owns its bindings, never the other way round.
-struct ViewerKeys : winrt::implements<ViewerKeys, term::IKeyBindings>
+struct TerminalViewKeys : winrt::implements<TerminalViewKeys, term::IKeyBindings>
 {
     winrt::weak_ref<term::TermControl> target;
-    explicit ViewerKeys(term::TermControl const& control) : target(control) {}
+    explicit TerminalViewKeys(term::TermControl const& control) : target(control) {}
     bool IsKeyChordExplicitlyUnbound(term::KeyChord const&) const { return false; }
     bool TryKeyChord(term::KeyChord const& key) const
     {
@@ -61,7 +61,7 @@ static bool takeFixtureFault(xaml::Controls::Border const& border, winrt::hstrin
 
 // RoutedEventArgs.OriginalSource can keep the terminal alive just like a projected sender.
 // Revoke before closing the control, including on a partially failed mount.
-struct ViewerSubscriptions
+struct TerminalViewSubscriptions
 {
     xaml::UIElement::GotFocus_revoker got;
     xaml::UIElement::LostFocus_revoker lost;
@@ -69,8 +69,8 @@ struct ViewerSubscriptions
     xaml::UIElement::PointerWheelChanged_revoker wheel;
 };
 
-extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint64_t hwnd, void* settings, void* connection,
-    void* copy, void* paste, void* open, void* focus, void* measureCell, void* zoom, ViewerSubscriptions** subscriptions) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall MountTerminalView(void* host, uint64_t hwnd, void* settings, void* connection,
+    void* copy, void* paste, void* open, void* focus, void* measureCell, void* zoom, TerminalViewSubscriptions** subscriptions) noexcept
 {
     try
     {
@@ -83,7 +83,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint6
             control.Tag(content); // Native-only access to the mounted interactivity for fixture input.
 #endif
             control.OwningHwnd(hwnd);
-            control.KeyBindings(winrt::make<ViewerKeys>(control));
+            control.KeyBindings(winrt::make<TerminalViewKeys>(control));
             using TextHandler = TypedEventHandler<IInspectable, winrt::hstring>;
             auto onCopy = fromAbi<TextHandler>(copy);
             auto onPaste = fromAbi<TypedEventHandler<IInspectable, TextHandler>>(paste);
@@ -98,7 +98,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint6
                 });
             });
             auto onFocus = fromAbi<TypedEventHandler<IInspectable, bool>>(focus);
-            auto events = std::make_unique<ViewerSubscriptions>();
+            auto events = std::make_unique<TerminalViewSubscriptions>();
             events->got = border.GotFocus(winrt::auto_revoke, [onFocus](auto&&, auto&&) { onFocus(nullptr, true); });
             events->lost = border.LostFocus(winrt::auto_revoke, [onFocus](auto&&, auto&&) { onFocus(nullptr, false); });
             // TermControl handles VT mouse reports and leaves its Ctrl+wheel zoom unhandled.
@@ -139,7 +139,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint6
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall ApplyViewerSettings(void* host, void* settings) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall ApplyTerminalViewSettings(void* host, void* settings) noexcept
 {
     try
     {
@@ -150,7 +150,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ApplyViewerSettings(void* hos
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host, ViewerSubscriptions* subscriptions) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall CloseTerminalView(void* host, TerminalViewSubscriptions* subscriptions) noexcept
 {
     delete subscriptions;
     try
@@ -165,7 +165,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall CloseViewer(void* host, Viewe
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall SetViewerEnabled(void* host, int enabled) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall SetTerminalViewEnabled(void* host, int enabled) noexcept
 {
     try
     {
@@ -177,13 +177,13 @@ extern "C" __declspec(dllexport) HRESULT __stdcall SetViewerEnabled(void* host, 
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall FocusViewer(void* host) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall FocusTerminalView(void* host) noexcept
 {
     try { hostBorder(host).Child().as<term::TermControl>().Focus(xaml::FocusState::Programmatic); return S_OK; }
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall GetViewerFocusMarker(void* host, void** marker) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall GetTerminalViewFocusMarker(void* host, void** marker) noexcept
 {
     try
     {
@@ -202,7 +202,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall GetViewerFocusMarker(void* ho
     catch (...) { return winrt::to_hresult(); }
 }
 
-extern "C" __declspec(dllexport) HRESULT __stdcall GetViewerSurface(void* host, void** surface) noexcept
+extern "C" __declspec(dllexport) HRESULT __stdcall GetTerminalViewSurface(void* host, void** surface) noexcept
 {
     try
     {

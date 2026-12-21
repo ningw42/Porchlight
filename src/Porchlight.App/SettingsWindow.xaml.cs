@@ -43,7 +43,7 @@ public sealed partial class SettingsWindow : Window
         };
         Closed += OnClosed;
 
-        // Size in DIPs on the viewer's monitor; AppWindow coordinates are physical pixels.
+        // Size in DIPs on the main window's monitor; AppWindow coordinates are physical pixels.
         var parent = owner.AppWindow;
         var display = DisplayArea.GetFromWindowId(parent.Id, DisplayAreaFallback.Nearest);
         var area = display.WorkArea;

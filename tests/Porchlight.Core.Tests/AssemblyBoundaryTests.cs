@@ -15,7 +15,7 @@ public class AssemblyBoundaryTests
             "System.Runtime", "System.Runtime.InteropServices", "System.Text.Encoding.Extensions",
             "System.Text.Json", "System.Threading"
         ];
-        var references = typeof(WorkspaceSelection).Assembly.GetReferencedAssemblies().Select(a => a.Name).ToArray();
+        var references = typeof(WindowSelection).Assembly.GetReferencedAssemblies().Select(a => a.Name).ToArray();
         Assert.Contains(contract, references);
         foreach (var name in references)
             Assert.Contains(name, allowed);

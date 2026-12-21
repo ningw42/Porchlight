@@ -69,7 +69,7 @@ Invoke-SmokeFixture -Test {
     if (!$spaces.Current.IsSelected) { throw 'The sidebar must always have a selected mode' }
     if (!$startupTerminal) { CommitTerminal $localWork t74 }
     $route = $state.activeAddress
-    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $frame = (FindId TerminalArea).Current.BoundingRectangle
     $resizes = $state.roots[$route].resizeCount
     SelectMode AgentsMode
     [void](WaitFor 'empty agent roster' {
@@ -79,7 +79,7 @@ Invoke-SmokeFixture -Test {
     CheckTyping $route
     SelectMode SpacesMode
     CheckScope core-local Work $localWork $route
-    if ($state.roots[$route].resizeCount -ne $resizes -or !$frame.Equals((FindId WorkspaceFrame).Current.BoundingRectangle)) {
+    if ($state.roots[$route].resizeCount -ne $resizes -or !$frame.Equals((FindId TerminalArea).Current.BoundingRectangle)) {
         throw 'Changing sidebar mode resized the terminal'
     }
     CheckTyping $route
@@ -105,7 +105,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     # Once the new roster is visible, do not wait for a second repaint to catch the strip up.
     if ((FindId TerminalTab-tab/core-local/t76) -or (FindId SpaceBackstage) -or
         (FindId AgentBackstage-session/core-local/t76).Current.Name -cne 'Agent Backstage, 1' -or
-        (VisibleBadge).Current.Name -cne '1') { throw 'Roster and workspace disagree on the move to Tools' }
+        (VisibleBadge).Current.Name -cne '1') { throw 'Roster and terminal area disagree on the move to Tools' }
     SelectMode SpacesMode
     CheckScope core-local Work @{t74=$localWork.t74} $null
     if ($state.roots.Count -or (FindId BackstageCard)) { throw 'Browse attached during a catalog refresh' }
@@ -222,7 +222,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     })
     $toggle.Toggle()
     [void](WaitFor 'sidebar hidden after stale-target feedback' { !(FindId AgentRoster) })
-    if (FindId WorkspaceStatus) { throw 'Collapsing the sidebar replayed stale-target feedback' }
+    if (FindId PaneStatus) { throw 'Collapsing the sidebar replayed stale-target feedback' }
     $toggle.Toggle()
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'refocusing the live root clears the stale-target notice' { StatusHidden })
@@ -240,7 +240,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     ResizeFixtureInDips 920 700
     $clientWidth = (GetWindowFrameGeometry $hwnd).Client.Width
     $state.emptyLabel = WaitFor 'visible Agents label in the wide sidebar before the catalog arrives' {
-        $label = FindId AgentsLabel; $browser = FindId MachineBrowser; $frame = FindId WorkspaceFrame
+        $label = FindId AgentsLabel; $browser = FindId MachineBrowser; $frame = FindId TerminalArea
         if (!$label -or $label.Current.IsOffscreen -or !$browser -or !$frame) { return }
         $bounds = $label.Current.BoundingRectangle
         if ($bounds.Width -gt 0 -and $bounds.Height -gt 0 -and

@@ -2,17 +2,17 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-public sealed partial class WorkspaceSelection
+public sealed partial class WindowSelection
 {
     // The strip loses its selection on the first signal. Keep the outgoing tab's
-    // identity and slot until the second signal, even after releasing its viewer.
+    // identity and slot until the second signal, even after releasing its terminal view.
     sealed class TabExitTracker(TabSnapshot tab, SpaceSnapshot space, MachineSnapshot machine,
-        TerminalSessionSnapshot pane, ViewerToken token, long revision)
+        TerminalSessionSnapshot pane, TerminalViewToken token, long revision)
     {
         public readonly TabId Tab = tab.Id;
         public readonly MachineId Machine = machine.Id, Executor = pane.ExecutionMachineId;
         public readonly TerminalSessionId Pane = pane.Id;
-        public readonly ViewerToken Token = token;
+        public readonly TerminalViewToken Token = token;
         public SpaceId Space { get; private set; } = space.Id;
         public int Slot { get; private set; } = space.Tabs.IndexOf(tab);
         public LayoutNode? BeforePaneLoss { get; private set; }
@@ -20,11 +20,11 @@ public sealed partial class WorkspaceSelection
         SpaceId[] order = [.. machine.Spaces.Select(s => s.Id)];
         bool removed, observedEmpty;
 
-        enum ViewerState { Active, Retiring, Ended, Exited, StreamLost }
-        ViewerState viewer;
-        public bool Active => viewer == ViewerState.Active;
-        public bool StreamLost => viewer == ViewerState.StreamLost;
-        public bool Exited => viewer == ViewerState.Exited;
+        enum TerminalViewState { Active, Retiring, Ended, Exited, StreamLost }
+        TerminalViewState terminalView;
+        public bool Active => terminalView == TerminalViewState.Active;
+        public bool StreamLost => terminalView == TerminalViewState.StreamLost;
+        public bool Exited => terminalView == TerminalViewState.Exited;
         public HandoffFocus PaneFocus { get; private set; } = HandoffFocus.FromPane;
         public bool Accepted { get; private set; }
         public bool Pending => Accepted || Exited || removed;
@@ -34,24 +34,24 @@ public sealed partial class WorkspaceSelection
         public bool TryRelease()
         {
             if (!Active) return false;
-            viewer = ViewerState.Retiring;
+            terminalView = TerminalViewState.Retiring;
             return true;
         }
 
         public bool TryFailHosting()
         {
             if (!Active) return false;
-            viewer = ViewerState.Ended;
+            terminalView = TerminalViewState.Ended;
             return true;
         }
 
         public bool TryEndAttachment(AttachmentEndKind kind, bool focused, bool creating)
         {
-            if (!Active && viewer != ViewerState.Retiring) return false;
-            viewer = kind switch {
-                AttachmentEndKind.Detached => ViewerState.Ended,
-                AttachmentEndKind.Exited => ViewerState.Exited,
-                _ => ViewerState.StreamLost
+            if (!Active && terminalView != TerminalViewState.Retiring) return false;
+            terminalView = kind switch {
+                AttachmentEndKind.Detached => TerminalViewState.Ended,
+                AttachmentEndKind.Exited => TerminalViewState.Exited,
+                _ => TerminalViewState.StreamLost
             };
             PaneFocus = focused ? HandoffFocus.FromPane : HandoffFocus.None;
             if (StreamLost && !Accepted || Exited && creating) Suppress();
@@ -105,36 +105,36 @@ public sealed partial class WorkspaceSelection
 
     TabExitTracker? exit;
 
-    public WorkspaceTransition AttachmentEnded(ViewerToken token, AttachmentEnd end, bool paneFocused)
+    public WindowTransition AttachmentEnded(TerminalViewToken token, AttachmentEnd end, bool paneFocused)
     {
         if (exit?.Token != token) return Finish();
         // In particular, a close already accepted before a stream failure still counts.
         Fold();
         if (exit is not { } current || current.Token != token ||
             !current.TryEndAttachment(end.Kind, paneFocused, AwaitingCreatedSelection)) return Finish();
-        ClearViewer();
-        if (end.Message != null) notice = new NoticeTransition.Show(end.Message, NoticeScope.Workspace);
+        ClearTerminalView();
+        if (end.Message != null) notice = new NoticeTransition.Show(end.Message, NoticeScope.Pane);
         Reconcile(Snapshot.FindMachine(current.Machine)!);
         return Finish();
     }
 
-    public WorkspaceTransition ViewerHostingFailed(ViewerToken token, string message)
+    public WindowTransition TerminalViewHostingFailed(TerminalViewToken token, string message)
     {
         if (exit is { } current && current.Token == token && current.TryFailHosting())
         {
             // Failure to mount a cold pane does not cancel a close already sent for it.
-            ClearViewer();
+            ClearTerminalView();
             if (!IsClosingTab(current.Tab) && !current.Accepted) exit = null;
             notice = new NoticeTransition.Show(message);
         }
         return Finish();
     }
 
-    void ClearViewer()
+    void ClearTerminalView()
     {
         Tab = null;
         Focus = null;
-        viewer = new ViewerTransition.Clear();
+        terminalView = new TerminalViewTransition.Clear();
     }
 
     void Reconcile(MachineSnapshot machine)
@@ -203,6 +203,6 @@ public sealed partial class WorkspaceSelection
     {
         Tab = null;
         Focus = null;
-        if (current.TryRelease()) viewer = new ViewerTransition.Release();
+        if (current.TryRelease()) terminalView = new TerminalViewTransition.Release();
     }
 }

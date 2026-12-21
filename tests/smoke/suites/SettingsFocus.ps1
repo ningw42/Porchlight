@@ -108,7 +108,7 @@ Invoke-SmokeFixture -Test {
     CloseSettings $settings
     [void](WaitFor 'explicit sidebar focus preserved on modeless close' { $sidebar.Current.HasKeyboardFocus })
 
-    # Hide the workspace while Settings remains open. Closing it must not try to focus the old control.
+    # Hide the pane while Settings remains open. Closing it must not try to focus the old control.
     $settings = OpenFromPane t75
     ReturnToMain
     SelectSpace core-local Archive @{}

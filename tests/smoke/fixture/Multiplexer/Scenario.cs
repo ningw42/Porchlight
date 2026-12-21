@@ -156,7 +156,7 @@ internal sealed partial class ScriptedMultiplexer
             yield return ("disconnect", () =>
             {
                 Require(creating?.Space == Work && closing?.Tab == Atlas, "Expected both operations in flight");
-                Require(watched == null && delivered.Contains(Amber), "Expected an alert over the covered workspace");
+                Require(watched == null && delivered.Contains(Amber), "Expected an alert over the covered pane");
                 Disconnect();
             });
             yield break;

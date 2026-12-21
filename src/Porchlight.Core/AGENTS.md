@@ -5,17 +5,17 @@
 
 # Terminal output and hyperlinks
 
-- Decode UTF-8 per view in `TermControlOutput` before `CursorBlinkStream`; flush partial scalars only on `EndOfStream`. Apply renderer-local blink at safe VT boundaries in the same synchronous buffer; newer program cursor choices win.
+- Decode UTF-8 per terminal view in `Utf8TerminalOutput` before `CursorBlinkStream`; flush partial scalars only on `EndOfStream`. Apply renderer-local blink at safe VT boundaries in the same synchronous buffer; newer program cursor choices win.
 - Coalesce program clipboard writes per pane and let an explicit user copy supersede queued text.
 - Resolve hyperlinks without filesystem I/O: validate `http(s)://` with `Uri` on any machine, lexically normalize strict-UTF-8 `file://` paths within the original Local Windows drive (rejecting DOS devices) or named `wsl.localhost` / `wsl$` share root, and ignore missing paths or `Win32Exception` shell-launch failures.
 
 # Window navigation
 
-- Drive each window’s `WorkspaceSelection` only from multiplexer snapshots. Remember tabs by space and focused pane sessions by tab, scoped to the owning machine. A new machine incarnation forgets both.
+- Drive each window’s `WindowSelection` only from multiplexer snapshots. Remember tabs by space and focused pane sessions by tab, scoped to the owning machine. A new machine incarnation forgets both.
 - Wait on the pinned launch target, not unrelated machines. An exact miss never chooses a substitute. Browse enters the scope without a pane or card.
-- Suspend the destination across drops. Renew a viewer across a coalesced reconnect. A live timeout fallback ends recovery: follow its placement without redirecting input. Navigation supersedes recovery.
+- Suspend the destination across drops. Renew a terminal view across a coalesced reconnect. A live timeout fallback ends recovery: follow its placement without redirecting input. Navigation supersedes recovery.
 - Fold every cursor revision on the window thread. Stamp create and close replies with the current revision, apply them after that revision and evaluate deadlines last. Invalidation, timers and replies only wake the window.
-- On `WorkspaceSelection` disposal, keep the last observed `Snapshot` readable. Release the cursor, publisher, wake callback and queued replies so later revisions can be collected.
+- On `WindowSelection` disposal, keep the last observed `Snapshot` readable. Release the cursor, publisher, wake callback and queued replies so later revisions can be collected.
 - Keep startup/reconnect settling and 10s launch and per-tab close feedback independent. Feedback never cancels a request.
 - Explicit navigation, including opening a Backstage card, disarms automatic selection and launch feedback without releasing the creation slot. A picker or catalog reconciliation does neither.
 - Recheck the confirmed tab in its requested destination. Select its first pane and expand the owning machine only for a new space.
@@ -24,7 +24,7 @@
 
 - Track closes by tab, independent of the displayed pane or strip. Use only the current or captured single-pane display locator, otherwise “this tab”. Never replace stream loss with a late refusal.
 - Follow only after tab removal and either accepted close or confirmed exit. Keep the outgoing slot, then prefer occupied spaces below or above in the last same-machine order. A settled or recovered empty space cancels the jump.
-- Revoke on navigation, route loss, a pending move, creation, live disownment or unaccepted stream loss. Preserve a released viewer’s token for a crossing exit or detach diagnostic.
+- Revoke on navigation, route loss, a pending move, creation, live disownment or unaccepted stream loss. Preserve a released terminal view’s token for a crossing exit or detach diagnostic.
 - Prefer the nearest surviving split sibling, but wait for a pending tab close before mounting it.
 
 # Agents and notifications

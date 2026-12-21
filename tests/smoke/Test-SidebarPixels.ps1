@@ -97,7 +97,7 @@ try {
                     throw ('{0} collapse at ({1},{2}): expected #{3:X8}, actual #{4:X8}; right edge moved {5} px, last painted column at {6} ({7} ms repaint, trial {8})' -f
                         $arm,($x + $edgeX),$y,$wide.EdgeColor,$s.EdgeColor,($bounds.Right - $r.Right),$s.Last,$delay,$i)
                 }
-                if ([Math]::Abs($bounds.Right - $r.Right) -gt 1) { throw "$arm collapse moved the workspace right edge: $r -> $bounds ($delay ms repaint, trial $i)" }
+                if ([Math]::Abs($bounds.Right - $r.Right) -gt 1) { throw "$arm collapse moved the terminal area right edge: $r -> $bounds ($delay ms repaint, trial $i)" }
                 if ($bounds.Left -gt $r.Left + 1 -and $bounds.Left -lt $left - 1) { $sawSlide = $true }
                 if ($s.Wide -eq $wide.Wide -and $s.Last -eq $wide.Last) {
                     if ($null -eq $settled) { $settled = $ms }
@@ -127,7 +127,7 @@ try {
     ToggleSidebarWithViewer
     SelectSpace core-local Archive @{}
     $Toggle.Toggle()
-    [void](WaitFor 'empty workspace distinguishable from the painted pane edge' {
+    [void](WaitFor 'empty terminal area distinguishable from the painted pane edge' {
         if ($Frame.Current.BoundingRectangle -ne $r) { return }
         $empty = Sample
         $empty.Body -lt 0 -and $empty.EdgeColor -ne $wide.EdgeColor

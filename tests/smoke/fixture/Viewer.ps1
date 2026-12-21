@@ -169,7 +169,7 @@ function TabsInCaption($firstTabLabel) {
     if ([PorchlightChrome]::Hit($hwnd, $tabs.Right - 8, $y) -ne 2) { return $false } # HTCAPTION in the footer
     if (!$firstTabLabel) { return $true }
     $tab = (Find-TerminalItem $strip $viewer.Id $firstTabLabel).Current.BoundingRectangle
-    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $frame = (FindId TerminalArea).Current.BoundingRectangle
     if (!$frame -or $frame.IsEmpty -or !$tab -or $tab.IsEmpty) { return $false }
     # With the pane closed, the frame starts at the left client edge: mirror the toggle's outer gap.
     $expectedLeft = if ($open) { $frame.Left } else { $button.Right + ($button.Left - $frame.Left) }
@@ -292,11 +292,11 @@ function AssertMainWindowLaunch {
         $work = $geo.WorkArea
         $bounds = $geo.Window
         $visualState = $window.Current.WindowVisualState
-        $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+        $frame = (FindId TerminalArea).Current.BoundingRectangle
         # XAML lays out the client, not the outer resize borders.
         $expected = if ($geo.Client.Width * 96 -ge 800 * $geo.WindowDpi) { 'On' } else { 'Off' }
         $sidebar = $toggle.Current.ToggleState
-        $capture.Last = "$(FormatWindowFrameGeometry $geo) state=$visualState workspace=$frame sidebar=$sidebar expected=$expected"
+        $capture.Last = "$(FormatWindowFrameGeometry $geo) state=$visualState terminalArea=$frame sidebar=$sidebar expected=$expected"
         if (!$frame -or $frame.IsEmpty -or [Math]::Abs($frame.Right - $geo.Client.Right) -gt 1 -or
             $visualState -ne 'Normal' -or $geo.IsZoomed -or $geo.WindowDpi -ne $geo.MonitorDpi -or
             [Math]::Abs($bounds.Width - 0.8 * $work.Width) -gt 1 -or [Math]::Abs($bounds.Height - 0.8 * $work.Height) -gt 1 -or
@@ -334,8 +334,8 @@ function ResizeAcrossSidebarThreshold($width, $height) {
     [void](WaitForWithDetail 'wide layout before auto-collapse' {
         param($capture)
         $live = GetWindowFrameGeometry $hwnd
-        $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
-        $capture.Last = "$(FormatWindowFrameGeometry $live) workspace=$frame"
+        $frame = (FindId TerminalArea).Current.BoundingRectangle
+        $capture.Last = "$(FormatWindowFrameGeometry $live) terminalArea=$frame"
         $live.MonitorDevice -ceq $geo.MonitorDevice -and $live.WindowDpi -eq $live.MonitorDpi -and
             $frame -and !$frame.IsEmpty -and [Math]::Abs($frame.Right - $live.Client.Right) -le 1 -and
             ($frame.Right - $live.Client.Left) * 96 -ge 800 * $live.WindowDpi

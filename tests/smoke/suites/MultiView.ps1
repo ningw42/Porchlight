@@ -56,7 +56,7 @@ function RequestCard([switch]$Hold) {
     $aux.nextTerminal = $remote
     $aux.holdAttach = $Hold.IsPresent
     SelectCard
-    [void](WaitFor 'card request covering the workspace' { !$aux.nextTerminal -and !$original.Current.IsEnabled })
+    [void](WaitFor 'card request covering the pane' { !$aux.nextTerminal -and !$original.Current.IsEnabled })
 }
 
 function DismissCard {
@@ -169,7 +169,7 @@ foreach ($instant in $false,$true) {
             Drive copies 0
             CursorProbe $remote $write "`e[0n" 'to authorize focused clipboard write'
             Drive copies 1
-            # The same local file must be rejected by this remote view, even over a local workspace.
+            # The same local file must be rejected by this remote view, even over a local pane.
             $file = ([uri]::new($exePath)).AbsoluteUri
             CursorProbe $remote "`e[H`e]8;;$file`aLink`e]8;;`a`e[1;2H`e[5n" "`e[0n" 'to render a file link'
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($file)))
@@ -177,9 +177,9 @@ foreach ($instant in $false,$true) {
             $aux.holdClose = $true
             DismissCard
             [void](WaitFor 'card CLOSE before the gateway acknowledges it' { $aux.awaitingAck })
-            if (!$original.Current.HasKeyboardFocus) { throw 'Workspace waited for the card CLOSE acknowledgement' }
+            if (!$original.Current.HasKeyboardFocus) { throw 'Pane focus waited for the card attachment to end' }
             SendCatalogEdit ack-auxiliary
-            [void](WaitFor 'only workspace renderers after dismissal' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
+            [void](WaitFor 'only pane renderers after dismissal' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
             CheckScope core-local Work $localWork t74
             CommitTerminal $localWork t76
             CheckTerminalFocus t76
@@ -187,13 +187,13 @@ foreach ($instant in $false,$true) {
             CommitTerminal $localWork t74
             CheckTerminalFocus t74
             $after = (WaitForTerminalText PaneHost $root @('Fixture t74','covered output')).DocumentRange.GetEnclosingElement()
-            if (!$original.Equals($after) -or !$after.Current.IsEnabled -or $aux.activeAddress) { throw 'Workspace was replaced or not restored' }
+            if (!$original.Equals($after) -or !$after.Current.IsEnabled -or $aux.activeAddress) { throw 'Pane was replaced or not restored' }
             RequestCard -Hold
             SendCatalogEdit refuse-attach
             CheckTerminalFocus t74
             $toggle.Toggle()
             [void](WaitFor 'refused card notice with sidebar collapsed' {
-                (FindId WorkspaceStatus).Current.Name -ceq 'Core refused the attachment. Select a live program.'
+                (FindId PaneStatus).Current.Name -ceq 'Core refused the attachment. Select a live program.'
             })
             $toggle.Toggle()
             [void](WaitFor 'sidebar restored after refusal' { FindId MachineBrowser })
@@ -210,14 +210,14 @@ foreach ($instant in $false,$true) {
             })
             if (!$button.Current.HasKeyboardFocus) { throw 'A disconnected card stole Settings focus' }
 
-            # Explicit dismissal reclaims the workspace even from outside the card.
+            # Explicit dismissal restores pane focus even from outside the card.
             # A native error after close must not poison the next mount or shutdown.
             RequestCard
             [void](WaitForTerminalText BackstageCard $root "Fixture $remote")
             Drive fail-close armed
             $button.SetFocus()
             DismissCard
-            [void](WaitFor 'workspace renderers after a close error' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
+            [void](WaitFor 'pane renderers after a close error' { [ViewerRendererThreads]::Count($viewer) -eq 2 })
             Drive check-fault-cleared ok
 
             RequestCard -Hold

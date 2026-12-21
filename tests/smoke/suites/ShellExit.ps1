@@ -119,7 +119,7 @@ Invoke-SmokeFixture -BeforeConnect {
     })
     $toggle.Toggle()
     [void](WaitFor 'stream loss remains visible without the sidebar' {
-        (FindId WorkspaceStatus).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
+        (FindId PaneStatus).Current.Name -ceq 'Terminal stream lost; no program exit confirmed.'
     })
 }
 

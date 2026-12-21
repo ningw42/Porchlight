@@ -54,7 +54,7 @@ public sealed partial class MainWindow
             {
                 if (command is "zoom-in" or "zoom-out")
                 {
-                    var view = cardView ?? viewerHost!;
+                    var view = cardView ?? terminalViewHost!;
                     using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
                     int step = command == "zoom-in" ? 1 : -1;
                     Marshal.ThrowExceptionForHR(ZoomFixture(host.ThisPtr, step));
@@ -65,7 +65,7 @@ public sealed partial class MainWindow
                 }
                 if (command is "scale" or "restore-scale")
                 {
-                    foreach (var view in roots.Values.Append(cardView!))
+                    foreach (var view in panes.Values.Append(cardView!))
                     {
                         using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
                         Marshal.ThrowExceptionForHR(ScaleFixture(host.ThisPtr, command == "scale" ? 0.5f : 0));
@@ -87,7 +87,7 @@ public sealed partial class MainWindow
                     // Hold the real attachment callback after native delivery, without blocking the UI thread.
                     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var view = command == "hold-exit" ? viewerHost! : roots.Values.Single(view => view != viewerHost);
+                    var view = command == "hold-exit" ? terminalViewHost! : panes.Values.Single(view => view != terminalViewHost);
                     var pane = view.Mounted!;
                     bool flushed = false;
                     pane.TerminalOutput += chars => {
@@ -131,7 +131,7 @@ public sealed partial class MainWindow
                 shellDigest = null;
                 failLaunch = command == "fail";
                 processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                using (var host = MarshalInspectable<Border>.CreateMarshaler(command == "card-link" ? BackstageHost : viewerHost!.Host))
+                using (var host = MarshalInspectable<Border>.CreateMarshaler(command == "card-link" ? BackstageHost : terminalViewHost!.Host))
                 {
                     int hr;
                     while ((hr = ActivateFixtureLink(host.ThisPtr)) == 1) await Task.Delay(50, stop);

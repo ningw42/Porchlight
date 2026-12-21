@@ -16,7 +16,7 @@ function WaitNotice($eyebrow, $title, $context, [int]$more = 0) {
 
 function CheckCardPlacement {
     $card = (FindId ActivateNotice).Current.BoundingRectangle
-    $frame = (FindId WorkspaceFrame).Current.BoundingRectangle
+    $frame = (FindId TerminalArea).Current.BoundingRectangle
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     # WinUI rounds each 1-DIP stroke separately from the 16-DIP margin and 344-DIP surface.
     $stroke = [Math]::Round($scale, [MidpointRounding]::AwayFromZero)
@@ -24,7 +24,7 @@ function CheckCardPlacement {
     if ($card.IsEmpty -or [Math]::Abs($frame.Right - $card.Right - $inset) -gt 1 -or
         [Math]::Abs($card.Top - $frame.Top - $inset) -gt 1 -or
         [Math]::Abs($card.Width - [Math]::Min(344 * $scale - 2 * $stroke, $frame.Width - 2 * $inset)) -gt 1) {
-        throw "Notice bounds $card do not fit top-right inside workspace $frame"
+        throw "Notice bounds $card do not fit top-right inside terminal area $frame"
     }
 }
 
@@ -60,7 +60,7 @@ if ($CheckFocus) {
         [void](WaitFor 'notice withdrawn over Backstage' { !(FindId ActivateNotice) } -FastPoll)
         $stale.Invoke()
         [void](WaitFor 'stale feedback visible without replacing the Backstage card' {
-            $message = FindId WorkspaceStatus
+            $message = FindId PaneStatus
             $message -and !$message.Current.IsOffscreen -and $message.Current.Name -ceq 'That terminal is no longer available.' -and
                 $state.auxiliary.focusedAddress -ceq 't85' -and $toggle.Current.ToggleState -eq 'Off'
         })
@@ -141,11 +141,11 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
-    # Keep the sidebar open beside a workspace narrower than the normal card.
+    # Keep the sidebar open beside a terminal area narrower than the normal card.
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     ResizeAcrossSidebarThreshold 520 540
     $toggle.Toggle()
-    [void](WaitFor 'workspace narrower than a full notice' { (FindId WorkspaceFrame).Current.BoundingRectangle.Width -lt 344 * $scale })
+    [void](WaitFor 'terminal area narrower than a full notice' { (FindId TerminalArea).Current.BoundingRectangle.Width -lt 344 * $scale })
     SendAgentEvent status studio/t76 @{status=@{app='pi'; state='blocked'; kind='question'}}
     WaitNotice 'Pi · Needs input: Question' 'remote sibling' 'studio · Work'
     CheckCardPlacement
@@ -158,13 +158,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
     [void](WaitFor 'hidden sidebar before invoking a stale card' { !(FindId MachineBrowser) })
     $stale.Invoke() # Event already captured for the remote card. It must not jump to the replacement.
     [void](WaitFor 'visible stale-target feedback without opening the sidebar or replacing the pane' {
-        $message = FindId WorkspaceStatus
+        $message = FindId PaneStatus
         $message -and !$message.Current.IsOffscreen -and $message.Current.Name -ceq 'That terminal is no longer available.' -and
             $toggle.Current.ToggleState -eq 'Off' -and (PaneMatches t74 $localWork.t74)
     })
-    (Pattern DismissWorkspaceStatus ([InvokePattern]::Pattern)).Invoke()
+    (Pattern DismissPaneStatus ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'dismissed stale feedback leaves the pane, sidebar, and queued notice alone' {
-        !(FindId WorkspaceStatus) -and $toggle.Current.ToggleState -eq 'Off' -and (PaneMatches t74 $localWork.t74) -and
+        !(FindId PaneStatus) -and $toggle.Current.ToggleState -eq 'Off' -and (PaneMatches t74 $localWork.t74) -and
             (FindId NoticeTitle).Current.Name -ceq 'π - ScopeJobs'
     })
     SendAgentEvent labels t75 @{labels=@{'porchlight.space'='sp2'; 'porchlight.seen'='0'}}
@@ -179,5 +179,5 @@ Invoke-SmokeFixture -Instant -BeforeConnect { ActivateFixtureWindow } -Test {
     WaitNotice 'Pi · Needs input' 'test logs' 'Local · Tools' 1 # Old × did not dismiss the replacement Done.
     $toggle.Toggle()
     SendCatalogEdit disconnect -NoWait
-    [void](WaitFor 'disconnect clears the notice and workspace' { !(FindId ActivateNotice) -and !(FindId MachineBrowser).Current.IsEnabled })
+    [void](WaitFor 'disconnect clears the notice and terminal area' { !(FindId ActivateNotice) -and !(FindId MachineBrowser).Current.IsEnabled })
 }

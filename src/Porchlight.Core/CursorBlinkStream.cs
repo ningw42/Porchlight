@@ -1,13 +1,13 @@
 namespace Porchlight.Core;
 
 /// Adds one-shot renderer-local cursor blink edits at safe VT boundaries.
-/// Start after the renderer is installed, before attaching TermControlOutput.
+/// Start after the renderer is installed, before attaching Utf8TerminalOutput.
 /// A plain-text prompt may defer a blink request: the program can still repeat its last graphic (REP).
 /// An explicit program blink mode or cursor style takes precedence at dispatch.
 public sealed class CursorBlinkStream(Action<char[]> render, bool? initialCursorBlink)
 {
     readonly Boundary boundary = new();
-    // Only the lease renderer and the idle worker take the writer. A UI/native callback can
+    // Only the attachment output and idle workers take the writer. A UI/native callback can
     // request a change or begin close without synchronously waiting on native output.
     readonly SemaphoreSlim writer = new(1, 1);
     readonly object requests = new();

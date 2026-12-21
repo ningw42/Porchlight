@@ -88,7 +88,7 @@ public class TerminalHyperlinkTests
     }
 
     [TestMethod]
-    public void ShellFailureDoesNotEscapeToTheViewer()
+    public void ShellFailureDoesNotEscapeToTheTerminalView()
     {
         bool attempted = false;
         TerminalHyperlink.Resolve("https://example.test/", false)!.Open(_ =>
