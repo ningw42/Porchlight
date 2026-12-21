@@ -208,7 +208,7 @@ Invoke-MultiplexerFixture {
     Step toggle-system-theme
     $settings = OpenSettings
     SelectSettingsPage $settings Terminal
-    (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern).SetValue(22)
+    SetTerminalFontSize $settings 22
     CloseSettings $settings
     ActivateFixtureWindow
     Step font

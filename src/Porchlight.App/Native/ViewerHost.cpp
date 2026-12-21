@@ -5,6 +5,7 @@
 #include <winrt/Windows.System.h>
 #include "TerminalHost.h"
 #include <winrt/Microsoft.UI.Xaml.Input.h>
+#include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.Terminal.TerminalConnection.h>
 
 namespace xaml = winrt::Microsoft::UI::Xaml;
@@ -55,10 +56,11 @@ struct ViewerSubscriptions
     xaml::UIElement::GotFocus_revoker got;
     xaml::UIElement::LostFocus_revoker lost;
     term::ControlCore::FontSizeChanged_revoker fontSize;
+    xaml::UIElement::PointerWheelChanged_revoker wheel;
 };
 
 extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint64_t hwnd, void* settings, void* connection,
-    void* copy, void* paste, void* open, void* focus, void* measureCell, ViewerSubscriptions** subscriptions) noexcept
+    void* copy, void* paste, void* open, void* focus, void* measureCell, void* zoom, ViewerSubscriptions** subscriptions) noexcept
 {
     try
     {
@@ -89,6 +91,16 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountViewer(void* host, uint6
             auto events = std::make_unique<ViewerSubscriptions>();
             events->got = border.GotFocus(winrt::auto_revoke, [onFocus](auto&&, auto&&) { onFocus(nullptr, true); });
             events->lost = border.LostFocus(winrt::auto_revoke, [onFocus](auto&&, auto&&) { onFocus(nullptr, false); });
+            // TermControl handles VT mouse reports and leaves its Ctrl+wheel zoom unhandled.
+            // Observe the bubbling gesture without changing its routing or replaying the input.
+            auto onZoom = fromAbi<TypedEventHandler<IInspectable, int32_t>>(zoom);
+            events->wheel = control.PointerWheelChanged(winrt::auto_revoke, [onZoom](auto&&, auto&& args) {
+                constexpr auto ctrl = VirtualKeyModifiers::Control;
+                if (args.Handled() || (args.KeyModifiers() & (ctrl | VirtualKeyModifiers::Shift)) != ctrl) return;
+                auto wheel = args.GetCurrentPoint(nullptr).Properties();
+                // ControlInteractivity steps down only for a negative vertical delta.
+                onZoom(nullptr, !wheel.IsHorizontalMouseWheel() && wheel.MouseWheelDelta() < 0 ? -1 : 1);
+            });
             // Parenting can initialize the renderer and start the connection synchronously.
             auto measure = fromAbi<TypedEventHandler<int32_t, int32_t>>(measureCell);
             events->fontSize = content.Core().FontSizeChanged(winrt::auto_revoke, [measure](auto&&, auto&& args) {

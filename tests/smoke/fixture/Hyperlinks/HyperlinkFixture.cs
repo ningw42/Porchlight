@@ -12,8 +12,10 @@ public sealed partial class MainWindow
 {
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true)]
     static extern int ActivateFixtureLink(nint host);
-    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
-    static extern int ChangeFixtureGeometry(nint host, string command);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true)]
+    static extern int ZoomFixture(nint host, int step);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(TerminalHost.Library, ExactSpelling = true)]
+    static extern int ScaleFixture(nint host, float offset);
 
     TaskCompletionSource<string>? processed;
     string? shellDigest;
@@ -50,13 +52,23 @@ public sealed partial class MainWindow
             using var writer = new StreamWriter(pipe) { AutoFlush = true };
             while (await reader.ReadLineAsync(stop) is { } command)
             {
-                if (command is "zoom" or "reset" or "scale" or "restore-scale")
+                if (command is "zoom" or "reset")
                 {
-                    IEnumerable<ViewerHost> views = command is "zoom" or "reset" ? [cardView ?? viewerHost!] : roots.Values.Append(cardView!);
-                    foreach (var view in views)
+                    var view = cardView ?? viewerHost!;
+                    using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
+                    int step = command == "zoom" ? 1 : 0;
+                    Marshal.ThrowExceptionForHR(ZoomFixture(host.ThisPtr, step));
+                    // Direct ControlInteractivity input bypasses the bubbling XAML wheel event.
+                    view.TrackZoom(step);
+                    await writer.WriteLineAsync("ok");
+                    continue;
+                }
+                if (command is "scale" or "restore-scale")
+                {
+                    foreach (var view in roots.Values.Append(cardView!))
                     {
                         using var host = MarshalInspectable<Border>.CreateMarshaler(view.Host);
-                        Marshal.ThrowExceptionForHR(ChangeFixtureGeometry(host.ThisPtr, command));
+                        Marshal.ThrowExceptionForHR(ScaleFixture(host.ThisPtr, command == "scale" ? 0.5f : 0));
                     }
                     await writer.WriteLineAsync("ok");
                     continue;

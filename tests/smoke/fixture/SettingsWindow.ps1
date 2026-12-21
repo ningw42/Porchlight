@@ -71,6 +71,10 @@ function CloseSettings($settings) {
 
 $previewLines = @('C:\work> git diff', '└─ != => ffi 0123456789 日本語')
 
+function SetTerminalFontSize($settings, $points) {
+    (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern).SetValue($points)
+}
+
 function TerminalRowHeight($text, $word) {
     # TermControl exposes cell geometry through text ranges, not the FontSize attribute.
     $match = $text.DocumentRange.FindText($word, $false, $false)

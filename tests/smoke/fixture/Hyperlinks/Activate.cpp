@@ -1,5 +1,4 @@
 #include <unknwn.h>
-#include <string_view>
 #undef GetCurrentTime
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Microsoft.Terminal.Core.h>
@@ -7,22 +6,30 @@
 
 namespace term = winrt::Microsoft::Terminal::Control;
 
-// Use the real Ctrl+wheel and monitor-scale paths without desktop input or Windows settings changes.
-extern "C" __declspec(dllexport) HRESULT __stdcall ChangeFixtureGeometry(void* host, wchar_t const* action) noexcept
+static term::ControlInteractivity fixtureContent(void* host)
+{
+    return hostBorder(host).Child().as<term::TermControl>().Tag().as<term::ControlInteractivity>();
+}
+
+// Use real Ctrl+wheel and monitor-scale paths without desktop input or Windows settings changes.
+extern "C" __declspec(dllexport) HRESULT __stdcall ZoomFixture(void* host, int32_t step) noexcept
 {
     try
     {
-        auto border = hostBorder(host);
-        auto content = border.Child().as<term::TermControl>().Tag().as<term::ControlInteractivity>();
-        std::wstring_view command{ action };
-        if (command == L"zoom") content.MouseWheel({ LEFT_CTRL_PRESSED }, { 0, WHEEL_DELTA }, {}, {});
-        else if (command == L"reset") content.Core().ResetFontSize();
-        else if (command == L"scale" || command == L"restore-scale")
-        {
-            const auto scale = static_cast<float>(border.XamlRoot().RasterizationScale());
-            content.Core().ScaleChanged(command == L"scale" ? scale + 0.5f : scale);
-        }
-        else return E_INVALIDARG;
+        auto content = fixtureContent(host);
+        if (!step) content.Core().ResetFontSize();
+        else if (content.MouseWheel({ LEFT_CTRL_PRESSED }, { 0, step * WHEEL_DELTA }, {}, {})) return E_FAIL;
+        return S_OK;
+    }
+    catch (...) { return winrt::to_hresult(); }
+}
+
+extern "C" __declspec(dllexport) HRESULT __stdcall ScaleFixture(void* host, float offset) noexcept
+{
+    try
+    {
+        const auto scale = static_cast<float>(hostBorder(host).XamlRoot().RasterizationScale());
+        fixtureContent(host).Core().ScaleChanged(scale + offset);
         return S_OK;
     }
     catch (...) { return winrt::to_hresult(); }
@@ -33,7 +40,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ActivateFixtureLink(void* hos
 {
     try
     {
-        auto core = hostBorder(host).Child().as<term::TermControl>().Tag().as<term::ControlInteractivity>().Core();
+        auto core = fixtureContent(host).Core();
         core.SetHoveredCell(core.CursorPosition());
         bool ready = !core.HoveredUriText().empty();
         core.ClearHoveredCell();

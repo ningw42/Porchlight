@@ -20,6 +20,16 @@ function CheckZoom($text, $view, $sibling) {
         $view.cell -cne $originalCell -and $view.cell -ceq (TerminalCellPixels $text 'Fixture')
     })
     if ($view -eq $state.roots.t74) {
+        $zoomed = $view.cell
+        $settings = OpenSettings
+        SelectSettingsPage $settings Terminal
+        SelectSegmentedOption $settings CursorShapePicker Underscore 'cursor shape'
+        CloseSettings $settings
+        ActivateFixtureWindow
+        $actual = TerminalCellPixels $text 'Fixture'
+        if ($actual -cne $zoomed -or $view.factsCount -ne $updates + 1) {
+            throw "Cursor edit changed zoom or emitted FACTS: $zoomed -> $actual, updates $($view.factsCount - $updates - 1)"
+        }
         CommitTerminal $localWork t76
         CommitTerminal $localWork t74
         if ($view.cell -ceq $originalCell -or $view.cell -cne (TerminalCellPixels $text 'Fixture')) { throw 'Warm switch lost zoom' }

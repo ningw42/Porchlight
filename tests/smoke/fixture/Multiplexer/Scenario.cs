@@ -139,7 +139,7 @@ internal sealed partial class ScriptedMultiplexer
             foreach (var id in views)
             {
                 var view = attachments[id];
-                Require(view.InitialDisplay == (mocha with { Cell = attachments[Olive].InitialDisplay!.Cell }) && view.Updates.IsEmpty,
+                Require(view.HasDisplay(0, mocha with { Cell = attachments[Olive].InitialDisplay!.Cell }),
                     $"Wrong initial display on {id}");
                 sizes[id] = view.Sizes.Count;
             }
@@ -150,7 +150,7 @@ internal sealed partial class ScriptedMultiplexer
             foreach (var id in views)
             {
                 var view = attachments[id];
-                Require(view.Updates.Count == updates && view.Updates.Last() == (expected with { Cell = view.InitialDisplay!.Cell }),
+                Require(view.HasDisplay(updates, expected with { Cell = view.InitialDisplay!.Cell }),
                     $"Wrong live display on {id}");
                 Require(view.Sizes.Count == sizes[id], $"Color change resized {id}");
             }
@@ -179,7 +179,7 @@ internal sealed partial class ScriptedMultiplexer
             foreach (var id in views)
             {
                 var view = attachments[id];
-                Require(view.Updates.Count == updates + 1 && view.Updates.Last() == (system with { Cell = cell }),
+                Require(view.HasDisplay(updates + 1, system with { Cell = cell }),
                     $"Expected one complete font update on {id}");
             }
             Require(attachments[Olive].Sizes.Count == sizes[Olive], "Font change resized a hidden pane");

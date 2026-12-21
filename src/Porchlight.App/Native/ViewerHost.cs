@@ -16,7 +16,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     const string Library = TerminalHost.Library;
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int MountViewer(nint host, ulong hwnd, nint settings, nint connection,
-        nint copy, nint paste, nint open, nint focus, nint measureCell, out nint subscriptions);
+        nint copy, nint paste, nint open, nint focus, nint measureCell, nint zoom, out nint subscriptions);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
     static extern int ApplyViewerSettings(nint host, nint settings);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory), DllImport(Library, ExactSpelling = true)]
@@ -40,6 +40,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     PaneConnection? connection;
     TerminalOptionsSession? settings;
     nint subscriptions;
+    float configuredPoints, zoomedPoints;
     bool interactive = true, active, inside;
     internal PaneConnection? Mounted => settings != null ? connection : null;
     volatile bool focused; // Program clipboard writes originate on the output thread.
@@ -105,6 +106,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     {
         host.Visibility = Visibility.Visible;
         var controlSettings = new ControlSettings(initial);
+        configuredPoints = zoomedPoints = controlSettings.FontSize;
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(controlSettings);
         using var output = MarshalInterface<ITerminalConnection>.CreateMarshaler(bridge);
@@ -114,18 +116,28 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
         using var onFocus = ABI.Windows.Foundation.TypedEventHandler<object, bool>.CreateMarshaler(FocusChanged);
         var session = new TerminalOptionsSession(new LiveTarget(this, bridge), initial);
         using var measure = ABI.Windows.Foundation.TypedEventHandler<int, int>.CreateMarshaler(session.MeasureCell);
+        using var zoom = ABI.Windows.Foundation.TypedEventHandler<object, int>.CreateMarshaler((_, step) => TrackZoom(step));
         Marshal.ThrowExceptionForHR(MountViewer(parent.ThisPtr, hwnd, nativeSettings.ThisPtr, output.ThisPtr,
-            onCopy.ThisPtr, onPaste.ThisPtr, onOpen.ThisPtr, onFocus.ThisPtr, measure.ThisPtr, out subscriptions));
+            onCopy.ThisPtr, onPaste.ThisPtr, onOpen.ThisPtr, onFocus.ThisPtr, measure.ThisPtr, zoom.ThisPtr, out subscriptions));
         connection = bridge;
         settings = session;
         if (!interactive) SetInteractive(false);
     }
 
-    void ApplySettings(IControlSettings settings)
+    // The native zoom gesture steps by one point; physical pixels still come only from the renderer.
+    internal void TrackZoom(int step) => zoomedPoints = step == 0 ? configuredPoints : Math.Max(1, Math.Max(1, zoomedPoints) + step);
+
+    void ApplySettings(ControlSettings settings)
     {
         using var parent = MarshalInspectable<Border>.CreateMarshaler(host);
         using var nativeSettings = MarshalInterface<IControlSettings>.CreateMarshaler(settings);
-        Marshal.ThrowExceptionForHR(ApplyViewerSettings(parent.ThisPtr, nativeSettings.ThisPtr));
+        // UpdateControlSettings reads FontSize even for cursor-only edits. Keep this view's zoom
+        // during that read, then restore the configured size for a subsequent ResetFontSize.
+        float points = settings.FontSize;
+        if (points == configuredPoints) settings.FontSize = zoomedPoints;
+        try { Marshal.ThrowExceptionForHR(ApplyViewerSettings(parent.ThisPtr, nativeSettings.ThisPtr)); }
+        finally { settings.FontSize = points; }
+        if (points != configuredPoints) configuredPoints = zoomedPoints = points;
     }
 
     internal void Focus()

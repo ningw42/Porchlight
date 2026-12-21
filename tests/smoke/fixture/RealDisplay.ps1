@@ -54,7 +54,7 @@ try {
     [void](WaitForTerminalText PaneHost $root "Mocha $nonce $initial")
     $settings = OpenSettings
     SelectSettingsPage $settings Terminal
-    (FindId TerminalFontSize $settings).GetCurrentPattern([RangeValuePattern]::Pattern).SetValue(22)
+    SetTerminalFontSize $settings 22
     $edited = WaitFor 'changed physical cell after font edit' {
         $cell = TerminalCellPixels $text 'ready'
         if ($cell -ne $initial) { $cell }
