@@ -11,7 +11,7 @@ public sealed partial class WorkspaceSelection
     public bool IsCreating => creation != null;
     public bool AwaitingCreatedSelection { get; private set; }
 
-    bool CanCreateOn(MachineId machine) => !disposed && !IsCreating && Snapshot.Connection == ConnectionState.Connected &&
+    bool CanCreateOn(MachineId machine) => multiplexer != null && !IsCreating && Snapshot.Connection == ConnectionState.Connected &&
         Snapshot.FindMachine(machine)?.State == MachineState.Connected;
 
     public bool CanCreateSpace(MachineId machine) => Snapshot.Capabilities.CanCreateSpace && CanCreateOn(machine);
@@ -36,8 +36,8 @@ public sealed partial class WorkspaceSelection
         creation = pending;
         AwaitingCreatedSelection = true;
         if (exit != null && (exit.Pending || IsClosingTab(exit.Tab))) exit.Suppress();
-        var launch = pending.Machine is { } machine ? multiplexer.CreateSpaceAsync(machine, Focus)
-            : multiplexer.CreateTabAsync(pending.Space!.Value, Focus);
+        var launch = pending.Machine is { } machine ? multiplexer!.CreateSpaceAsync(machine, Focus)
+            : multiplexer!.CreateTabAsync(pending.Space!.Value, Focus);
         if (!launch.IsCompleted) creationFeedbackDeadline.TryArm(FeedbackWait);
         _ = CompleteLaunch(launch);
     }

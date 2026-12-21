@@ -1,6 +1,14 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using static Porchlight.Multiplexer.SnapshotValue;
 
 namespace Porchlight.Multiplexer;
+
+file static class SnapshotValue
+{
+    public static T Required<T>(T value, [CallerArgumentExpression(nameof(value))] string? name = null) where T : class =>
+        value ?? throw new ArgumentNullException(name);
+}
 
 public readonly record struct MultiplexerCapabilities(bool CanCreateSpace, bool CanCreateTab, bool CanCloseTab);
 
@@ -10,13 +18,24 @@ public enum MachineState { Connected, Connecting, NeedsAttention, Unavailable }
 public sealed record MachineSnapshot(MachineId Id, string DisplayName, bool IsLocal, MachineState State,
     string StatusLabel, string? OfflineGuidance, ImmutableArray<SpaceSnapshot> Spaces, bool Settling = false)
 {
+    public string DisplayName { get; init => field = Required(value); } = Required(DisplayName);
+    public string StatusLabel { get; init => field = Required(value); } = Required(StatusLabel);
     public long AddedRevision { get; internal init; }
     public long DroppedRevision { get; internal init; }
 }
 
 public sealed record SpaceSnapshot(SpaceId Id, MachineId MachineId, string DisplayName, ImmutableArray<TabSnapshot> Tabs,
-    bool Settling = false);
-public sealed record TabSnapshot(TabId Id, SpaceId SpaceId, string Title, string AccessibleLabel, LayoutNode Layout);
+    bool Settling = false)
+{
+    public string DisplayName { get; init => field = Required(value); } = Required(DisplayName);
+}
+
+public sealed record TabSnapshot(TabId Id, SpaceId SpaceId, string Title, string AccessibleLabel, LayoutNode Layout)
+{
+    public string Title { get; init => field = Required(value); } = Required(Title);
+    public string AccessibleLabel { get; init => field = Required(value); } = Required(AccessibleLabel);
+    public LayoutNode Layout { get; init => field = Required(value); } = Required(Layout);
+}
 
 public abstract class LayoutNode
 {
@@ -39,6 +58,7 @@ public abstract class LayoutNode
 
     public TerminalSessionId? FindSurvivingSibling(TerminalSessionId departed, LayoutNode survivingLayout)
     {
+        ArgumentNullException.ThrowIfNull(survivingLayout);
         var parents = new Dictionary<LayoutNode, SplitNode>();
         foreach (var node in Nodes())
         {
@@ -64,7 +84,7 @@ public abstract class LayoutNode
         return null;
     }
 
-    internal IEnumerable<LayoutNode> Nodes()
+    IEnumerable<LayoutNode> Nodes()
     {
         var pending = new Stack<LayoutNode>();
         pending.Push(this);
@@ -82,22 +102,35 @@ public abstract class LayoutNode
 
 public sealed class PaneNode(TerminalSessionId sessionId) : LayoutNode
 {
-    public TerminalSessionId SessionId { get; } = sessionId;
+    public TerminalSessionId SessionId { get; } = sessionId != default ? sessionId : throw new ArgumentException(nameof(sessionId));
 }
 
 // Horizontal divides width (left/right); Vertical divides height (top/bottom).
 public enum SplitDirection { Horizontal, Vertical }
 public sealed class SplitNode(SplitDirection direction, double ratio, LayoutNode first, LayoutNode second) : LayoutNode
 {
-    public SplitDirection Direction { get; } = direction;
-    public double Ratio { get; } = ratio; // First child's share.
-    public LayoutNode First { get; } = first;
-    public LayoutNode Second { get; } = second;
+    public SplitDirection Direction { get; } = Enum.IsDefined(direction)
+        ? direction : throw new ArgumentOutOfRangeException(nameof(direction));
+    // First child's share.
+    public double Ratio { get; } = ratio is > 0 and < 1 ? ratio : throw new ArgumentOutOfRangeException(nameof(ratio));
+    public LayoutNode First { get; } = first ?? throw new ArgumentNullException(nameof(first));
+    public LayoutNode Second { get; } = second ?? throw new ArgumentNullException(nameof(second));
 }
 
 public sealed record TerminalSessionSnapshot(TerminalSessionId Id, MachineId ExecutionMachineId, string Title,
-    string? Program = null, string? Folder = null, string? DisplayLocator = null);
-public sealed record PanePlacement(MachineSnapshot Machine, SpaceSnapshot Space, TabSnapshot Tab, TerminalSessionSnapshot Session);
+    string? Program = null, string? Folder = null, string? DisplayLocator = null)
+{
+    public string Title { get; init => field = Required(value); } = Required(Title);
+}
+
+public sealed record PanePlacement(MachineSnapshot Machine, SpaceSnapshot Space, TabSnapshot Tab, TerminalSessionSnapshot Session)
+{
+    public MachineSnapshot Machine { get; init => field = Required(value); } = Required(Machine);
+    public SpaceSnapshot Space { get; init => field = Required(value); } = Required(Space);
+    public TabSnapshot Tab { get; init => field = Required(value); } = Required(Tab);
+    public TerminalSessionSnapshot Session { get; init => field = Required(value); } = Required(Session);
+}
+
 public sealed record BackstageEntry(TerminalSessionId SessionId, MachineId OriginMachineId, SpaceId? OriginSpaceId = null,
     TerminalSessionId? OriginPaneSessionId = null, TerminalSessionId? ParentSessionId = null);
 
@@ -105,6 +138,7 @@ public enum AgentStatus { NeedsInput, Done, Working, Idle }
 public enum InputRequest { Permission, Question, Auth }
 public sealed record AgentSnapshot(TerminalSessionId SessionId, string App, AgentStatus Status, InputRequest? RequestedInput = null)
 {
+    public string App { get; init => field = Required(value); } = Required(App);
     public AttentionKind? AttentionKind => Status switch {
         AgentStatus.NeedsInput => Multiplexer.AttentionKind.NeedsInput,
         AgentStatus.Done => Multiplexer.AttentionKind.Done,

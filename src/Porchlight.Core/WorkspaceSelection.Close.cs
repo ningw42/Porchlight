@@ -13,7 +13,7 @@ public sealed partial class WorkspaceSelection
     TabId? waitingTab;
 
     public bool IsClosingTab(TabId tab) => closes.ContainsKey(tab);
-    public bool CanCloseTab(TabId tab) => !disposed && Snapshot.Connection == ConnectionState.Connected &&
+    public bool CanCloseTab(TabId tab) => multiplexer != null && Snapshot.Connection == ConnectionState.Connected &&
         Snapshot.Capabilities.CanCloseTab && Snapshot.FindTab(tab) != null && !IsClosingTab(tab);
 
     public WorkspaceTransition BeginCloseTab(TabId tab)
@@ -62,7 +62,7 @@ public sealed partial class WorkspaceSelection
 
     async Task CompleteClose(Close close)
     {
-        var result = await multiplexer.CloseTabAsync(close.Tab).ConfigureAwait(false);
+        var result = await multiplexer!.CloseTabAsync(close.Tab).ConfigureAwait(false);
         Post(() => Closed(close, result));
     }
 

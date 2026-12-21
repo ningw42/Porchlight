@@ -42,9 +42,12 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         var current = ForCommand();
         // Ended is visible before its signal returns. Before Bind, Connect owns
         // that signal; after Bind, Core finishes it before completing GatewayEnded.
-        if (current.Snapshot.Connection == ConnectionState.Ended)
-            await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
-        return current.Session;
+        // Disposal can start inside the initial live signal, before startup returns
+        // and CloseAsync can stop the session. Don't admit commands in that gap.
+        if (current.Snapshot.Connection == ConnectionState.Connecting) return null;
+        if (current.Session != null && !stopping.IsCancellationRequested) return current.Session;
+        await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
+        return null;
     }
 
     public void Watch(TerminalSessionId? sessionId)
@@ -82,10 +85,8 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         ArgumentOutOfRangeException.ThrowIfEqual(initialSize, default);
         ArgumentNullException.ThrowIfNull(output);
 
-        if (ForCommand().Session is not { } connected) return RejectedAttachment.Disconnected;
-        return TryTarget(sessionId.Value, "session") is { } target
-            ? connected.Attach(target, initialSize, output, display)
-            : RejectedAttachment.Unavailable;
+        if (ForCommand().Session is not { } connected || stopping.IsCancellationRequested) return RejectedAttachment.Disconnected;
+        return connected.Attach(TryTarget(sessionId.Value, "session"), initialSize, output, display);
     }
 
     static TerminalRef? TryTarget(string token, string kind) =>

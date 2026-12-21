@@ -52,8 +52,13 @@ internal sealed class ProgramNames
     {
         if (record.ValueKind != JsonValueKind.Object || !record.TryGetProperty("argv", out var array) ||
             array.ValueKind != JsonValueKind.Array) return null;
-        var argv = array.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!).ToArray();
-        return argv.Length == 0 ? null : Resolve(argv);
+        string[] argv;
+        try
+        {
+            argv = array.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!).ToArray();
+        }
+        catch (InvalidOperationException) { return null; } // An unpaired surrogate invalidates the whole vector.
+        return Resolve(argv);
     }
 
     static string Basename(string word)
@@ -69,11 +74,12 @@ internal sealed class ProgramNames
         return dot >= 0 && name[dot..] is ".js" or ".mjs" or ".cjs" or ".ts" or ".py" or ".rb" ? name[..dot] : name;
     }
 
-    ProgramName Resolve(ReadOnlySpan<string> argv)
+    ProgramName? Resolve(ReadOnlySpan<string> argv)
     {
         while (!argv.IsEmpty)
         {
             string first = Basename(argv[0]);
+            if (!Wire.ValidText(first)) return null;
             // Shell and interpreter membership, unlike program/alias lookup, is case-sensitive.
             if (shells.Contains(first))
             {
@@ -96,7 +102,7 @@ internal sealed class ProgramNames
                         return match;
             return Find(first) ?? new(shells.Contains(first) ? "shell" : "program", first);
         }
-        return Shell;
+        return null;
     }
 
     // Decode only the & 'word' 'word' convention used by herdr-app, not PowerShell syntax or expansions.

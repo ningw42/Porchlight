@@ -4,24 +4,43 @@ namespace Porchlight.Multiplexer.HerdrCore;
 
 internal sealed partial class CoreSession
 {
-    internal const string MissingMachine = "The selected machine is no longer available.";
-    internal const string MissingSpace = "The selected space is no longer available.";
+    const string MissingMachine = "The selected machine is no longer available.";
+    const string MissingSpace = "The selected space is no longer available.";
 
-    public bool SupportsCreate { get; private set; }
     (string MachineId, Task<CreateResult> Task)? creation;
 
+    static (string MachineId, string LocalId)? TrySpace(SpaceId id)
+    {
+        int slash = id.Value.IndexOf('/');
+        if (slash < 1 || slash == id.Value.Length - 1) return null;
+        var machine = id.Value[..slash];
+        return Machine.ValidId(machine) ? (machine, id.Value[(slash + 1)..]) : null;
+    }
+
     // Hold the slot through placement, not just the RPC. A kill has its own independent slot.
-    internal Task<CreateResult> CreateShellAsync(string machineId, string? spaceId, TerminalRef? source, TerminalDisplay? display)
+    internal Task<CreateResult> CreateShellAsync(MachineId? machine, SpaceId? space, TerminalRef? source, TerminalDisplay? display)
     {
         lock (gate)
         {
             if (Stopping) return Task.FromResult<CreateResult>(new CreateResult.Disconnected());
-            if (creation is { Task.IsCompleted: false })
-                return Task.FromResult<CreateResult>(new CreateResult.Failed("A shell launch is still awaiting confirmation."));
+            if (!supportsCreate) return Failed("This core does not support terminal.run.");
+            string machineId;
+            string? spaceId = null;
+            if (space is { } id)
+            {
+                if (TrySpace(id) is not { } target) return Failed(MissingSpace);
+                (machineId, spaceId) = target;
+            }
+            else if (machine is { } owner && Machine.ValidId(owner.Value)) machineId = owner.Value;
+            else return Failed(MissingMachine);
+
+            if (creation is { Task.IsCompleted: false }) return Failed("A shell launch is still awaiting confirmation.");
             var task = CreateShell(machineId, spaceId, source, display);
             creation = (machineId, task);
             return task;
         }
+
+        static Task<CreateResult> Failed(string message) => Task.FromResult<CreateResult>(new CreateResult.Failed(message));
     }
 
     async Task<CreateResult> CreateShell(string machineId, string? spaceId, TerminalRef? source, TerminalDisplay? display)

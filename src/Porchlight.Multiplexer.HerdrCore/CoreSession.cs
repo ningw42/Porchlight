@@ -32,7 +32,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
     MachineDirectory directory = new([], []);
     readonly TimeProvider time;
     MachineWatch? machineWatch;
-    bool supportsDocuments, supportsCheckout, supportsLabel;
+    bool supportsDocuments, supportsCheckout, supportsLabel, supportsCreate;
     ulong machinesConfirmedThrough;
     // Odd IDs are unique user actions, allocated under gate.
     // Even IDs >= 6 remain reader-owned metadata requests.
@@ -79,7 +79,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         TerminalRef[] disowned = previous == null ? [] : previous.Terminals.Select(t => t.Target)
             .Except(directory.Terminals.Select(t => t.Target).Concat(directory.Backstage.Select(t => t.Target)))
             .Where(t => directory.IsAvailable(t.MachineId) && catalog.IsLive(t)).ToArray();
-        return capture(new(directory, ledger.Agents(directory), SupportsCreate, SupportsKill, catalogEnd, disowned));
+        return capture(new(directory, ledger.Agents(directory), supportsCreate, SupportsKill, catalogEnd, disowned));
     }
 
     // Reader only. Capture each transition under gate, but run the publishers in
@@ -200,7 +200,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         SupportsMachineList = Wire.Contains(h, "methods", "machine.list");
         SupportsKill = Wire.Contains(h, "methods", "terminal.kill");
         supportsLabel = Wire.Contains(h, "methods", "terminal.label");
-        SupportsCreate = Wire.Contains(h, "methods", "terminal.run");
+        supportsCreate = Wire.Contains(h, "methods", "terminal.run");
         supportsDocuments = Wire.Contains(h, "methods", "doc.get");
         supportsLayoutWrites = supportsDocuments && Wire.Contains(h, "methods", "doc.set");
         supportsTerminalGet = Wire.Contains(h, "methods", "terminal.get");
@@ -299,11 +299,12 @@ internal sealed partial class CoreSession : IAsyncDisposable
         catch (OperationCanceledException) { return new CloseResult.Disconnected(); }
     }
 
-    internal ITerminalAttachment Attach(TerminalRef target, TerminalSize size, ITerminalOutput output, TerminalDisplay? display)
+    internal ITerminalAttachment Attach(TerminalRef? target, TerminalSize size, ITerminalOutput output, TerminalDisplay? display)
     {
         lock (gate)
         {
             if (Stopping) return RejectedAttachment.Disconnected;
+            if (target == null) return RejectedAttachment.Unavailable;
             var originId = directory.FindBackstage(target)?.Origin.Id;
             if (originId == null && !directory.ContainsRoot(target))
                 return directory.OfflineSessions.Contains(target) || droppedRoutes.ContainsKey(target)

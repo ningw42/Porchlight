@@ -212,6 +212,37 @@ public class HerdrCoreMultiplexerTests
     }
 
     [TestMethod]
+    public async Task DisposalDisablesCommandsWhileTheInitialLiveSignalIsStillRunning()
+    {
+        using var peer = new Peer();
+        await using var mux = OpenPeer(peer);
+        using var signal = new CallbackGate();
+        var timeout = TimeSpan.FromSeconds(4);
+        mux.SnapshotChanged += () => { if (mux.CurrentSnapshot.Connection == ConnectionState.Connected) signal.Block(); };
+        await peer.Hello();
+        await peer.Call("events.subscribe");
+        await peer.Subscribe();
+        Task<CreateResult> space, tab;
+        Task shutdown;
+        try
+        {
+            await signal.Entered.WaitAsync(timeout);
+            shutdown = mux.DisposeAsync().AsTask();
+            space = mux.CreateSpaceAsync(new("invalid/machine"));
+            tab = mux.CreateTabAsync(new("invalid-space"));
+            var attachment = mux.Attach(new("foreign"), new(24, 80), new TestOutput());
+            Assert.AreEqual(AttachmentEndKind.Disconnected, (await attachment.Completion.WaitAsync(timeout)).Kind);
+            Assert.IsFalse(space.IsCompleted);
+            Assert.IsFalse(tab.IsCompleted);
+        }
+        finally { signal.Release(); }
+        Assert.AreEqual(new CreateResult.Disconnected(), await space.WaitAsync(timeout));
+        Assert.AreEqual(new CreateResult.Disconnected(), await tab.WaitAsync(timeout));
+        Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
+        await shutdown.WaitAsync(timeout);
+    }
+
+    [TestMethod]
     public async Task ClosingDuringNegotiationCancelsStartupAndReleasesThePipeWithoutReportingFailure()
     {
         using var peer = new Peer();

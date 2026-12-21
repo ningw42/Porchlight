@@ -44,6 +44,45 @@ public class ProgramNameTests
     public async Task MissingOrInvalidForegroundArgvFallsBackToTheShell(string json) =>
         Assert.AreEqual("Shell", await Title(foreground: JsonSerializer.Deserialize<JsonElement>(json)));
 
+    [TestMethod, DataRow("---"), DataRow("/"), DataRow(".exe"), DataRow("  "), DataRow("bad\tname")]
+    public async Task InvalidBasenamesFallBackToShellOrTheLaunchProgram(string invalid)
+    {
+        using var p = new Peer();
+        await using var mux = await p.OpenMultiplexer([
+            new { address = "t1", state = "live", labels = Peer.Labels, argv = new[] { invalid } },
+            new { address = "t2", state = "live", labels = Peer.Labels, argv = new[] { "git" },
+                foreground = new { argv = new[] { "pwsh", "-NoExit", "-Command", $"& '{invalid}'" } } }
+        ]);
+        CheckProgram("t1", "Shell");
+        CheckProgram("t2", "Git");
+
+        void CheckProgram(string address, string expected)
+        {
+            var placement = mux.CurrentSnapshot.FindPlacement(mux.SessionId(address))!;
+            Assert.AreEqual(expected, placement.Session.Program);
+            Assert.AreEqual(expected, placement.Tab.Title);
+        }
+    }
+
+    [TestMethod]
+    public async Task UndecodableArgumentDiscardsTheWholeVectorWithoutLosingTheGateway()
+    {
+        using var p = new Peer();
+        await using var mux = await p.OpenMultiplexer([]);
+        var observe = mux.Observe();
+        const string line = """{"method":"event","params":{"seq":81,"type":"created","terminal":"t1","data":{"address":"t1", """ +
+            """ "state":"live","labels":{"porchlight.space":"work"},"argv":["git","\ud800"],"foreground":{"argv":["\udfff"]}}}}""";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(line + "\n");
+        await p.Write(9, 0, bytes);
+        var snapshot = await observe();
+        Assert.AreEqual(ConnectionState.Connected, snapshot.Connection);
+        var session = snapshot.Sessions.Values.Single();
+        Assert.AreEqual("Shell", session.Program);
+        Assert.AreEqual("Shell", snapshot.FindPlacement(session.Id)!.Tab.Title);
+        await p.Credit(9, bytes.Length);
+        await p.Fence();
+    }
+
     [TestMethod]
     public async Task InterpretersFindTheFirstKnownNonInterpreterScript()
     {
