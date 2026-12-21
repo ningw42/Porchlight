@@ -200,7 +200,7 @@ function AuthorizeAttach($address) {
 function PaneMatches($address, $label) {
     if ($state.nextTerminal -or ($address -and !$state.roots.ContainsKey($address)) -or
         [string](FindId PaneHost).Current.Name -cne [string]$label) { return $false }
-    $state.activeAddress = $address # The displayed Root comes from UIA, not the last grant or keyboard focus.
+    $state.activeAddress = $address # The displayed pane comes from UIA, not the last grant or keyboard focus.
     return $true
 }
 function CheckTerminalFocus($address) {
@@ -219,7 +219,7 @@ function FocusFixturePane($address) {
     [void](WaitFor "focus-in on $address" { $state.focusedAddress -ceq $address })
 }
 function CheckRemovedSpace($machine, $space, $id) {
-    [void](WaitFor "removed $machine / $space, no selected space, tabs or viewer" {
+    [void](WaitFor "removed $machine / $space, no selected space, tabs or pane" {
         $add = FindId AddButton (FindId TerminalTabs)
         $selected = (FindId MachineBrowser).FindFirst('Descendants', [AndCondition]::new(
             [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem),
@@ -231,7 +231,7 @@ function CheckRemovedSpace($machine, $space, $id) {
 }
 function CheckScope($machine, $space, $terminals, $address) {
     $label = if ($address) { $terminals[$address] } else { '' }
-    [void](WaitFor "$machine / $space, tabs [$($terminals.Values -join ', ')], viewer '$address'" {
+    [void](WaitFor "$machine / $space, tabs [$($terminals.Values -join ', ')], pane '$address'" {
         $item = SpaceItem $machine $space
         # A layout move can replace the sidebar row between lookup and selection.
         $selection = $null

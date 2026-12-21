@@ -2,7 +2,7 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 
-function SendKeyToViewer([int]$vk) {
+function SendKeyToPane([int]$vk) {
     $pane = WaitFor 'mounted TermControl' {
         $hostElement = FindId PaneHost
         if ($hostElement) { $hostElement.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl')) }
@@ -58,7 +58,7 @@ Invoke-SmokeFixture -Test {
     }
     CursorProbe $address "`e[18t" "`e[8;$($baseline.rows);$($baseline.columns)t" 'to answer baseline size query'
 
-    # Whole XTWINOPS resize request matching crash dumps must not crash or detach the viewer.
+    # Whole XTWINOPS resize request matching crash dumps must not crash or detach the terminal view.
     CursorProbe $address "`e[8;59;248tafter-whole-resize`r`n" '' 'to consume whole XTWINOPS resize request'
     [void](WaitForTerminalText PaneHost $root @('after-whole-resize'))
     AssertUnchangedGeometry $baseline 'whole resize request'
@@ -81,7 +81,7 @@ Invoke-SmokeFixture -Test {
 
     # Keystrokes still reach the same attached terminal without reconnecting.
     $grid.expectInputByte = [byte][char]'k'
-    SendKeyToViewer 75 # VK_K -> 'k'
+    SendKeyToPane 75 # VK_K -> 'k'
     [void](WaitFor 'keystroke on the same channel after resize requests' { $null -eq $grid.expectInputByte })
 
     # Resizing the Porchlight window still updates the remote terminal's dimensions and CSI 18t reports them.

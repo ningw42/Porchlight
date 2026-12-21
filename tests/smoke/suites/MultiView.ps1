@@ -3,7 +3,7 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
+. "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
 
 function Drive($command, $expected) {
@@ -130,14 +130,14 @@ foreach ($instant in $false,$true) {
                 !$state.focusedAddress -and !$original.Current.IsEnabled -and $second.Current.HasKeyboardFocus -and $aux.focusedAddress -ceq $remote
             })
             if (!(StatusHidden)) { throw 'A successful card retry left the previous refusal visible' }
-            [void](WaitFor 'two cached Roots and one Backstage renderer' { [ViewerRendererThreads]::Count($viewer) -eq 3 })
+            [void](WaitFor 'two cached pane renderers and one Backstage renderer' { [ViewerRendererThreads]::Count($viewer) -eq 3 })
             $aux.expectInputByte = [byte][char]'v'
             SendFixtureKey $root V
             [void](WaitFor 'keystroke on auxiliary channel' { $null -eq $aux.expectInputByte })
             CursorProbe t74 "covered output`e[5n" "`e[0n" 'to keep rendering while covered'
             foreach ($direction in 1,-1) {
                 $columns = $aux.columns; $resizes = $aux.resizeCount
-                ToggleSidebarWithViewer
+                ToggleSidebarWithPane
                 [void](WaitFor 'auxiliary grid to follow sidebar' { ($aux.columns - $columns) * $direction -gt 0 })
                 if ($aux.resizeCount -ne $resizes + 1) { throw "Expected one card resize, got $($aux.resizeCount - $resizes)" }
                 if (!$second.Current.HasKeyboardFocus -or $state.focusedAddress) { throw 'Sidebar stole auxiliary focus' }
@@ -229,7 +229,7 @@ foreach ($instant in $false,$true) {
                 Drive hold-hidden armed
                 [void](StartCursorProbe t76 'held output' '')
                 $blocked = $reader.ReadLineAsync()
-                [void](WaitFor 'hidden Root callback held' { $blocked.IsCompletedSuccessfully -and $blocked.Result -ceq 'blocked' })
+                [void](WaitFor 'hidden terminal view callback held' { $blocked.IsCompletedSuccessfully -and $blocked.Result -ceq 'blocked' })
                 try {
                     SendCatalogEdit disconnect -NoWait
                     [void](WaitFor 'disconnect UI and only the blocked renderer retained' {

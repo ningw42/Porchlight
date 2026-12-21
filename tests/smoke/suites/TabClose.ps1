@@ -60,9 +60,9 @@ Invoke-SmokeFixture -BeforeConnect {
     $remoteWork['core-studio/t78'] = 'studio/t78 · remote fifth'
     SelectSpace core-studio Work $remoteWork core-studio/t74 # [t74 t75 t76 t77 t78]
 
-    # A refused close keeps the terminal, its tab and its viewer.
+    # A refused close keeps the terminal session, tab and view.
     CloseTab $remoteWork core-studio/t74 -Now refuse
-    [void](WaitFor 'refused close kept the terminal and its viewer' {
+    [void](WaitFor 'refused close kept the session and its terminal view' {
         (SidebarStatus) -like 'Could not confirm closing studio/t74.*' -and
             (PaneMatches core-studio/t74 $remoteWork['core-studio/t74']) -and (TabsMatch $remoteWork.Values $remoteWork['core-studio/t74'])
     })
@@ -71,7 +71,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CommitTerminal $remoteWork core-studio/t75
     CloseTab $remoteWork core-studio/t75 -Now finished
     $label = $remoteWork['core-studio/t75']; $remoteWork.Remove('core-studio/t75')
-    [void](WaitFor 'removal alone keeps the viewer without selecting a neighbor' {
+    [void](WaitFor 'removal alone keeps the terminal view without selecting a neighbor' {
         (PaneMatches core-studio/t75 $label) -and (TabsMatch $remoteWork.Values '')
     })
     if ($CheckFocus) {
@@ -85,14 +85,14 @@ Invoke-SmokeFixture -BeforeConnect {
     if ($CheckFocus -and !$button.Current.HasKeyboardFocus) { throw 'Same-space close took focus back from Settings' }
 
     # A new-shell click after × supersedes the follow even while its launch is pending: the confirmed
-    # close only releases t76's viewer, and t77, which slid into the slot, never takes over.
+    # close only releases t76's terminal view, and t77, which slid into the slot, never takes over.
     CloseTab $remoteWork core-studio/t76 -Now @()
     $state.runSpace = $null; $state.expectRun = @{ on='core-studio'; route='core-studio/t80'; address='studio/t80'; space='sp1' }
     (WaitFor 'tab strip AddButton' { FindId AddButton (FindId TerminalTabs) }).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitFor 'terminal.run for studio/t80' { $state.runSpace })
     $remoteWork['core-studio/t80'] = 'studio/t80 · fixture shell'; $remoteWork.Remove('core-studio/t76')
     SendCatalogEdit close-finished,close-accept
-    [void](WaitFor 'confirmed close before the launch commits only releases its viewer' {
+    [void](WaitFor 'confirmed close before the launch commits only releases its terminal view' {
         (PaneMatches $null '') -and (TabsMatch $remoteWork.Values '')
     })
     SendCatalogEdit confirm-create
@@ -107,7 +107,7 @@ Invoke-SmokeFixture -BeforeConnect {
         (SidebarStatus) -ceq 'Still waiting to close studio/t80. Check the machine before trying again.' -and (PaneMatches core-studio/t80 $label)
     })
     SendCatalogEdit close-accept
-    [void](WaitFor 'late acceptance clears the notice and keeps the viewer' {
+    [void](WaitFor 'late acceptance clears the notice and keeps the terminal view' {
         (StatusHidden) -and (PaneMatches core-studio/t80 $label) -and (TabsMatch $remoteWork.Values $label)
     })
     $remoteWork.Remove('core-studio/t80')
@@ -121,7 +121,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $label = $remoteWork['core-studio/t77']
     CloseTab $remoteWork core-studio/t77 -Now accept
     CloseTab $remoteWork core-studio/t77 -Now refuse
-    [void](WaitFor 'refused retry keeps the live terminal and its viewer' {
+    [void](WaitFor 'refused retry keeps the live session and its terminal view' {
         (SidebarStatus) -like 'Could not confirm closing studio/t77.*' -and (PaneMatches core-studio/t77 $label) -and
             (TabsMatch $remoteWork.Values $label)
     })
@@ -172,14 +172,14 @@ Invoke-SmokeFixture -BeforeConnect {
     SelectSpace core-local Tools $tools t77 # [t77 t78]
     CloseTab $tools t77 -Now finished
     $label = $tools.t77; $tools.Remove('t77')
-    [void](WaitFor 'removed tab keeps its viewer until the core answers' { (TabsMatch $tools.Values '') -and (PaneMatches t77 $label) })
+    [void](WaitFor 'removed tab keeps its terminal view until the core answers' { (TabsMatch $tools.Values '') -and (PaneMatches t77 $label) })
     SendCatalogEdit close-refuse
     SendCatalogEdit stream-end t77 @{reason='holder_lost'}
     [void](WaitFor 'refused close followed by stream loss leaves an empty pane' {
         (PaneMatches $null '') -and (TabsMatch $tools.Values '') -and (SidebarStatus) -ceq 'Terminal stream lost; no program exit confirmed.'
     })
 
-    # A new shell committed before the closed tab's removal keeps the viewer; t76 never takes over.
+    # A new shell committed before the closed tab's removal keeps the terminal view; t76 never takes over.
     SelectSpace core-local Work $localWork ($startupTerminal ?? 't74')
     if ($startupTerminal -ceq 't76') { CommitTerminal $localWork t74 }
     $state.runSpace = $null; $state.expectRun = @{ route='t79'; address='t79'; space='sp1'; cwd='C:/fixture/Last' }
@@ -195,7 +195,7 @@ Invoke-SmokeFixture -BeforeConnect {
     # The first live tab names the space, not the selected t79 or the saved home folder.
     CheckScope core-local Next $localWork t79 # [t76 t79]
 
-    # A layout move to another space while the close is pending: the viewer follows its terminal,
+    # A layout move to another space while the close is pending: the terminal view follows its session,
     # but the confirmed close only revokes it. The other tab in Tools never takes over.
     CommitTerminal $localWork t76
     CloseTab $localWork t76 -Now @()

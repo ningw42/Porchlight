@@ -111,7 +111,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     }
 
     $state.expectSeen = @{ route='core-studio/t76'; turn='8' }
-    # The remote Root is still attached. This jump must mark it seen without another grant.
+    # The remote pane still has an attachment. This jump must mark it seen without another grant.
     (Pattern ActivateNotice ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'exact remote jump and seen write' { !$state.expectSeen -and !(FindId ActivateNotice) -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) })
     if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }

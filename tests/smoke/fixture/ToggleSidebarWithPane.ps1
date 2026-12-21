@@ -2,7 +2,7 @@ using namespace System.Windows.Automation
 
 # Sample the moving control, not just the two settled layouts. An inline SplitView can give
 # the terminal its final width and then translate it a whole sidebar-width off its right edge.
-function ToggleSidebarWithViewer {
+function ToggleSidebarWithPane {
     $grid = $state.roots[$state.activeAddress]
     $frame = FindId TerminalArea
     $term = (FindId PaneHost).FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'TermControl'))

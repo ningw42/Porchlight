@@ -1,7 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
+. "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 
 function MainWindowFooterDragPoint {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
@@ -148,7 +148,7 @@ Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
 
     $openSides = WaitFor 'selected tab outline with the sidebar open' { SelectedTabSides $personal.t75 }
     $toggleBounds = (FindId SidebarToggle).Current.BoundingRectangle
-    ToggleSidebarWithViewer
+    ToggleSidebarWithPane
     [void](WaitFor 'hidden sidebar with toggle unmoved' {
         $group = FindId MachineGroup-core-studio
         $toggle.Current.ToggleState -eq 'Off' -and (!$group -or $group.Current.IsOffscreen) -and
@@ -160,7 +160,7 @@ Invoke-SmokeFixture -BeforeConnect { ResizeFixtureInDips 1200 800 } -Test {
         $sides -and [Math]::Abs(($sides.Left - $openSides.Left) - 4 * $scale) -le 1 -and
             [Math]::Abs($sides.Right - $openSides.Right) -le 1
     })
-    ToggleSidebarWithViewer
+    ToggleSidebarWithPane
     [void](WaitFor 'visible sidebar with toggle unmoved' {
         $group = FindId MachineGroup-core-studio
         $toggle.Current.ToggleState -eq 'On' -and $group -and !$group.Current.IsOffscreen -and

@@ -171,7 +171,7 @@ public sealed partial class WindowSelection
         var remaining = Snapshot.FindSpace(current.Space);
         if (remaining?.MachineId != Machine) remaining = null;
         current.ObserveRemoval(machine, remaining);
-        // A still-live pane was unplaced, not closed. The disownment edge can last just one revision.
+        // A live terminal session lost its placement without exiting. The disownment edge can last just one revision.
         if (current.Disowned(Snapshot))
         {
             current.Suppress();

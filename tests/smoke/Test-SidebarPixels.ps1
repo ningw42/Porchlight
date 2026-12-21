@@ -73,7 +73,7 @@ try {
         if ($missing -or $maxDrift -gt $cellWidth -or $s.Left -le $wide.Left) {
             throw "Expansion lost the leading cells in $missing samples; last painted column drifted up to $maxDrift px (cell: $cellWidth px)"
         }
-        ToggleSidebarWithViewer # Back to wide, settled and repainted, as in the instant arm.
+        ToggleSidebarWithPane # Back to wide, settled and repainted, as in the instant arm.
     }
 
     foreach ($delay in 0,40,80,160) {
@@ -124,7 +124,7 @@ try {
         }
     }
     # Negative control: expose the frame at the exact pixel used for the collapse check.
-    ToggleSidebarWithViewer
+    ToggleSidebarWithPane
     SelectSpace core-local Archive @{}
     $Toggle.Toggle()
     [void](WaitFor 'empty terminal area distinguishable from the painted pane edge' {

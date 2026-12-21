@@ -112,7 +112,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect {
-    # All six root rows must be visible together for the inset checks.
+    # All six agent rows must be visible together for the inset checks.
     ResizeFixtureInDips 1200 800
     $state.supportsLabel = $true
     $state.layouts = [hashtable]::Synchronized(@{})
@@ -209,7 +209,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CommitTerminal $remoteWork core-studio/t74
     CommitTerminal $remoteWork core-studio/t76
     SelectSpace core-local Work $localWork t74
-    SelectSpace core-studio Work $remoteWork core-studio/t76 # Remember the jumped-to root, not the first sibling.
+    SelectSpace core-studio Work $remoteWork core-studio/t76 # Remember the jumped-to pane, not the first sibling.
     SelectMode AgentsMode
     $stale = Pattern AgentRow-session/core-local/t77 ([InvokePattern]::Pattern)
     # Invoke as soon as the row leaves the roster. The normal 80 ms fixture
@@ -225,7 +225,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     if (FindId PaneStatus) { throw 'Collapsing the sidebar replayed stale-target feedback' }
     $toggle.Toggle()
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
-    [void](WaitFor 'refocusing the live root clears the stale-target notice' { StatusHidden })
+    [void](WaitFor 'refocusing the live pane clears the stale-target notice' { StatusHidden })
     SelectMode SpacesMode
     SendCatalogEdit disconnect -NoWait
     [void](WaitFor 'disconnected machine browser is disabled' { !(FindId MachineBrowser).Current.IsEnabled })

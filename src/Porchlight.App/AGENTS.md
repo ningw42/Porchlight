@@ -16,7 +16,7 @@
 
 - Key active, warm and retiring views by opaque terminal session ID. Mount panes and Backstage cards through the same `IMultiplexer.Attach` path.
 - Route space, tab, agent and breadcrumb navigation through [WindowSelection](../Porchlight.Core/AGENTS.md#window-navigation) with opaque IDs. Post its wakes to the snapshot queue and dispose it when stopping refreshes.
-- Apply terminal view and notice transitions independently. Keep the terminal view mounted for sidebar feedback and evict even a matching warm view on `Renew`. A local detach must not replace offline guidance; report a disowned pane on a connected machine.
+- Apply terminal view and notice transitions independently. Keep the terminal view mounted for sidebar feedback and evict even a matching warm view on `Renew`. A local detach must not replace offline guidance; report a disowned terminal session on a connected machine.
 - Reuse machine groups by ID. Move a renamed group only when it crosses another surviving group so focus and expansion survive in-place updates. Renames update mounted pane and Backstage labels without replacing their views.
 - Mount one `TerminalViewHost` per visited pane on first selection and switch warm views synchronously in one XAML turn. Forward display changes even while hidden. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
 - When the displayed pane disappears, keep its terminal view mounted for trailing output until attachment completion, a tab-close handoff, space removal or navigation. Evict hidden views silently when their panes disappear.

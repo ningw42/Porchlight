@@ -2,7 +2,7 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
-. "$PSScriptRoot/../fixture/ToggleSidebarWithViewer.ps1"
+. "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 . "$PSScriptRoot/../fixture/ScreenPixels.ps1"
 EnsureScreenPixelHelpers
 
@@ -47,7 +47,7 @@ Invoke-SmokeFixture -BeforeConnect {
     }
     SelectSpace core-studio Work $remoteWork core-studio/t74
     PaintHistory core-studio/t74 '255;255;0'
-    CursorProbe t74 "`e[5n" "`e[0n" 'automatic reply from hidden Root'
+    CursorProbe t74 "`e[5n" "`e[0n" 'automatic reply from a hidden terminal view'
     foreach ($i in 1..3) {
         WarmSwitch (SpacePattern core-local Work) t76 $localWork.t76 $yellow $blue
         WarmSwitch (SpacePattern core-studio Work) core-studio/t74 $remoteWork['core-studio/t74'] $blue $yellow
@@ -70,11 +70,11 @@ Invoke-SmokeFixture -BeforeConnect {
     if ($scroll.Current.Value -ne 900) { throw 'Warm reveal reset the viewport' }
 
     $background = $state.roots.t76; $before = $background.resizeCount
-    ToggleSidebarWithViewer
+    ToggleSidebarWithPane
     $current = $state.roots.t74; $resizes = $current.resizeCount
     ResizeFixtureInDips 900 540
     [void](WaitFor 'visible terminal resize' { $current.resizeCount -gt $resizes })
-    if ($background.resizeCount -ne $before) { throw 'Hidden Root resized off-screen' }
+    if ($background.resizeCount -ne $before) { throw 'Hidden terminal view resized off-screen' }
     CommitTerminal $localWork t76
     [void](WaitFor 'one settled grid on reveal' {
         $background.resizeCount -eq $before + 1 -and $background.columns -eq $current.columns -and $background.rows -eq $current.rows
