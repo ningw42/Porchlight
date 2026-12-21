@@ -20,12 +20,13 @@ internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<B
 }
 
 internal sealed record BackstageChoice(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane, string? RootTitle,
-    string Path, string? ExecutionMachine, bool Current)
+    string Path, MachineSnapshot? ExecutionMachine, bool Current)
 {
     public string Title => Session.Title;
     public string Caption => string.Join(" · ", new[] { Session.DisplayLocator, Session.Folder }.Where(s => !string.IsNullOrEmpty(s)));
     public bool HasPath => Path.Length > 0;
-    public bool CrossMachine => ExecutionMachine != null;
+    public bool ShowLocalIcon => ExecutionMachine is { IsLocal: true };
+    public bool ShowRemoteIcon => ExecutionMachine is { IsLocal: false };
     public override string ToString() => Caption.Length == 0 ? Title : $"{Title}, {Caption}";
 }
 
@@ -73,7 +74,7 @@ public sealed partial class BackstagePicker : Grid
             var root = entry.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Title : null;
             var path = string.Join(" › ", Ancestors(snapshot, entry).Select(parent => snapshot.Sessions[parent].Title));
             var session = snapshot.Sessions[entry.SessionId];
-            var machine = session.ExecutionMachineId == entry.OriginMachineId ? null : snapshot.FindMachine(session.ExecutionMachineId)!.DisplayName;
+            var machine = session.ExecutionMachineId == entry.OriginMachineId ? null : snapshot.FindMachine(session.ExecutionMachineId);
             return new BackstageChoice(session, entry.OriginPaneSessionId, root, path, machine, entry.SessionId == current);
         }).ToArray();
         Filter();
