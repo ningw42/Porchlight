@@ -61,7 +61,11 @@ internal sealed partial class ScriptedMultiplexer
         if (firstStep == "offline")
         {
             expectedCloses = 1;
-            yield return ("offline", () => Catalog(new(true, true, true), new(Mesa)));
+            yield return ("offline", () =>
+            {
+                SettingsGate.SetResult();
+                Catalog(new(true, true, true), new(Mesa));
+            });
             yield return ("alert", () => Raise(Amber));
             yield return ("disconnect", () =>
             {
@@ -73,7 +77,12 @@ internal sealed partial class ScriptedMultiplexer
         }
 
         expectedCloses = 2;
-        yield return ("catalog", () => Catalog());
+        yield return ("catalog", () => Catalog(new(true, true, false)));
+        yield return ("settings", () =>
+        {
+            Require(launchDisplay == null && attachments.Count == 0, "Published colors or attached before settings resolved");
+            SettingsGate.SetResult();
+        });
         yield return ("warm", () =>
         {
             var attachment = attachments[Olive];
@@ -81,6 +90,7 @@ internal sealed partial class ScriptedMultiplexer
                 "Expected one input and one automatic reply on the original attachment");
             Require(!attachment.Sizes.IsEmpty, "Missing resize");
             Require(attachment.FocusChanges.SkipWhile(f => !f).Contains(false), "Missing focus transition");
+            Catalog(new(false, false, false));
         });
         yield return ("tab-only", () => Catalog(new(false, true, false)));
         yield return ("refuse-tab", () =>
@@ -119,6 +129,46 @@ internal sealed partial class ScriptedMultiplexer
             Catalog();
             CompleteCreation(new CreateResult.Created(Garden, First));
         });
+        var mocha = new TerminalDisplay(new(205, 214, 244), new(30, 30, 46), new(245, 224, 220));
+        var latte = new TerminalDisplay(new(76, 79, 105), new(239, 241, 245), new(220, 138, 120));
+        TerminalSessionId[] views = [Olive, Amber, Zinc]; // hidden, covered and Backstage
+        Dictionary<TerminalSessionId, int> sizes = [];
+        yield return ("dark", () =>
+        {
+            Require(launchDisplay == mocha, "Missing default launch colors");
+            foreach (var id in views)
+            {
+                var view = attachments[id];
+                Require(view.InitialDisplay == mocha && view.Updates.IsEmpty, $"Wrong initial colors on {id}");
+                sizes[id] = view.Sizes.Count;
+            }
+        });
+        void CheckColors(TerminalDisplay expected, int updates)
+        {
+            Require(launchDisplay == expected, "Launch colors did not follow the theme");
+            foreach (var id in views)
+            {
+                var view = attachments[id];
+                Require(view.Updates.Count == updates && view.Updates.Last() == expected, $"Wrong live colors on {id}");
+                Require(view.Sizes.Count == sizes[id], $"Color change resized {id}");
+            }
+        }
+        yield return ("light", () => CheckColors(latte, 1));
+        TerminalDisplay system = latte;
+        int updates = 1;
+        yield return ("system", () =>
+        {
+            if (launchDisplay == mocha) { system = mocha; updates++; }
+            CheckColors(system, updates);
+        });
+        for (int i = 0; i < 2; i++)
+        {
+            yield return ("toggle-system-theme", () =>
+            {
+                system = system == latte ? mocha : latte;
+                CheckColors(system, ++updates);
+            });
+        }
         yield return ("exit-card", () =>
         {
             Require(attachments[Amber].Inputs == 0 && attachments[Zinc].Inputs == 1, "Input escaped the card");

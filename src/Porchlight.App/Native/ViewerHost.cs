@@ -4,6 +4,7 @@ using Microsoft.Terminal.TerminalConnection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Porchlight.Core.Configuration;
+using Porchlight.Multiplexer;
 using Windows.Foundation;
 using WinRT;
 
@@ -33,6 +34,7 @@ internal sealed class ViewerHost(Border host, double widthShare = 1)
     {
         public void ReloadSettings(TerminalOptions options) => owner.ApplySettings(new ControlSettings(options));
         public void SetCursorBlink(bool enabled) => connection.SetCursorBlink(enabled);
+        public void UpdateDisplay(TerminalDisplay display) => connection.UpdateDisplay(display);
     }
 
     PaneConnection? connection;

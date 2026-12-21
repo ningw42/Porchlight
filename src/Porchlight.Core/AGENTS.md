@@ -37,6 +37,7 @@
 
 - Fail closed on invalid storage paths or unexpected zero-buffer `GetCurrentPackageFullName` results; create directories lazily on write, replace files atomically while preserving TOML formatting and comments, isolate per-section decode failures, and block writes on unreadable or syntax-invalid files unless broken notification table bodies can be isolated losslessly from a valid remainder.
 - Resolve fields in order—defaults -> `SettingsStore` -> CLI overrides -> in-window edits—keeping persisted scheme names ASCII-stable, keeping imported `--wt-scheme` colors distinct even when names match built-ins, and never reconstructing persisted state from resolved options.
+- Project only scheme foreground, background and cursor into multiplexer display colors. Publish changes after a successful control reload and before blink, so retrying blink never repeats a display update.
 - Reapply an explicit cursor-blink preference on scheme change while leaving program-controlled blink untouched, and compare only rendered values in `RendersSamePreviewAs`.
 
 # Guides

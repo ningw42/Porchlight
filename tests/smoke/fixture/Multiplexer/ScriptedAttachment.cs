@@ -16,8 +16,12 @@ internal sealed class ScriptedAttachment : ITerminalAttachment
     internal readonly ConcurrentQueue<bool> FocusChanges = new();
     internal volatile int Inputs, Replies;
 
-    public ScriptedAttachment(TerminalSessionId id, ITerminalOutput output, AttachmentEnd? rejection)
+    internal TerminalDisplay? InitialDisplay { get; }
+    internal readonly ConcurrentQueue<TerminalDisplay> Updates = new();
+
+    public ScriptedAttachment(TerminalSessionId id, ITerminalOutput output, AttachmentEnd? rejection, TerminalDisplay? display = null)
     {
+        InitialDisplay = display;
         this.output = output;
         if (rejection != null) End(rejection);
         else commands.Writer.TryWrite(() => output.Write(Encoding.UTF8.GetBytes($"VT {id.Value}\r\n\e[5n")));
@@ -99,7 +103,15 @@ internal sealed class ScriptedAttachment : ITerminalAttachment
     public void Resize(TerminalSize size)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(size, default);
-        Enqueue(() => Sizes.Enqueue(size));
+        // Record admission, not worker delivery: a checkpoint following a UI edit
+        // must see every size and display command issued by that edit.
+        lock (commands) if (!IsEnding) Sizes.Enqueue(size);
+    }
+
+    public void UpdateDisplay(TerminalDisplay display)
+    {
+        ArgumentNullException.ThrowIfNull(display);
+        lock (commands) if (!IsEnding) Updates.Enqueue(display);
     }
 
     public void Focus(bool focused) => Enqueue(() => FocusChanges.Enqueue(focused));

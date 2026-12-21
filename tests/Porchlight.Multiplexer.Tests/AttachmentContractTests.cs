@@ -20,6 +20,22 @@ public class AttachmentContractTests
     }
 
     [TestMethod]
+    public void DisplayUsesValueEqualityAndOnlyPositiveCellPixels()
+    {
+        var colors = new TerminalDisplay(new(205, 214, 244), new(30, 30, 46), new(245, 224, 220));
+        Assert.IsNull(colors.Cell);
+        var measured = colors with { Cell = new(9, 21) };
+        Assert.AreEqual(new TerminalDisplay(colors.Foreground, colors.Background, colors.Cursor, new(9, 21)), measured);
+        Assert.AreEqual(9, measured.Cell.Width);
+        Assert.AreEqual(21, measured.Cell.Height);
+        foreach (int invalid in new[] { -1, 0 })
+        {
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new CellPixels(invalid, 1));
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new CellPixels(1, invalid));
+        }
+    }
+
+    [TestMethod]
     public void OnlyDetachIsSilentAndOnlyDefinedOutcomesAreValid()
     {
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new AttachmentEnd((AttachmentEndKind)42, "unknown"));

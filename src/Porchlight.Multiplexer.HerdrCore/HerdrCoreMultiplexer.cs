@@ -76,7 +76,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         return result;
     }
 
-    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output)
+    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output, TerminalDisplay? display = null)
     {
         if (sessionId == default) throw new ArgumentException("Expected a terminal session.", nameof(sessionId));
         ArgumentOutOfRangeException.ThrowIfEqual(initialSize, default);
@@ -84,7 +84,7 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
 
         if (ForCommand().Session is not { } connected) return RejectedAttachment.Disconnected;
         return TryTarget(sessionId.Value, "session") is { } target
-            ? connected.Attach(target, initialSize, output)
+            ? connected.Attach(target, initialSize, output, display)
             : RejectedAttachment.Unavailable;
     }
 

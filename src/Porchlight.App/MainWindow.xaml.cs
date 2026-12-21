@@ -21,6 +21,7 @@ public sealed partial class MainWindow : Window
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
+    bool SettingsReady => !closing && settingsCoordinator != null;
     internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
@@ -141,18 +142,21 @@ public sealed partial class MainWindow : Window
     }
 
     partial void StartHyperlinkFixture();
+    partial void DeferFixtureSettings(ref Task<SettingsStore> load);
 
     async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
     {
         var warnings = new Progress<string>(AddSettingsWarning);
-        var store = await SettingsStore.OpenAsync(storageRoot, warnings);
+        var load = SettingsStore.OpenAsync(storageRoot, warnings);
+        DeferFixtureSettings(ref load);
+        var store = await load;
         if (closing) return store;
         var coordinator = new SettingsCoordinator(store, options.Appearance);
-        settingsCoordinator = coordinator;
         notifications!.SetOptions(coordinator.NotificationOptions);
         NotificationPreferences = new(coordinator, notifications);
         AppearancePreferences = new(coordinator, SyncTerminalOptions);
-        SyncTerminalOptions();
+        SyncTerminalOptions(coordinator);
+        settingsCoordinator = coordinator;
         Controls();
         return store;
     }
@@ -436,8 +440,15 @@ public sealed partial class MainWindow : Window
 
     void SyncTerminalOptions()
     {
-        if (settingsCoordinator is not { } coordinator) return;
-        terminalOptions.Apply(TerminalOptions.Resolve(coordinator, appTheme.Sync(coordinator)));
+        if (settingsCoordinator is { } coordinator) SyncTerminalOptions(coordinator);
+    }
+
+    void SyncTerminalOptions(SettingsCoordinator coordinator)
+    {
+        var next = TerminalOptions.Resolve(coordinator, appTheme.Sync(coordinator));
+        // The first resolution can equal the initial snapshot and raise no Changed event.
+        multiplexer!.SetLaunchDisplay(next.Scheme.ToDisplay());
+        terminalOptions.Apply(next);
     }
 
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
@@ -445,7 +456,7 @@ public sealed partial class MainWindow : Window
 
     void OpenSettings(object sender, RoutedEventArgs e)
     {
-        if (closing || settingsCoordinator == null) return;
+        if (!SettingsReady) return;
         // Leave focus in the current pane before switching windows. Windows can then restore
         // it on normal activation, even if another application is in front when Settings closes.
         RestorePaneFocus(paneBeforeSettingsFocus);
@@ -490,12 +501,12 @@ public sealed partial class MainWindow : Window
     void Controls()
     {
         if (TerminalTabs == null || SettingsButton == null) return;
-        SettingsButton.IsEnabled = settingsCoordinator != null && !closing;
+        SettingsButton.IsEnabled = SettingsReady;
         SidebarMode.IsEnabled = !closing;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
-            group.CanCreateSpace = !closing && selection.CanCreateSpace(group.Machine.Id);
-        TerminalTabs.IsAddTabButtonVisible = !closing && SelectedSpace is { } space && selection.CanCreateTab(space.Id);
+            group.CanCreateSpace = CanCreateSpace(group.Machine.Id);
+        TerminalTabs.IsAddTabButtonVisible = NewTabTarget != null;
     }
 }

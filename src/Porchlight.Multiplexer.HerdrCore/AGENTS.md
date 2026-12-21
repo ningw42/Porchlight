@@ -44,7 +44,7 @@
 # Creation
 
 - Check `terminal.run` support before decoding targets. Split space IDs at the first slash; ignore unrecognized source hints.
-- Hold one launch slot through reply and up to 30s of placement confirmation. Pin the machine ID and `porchlight.space` label with `no_parent: true`; retry a followed folder at home only on definite spawn failure.
+- Hold one launch slot through reply and up to 30s of placement confirmation. Pin the machine ID and `porchlight.space` label with `no_parent: true`; retry a followed folder at home only on definite spawn failure, preserving the original launch colors.
 - With an adapter bound, confirm shell creation only after publishing the matching directory. A launch reply can race an intermediate placement inside a batch.
 - Return confirmed space and tab keys from the pinned route.
 
@@ -60,6 +60,7 @@
 - Infer the slot and revalidate both routes under the session gate. A published snapshot can already be stale.
 - Reserve one attachment slot per placed terminal and one shared Backstage slot under the session gate. Only Backstage attachments have an origin machine ID. Pin the execution route by ID and track the current Backstage origin across resyncs. Losing either route is silent, even on a stale attach; disowning a live session on connected machines is unavailable.
 - Preserve per-attachment command order across grants. Send `automatic_input` only when both `hello` and `terminal.attach` negotiated it.
+- Seed each lease with its attach display. Queue distinct, complete `FACTS` snapshots under the session gate, retaining known cell pixels when omitted: remote relays replay only the last frame.
 - Serialize output admission and revocation under the session gate. Drain raw VT off `ReadLoop`; count the in-flight frame against the 256 KiB window until `Write` returns.
 - On gateway loss, discard queued output, clear the live catalog and retract alerts before signaling `GatewayEnded`. Only `CoreSession.Completion` and `DisposeAsync()` join all renderers.
 - Drain trailing output and call `EndOfStream` only for `exited` or `killed`. An interrupted drain disconnects; a late callback failure cannot override an earlier retirement.

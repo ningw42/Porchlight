@@ -55,6 +55,7 @@ internal sealed class FakeMultiplexer(MultiplexerSnapshot snapshot) : IMultiplex
         return Closes[tabId].Task;
     }
     public event Action? SnapshotChanged;
+    public void SetLaunchDisplay(TerminalDisplay display) => throw new NotSupportedException();
     public TaskCompletionSource<CreateResult> Launch = new();
     public readonly List<(MachineId? Machine, SpaceId? Space, TerminalSessionId? Hint)> Requests = [];
 
@@ -76,7 +77,7 @@ internal sealed class FakeMultiplexer(MultiplexerSnapshot snapshot) : IMultiplex
         SnapshotChanged?.Invoke();
     }
 
-    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output) =>
+    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output, TerminalDisplay? display = null) =>
         throw new NotSupportedException();
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

@@ -10,6 +10,8 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
     readonly object gate = new();
     readonly CancellationTokenSource stopping = new();
     readonly Task worker;
+    internal readonly TaskCompletionSource SettingsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Func<Task> ToggleSystemTheme = null!;
     readonly Dictionary<TerminalSessionId, ScriptedAttachment> attachments = [];
     string? failure;
     int closeCalls, expectedCloses;
@@ -25,7 +27,14 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         SnapshotChanged?.Invoke();
     }
 
-    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output)
+    TerminalDisplay? launchDisplay;
+    public void SetLaunchDisplay(TerminalDisplay display)
+    {
+        ArgumentNullException.ThrowIfNull(display);
+        lock (gate) launchDisplay = display;
+    }
+
+    public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output, TerminalDisplay? display = null)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(sessionId, default);
         ArgumentOutOfRangeException.ThrowIfEqual(initialSize, default);
@@ -39,7 +48,8 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
                 failure ??= $"Unexpected attach: {sessionId.Value}";
                 return new ScriptedAttachment(sessionId, output, new(AttachmentEndKind.Unavailable, failure));
             }
-            return attachments[sessionId] = new(sessionId, output, null);
+            if (display == null || display != launchDisplay) failure ??= "Attach did not use the resolved launch colors";
+            return attachments[sessionId] = new(sessionId, output, null, display);
         }
     }
 
@@ -111,6 +121,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
             if (CurrentSnapshot.Connection == ConnectionState.Ended) return Task.FromResult<CreateResult>(new CreateResult.Disconnected());
             if (!CurrentSnapshot.Capabilities.CanCreateSpace || CurrentSnapshot.FindMachine(machineId)?.State != MachineState.Connected || creating != null)
                 return Task.FromResult<CreateResult>(new CreateResult.Failed(failure ??= "Unexpected space request"));
+            if (launchDisplay == null) failure ??= "Space created before settings resolved";
             creating = new(machineId, null);
             return creating.Reply.Task;
         }
@@ -126,6 +137,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
             if (!CurrentSnapshot.Capabilities.CanCreateTab || CurrentSnapshot.FindSpace(spaceId) is not { } space ||
                 CurrentSnapshot.FindMachine(space.MachineId)?.State != MachineState.Connected || creating != null)
                 return Task.FromResult<CreateResult>(new CreateResult.Failed(failure ??= "Unexpected tab request"));
+            if (launchDisplay == null) failure ??= "Tab created before settings resolved";
             creating = new(null, spaceId);
             return creating.Reply.Task;
         }
@@ -163,6 +175,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
 
     public ValueTask DisposeAsync()
     {
+        SettingsGate.TrySetResult();
         stopping.Cancel();
         return new(worker);
     }
@@ -208,6 +221,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
             {
                 script ??= Scenario(step).GetEnumerator();
                 if (!script.MoveNext() || step != script.Current.Name) throw new InvalidOperationException($"Unexpected step: {step}");
+                if (step == "toggle-system-theme") await ToggleSystemTheme(); // UI callbacks need the gate.
                 lock (gate)
                 {
                     if (failure != null) throw new InvalidOperationException(failure);

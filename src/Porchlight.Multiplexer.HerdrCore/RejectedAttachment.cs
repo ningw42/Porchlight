@@ -18,5 +18,6 @@ internal sealed class RejectedAttachment(AttachmentEnd end) : ITerminalAttachmen
     public void SendAutomaticReply(ReadOnlySpan<byte> bytes) { }
     public void Resize(TerminalSize size) => ArgumentOutOfRangeException.ThrowIfEqual(size, default);
     public void Focus(bool focused) { }
+    public void UpdateDisplay(TerminalDisplay display) => ArgumentNullException.ThrowIfNull(display);
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

@@ -84,6 +84,8 @@ Invoke-SmokeFixture -BeforeConnect {
     SelectSpace core-local Personal $personal t75
     $live = WaitForTerminalText PaneHost $root 'Fixture t75'
     $originalPane = $live.DocumentRange.GetEnclosingElement()
+    $view = $state.roots.t75
+    if ($view.colors -cne '#c6d0f5 #303446 #f2d5cf') { throw 'Missing Frappe colors on attach' }
     CheckLiveCursor t75 Steady Bar # Edited before any connection existed.
     WaitForMainWindowTheme Dark 'connected MainWindow retaining Dark'
     $settings = OpenSettings
@@ -94,6 +96,7 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckLiveCursor t75 Blinking Underscore
     CursorProbe t75 "`e[2;" '' 'to leave a cursor-position command unfinished during the switch'
     SelectColorMode $settings Light
+    [void](WaitFor 'live Latte FACTS' { $view.colors -ceq '#4c4f69 #eff1f5 #dc8a78' })
     CursorProbe t75 "3H`e[6n" "`e[2;3R" 'to finish the split CUP despite the pending local blink request'
     CheckLiveCursor t75 Steady Bar
     CheckColor t75 '4;1' '#D20F39' 'to change to Latte red in place'
@@ -224,6 +227,8 @@ Invoke-SmokeFixture -BeforeConnect {
     WaitForAppTheme $settings Light 'forced Light before returning to System'
     SelectColorMode $settings System
     CheckColor t75 '4;1' $expectedSystemRed 'to restore the System terminal palette after Light'
+    $systemColors = if ($systemTheme -ceq 'Light') { '#4c4f69 #eff1f5 #dc8a78' } else { '#cad3f5 #24273a #f4dbd6' }
+    if ($view.colors -cne $systemColors) { throw 'FACTS did not follow the system theme' }
     WaitForAppTheme $settings $systemTheme 'return from Light to System'
     SelectColorMode $settings Dark
     CheckColor t75 '4;1' '#ED8796' 'to restore Macchiato before reset checks'

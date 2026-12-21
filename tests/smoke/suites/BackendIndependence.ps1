@@ -2,6 +2,7 @@ using namespace System.IO.Pipes
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/NotificationLog.ps1"
+. "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
 # A shipping executable launched without an explicit gateway could discover a live core.
 if (Test-Path -LiteralPath (Join-Path (Split-Path $exePath) 'Porchlight.Multiplexer.HerdrCore.dll')) {
@@ -77,12 +78,14 @@ function Invoke-MultiplexerFixture([scriptblock]$test) {
     $name = 'porchlight-mux-' + [guid]::NewGuid().ToString('N')
     $pipe = [NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
     $log = Join-Path $env:TEMP "$name.jsonl"
+    $config = Join-Path $env:TEMP "$name.toml"
     $viewer = $root = $peer = $null
     try {
         $start = [Diagnostics.ProcessStartInfo]::new($exePath)
         $start.UseShellExecute = $false
         $start.Environment['PORCHLIGHT_MUX_FIXTURE'] = $name
-        foreach ($arg in '--no-settings',"--notification-log=$log",'--no-sidebar-animation') { $start.ArgumentList.Add($arg) }
+        Set-Content -LiteralPath $config -Value '[appearance]','mode = "Dark"'
+        foreach ($arg in "--settings=$config","--notification-log=$log",'--no-sidebar-animation') { $start.ArgumentList.Add($arg) }
         $connected = $pipe.WaitForConnectionAsync()
         $viewer = [Diagnostics.Process]::Start($start)
         . InitializeFixtureWindow
@@ -102,12 +105,21 @@ function Invoke-MultiplexerFixture([scriptblock]$test) {
             $viewer.Dispose()
         }
         if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
+        if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config }
     }
 }
 
 Invoke-MultiplexerFixture {
     Step catalog
+    [void](WaitFor 'browsable catalog before settings' { (FindId MachineBrowser).Current.IsEnabled -and (FindId 'TerminalTab-a@two') })
+    SelectItem 'TerminalTab-a@two'
+    [void](WaitFor 'tab navigation while settings load' { Selected 'TerminalTab-a@two' })
+    CheckControls $false $false $false
+    if ((FindId SettingsButton).Current.IsEnabled) { throw 'Settings enabled before resolution' }
+    SelectItem 'TerminalTab-z@nine'
+    Step settings
     CheckPane 'z@nine' 'olive:7'
+    CheckControls $true $true $false
     [void](WaitFor 'connected catalog and adapter copy' {
         (StatusHidden) -and (FindId LayoutStatus).Current.Name -ceq 'Test catalog warning.' -and
             (FindId MachineGroup-k:0).Current.Name -ceq 'Mesa, Behind schedule'
@@ -184,6 +196,16 @@ Invoke-MultiplexerFixture {
     if ($covered.Current.IsEnabled) { throw 'Backstage did not disable the workspace' }
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'Enter 1')
+    $settings = OpenSettings
+    Step dark
+    SelectColorMode $settings Light
+    Step light
+    SelectColorMode $settings System
+    CloseSettings $settings
+    ActivateFixtureWindow
+    Step system
+    Step toggle-system-theme
+    Step toggle-system-theme
     Step exit-card
     [void](WaitFor 'Backstage exit banner' { (FindId ExitMessage).Current.Name -ceq 'Zinc finished.' })
     [void](WaitForTerminalText BackstageCard $root @('VT zinc:6', "Final: `u{FFFD}"))

@@ -299,7 +299,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         catch (OperationCanceledException) { return new CloseResult.Disconnected(); }
     }
 
-    internal ITerminalAttachment Attach(TerminalRef target, TerminalSize size, ITerminalOutput output)
+    internal ITerminalAttachment Attach(TerminalRef target, TerminalSize size, ITerminalOutput output, TerminalDisplay? display)
     {
         lock (gate)
         {
@@ -315,13 +315,17 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 return RejectedAttachment.Occupied;
 
             int id = NextActionId();
-            var lease = new AttachmentLease(this, gate, id, target, machine.AddressOf(target.LocalId), output, originId);
+            var lease = new AttachmentLease(this, gate, id, target, machine.AddressOf(target.LocalId), output, originId, display);
             attachments.Add(lease);
             if (lease.IsBackstage && ledger.Watch(null)) WatchChanged();
             ArmDeadline(lease, detach: false);
-            Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.attach", new {
-                terminal = machine.RouteOf(target.LocalId), rows = size.Rows, cols = size.Columns, history = 2000, observe = false
-            })));
+            var args = new Dictionary<string, object>
+            {
+                ["terminal"] = machine.RouteOf(target.LocalId), ["rows"] = size.Rows, ["cols"] = size.Columns,
+                ["history"] = 2000, ["observe"] = false
+            };
+            Wire.AddDisplay(args, display);
+            Enqueue(new(0, Kind.Data, Wire.Request(id, "terminal.attach", args)));
             return lease;
         }
     }

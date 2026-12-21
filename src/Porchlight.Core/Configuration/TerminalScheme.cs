@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Porchlight.Multiplexer;
 
 namespace Porchlight.Core.Configuration;
 
@@ -12,6 +13,12 @@ public sealed record TerminalScheme(string Name, Rgb Foreground, Rgb Background,
 {
     static readonly string[] Slots = ["black", "red", "green", "yellow", "blue", "purple", "cyan", "white",
         "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightPurple", "brightCyan", "brightWhite"];
+
+    public TerminalDisplay ToDisplay(CellPixels? cell = null)
+    {
+        static TerminalColor Color(Rgb value) => new(value.R, value.G, value.B);
+        return new(Color(Foreground), Color(Background), Color(Cursor), cell);
+    }
 
     internal bool HasSameColorsAs(TerminalScheme other) =>
         ReferenceEquals(this, other) ||

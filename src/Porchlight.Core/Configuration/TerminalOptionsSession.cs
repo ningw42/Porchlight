@@ -1,9 +1,12 @@
+using Porchlight.Multiplexer;
+
 namespace Porchlight.Core.Configuration;
 
 public interface ITerminalOptionsTarget
 {
     void ReloadSettings(TerminalOptions options);
     void SetCursorBlink(bool enabled);
+    void UpdateDisplay(TerminalDisplay display);
 }
 
 public sealed class TerminalOptionsSession
@@ -31,7 +34,14 @@ public sealed class TerminalOptionsSession
             target.ReloadSettings(next);
             // Commit the control settings before blink: a retry must not reload the pane again.
             // A new scheme requires reapplying even an unchanged explicit blink preference.
-            applied = next.Scheme == applied.Scheme ? controlSnapshot : controlSnapshot with { Blink = null };
+            var previous = applied.Scheme;
+            bool schemeChanged = next.Scheme != previous;
+            applied = schemeChanged ? controlSnapshot with { Blink = null } : controlSnapshot;
+            if (schemeChanged)
+            {
+                var display = next.Scheme.ToDisplay();
+                if (display != previous.ToDisplay()) target.UpdateDisplay(display);
+            }
         }
 
         if (next.Blink is bool blink && blink != applied.Blink)

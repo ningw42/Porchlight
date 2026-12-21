@@ -11,6 +11,13 @@ function Refuse($id) {
 function WriteFrame([uint32]$channel, [byte]$kind, [byte[]]$bytes) {
     $writer.Write($channel); $writer.Write($kind); $writer.Write($bytes.Length); $writer.Write($bytes)
 }
+function DisplayColors($display) {
+    $colors = $display.fg, $display.bg, $display.cursor -join ' '
+    if (@($display.PSObject.Properties).Count -ne 3 -or $colors -cnotmatch '^#[0-9a-f]{6}( #[0-9a-f]{6}){2}\z') {
+        throw 'Expected complete lowercase fg, bg and cursor colors without cell pixels'
+    }
+    $colors
+}
 function PaintCells($view, [bool]$wide = $false) {
     # Keep row one for the banner. Cyan marks the leading cells, magenta the body. Only a
     # fresh wide repaint can put yellow at the trailing marker; a narrow repaint uses green.
@@ -409,6 +416,11 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                     $state.focusedAddress = $view.focusedAddress
                 }
             }
+            5 {
+                $colors = DisplayColors ($utf8.GetString($body) | ConvertFrom-Json)
+                if ($colors -ceq $view.colors) { throw "Duplicate FACTS on channel $channel" }
+                $view.colors = $colors
+            }
             default { throw "Unexpected frame kind $kind on channel $channel" }
         }
         # Credit follows synchronous render, even for an unfinished CSI with no reply of its own.
@@ -450,6 +462,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                 $auxiliary = $granted; $view = $slot; $view.activeAddress = $address
             }
             $slot.nextTerminal = $null
+            $view.colors = DisplayColors $request.params.display
             $view.columns = $request.params.cols; $view.rows = $request.params.rows
             $result = @{ channel=$granted; terminal=$targets[$address]; automatic_input=[bool]$state.automaticInput }
             if ($slot.holdAttach) {
@@ -462,6 +475,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
         'terminal.run' {
             if (!$state.supportsRun -or !$state.expectRun -or $run) { throw 'Unexpected or duplicate terminal.run' }
             $run = $state.expectRun; $state.expectRun = $null
+            $state.runColors = DisplayColors $request.params.display
             $p = $request.params; $keys = $p.PSObject.Properties.Name
             if ('argv' -in $keys -or 'line' -in $keys -or $p.keep -isnot [bool] -or !$p.keep -or
                 $p.no_parent -isnot [bool] -or !$p.no_parent) { throw 'Expected a kept, parentless default shell' }

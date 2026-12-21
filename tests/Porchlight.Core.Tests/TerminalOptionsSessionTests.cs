@@ -1,5 +1,6 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
+using Porchlight.Multiplexer;
 using System.Reflection;
 
 namespace Porchlight.Core.Tests;
@@ -10,6 +11,8 @@ public class TerminalOptionsSessionTests
     abstract record Call;
     sealed record Reload(TerminalOptions Options) : Call;
     sealed record Blink(bool Enabled) : Call;
+    sealed record Display(TerminalDisplay Value) : Call;
+    static readonly Display Latte = new(new(new(76, 79, 105), new(239, 241, 245), new(220, 138, 120)));
 
     sealed class RecordingTarget : ITerminalOptionsTarget
     {
@@ -18,6 +21,7 @@ public class TerminalOptionsSessionTests
 
         public void ReloadSettings(TerminalOptions options) => Record(new Reload(options));
         public void SetCursorBlink(bool enabled) => Record(new Blink(enabled));
+        public void UpdateDisplay(TerminalDisplay display) => Record(new Display(display));
 
         void Record(Call step)
         {
@@ -76,6 +80,27 @@ public class TerminalOptionsSessionTests
     }
 
     [TestMethod]
+    public async Task SystemThemeChangesProjectOnlyTheResolvedTerminalColors()
+    {
+        var coordinator = new SettingsCoordinator(await SettingsStore.OpenAsync(null), LaunchAppearanceOverrides.None);
+        var target = new RecordingTarget();
+        var session = new TerminalOptionsSession(target, TerminalOptions.Default);
+        var mocha = new TerminalDisplay(new(205, 214, 244), new(30, 30, 46), new(245, 224, 220));
+        foreach (bool light in new[] { true, false })
+        {
+            var scheme = coordinator.ResolveScheme(light);
+            Assert.AreEqual(light ? BuiltInTerminalSchemes.Latte : BuiltInTerminalSchemes.Mocha, scheme);
+            var expected = light ? Latte.Value : mocha;
+            Assert.AreEqual(expected, scheme.ToDisplay());
+            Assert.AreEqual(expected with { Cell = new(9, 21) }, scheme.ToDisplay(new(9, 21)));
+
+            var options = TerminalOptions.Resolve(coordinator, scheme);
+            Assert.IsTrue(session.Apply(options));
+            target.AssertSteps(new Reload(options), new Display(expected));
+        }
+    }
+
+    [TestMethod]
     public void EachLiveControlEditReloadsOnce()
     {
         var current = TerminalOptions.Default with { Blink = false };
@@ -108,9 +133,13 @@ public class TerminalOptionsSessionTests
             target.AssertSteps(new Reload(current));
         }
 
+        var selection = current with { Scheme = current.Scheme with { Selection = new(1, 2, 3) } };
+        Assert.IsTrue(session.Apply(selection));
+        target.AssertSteps(new Reload(selection), new Blink(false));
+
         var scheme = current with { Scheme = BuiltInTerminalSchemes.Latte };
         Assert.IsTrue(session.Apply(scheme));
-        target.AssertSteps(new Reload(scheme), new Blink(false));
+        target.AssertSteps(new Reload(scheme), Latte, new Blink(false));
     }
 
     [TestMethod]
@@ -129,7 +158,7 @@ public class TerminalOptionsSessionTests
 
         var scheme = initial with { Scheme = BuiltInTerminalSchemes.Latte };
         Assert.IsTrue(session.Apply(scheme));
-        target.AssertSteps(new Reload(scheme));
+        target.AssertSteps(new Reload(scheme), Latte);
     }
 
     [TestMethod]
@@ -198,13 +227,13 @@ public class TerminalOptionsSessionTests
         var target = new RecordingTarget();
         var session = new TerminalOptionsSession(target, initial);
 
-        var next = initial with { Scrollbar = ScrollbarVisibility.Hidden, Blink = false };
+        var next = initial with { Scheme = BuiltInTerminalSchemes.Latte, Blink = false };
         target.FailOn = new Reload(next);
         Assert.ThrowsExactly<InvalidOperationException>(() => session.Apply(next));
         target.AssertSteps(new Reload(next));
         target.FailOn = null;
         Assert.IsTrue(session.Apply(next));
-        target.AssertSteps(new Reload(next), new Blink(false));
+        target.AssertSteps(new Reload(next), Latte, new Blink(false));
         Assert.IsFalse(session.Apply(next));
         target.AssertSteps();
     }
@@ -222,7 +251,8 @@ public class TerminalOptionsSessionTests
         var target = new RecordingTarget { FailOn = blink };
         var session = new TerminalOptionsSession(target, initial);
         Assert.ThrowsExactly<InvalidOperationException>(() => session.Apply(next));
-        target.AssertSteps(new Reload(next), blink);
+        if (changeScheme) target.AssertSteps(new Reload(next), Latte, blink);
+        else target.AssertSteps(new Reload(next), blink);
 
         target.FailOn = null;
         Assert.IsTrue(session.Apply(next));

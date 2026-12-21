@@ -62,4 +62,8 @@ public interface ITerminalAttachment : IAsyncDisposable
     void SendAutomaticReply(ReadOnlySpan<byte> bytes);
     void Resize(TerminalSize size);
     void Focus(bool focused);
+
+    // Same FIFO. Omitted cells retain the last measurement. Never resizes or
+    // claims size leadership. Null is invalid even on an ended attachment.
+    void UpdateDisplay(TerminalDisplay display);
 }

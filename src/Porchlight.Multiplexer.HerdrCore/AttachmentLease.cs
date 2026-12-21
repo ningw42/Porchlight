@@ -6,7 +6,7 @@ namespace Porchlight.Multiplexer.HerdrCore;
 /// One viewer lease. Keeping an old lease (for example, in a late UI callback) never
 /// grants access to the session's next terminal, even if the core reuses a channel.
 internal sealed class AttachmentLease(CoreSession session, object gate, int requestId, TerminalRef target,
-    string requestAddress, ITerminalOutput output, string? originId) : ITerminalAttachment
+    string requestAddress, ITerminalOutput output, string? originId, TerminalDisplay? initialDisplay) : ITerminalAttachment
 {
     readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<AttachmentEnd> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -34,6 +34,7 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
     bool closeIssued;
     internal CoreSession.Outbox Writes { get; } = new();
     bool automaticInput;
+    TerminalDisplay? lastDisplay = initialDisplay;
 
     public Task<bool> Ready => ready.Task;
     public Task<AttachmentEnd> Completion => ended.Task;
@@ -58,6 +59,21 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
     }
 
     public void Focus(bool focused) => session.Send(this, Kind.Focus, [focused ? (byte)1 : (byte)0]);
+
+    public void UpdateDisplay(TerminalDisplay display)
+    {
+        ArgumentNullException.ThrowIfNull(display);
+        lock (gate)
+        {
+            if (IsEnding) return;
+            // Remote relays replay the last frame, not a sequence of patches.
+            if (display.Cell == null && lastDisplay?.Cell is { } cell) display = display with { Cell = cell };
+            if (display == lastDisplay) return;
+            lastDisplay = display;
+            session.Send(this, Kind.Facts, Wire.Facts(display));
+        }
+    }
+
     public ValueTask DisposeAsync() => session.Detach(this);
 
     internal void Grant(uint channel, bool automaticInput)
