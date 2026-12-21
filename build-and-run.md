@@ -33,7 +33,7 @@ dotnet build Porchlight.slnx -c Debug -p:Platform=x64
 
 The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26100.0\win-arm64\` and `src\Porchlight.App\bin\x64\Debug\net10.0-windows10.0.26100.0\win-x64\`. Use the same platform in the `TargetDir` query to locate a cross-compiled EXE. The build compiles the native helper for that target. Run the unpackaged EXE in its output directory with its DLLs, manifest, and resources beside it. Debug and the installed copy share settings by default; use `& $app --browse --no-settings` to test without attaching to your active terminal or changing your preferences. See [Testing Porchlight](tests/TESTING.md) to run the unit and desktop smoke suites.
 
-## Choose a gateway and terminal
+## Choose a local core and terminal
 
 By default Porchlight opens the first live tab in the first space with live terminals on **Local**. Use these launch options for a different starting point:
 
@@ -43,16 +43,25 @@ By default Porchlight opens the first live tab in the first space with live term
 & $app --select=yuki/t6  # Open this exact tab or Backstage card (use t6 locally)
 ```
 
-A missing exact target leaves the pane empty (for a Backstage target, `--select` enters its origin space or machine underneath unless `--browse` is set). The gateway must be owned by your Windows user and is chosen once at launch: explicit `--pipe`, then `HC_SOCKET`, then the top-level `socket` in `herdr-core/config.toml` (under `XDG_CONFIG_HOME` or, by default, `%APPDATA%`), then the default pipe for your Windows user and `HC_SESSION`. When no core is listening on a discovered gateway, Porchlight automatically locates `herdr-core` (`herdr-core.exe` or `hc.exe`) and starts the local daemon using Porchlight’s environment; an explicit `--pipe` never auto-starts a core. An invalid endpoint or unreadable configuration is an error, not a reason to try another core. To add a standalone tab from the command line, run `hc run --no-parent --label porchlight.space=<id>` (without `--no-parent`, a child stays in Backstage).
+A missing exact target leaves the pane empty (for a Backstage target, `--select` enters its origin space or machine underneath unless `--browse` is set). To add a standalone tab from the command line, run `hc run --no-parent --label porchlight.space=<id>` (without `--no-parent`, a child stays in Backstage).
 
-From inside a `herdr-core` terminal, you can explicitly browse **its hosting core**, which may differ from your configured gateway:
+Porchlight connects to a local `herdr-core` daemon running under your Windows account. It chooses the pipe once at launch, in this order:
+
+1. An explicit `--pipe=<path>`
+2. `HC_SOCKET`
+3. The top-level `socket` in `herdr-core/config.toml` (under `XDG_CONFIG_HOME` or, by default, `%APPDATA%`)
+4. The default pipe for your Windows user and `HC_SESSION`
+
+If no core is listening on an automatically discovered pipe, Porchlight locates `herdr-core.exe` or `hc.exe` and starts the local core using Porchlight’s environment. An explicit `--pipe` never starts a core. An invalid endpoint or unreadable configuration is an error, not a reason to try another core.
+
+From inside a `herdr-core` terminal, you can explicitly browse **its hosting core**, which may differ from your configured local core:
 
 ```powershell
 if (!$env:HC_TERMINAL_SOCKET) { throw 'Supply the exact local core pipe instead.' }
 & $app "--pipe=$env:HC_TERMINAL_SOCKET" --browse
 ```
 
-Switching tabs reuses a live workspace view; it does not reconnect. If a remote route drops, keystrokes may be lost. Check the route with `hc machine ls` from the shell that launched Porchlight. If you used `--pipe`, run the command in a separate PowerShell window after setting `$env:HC_SOCKET` to that exact pipe path. Stay on the machine to resume the selected space and terminal automatically when the route recovers. If you switch machines, Porchlight leaves your new selection alone. If the gateway itself disconnected, reopen Porchlight. Prefer one interactive viewer per terminal: another viewer can change the program’s grid size.
+Returning to a visited tab reuses its live terminal view without reconnecting. If a remote route drops, keystrokes may be lost. Check the route with `hc machine ls` from the shell that launched Porchlight. If you used `--pipe`, run the command in a separate PowerShell window after setting `$env:HC_SOCKET` to that exact pipe path. Stay on the machine to resume the selected space and terminal automatically when the route recovers. If you switch machines, Porchlight leaves your new selection alone. If Porchlight loses its connection to the local core, reopen Porchlight. Prefer one interactive client per terminal session: another client can change the program’s grid size.
 
 Cold-attaching requests the program’s current screen and up to 2,000 history lines rather than a full transcript; warm tab switches keep the local viewport intact.
 

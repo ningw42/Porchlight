@@ -29,7 +29,7 @@ internal sealed class LaunchOptions
             if (arg == "--no-notifications") { options.NoNotifications = true; continue; }
             if (arg == "--no-settings") { options.Storage.Disable(); continue; }
             var pair = arg.Split('=', 2);
-            if (pair.Length != 2 || string.IsNullOrWhiteSpace(pair[1])) throw new FormatException("Expected --option=value. See README.");
+            if (pair.Length != 2 || string.IsNullOrWhiteSpace(pair[1])) throw new FormatException("Expected --option=value. See build-and-run.md.");
             switch (pair[0])
             {
                 case "--machine": options.Machine = pair[1]; break;
