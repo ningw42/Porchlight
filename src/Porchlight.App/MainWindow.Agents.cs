@@ -1,6 +1,7 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
@@ -79,6 +80,8 @@ public sealed partial class MainWindow
         if (!updatingSelection && viewed != shownViewed) refreshes?.Post();
     }
 
+    readonly AgentRoster roster = new();
+
     void ShowAgents(MultiplexerSnapshot snapshot)
     {
         shownViewed = viewed;
@@ -89,34 +92,53 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(AgentsMode, count switch {
             0 => "Agents", 1 => "Agents, 1 needs attention", _ => $"Agents, {count} need attention"
         });
-        AgentEmpty.Visibility = agents.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
-        var rows = AgentRows.Children;
-        var existing = rows.Cast<AgentRow>().ToDictionary(row => row.SessionId);
-        int index = 0;
-        foreach (var agent in agents)
+        var groups = roster.Project(agents);
+        AgentEmpty.Visibility = groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var panels = AgentGroups.Children;
+        var existing = panels.Cast<AgentStateGroup>().ToDictionary(g => g.Status);
+        var rows = existing.Values.SelectMany(g => g.Rows).ToDictionary(r => r.SessionId);
+        var destinations = agents.ToDictionary(a => a.SessionId, a => a.Status);
+        var focused = rows.Count == 0 ? null : WindowFocusMarker() as Button;
+        var focusState = focused?.FocusState ?? FocusState.Unfocused;
+
+        // Detach departures first so a move in either direction leaves neighboring rows mounted.
+        foreach (var panel in existing.Values)
         {
-            var id = agent.SessionId;
-            var placement = snapshot.FindPlacement(id)!;
-            if (!existing.TryGetValue(id, out var row))
-            {
-                row = new AgentRow(id);
-                row.Click += (_, _) => JumpTo(id);
-                row.Stack.Click += (_, _) =>
-                {
-                    if (shown.FindPlacement(id) is { } live)
-                        ShowPicker(row.Stack, new(live.Machine.Id, AgentTarget: id), FlyoutPlacementMode.RightEdgeAlignedTop);
-                };
-                rows.Insert(index, row);
-            }
-            else if (rows[index] != row)
-            {
-                rows.Remove(row);
-                rows.Insert(index, row);
-            }
-            var scope = new BackstageScope(placement.Machine.Id, AgentTarget: id);
-            row.Display(agent, placement, snapshot.Backstage.Count(scope.Contains), id == viewed);
-            index++;
+            panel.RemoveDepartures(destinations);
+            if (!groups.Any(g => g.Status == panel.Status)) panels.Remove(panel);
         }
-        while (rows.Count > index) rows.RemoveAt(rows.Count - 1);
+        for (int i = 0; i < groups.Count; ++i)
+        {
+            var group = groups[i];
+            if (!existing.TryGetValue(group.Status, out var panel))
+            {
+                panel = new AgentStateGroup(group, roster);
+                if (group.Status == AgentStatus.Working) panel.TrackWorkingRing(uiSettings, Sidebar, AgentRoster);
+                panels.Insert(i, panel);
+            }
+            panel.Display(group.Count);
+            for (int j = 0; j < group.Count; ++j)
+            {
+                var agent = group.Members[j];
+                var id = agent.SessionId;
+                if (!rows.TryGetValue(id, out var row)) row = CreateAgentRow(id);
+                var placement = snapshot.FindPlacement(id)!;
+                var scope = new BackstageScope(placement.Machine.Id, AgentTarget: id);
+                row.Display(agent, placement, snapshot.Backstage.Count(scope.Contains), id == viewed);
+                panel.PlaceRow(row, j, focused, focusState);
+            }
+        }
+    }
+
+    AgentRow CreateAgentRow(TerminalSessionId id)
+    {
+        var row = new AgentRow(id);
+        row.Click += (_, _) => JumpTo(id);
+        row.Stack.Click += (_, _) =>
+        {
+            if (shown.FindPlacement(id) is { } live)
+                ShowPicker(row.Stack, new(live.Machine.Id, AgentTarget: id), FlyoutPlacementMode.RightEdgeAlignedTop);
+        };
+        return row;
     }
 }

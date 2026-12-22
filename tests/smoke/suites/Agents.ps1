@@ -55,6 +55,29 @@ function CheckSwitcherLayout([AutomationElement]$row, [int]$count, [double]$scal
     } elseif ($badge) { throw 'Unexpected badge at zero attention count' }
 }
 
+function AgentText($row, $text) {
+    $row.FindFirst('Descendants', [AndCondition]::new(
+        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text),
+        [PropertyCondition]::new([AutomationElement]::NameProperty, $text)))
+}
+
+function HeaderShows($header, $label, $count) {
+    $value = AgentText $header "$count"
+    $header.Current.Name -ceq "$label, $count" -and $value -and !$value.Current.IsOffscreen -and !$value.Current.BoundingRectangle.IsEmpty
+}
+
+function CheckPrompt($row, $kind, $context) {
+    [void](WaitFor "two-line prompt '$kind' with context '$context'" {
+        $metadata = (AgentText $row $context).Current.BoundingRectangle
+        if (!$metadata -or $metadata.IsEmpty -or (AgentText $row 'Needs input') -or (AgentText $row "Needs input: $kind")) { return }
+        if (!$kind) { return !(AgentText $row '·') }
+        $prefix = (AgentText $row $kind).Current.BoundingRectangle
+        $separator = (AgentText $row '·').Current.BoundingRectangle
+        $prefix -and !$prefix.IsEmpty -and $separator -and !$separator.IsEmpty -and $prefix.Right -lt $separator.Left -and
+            $separator.Right -lt $metadata.Left -and $prefix.Top -eq $metadata.Top -and $row.Current.Name -clike "Needs input: $kind, *"
+    })
+}
+
 function SelectMode($id) {
     (Pattern $id ([SelectionItemPattern]::Pattern)).Select()
     [void](WaitFor "selected $id" { (Pattern $id ([SelectionItemPattern]::Pattern)).Current.IsSelected })
@@ -100,12 +123,65 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SelectMode AgentsMode
     $agent = WaitFor 'initial agent row after switching modes' { FindId AgentRow-session/core-local/t76 }
     if ($agent.Current.Name -cne 'Needs input, work sibling, Pi, Local · Work') { throw 'Wrong initial agent context' }
+    CheckPrompt $agent $null 'Local · Work'
+    ActivateFixtureWindow
+    $stack = FindId AgentBackstage-session/core-local/t76
+    if ($CheckFocus) {
+        $agent.SetFocus()
+        SendFixtureKey $root Tab
+        [void](WaitFor 'Tab from the agent to its Backstage button' { $stack.Current.HasKeyboardFocus })
+    }
+    $app = AgentText $agent Pi
+    $appBounds = $app.Current.BoundingRectangle
+    $stackBounds = $stack.Current.BoundingRectangle
+    if (!$app -or $app.Current.IsOffscreen -or $stack.Current.IsOffscreen -or $stackBounds.Bottom -gt $appBounds.Top -or
+        [Math]::Abs($appBounds.Right - $stackBounds.Right) -gt 1) { throw 'Expected Pi below the Backstage button, including on focus' }
+    $stack.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor 'agent picker opens without navigating or hiding the app' {
+        $search = FindId BackstageSearch
+        $search -and (!$CheckFocus -or $search.Current.HasKeyboardFocus) -and (FindId Results) -and !$app.Current.IsOffscreen -and !$state.roots.Count
+    })
+    SendFixtureKey $root Escape
+    [void](WaitFor 'agent picker closed' { !(FindId BackstageSearch) })
     SendCatalogEdit move-t76 -NoWait
     [void](WaitFor 'agent move to Tools' { $agent.Current.Name -ceq 'Needs input, work sibling, Pi, Local · Tools' } -FastPoll)
     # Once the new roster is visible, do not wait for a second repaint to catch the strip up.
     if ((FindId TerminalTab-tab/core-local/t76) -or (FindId SpaceBackstage) -or
         (FindId AgentBackstage-session/core-local/t76).Current.Name -cne 'Agent Backstage, 1' -or
         (VisibleBadge).Current.Name -cne '1') { throw 'Roster and terminal area disagree on the move to Tools' }
+    if ($CheckFocus) {
+        $agent.SetFocus()
+        [void](WaitFor 'keyboard focus on the agent' { $agent.Current.HasKeyboardFocus })
+    }
+    SendAgentEvent status t76 @{status=@{app='pi'; state='working'}}
+    [void](WaitFor 'focused row follows its agent to Working' {
+        $group = FindId AgentGroup-Working
+        $group -and (FindId AgentRow-session/core-local/t76 $group) -and (!$CheckFocus -or $agent.Current.HasKeyboardFocus)
+    })
+    if ($CheckFocus) {
+        $header = FindId AgentGroupHeader-Working
+        $header.SetFocus()
+        [void](WaitFor 'keyboard focus on the Working header' { $header.Current.HasKeyboardFocus })
+        SendFixtureKey $root Spacebar
+    } else { (Pattern AgentGroup-Working ([ExpandCollapsePattern]::Pattern)).Collapse() }
+    [void](WaitFor 'collapsed working agent' { !(FindId AgentRow-session/core-local/t76) -and !(FindId AgentEmpty) })
+    SendAgentEvent status t76 @{status=@{app='pi'; state='blocked'; kind='question'}}
+    [void](WaitFor 'prompt replaces the empty Working group' { !(FindId AgentGroup-Working) -and (FindId AgentGroup-NeedsInput) })
+    CheckPrompt $agent Question 'Local · Tools'
+    SendAgentEvent status t76 @{status=@{app='pi'; state='blocked'; kind='auth'}}
+    [void](WaitFor 'prompt changes to Auth' { $agent.Current.Name -clike 'Needs input: Auth,*' })
+    CheckPrompt $agent Auth 'Local · Tools'
+    if ($CheckFocus) {
+        $agent.SetFocus()
+        [void](WaitFor 'focus before moving into a collapsed group' { $agent.Current.HasKeyboardFocus })
+    }
+    SendAgentEvent status t76 @{status=@{app='pi'; state='working'}}
+    [void](WaitFor 'Working returns still collapsed' {
+        $group = FindId AgentGroup-Working
+        $group -and $group.GetCurrentPattern([ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -eq 'Collapsed' -and
+            !(FindId AgentRow-session/core-local/t76) -and !(FindId AgentGroup-NeedsInput) -and
+            (!$CheckFocus -or (FindId AgentGroupHeader-Working).Current.HasKeyboardFocus)
+    })
     SelectMode SpacesMode
     CheckScope core-local Work @{t74=$localWork.t74} $null
     if ($state.roots.Count -or (FindId BackstageCard)) { throw 'Browse attached during a catalog refresh' }
@@ -142,20 +218,53 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $roster.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)) |
             Where-Object { $_.Current.AutomationId -like 'AgentRow-*' }
     }
-    $rows = WaitFor 'agent rows' { AgentButtons }
+    $rows = WaitFor 'all six agent rows' {
+        $found = @(AgentButtons)
+        if ($found.Count -eq 6) { $found }
+    }
+    $headers = foreach ($status in 'NeedsInput','Done','Working','Idle') {
+        $group = FindId "AgentGroup-$status" $roster
+        if (!$group -or $group.GetCurrentPattern([ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -ne 'Expanded') {
+            throw "Expected expanded $status group"
+        }
+        FindId "AgentGroupHeader-$status" $group
+    }
+    [void](WaitFor 'visible group counts in priority order' {
+        (HeaderShows $headers[0] 'Needs input' 1) -and (HeaderShows $headers[1] Done 1) -and
+            (HeaderShows $headers[2] Working 1) -and (HeaderShows $headers[3] Idle 3) -and !(FindId AgentEmpty) -and
+            $headers[0].Current.BoundingRectangle.Top -lt $headers[1].Current.BoundingRectangle.Top -and
+            $headers[1].Current.BoundingRectangle.Top -lt $headers[2].Current.BoundingRectangle.Top -and
+            $headers[2].Current.BoundingRectangle.Top -lt $headers[3].Current.BoundingRectangle.Top
+    })
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
     if ($rows[0].Current.Name -cne 'Needs input: Permission, build logs, Codex, Local · Tools' -or
         $rows[1].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or (FindId $childId)) { throw "Wrong agent descriptions: $($rows.Current.Name)" }
     # UIA exposes the clipped viewport while the newly visible sidebar is being arranged.
     [void](WaitFor 'settled agent rows with 16-DIP sidebar insets' {
         $viewport = $roster.Current.BoundingRectangle
-        foreach ($row in $rows) {
+        foreach ($row in $rows + $headers) {
             $bounds = $row.Current.BoundingRectangle
             if ($bounds.IsEmpty -or [Math]::Abs($viewport.Right - $bounds.Right - 16 * $scale) -gt 1 -or
-                $bounds.Left -lt $viewport.Left + 16 * $scale - 1) { return }
+                [Math]::Abs($bounds.Left - $viewport.Left - 16 * $scale) -gt 1) { return }
         }
         $true
     })
+    CheckPrompt $rows[0] Permission 'Local · Tools'
+    foreach ($row in $rows) {
+        if ([Math]::Abs($row.Current.BoundingRectangle.Height - $rows[0].Current.BoundingRectangle.Height) -gt 1) {
+            throw 'All four states must have the same two-line row height'
+        }
+    }
+    foreach ($row in $rows[1,2,3]) {
+        $caption = (AgentText $row Pi).Current.BoundingRectangle
+        if (!$caption -or $caption.IsEmpty -or [Math]::Abs($row.Current.BoundingRectangle.Right - $caption.Right - 8 * $scale) -gt 1) {
+            throw "Missing right-aligned app caption: $($row.Current.Name)"
+        }
+    }
+    $pi = [PropertyCondition]::new([AutomationElement]::NameProperty, 'Pi')
+    if ($rows[4].FindAll('Descendants', $pi).Count -ne 1 -or (FindId AgentBackstage-session/core-local/t80)) {
+        throw 'A title matching the app must appear only once, with no empty Backstage button'
+    }
     CheckSwitcherLayout $rows[0] 2 $scale
     ResizeFixtureInDips 920 380
     $scroll = $roster.GetCurrentPattern([ScrollPattern]::Pattern)
@@ -169,10 +278,25 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     # Return to a full roster before exercising row invocations.
     ResizeFixtureInDips 1200 800
     [void](WaitFor 'visible attention count of two' { (VisibleBadge).Current.Name -ceq '2' })
+    $working = Pattern AgentGroup-Working ([ExpandCollapsePattern]::Pattern)
+    $header = Pattern AgentGroupHeader-Working ([TogglePattern]::Pattern)
+    $header.Toggle()
+    [void](WaitFor 'only Working collapses, leaving its count and the selected pane intact' {
+        $working.Current.ExpandCollapseState -eq 'Collapsed' -and $header.Current.ToggleState -eq 'Off' -and
+            (HeaderShows $headers[2] Working 1) -and
+            ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[0,1,3,4,5] -join ',') -and !$state.roots.Count
+    })
     SendCatalogEdit agent-resumed -NoWait
-    $afterResume = $order[1,0,2,3,4,5] -join ','
-    [void](WaitFor 'resumed agent moves below Done and badge updates' {
-        (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1' -and ((AgentButtons).Current.AutomationId -join ',') -ceq $afterResume
+    [void](WaitFor 'Needs input empties and collapsed Working gains its second member' {
+        (HeaderShows $headers[2] Working 2) -and $working.Current.ExpandCollapseState -eq 'Collapsed' -and
+            !(FindId AgentGroupHeader-NeedsInput) -and !(FindId AgentGroup-NeedsInput) -and
+            ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[1,3,4,5] -join ',') -and
+            (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1'
+    })
+    $working.Expand()
+    [void](WaitFor 'resumed agent moves below Done in expanded Working' {
+        $header.Current.ToggleState -eq 'On' -and (FindId $order[0] (FindId AgentGroup-Working)) -and
+            ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[1,0,2,3,4,5] -join ',')
     })
 
     ActivateFixtureWindow # Seen writes require an active window, independently of optional keyboard checks.
@@ -180,8 +304,9 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     AuthorizeAttach core-studio/t76
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'exact remote pane, read state and pinned seen write' {
-        $row = FindId $parentId
-        $agentsMode.Current.IsSelected -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) -and !$state.expectSeen -and
+        $row = FindId $parentId (FindId AgentGroup-Idle)
+        !(FindId AgentGroup-Done) -and !(FindId AgentGroupHeader-Done) -and (HeaderShows $headers[3] Idle 4) -and
+            $agentsMode.Current.IsSelected -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) -and !$state.expectSeen -and
             $row.Current.Name -ceq 'Idle, remote sibling, Pi, studio · Work' -and $row.Current.ItemStatus -ceq 'Current terminal' -and
             (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(VisibleBadge)
     })

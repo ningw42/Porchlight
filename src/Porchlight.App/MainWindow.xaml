@@ -147,10 +147,10 @@
           </ScrollViewer>
           <ScrollViewer x:Name="AgentRoster" Grid.Row="1" AutomationProperties.Name="Active agents" Visibility="{x:Bind AgentsMode.IsSelected, Mode=OneWay}"
                         Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="2">
+            <Grid>
               <TextBlock x:Name="AgentEmpty" Text="No active agents" />
-              <StackPanel x:Name="AgentRows" Spacing="2" />
-            </StackPanel>
+              <StackPanel x:Name="AgentGroups" Padding="0,2,0,0" Spacing="11" />
+            </Grid>
           </ScrollViewer>
           <StackPanel Grid.Row="2" Margin="16,0" Spacing="8">
             <TextBlock x:Name="SettingsStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
