@@ -20,6 +20,7 @@ public sealed partial class AgentRow : Button
         StackButton.RegisterPropertyChangedCallback(IsPointerOverProperty, (_, _) => UpdateStackOpacity());
         GotFocus += (_, _) => UpdateStackOpacity();
         LostFocus += (_, _) => UpdateStackOpacity();
+        UpdateStackOpacity();
     }
 
     void UpdateStackOpacity() => StackButton.Opacity = IsPointerOver || StackButton.IsPointerOver ||
@@ -30,15 +31,14 @@ public sealed partial class AgentRow : Button
         var title = placement.Session.Title;
         TitleText.Text = title;
         StackButton.Display("Agent", backstageCount);
-        var request = agent.Status == AgentStatus.NeedsInput ? agent.RequestedInput : null;
-        PromptText.Text = request.ToString();
-        Prompt.Visibility = request == null ? Visibility.Collapsed : Visibility.Visible;
+        PromptText.Text = agent.RequestedInput.ToString();
+        Prompt.Visibility = agent.RequestedInput == null ? Visibility.Collapsed : Visibility.Visible;
         ContextText.Text = $"{placement.Machine.DisplayName} · {placement.Space.DisplayName}";
         AppText.Text = agent.App;
         AppText.Visibility = title == agent.App ? Visibility.Collapsed : Visibility.Visible;
         CurrentMark.Visibility = current ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetItemStatus(this, current ? "Current terminal" : "");
-        var status = agent.Status == AgentStatus.NeedsInput ? AgentNoticeCopy.NeedsInput(request) : agent.Status.ToString();
+        var status = agent.Status == AgentStatus.NeedsInput ? AgentNoticeCopy.NeedsInput(agent.RequestedInput) : agent.Status.ToString();
         var caption = title == agent.App ? title : $"{title}, {agent.App}";
         AutomationProperties.SetName(this, $"{status}, {caption}, {ContextText.Text}");
     }

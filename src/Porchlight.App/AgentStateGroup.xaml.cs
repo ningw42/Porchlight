@@ -58,16 +58,16 @@ public sealed partial class AgentStateGroup : UserControl
         else (FocusManager.FindFirstFocusableElement(Group) as Control)?.Focus(focusState);
     }
 
-    internal void TrackWorkingRing(UISettings settings, UIElement sidebar, UIElement roster)
+    internal void TrackWorkingRing(UISettings settings, UIElement sidebar, UIElement rosterView)
     {
         var dispatcher = DispatcherQueue;
         bool inView = false;
-        long sidebarToken = 0, rosterToken = 0;
+        long sidebarToken = 0, rosterViewToken = 0;
         XamlRoot? root = null;
         void Update()
         {
             bool active = inView && root?.IsHostVisible == true && sidebar.Visibility == Visibility.Visible &&
-                roster.Visibility == Visibility.Visible && settings.AnimationsEnabled;
+                rosterView.Visibility == Visibility.Visible && settings.AnimationsEnabled;
             Ring.IsActive = active;
             Ring.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
             StateIcon.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
@@ -80,7 +80,7 @@ public sealed partial class AgentStateGroup : UserControl
             root = host;
             // Collapsing a parent doesn't unload the ring or invalidate its last effective viewport.
             sidebarToken = sidebar.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => Update());
-            rosterToken = roster.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => Update());
+            rosterViewToken = rosterView.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => Update());
             root.Changed += HostChanged;
             settings.AnimationsEnabledChanged += AnimationsChanged;
             Update();
@@ -90,7 +90,7 @@ public sealed partial class AgentStateGroup : UserControl
             // A rapid Working → Done transition can remove the group before its first Loaded.
             if (root == null) return;
             sidebar.UnregisterPropertyChangedCallback(VisibilityProperty, sidebarToken);
-            roster.UnregisterPropertyChangedCallback(VisibilityProperty, rosterToken);
+            rosterView.UnregisterPropertyChangedCallback(VisibilityProperty, rosterViewToken);
             root.Changed -= HostChanged;
             root = null;
             settings.AnimationsEnabledChanged -= AnimationsChanged;

@@ -115,7 +115,8 @@
         </Grid>
         <TextBlock x:Name="Label" Grid.Column="2" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
                    TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-        <Border x:Name="Pill" Grid.Column="3" CornerRadius="99" VerticalAlignment="Center" BorderBrush="{ThemeResource SystemControlForegroundTransparentBrush}">
+        <Border x:Name="Pill" Grid.Column="3" CornerRadius="99" VerticalAlignment="Center"
+                BackgroundSizing="OuterBorderEdge" BorderBrush="{ThemeResource SystemControlForegroundTransparentBrush}">
           <TextBlock x:Name="Count" FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
         </Border>
       </Grid>
