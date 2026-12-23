@@ -3,6 +3,12 @@
 - Keep shell logic and settings on safe `net10.0`, independent of WinUI, WinRT and `SynchronizationContext`.
 - Use only `Porchlight.Multiplexer` for backend interaction. Keep discovery, transport and backend-specific state in the adapter.
 
+# Program icons
+
+- Match canonical IDs before aliases, ignoring case. Keep all spellings unique, including shell executables under `shell`. Only the generated font and glyph map own codepoints.
+- Pair Dark and Light tints (at least 4.5:1 against `#2C2C2C` and `#F3F3F3` respectively) or omit both for inherited foreground.
+- For artwork or catalog changes, follow [Updating program icons](ProgramIcons/README.md).
+
 # Terminal output and hyperlinks
 
 - Decode UTF-8 per terminal view in `Utf8TerminalOutput` before `CursorBlinkStream`; flush partial scalars only on `EndOfStream`. Apply renderer-local blink at safe VT boundaries in the same synchronous buffer; newer program cursor choices win.

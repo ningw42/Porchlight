@@ -11,6 +11,9 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="MSTest.TestAdapter" />
     <PackageReference Include="MSTest.TestFramework" />
+    <PackageReference Include="PdfPig" />
     <ProjectReference Include="../../src/Porchlight.Core/Porchlight.Core.csproj" />
+    <EmbeddedResource Include="../../src/Porchlight.Core/ProgramIcons/svg/*.svg" LogicalName="%(Filename).svg" />
+    <None Include="../../src/Porchlight.Multiplexer.HerdrCore/ProgramNames.json" Link="ProgramNames.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
