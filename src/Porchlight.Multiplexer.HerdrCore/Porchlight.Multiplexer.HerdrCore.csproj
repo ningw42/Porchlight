@@ -12,6 +12,6 @@
     <InternalsVisibleTo Include="Porchlight.Multiplexer.HerdrCore.Tests" />
     <InternalsVisibleTo Include="Porchlight.FakeHc" />
     <EmbeddedResource Include="ProgramNames.json" LogicalName="Porchlight.Multiplexer.HerdrCore.ProgramNames.json" />
-    <None Update="herdr-app-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../herdr-app-LICENSE.txt" Link="herdr-app-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

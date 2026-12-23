@@ -9,6 +9,10 @@
     <ProjectReference Include="../Porchlight.Multiplexer/Porchlight.Multiplexer.csproj" />
     <InternalsVisibleTo Include="Porchlight.Core.Tests" />
     <EmbeddedResource Include="Configuration/Catppuccin/*.json" />
+    <EmbeddedResource Include="ProgramIcons/catalog.json;ProgramIcons/Generated/glyphs.json" />
+    <None Update="ProgramIcons/Generated/PorchlightProgramIcons.ttf" CopyToOutputDirectory="PreserveNewest" TargetPath="Assets/PorchlightProgramIcons.ttf" />
+    <None Update="ProgramIcons/ProgramIcons-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" TargetPath="ProgramIcons-NOTICES.txt" />
+    <None Include="../herdr-app-LICENSE.txt" Link="herdr-app-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Configuration/Catppuccin/LICENSE.txt" CopyToOutputDirectory="PreserveNewest" TargetPath="Catppuccin-LICENSE.txt" />
   </ItemGroup>
 </Project>
