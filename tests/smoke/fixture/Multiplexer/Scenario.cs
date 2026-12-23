@@ -18,6 +18,7 @@ internal sealed partial class ScriptedMultiplexer
 
     static readonly ProgramIdentity Pi = new("Pi", "pi");
 
+    ProgramIdentity? oliveProgram;
     ImmutableArray<SpaceSnapshot> alpineSpaces = [];
     SpaceSnapshot work = new(Work, Zephyr, "Work", [
         new(Zulu, Work, "Zulu", "Zulu", new PaneNode(Olive)),
@@ -25,7 +26,7 @@ internal sealed partial class ScriptedMultiplexer
     SpaceSnapshot lab = new(Lab, Zephyr, "Lab", [new(new("p@pair"), Lab, "Pair", "Pair",
         new SplitNode(SplitDirection.Horizontal, 0.4, new PaneNode(West), new PaneNode(East)))]);
     ImmutableArray<(TerminalSessionSnapshot Session, SpaceId? Origin)> backstage = [
-        (new(Zinc, Alpine, "Zinc"), null), (new(Argon, Alpine, "Argon"), null),
+        (new(Zinc, Alpine, "Zinc", new("Zinc editor", "claude-code")), null), (new(Argon, Alpine, "Argon"), null),
         (new(new("ruby:5"), Alpine, "Ruby"), Work), (new(new("jade:3"), Alpine, "Jade"), Work)];
     ImmutableArray<AgentSnapshot> agents = [new(East, new("pi", "pi"), AgentStatus.Working)];
 
@@ -52,6 +53,7 @@ internal sealed partial class ScriptedMultiplexer
                              from tab in space.Tabs
                              from id in tab.Layout.Panes()
                              select new TerminalSessionSnapshot(id, machine.Id, $"private-{tab.Title}",
+                                 Program: id == West ? new("Claude Code", "claude-code") : id == Olive ? oliveProgram : null,
                                  DisplayLocator: id == Olive ? "Zephyr/t91" : null);
         var sessions = placedSessions.Concat(backstage.Select(b => b.Session)).ToArray();
         var previous = CurrentSnapshot;
@@ -88,6 +90,15 @@ internal sealed partial class ScriptedMultiplexer
             yield return (firstStep, Launch);
             if (firstStep == "launch-unattached")
                 yield return ("unattached", () => Require(attachCalls == 0, "Unexpected startup attachment"));
+            yield break;
+        }
+
+        if (firstStep == "icon-references")
+        {
+            yield return (firstStep, () => { oliveProgram = new("Program", "program"); Launch(); });
+            yield return ("agent-reference", () => { oliveProgram = new("Agent", "agent"); Catalog(); });
+            yield return ("unknown-program", () => { oliveProgram = new("Custom", "unknown"); Catalog(); });
+            yield return ("unknown-agent", () => { agents = [new(Olive, oliveProgram!, AgentStatus.Working)]; Catalog(); });
             yield break;
         }
 

@@ -1,6 +1,5 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Porchlight.Core;
 using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
@@ -17,6 +16,7 @@ public sealed partial class MainWindow
         if (!Connected) previousStrip = [];
         var existing = shownTabs.ToDictionary(tab => (TabId)tab.Tag);
         foreach (var tab in previousStrip) existing.TryAdd((TabId)tab.Tag, tab);
+        var agents = shown.Agents.Select(a => a.SessionId).ToHashSet();
         var next = new TabViewItem[tabs.Count];
         TabViewItem? selected = null;
         for (int i = 0; i < tabs.Count; ++i)
@@ -34,6 +34,8 @@ public sealed partial class MainWindow
                 AutomationProperties.SetAutomationId(tab, $"TerminalTab-{item.Id.Value}");
             }
             next[i] = tab;
+            var session = shown.Sessions[item.Layout.FirstPane()];
+            ProgramIcon.SetSpec(tab, ProgramIcon.ForSession(session, agents.Contains(session.Id)));
             tab.IsClosable = selection.CanCloseTab(item.Id);
             if (!Equals(tab.Header, item.Title)) tab.Header = item.Title;
             if (AutomationProperties.GetName(tab) != item.AccessibleLabel)

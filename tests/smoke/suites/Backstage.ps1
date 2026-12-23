@@ -4,6 +4,13 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
 
+function CheckBackstageIcon($parent, $name, $size, $label) {
+    [void](WaitFor "$size DIP $name icon beside $label" {
+        $text = $parent.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, $label))
+        LeadingProgramIcon $parent $name $size $text.Current.BoundingRectangle
+    })
+}
+
 function CheckCard($route) {
     [void](WaitFor "card attachment on $route" { $state.auxiliary.activeAddress -ceq $route })
     $control = (WaitForTerminalText BackstageCard $root "Fixture $route").DocumentRange.GetEnclosingElement()
@@ -180,6 +187,14 @@ Invoke-SmokeFixture -BeforeConnect {
     })
     if (FindId BackstageCard) { throw 'A single item bypassed the picker' }
     CheckGroupHeader pwsh
+    CheckBackstageIcon @(Results)[0] Codex 14 worker
+    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('no match')
+    [void](WaitFor 'filtered out worker' { @(Results).Count -eq 0 })
+    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('CoDeX')
+    [void](WaitFor 'worker matched by program name with locality intact' {
+        $row = @(Results)[0]
+        $row -and (HasExecutionBadge $row RemoteExecutionIcon studio) -and (FindId ProgramIcon $row).Current.Name -ceq 'Codex'
+    })
     SendFixtureKey $root Escape
     CheckTerminalFocus t74
     InvokeButton SpaceBackstage
@@ -194,7 +209,12 @@ Invoke-SmokeFixture -BeforeConnect {
     if (!$settings.Current.HasKeyboardFocus) { throw 'A late card attachment stole focus' }
     $child.SetFocus()
     CheckCard core-studio/t85
-    if ((FindId CardSwitcher).Current.Name -notlike '*studio*') { throw 'Missing remote execution cue' }
+    $switcher = FindId CardSwitcher
+    CheckBackstageIcon $switcher Codex 16 worker
+    if ($switcher.Current.Name -cne 'studio · worker' -or
+        (FindId ExecutionMachine).Current.BoundingRectangle.Right -ge (FindId ProgramIcon $switcher).Current.BoundingRectangle.Left) {
+        throw 'Missing remote execution cue before the icon'
+    }
     SendMachineEdit rename core-studio -Name lab
     [void](WaitFor 'renamed execution host on the same focused Backstage card' {
         (FindId CardSwitcher).Current.Name -ceq 'lab · worker' -and (FindId Crumb-session/core-local/t74) -and $child.Current.HasKeyboardFocus
@@ -265,7 +285,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.layouts = [hashtable]::Synchronized(@{})
     $state.extraTargets = @{
         t75 = @{address='t75'; name='Personal agent'; state='live'; labels=@{'porchlight.space'='sp2'}; status=@{app='pi'; state='working'}}
-        t83 = @{address='t83'; name='Review'; state='live'; parent='t75'}
+        t83 = @{address='t83'; name='Review'; state='live'; parent='t75'; argv=@('nvim')}
         t84 = @{address='t84'; name='Trace'; state='finished'; parent='t83'}
         t85 = @{address='t85'; name='Shell'; state='live'; parent='t84'; cwd='/somewhere'; labels=@{'porchlight.space'='sp1'}}
         t86 = @{address='t86'; name='Helper'; state='live'; parent='t75'}
@@ -285,6 +305,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SendFixtureKey $root DownArrow
     SendFixtureKey $root Enter
     [void](WaitFor 'pending card attach without switching Spaces' { !$aux.holdAttach -and !$original.Current.IsEnabled -and (FindId Crumb-session/core-local/t75) -and (FindId Crumb-session/core-local/t83) -and !(FindId Crumb-session/core-local/t84) })
+    CheckBackstageIcon (FindId Crumb-session/core-local/t75) Pi 14 'Personal agent'
+    CheckBackstageIcon (FindId Crumb-session/core-local/t83) Neovim 14 Review
+    $icons = (FindId BackstageCard).FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'ProgramIcon'))
+    if ($icons.Count -ne 3) { throw 'Only the switcher and the two session crumbs should have icons' }
     SendAgentEvent status t74 @{status=@{state='working'}}
     [void](WaitFor 'covered pane working' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Working,*' })
     SendAgentEvent status t74 @{status=@{state='idle'}}

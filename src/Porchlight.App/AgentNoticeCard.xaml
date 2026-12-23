@@ -17,8 +17,12 @@
     <Grid ColumnDefinitions="3,*" ColumnSpacing="10">
       <Border x:Name="TypeBar" CornerRadius="2" />
       <StackPanel Grid.Column="1" Spacing="3">
-        <TextBlock x:Name="Eyebrow" Margin="0,0,24,0" MinHeight="20"
-                   Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" Margin="0,0,24,0" MinHeight="20">
+          <FontIcon x:Name="NoticeIcon" FontSize="14"
+                    AutomationProperties.Name="{Binding RelativeSource={RelativeSource Self}, Path=(ToolTipService.ToolTip)}" />
+          <TextBlock x:Name="Eyebrow" Grid.Column="1" VerticalAlignment="Center"
+                     Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+        </Grid>
         <TextBlock x:Name="NoticeTitle" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
           <TextBlock x:Name="NoticeContext" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"

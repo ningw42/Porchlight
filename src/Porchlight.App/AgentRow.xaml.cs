@@ -35,13 +35,11 @@ public sealed partial class AgentRow : Button
         Prompt.Visibility = agent.RequestedInput == null ? Visibility.Collapsed : Visibility.Visible;
         ContextText.Text = $"{placement.Machine.DisplayName} · {placement.Space.DisplayName}";
         var programName = agent.Program.DisplayName;
-        var showProgramName = title != programName;
-        AppText.Text = programName;
-        AppText.Visibility = showProgramName ? Visibility.Visible : Visibility.Collapsed;
+        ProgramIcon.SetAgent(AgentIcon, agent.Program);
         CurrentMark.Visibility = current ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetItemStatus(this, current ? "Current terminal" : "");
         var status = agent.Status == AgentStatus.NeedsInput ? AgentNoticeCopy.NeedsInput(agent.RequestedInput) : agent.Status.ToString();
-        var caption = showProgramName ? $"{title}, {programName}" : title;
+        var caption = title != programName ? $"{title}, {programName}" : title;
         AutomationProperties.SetName(this, $"{status}, {caption}, {ContextText.Text}");
     }
 }

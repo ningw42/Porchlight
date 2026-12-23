@@ -20,7 +20,10 @@
         <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="8" Padding="0,4">
           <TextBlock Grid.Row="0" Text="{x:Bind Path}" Visibility="{x:Bind HasPath}" Style="{ThemeResource CaptionTextBlockStyle}"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-          <TextBlock Grid.Row="1" Text="{x:Bind Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+          <Grid Grid.Row="1" ColumnDefinitions="Auto,*" ColumnSpacing="6">
+            <FontIcon FontSize="14" local:ProgramIcon.Spec="{x:Bind Icon}" AutomationProperties.Name="{x:Bind ProgramName}" />
+            <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+          </Grid>
           <TextBlock Grid.Row="2" Text="{x:Bind Caption}" Style="{ThemeResource CaptionTextBlockStyle}"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
           <FontIcon x:Name="LocalExecutionIcon" Grid.Column="1" Grid.Row="2" Glyph="&#xE977;" FontSize="14" Visibility="{x:Bind ShowLocalIcon}"
