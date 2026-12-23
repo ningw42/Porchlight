@@ -659,9 +659,9 @@ public class HerdrCoreMultiplexerTests
         var mux = new HerdrCoreMultiplexer(session);
         var before = mux.CurrentSnapshot;
         var agent = before.Agents.Single();
-        Assert.AreEqual(new AgentSnapshot(agent.SessionId, "Pi", Status.NeedsInput, Multiplexer.InputRequest.Question), agent);
+        Assert.AreEqual(new AgentSnapshot(agent.SessionId, new("Pi", "pi"), Status.NeedsInput, Multiplexer.InputRequest.Question), agent);
         var terminal = before.Sessions[agent.SessionId];
-        Assert.AreEqual("Pi", terminal.Program);
+        Assert.AreEqual(agent.Program, terminal.Program);
         Assert.AreEqual("/Code", terminal.Folder);
         Assert.AreEqual("Task", terminal.Title);
         await peer.TerminalEvent(81, "t2", "status", new { status = new { app = "pi", state = "working" } });

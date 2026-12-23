@@ -57,6 +57,17 @@ public class SnapshotTests
     }
 
     [TestMethod]
+    public void OnlySessionsMayOmitTheProgram()
+    {
+        Assert.IsNull(Shell.Program);
+        var program = new ProgramIdentity("Editor", "edit");
+        var session = Shell with { Program = program };
+        var agent = new AgentSnapshot(session.Id, program, AgentStatus.Working);
+        Assert.AreEqual(program, session.Program);
+        Assert.AreEqual(program, agent.Program);
+    }
+
+    [TestMethod]
     public void RequiredReferencesRejectNullOnConstructionAndCopyButAllowEmptyText()
     {
         var layout = Pane(Shell);
@@ -64,7 +75,7 @@ public class SnapshotTests
         var space = new SpaceSnapshot(Desk, Owner, "", [tab]);
         var machine = new MachineSnapshot(Owner, "", true, MachineState.Connected, "", null, [space]);
         var session = Shell with { Title = "" };
-        var agent = new AgentSnapshot(Shell.Id, "", AgentStatus.Idle);
+        var agent = new AgentSnapshot(Shell.Id, new(""), AgentStatus.Idle);
         var placement = new PanePlacement(machine, space, tab, session);
 
         Reject(() => new MachineSnapshot(Owner, null!, true, MachineState.Connected, "", null, []),
@@ -76,7 +87,7 @@ public class SnapshotTests
         Reject(() => new TabSnapshot(Page, Desk, "", null!, layout), () => tab with { AccessibleLabel = null! });
         Reject(() => Tab(null!), () => tab with { Layout = null! });
         Reject(() => new TerminalSessionSnapshot(Shell.Id, Owner, null!), () => session with { Title = null! });
-        Reject(() => new AgentSnapshot(Shell.Id, null!, AgentStatus.Idle), () => agent with { App = null! });
+        Reject(() => new AgentSnapshot(Shell.Id, null!, AgentStatus.Idle), () => agent with { Program = null! });
         Reject(() => new PanePlacement(null!, space, tab, session), () => placement with { Machine = null! });
         Reject(() => new PanePlacement(machine, null!, tab, session), () => placement with { Space = null! });
         Reject(() => new PanePlacement(machine, space, null!, session), () => placement with { Tab = null! });
@@ -182,12 +193,12 @@ public class SnapshotTests
     [TestMethod]
     public void OnlyPlacedSessionsCanHaveOneAgentAndOnlyInputRequestsCanSpecifyAKind()
     {
-        var prompt = new AgentSnapshot(Shell.Id, "Edit", AgentStatus.NeedsInput, InputRequest.Auth);
+        var prompt = new AgentSnapshot(Shell.Id, new("Edit"), AgentStatus.NeedsInput, InputRequest.Auth);
         Assert.AreEqual(AttentionKind.NeedsInput, Snapshot(prompt).Agents.Single().AttentionKind);
         Assert.IsTrue(Snapshot(prompt with { RequestedInput = null }).Agents.Single().NeedsAttention);
         foreach (var status in new[] { AgentStatus.Working, AgentStatus.Idle, AgentStatus.Done })
         {
-            var agent = new AgentSnapshot(Shell.Id, "Edit", status);
+            var agent = new AgentSnapshot(Shell.Id, new("Edit"), status);
             var row = Snapshot(agent).Agents.Single();
             Assert.AreEqual<AttentionKind?>(status == AgentStatus.Done ? AttentionKind.Done : null, row.AttentionKind);
             Assert.AreEqual(status == AgentStatus.Done, row.NeedsAttention);
@@ -210,7 +221,7 @@ public class SnapshotTests
         MachineSnapshot[] machines = [owner, Machine(Remote)];
         TerminalSessionSnapshot[] sessions = [Editor, Shell, Build];
         BackstageEntry[] backstage = [new(Editor.Id, Owner)];
-        AgentSnapshot[] agents = [new(Shell.Id, "Edit", AgentStatus.Idle), new(Build.Id, "Make", AgentStatus.Done)];
+        AgentSnapshot[] agents = [new(Shell.Id, new("Edit"), AgentStatus.Idle), new(Build.Id, new("Make"), AgentStatus.Done)];
         var live = MultiplexerSnapshot.Connecting(13).Next(new(false, true, false), machines, sessions, backstage, agents, "Read only");
         Array.Clear(machines);
         Array.Clear(sessions);

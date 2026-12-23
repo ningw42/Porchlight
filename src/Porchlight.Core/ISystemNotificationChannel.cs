@@ -18,7 +18,7 @@ public sealed record SystemAgentNotice(TerminalSessionId SessionId, AttentionKin
     public string SpaceName { get; } = SpaceName ?? throw new ArgumentNullException(nameof(SpaceName));
 
     public static SystemAgentNotice From(AgentAttention attention) => new(attention.SessionId, attention.Kind,
-        attention.RequestedInput, attention.App, attention.MachineName, attention.SpaceName);
+        attention.RequestedInput, attention.Program.DisplayName, attention.MachineName, attention.SpaceName);
 }
 
 /// <summary>Delivers foreground chimes and manages background toasts for agent notifications.</summary>

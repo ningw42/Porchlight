@@ -117,8 +117,20 @@ public sealed class SplitNode(SplitDirection direction, double ratio, LayoutNode
     public LayoutNode Second { get; } = second ?? throw new ArgumentNullException(nameof(second));
 }
 
+public sealed record ProgramIdentity(string DisplayName, string? Id = null)
+{
+    public string DisplayName { get; init => field = Required(value); } = Required(DisplayName);
+    public string? Id { get; init => field = ValidateId(value); } = ValidateId(Id);
+
+    static string? ValidateId(string? id)
+    {
+        if (id != null) ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return id;
+    }
+}
+
 public sealed record TerminalSessionSnapshot(TerminalSessionId Id, MachineId ExecutionMachineId, string Title,
-    string? Program = null, string? Folder = null, string? DisplayLocator = null)
+    ProgramIdentity? Program = null, string? Folder = null, string? DisplayLocator = null)
 {
     public string Title { get; init => field = Required(value); } = Required(Title);
 }
@@ -136,9 +148,9 @@ public sealed record BackstageEntry(TerminalSessionId SessionId, MachineId Origi
 
 public enum AgentStatus { NeedsInput, Done, Working, Idle }
 public enum InputRequest { Permission, Question, Auth }
-public sealed record AgentSnapshot(TerminalSessionId SessionId, string App, AgentStatus Status, InputRequest? RequestedInput = null)
+public sealed record AgentSnapshot(TerminalSessionId SessionId, ProgramIdentity Program, AgentStatus Status, InputRequest? RequestedInput = null)
 {
-    public string App { get; init => field = Required(value); } = Required(App);
+    public ProgramIdentity Program { get; init => field = Required(value); } = Required(Program);
     public AttentionKind? AttentionKind => Status switch {
         AgentStatus.NeedsInput => Multiplexer.AttentionKind.NeedsInput,
         AgentStatus.Done => Multiplexer.AttentionKind.Done,

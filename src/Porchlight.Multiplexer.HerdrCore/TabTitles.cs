@@ -5,11 +5,11 @@ namespace Porchlight.Multiplexer.HerdrCore;
 
 internal static class TabTitles
 {
-    public static string Format(string address, string? name, ProgramName program, bool agent, string? candidate)
+    public static string Format(string address, string? name, string programName, string? agentKey, string? candidate)
     {
-        if (agent && (name == null || name == program.Name) && candidate != null && candidate != address &&
-            candidate != program.Name && candidate.ToLowerInvariant() != program.Key) return candidate;
-        return name ?? program.Name;
+        if (agentKey != null && (name == null || name == programName) && candidate != null && candidate != address &&
+            candidate != programName && candidate.ToLowerInvariant() != agentKey) return candidate;
+        return name ?? programName;
     }
 
     // Keep only a possible display title (not status.title, screen contents or a spinning frame).

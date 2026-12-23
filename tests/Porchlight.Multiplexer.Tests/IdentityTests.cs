@@ -8,6 +8,23 @@ namespace Porchlight.Multiplexer.Tests;
 public class IdentityTests
 {
     [TestMethod]
+    public void ProgramIdentityRequiresADisplayNameAndAllowsOnlyNonblankIds()
+    {
+        var program = new ProgramIdentity("");
+        Assert.IsNull(program.Id);
+        Assert.Throws<ArgumentNullException>(() => new ProgramIdentity(null!));
+        Assert.Throws<ArgumentNullException>(() => program with { DisplayName = null! });
+        foreach (var invalid in new[] { "", " \t" })
+        {
+            Assert.Throws<ArgumentException>(() => new ProgramIdentity("Tool", invalid));
+            Assert.Throws<ArgumentException>(() => program with { Id = invalid });
+        }
+        var tool = program with { DisplayName = "Tool", Id = "company/tool" };
+        Assert.AreEqual(new ProgramIdentity("Tool", "company/tool"), tool);
+        Assert.IsNull((tool with { Id = null }).Id);
+    }
+
+    [TestMethod]
     public void TokensAreNonemptyAndComparedOrdinallyWithinTheirOwnKind()
     {
         Check(value => new MachineId(value));

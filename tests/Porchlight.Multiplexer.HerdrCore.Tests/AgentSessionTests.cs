@@ -74,7 +74,7 @@ public class AgentSessionTests
         await Send(peer, Status(1, "blocked", "question"));
         var target = mux.SessionId("t1");
         Assert.AreEqual(new AgentAttention(target, AttentionKind.NeedsInput, Multiplexer.InputRequest.Question,
-            "Pi", "Local", "Work", "Public tab"), DrainRaised(mux));
+            new("Pi", "pi"), "Local", "Work", "Public tab"), DrainRaised(mux));
         await Send(peer, Status(2, "error", "permission"));
         Assert.IsEmpty(mux.DrainAttention());
         Assert.AreEqual(Multiplexer.InputRequest.Permission, mux.CurrentSnapshot.Agents[0].RequestedInput);
@@ -669,7 +669,7 @@ public class AgentSessionTests
             Event(3, "restarted", Terminal(oldAddress, "idle"), oldAddress),
             Event(4, "created", Terminal(destination, "idle", "claude-code", turn: 5, ms: 4, labels: Seen("5")), destination));
         await p.ReplyMachines(Peer.Machine("office")); await p.Call("machine.list");
-        Assert.AreEqual("Pi", mux.CurrentSnapshot.Agents.Single().App); // The newer mirror is still provisional.
+        Assert.AreEqual("Pi", mux.CurrentSnapshot.Agents.Single().Program.DisplayName); // The newer mirror is still provisional.
         await Send(p, update switch {
             "status" => Status(5, "blocked", terminal: destination),
             "turn" => Event(5, "turn", new { turn = 6 }, destination),
@@ -678,7 +678,7 @@ public class AgentSessionTests
         await p.ReplyMachines(Peer.Machine("office")); await p.Fence();
         var agent = mux.CurrentSnapshot.Agents.Single();
         Assert.AreEqual(expected, agent.Status);
-        Assert.AreEqual(update == "status" ? "Pi" : "Claude Code", agent.App);
+        Assert.AreEqual(update == "status" ? "Pi" : "Claude Code", agent.Program.DisplayName);
         Assert.IsEmpty(mux.DrainAttention());
     }
 
@@ -1144,12 +1144,14 @@ public class AgentSessionTests
     {
         using var p = new Peer();
         await using var mux = await Connect(p, [Terminal("t1", "working", ms: 14),
-            new { address = "t2", state = "live", labels = Peer.Labels, argv = new[] { "pwsh.exe" } }]);
+            new { address = "t2", state = "live", labels = Peer.Labels, argv = new[] { "pwsh.exe" } },
+            new { address = "t3", state = "live", labels = Peer.Labels }]);
         var report = new { status = new { state = "blocked" } };
-        await Send(p, Event(1, "status", report), Event(2, "status", report, "t2"));
-        CollectionAssert.AreEqual(new[] { "Git Changes", "pwsh" }, mux.CurrentSnapshot.Agents.Select(a => a.App).ToArray());
-        CollectionAssert.AreEqual(new[] { "Git Changes", "pwsh" },
-            mux.DrainAttention().Cast<AttentionChange.Raised>().Select(c => c.Attention.App).ToArray());
+        await Send(p, Event(1, "status", report), Event(2, "status", report, "t2"), Event(3, "status", report, "t3"));
+        ProgramIdentity[] expected = [new("Git Changes", "lazygit"), new("pwsh", "pwsh"), new("Shell")];
+        CollectionAssert.AreEqual(expected, mux.CurrentSnapshot.Agents.Select(a => a.Program).ToArray());
+        CollectionAssert.AreEqual(expected,
+            mux.DrainAttention().Cast<AttentionChange.Raised>().Select(c => c.Attention.Program).ToArray());
     }
 
     [TestMethod]
@@ -1221,9 +1223,9 @@ public class AgentSessionTests
         CollectionAssert.AreEqual(new[] { mux.SessionId("t3"), mux.SessionId("t1") }, agents.Select(a => a.SessionId).ToArray());
         var first = agents[0];
         Assert.AreEqual(snapshot.Machines.Single().Id, snapshot.Sessions[first.SessionId].ExecutionMachineId);
-        Assert.AreEqual(("Claude Code", AgentState.NeedsInput, Multiplexer.InputRequest.Auth),
-            (first.App, first.Status, first.RequestedInput));
-        Assert.AreEqual("Git Changes", agents[1].App);
+        Assert.AreEqual((new ProgramIdentity("Claude Code", "claude"), AgentState.NeedsInput, Multiplexer.InputRequest.Auth),
+            (first.Program, first.Status, first.RequestedInput));
+        Assert.AreEqual(new ProgramIdentity("Git Changes", "lazygit"), agents[1].Program);
         Assert.IsNull(agents[1].RequestedInput);
         Assert.AreEqual("Public tab", snapshot.Sessions[mux.SessionId("t2")].Title);
         Assert.DoesNotContain("private", JsonSerializer.Serialize(agents));

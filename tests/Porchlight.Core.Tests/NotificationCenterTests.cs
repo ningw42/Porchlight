@@ -11,7 +11,8 @@ public class NotificationCenterTests
     static readonly AgentAttention Done = Notice(Left, AttentionKind.Done);
     static readonly AgentAttention Prompt = Notice(Right, AttentionKind.NeedsInput);
     static AgentAttention Notice(TerminalSessionId id, AttentionKind kind) =>
-        new(id, kind, kind == AttentionKind.NeedsInput ? InputRequest.Auth : null, "Agent", "Home", "Work", "Private");
+        new(id, kind, kind == AttentionKind.NeedsInput ? InputRequest.Auth : null,
+            new("Agent", "company/tool"), "Home", "Work", "Private");
     static readonly WindowPresence Main = new(true, false, false, false, null);
     static readonly WindowPresence Settings = new(false, true, false, false, Left);
     static readonly WindowPresence Away = new(false, false, true, false, null);
@@ -178,7 +179,7 @@ public class NotificationCenterTests
     {
         var current = mux.CurrentSnapshot;
         mux.Publish(current.Next(default, current.Machines, current.Sessions.Values, [], attention.Select(n =>
-            new AgentSnapshot(n.SessionId, n.App, n.Kind == AttentionKind.Done ? AgentStatus.Done : AgentStatus.NeedsInput))));
+            new AgentSnapshot(n.SessionId, n.Program, n.Kind == AttentionKind.Done ? AgentStatus.Done : AgentStatus.NeedsInput))));
     }
 
     [TestMethod, DataRow(true), DataRow(false)]

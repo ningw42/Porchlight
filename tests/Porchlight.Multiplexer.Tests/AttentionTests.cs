@@ -14,7 +14,8 @@ public class AttentionTests
     [TestMethod]
     public void AChangeEitherRaisesThePayloadsSessionOrRetractsOneSession()
     {
-        var done = new AgentAttention(Session, AttentionKind.Done, null, "Editor", "Local", "Work", "Review");
+        var done = new AgentAttention(Session, AttentionKind.Done, null, new("Editor", "edit"), "Local", "Work", "Review");
+        Assert.AreEqual(new ProgramIdentity("Editor", "edit"), done.Program);
         AttentionChange raised = new AttentionChange.Raised(done);
         AttentionChange retracted = new AttentionChange.Retracted(Session);
         Assert.AreEqual(Session, raised.SessionId);
@@ -32,10 +33,10 @@ public class AttentionTests
     [TestMethod]
     public void DisplayFieldsCannotBeNull()
     {
-        static AgentAttention Done(string app = "", string machine = "", string space = "", string title = "") =>
-            new(Session, AttentionKind.Done, null, app, machine, space, title);
+        static AgentAttention Done(string machine = "", string space = "", string title = "") =>
+            new(Session, AttentionKind.Done, null, new("Editor"), machine, space, title);
 
-        Assert.Throws<ArgumentNullException>(() => Done(app: null!));
+        Assert.Throws<ArgumentNullException>(() => new AgentAttention(Session, AttentionKind.Done, null, null!, "", "", ""));
         Assert.Throws<ArgumentNullException>(() => Done(machine: null!));
         Assert.Throws<ArgumentNullException>(() => Done(space: null!));
         Assert.Throws<ArgumentNullException>(() => Done(title: null!));
@@ -46,7 +47,7 @@ public class AttentionTests
     public void AttentionRequiresASessionAndOnlyPromptsCanRequestInput()
     {
         static AgentAttention Create(TerminalSessionId id, AttentionKind kind, InputRequest? request = null) =>
-            new(id, kind, request, "Editor", "Local", "Work", "Review");
+            new(id, kind, request, new("Editor"), "Local", "Work", "Review");
 
         Assert.ThrowsExactly<ArgumentException>(() => Create(default, AttentionKind.Done));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Create(Session, (AttentionKind)42));

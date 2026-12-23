@@ -1,7 +1,8 @@
 # Contract
 
 - Keep this plain .NET seam independent of Core, adapters, UI frameworks and thread affinity. Grow it only as callers migrate; see [ADR-0002](../../docs/adr/0002-multiplexer.md).
-- Treat IDs as ordinal, opaque keys unique per kind across a snapshot. Preserve adapter order. A tab owns a layout; a pane is keyed by its session, not by the tab.
+- Treat machine, space, tab and session IDs as ordinal, opaque keys unique per kind across a snapshot. Preserve adapter order. A tab owns a layout; a pane is keyed by its session, not by the tab.
+- Use `ProgramIdentity.Id` as an optional semantic key for matching and grouping programs across backends, not as an entity ID. Display `DisplayName` and leave program catalogs to adapters.
 - Construct complete immutable revisions. Validate placement and lineage at the root: every session is in exactly one pane or Backstage, and only placed sessions can have agents. Execution and ownership may differ.
 
 # Creation
