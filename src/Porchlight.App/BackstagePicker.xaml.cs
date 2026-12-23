@@ -28,6 +28,13 @@ internal sealed record BackstageChoice(TerminalSessionSnapshot Session, Terminal
     public bool ShowLocalIcon => ExecutionMachine is { IsLocal: true };
     public bool ShowRemoteIcon => ExecutionMachine is { IsLocal: false };
     public override string ToString() => Caption.Length == 0 ? Title : $"{Title}, {Caption}";
+
+    public bool Matches(string search)
+    {
+        bool Contains(string? text) => text?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
+        return Contains(Title) || Contains(Session.DisplayLocator) || Contains(Session.Program?.DisplayName) ||
+            Contains(Session.Folder) || Contains(PaneTitle) || Contains(Path);
+    }
 }
 
 public sealed partial class BackstagePicker : Grid
@@ -96,11 +103,8 @@ public sealed partial class BackstagePicker : Grid
     void Filter()
     {
         var search = BackstageSearch.Text.Trim();
-        bool Matches(string? text) => text?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
         var previous = (Results.SelectedItem as BackstageChoice)?.Session.Id;
-        var rows = items.Where(row => Matches(row.Title) || Matches(row.Session.DisplayLocator) ||
-            Matches(row.Session.Program?.DisplayName) || Matches(row.Session.Folder) ||
-            Matches(row.PaneTitle) || Matches(row.Path)).ToList();
+        var rows = items.Where(row => row.Matches(search)).ToList();
         if (grouped)
         {
             groups.Source = rows.GroupBy(r => r.OriginPane).Select(g => new BackstageGroup(g)).ToArray();
