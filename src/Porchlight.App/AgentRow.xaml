@@ -30,7 +30,7 @@
       <FontIcon x:Name="AgentIcon" FontSize="16" />
       <StackPanel Grid.Column="1">
         <Grid ColumnDefinitions="*,Auto" MinHeight="20">
-          <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+          <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                      VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
           <local:BackstageStack x:Name="StackButton" Grid.Column="1" Height="20" Margin="6,0,0,0" />
         </Grid>

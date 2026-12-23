@@ -250,6 +250,16 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         }
         $true
     })
+    foreach ($header in $headers) {
+        if ([Math]::Abs($header.Current.BoundingRectangle.Height - 24 * $scale) -gt 1) {
+            throw "Expected a 24 DIP header for '$($header.Current.Name)'"
+        }
+    }
+    # The first three groups each contain one row in this fixture.
+    for ($i = 1; $i -lt $headers.Count; ++$i) {
+        $gap = $headers[$i].Current.BoundingRectangle.Top - $rows[$i - 1].Current.BoundingRectangle.Bottom
+        if ([Math]::Abs($gap - 10 * $scale) -gt 1) { throw "Expected 10 DIP group spacing, got $gap px at scale $scale" }
+    }
     CheckPrompt $rows[0] Permission 'Local · Tools'
     foreach ($row in $rows) {
         if ([Math]::Abs($row.Current.BoundingRectangle.Height - $rows[0].Current.BoundingRectangle.Height) -gt 1) {
