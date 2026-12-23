@@ -1,5 +1,27 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/ThemePixels.ps1"
+
+function CheckProgramTab($tab) {
+    SendAgentEvent status t74 @{status=@{app='claude'; state='working'}}
+    [void](WaitFor 'Claude Code tab' { $tab.Current.Name -ceq 't74 · Claude Code' })
+    if ($CheckFocus -and !(FindId Space-core-local/sp4).Current.HasKeyboardFocus) { throw 'Program change stole focus' }
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    $row = WaitFor 'Claude agent' { FindId AgentRow-session/core-local/t74 }
+    ActivateFixtureWindow
+    SendAgentEvent status t77 @{status=@{app='claude'; state='blocked'}}
+    $notice = WaitFor 'unwatched Claude prompt' { FindId ActivateNotice }
+    $settings = OpenSettings
+    foreach ($mode in 'Dark','Light','Dark') {
+        SelectColorMode $settings $mode
+        CheckClaudeTab $tab 'Claude Code' $mode
+        CheckClaudeIcon $row $mode
+        CheckClaudeIcon $notice $mode
+    }
+    CloseSettings $settings
+}
+
 function CheckHeaderVisualMapping {
     # Source-level guard against swapping visual states for the decorative icons absent from UIA.
     [xml]$xaml = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../../src/Porchlight.App/MachineSpaceGroup.xaml') -Raw
@@ -112,6 +134,7 @@ Invoke-SmokeFixture -BeforeConnect {
         throw 'Space rename replaced the row or lost keyboard focus'
     }
     CheckScope core-local Work $localWork $startupTerminal
+    CheckProgramTab $tab
 }
 
 $extraMachines = @(

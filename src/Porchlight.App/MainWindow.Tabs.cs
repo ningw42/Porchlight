@@ -1,6 +1,5 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Porchlight.Core;
 using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
@@ -12,11 +11,13 @@ public sealed partial class MainWindow
     object? closeFocus;
 
     // A title change must not replace the native tab or steal keyboard focus.
-    void ShowTerminalTabs(IReadOnlyList<TabSnapshot> tabs)
+    void ShowTerminalTabs(MultiplexerSnapshot snapshot, IReadOnlyList<TabSnapshot> tabs)
     {
-        if (!Connected) previousStrip = [];
+        bool connected = snapshot.Connection == ConnectionState.Connected;
+        if (!connected) previousStrip = [];
         var existing = shownTabs.ToDictionary(tab => (TabId)tab.Tag);
         foreach (var tab in previousStrip) existing.TryAdd((TabId)tab.Tag, tab);
+        var agents = snapshot.Agents.Select(a => a.SessionId).ToHashSet();
         var next = new TabViewItem[tabs.Count];
         TabViewItem? selected = null;
         for (int i = 0; i < tabs.Count; ++i)
@@ -34,6 +35,8 @@ public sealed partial class MainWindow
                 AutomationProperties.SetAutomationId(tab, $"TerminalTab-{item.Id.Value}");
             }
             next[i] = tab;
+            var session = snapshot.Sessions[item.Layout.FirstPane()];
+            ProgramIcon.SetTab(tab, session, agents.Contains(session.Id));
             tab.IsClosable = selection.CanCloseTab(item.Id);
             if (!Equals(tab.Header, item.Title)) tab.Header = item.Title;
             if (AutomationProperties.GetName(tab) != item.AccessibleLabel)
@@ -46,19 +49,19 @@ public sealed partial class MainWindow
         // Publish a changed strip once, not one WinUI removal/insertion per terminal.
         if (!shownTabs.AsSpan().SequenceEqual(next))
         {
-            previousStrip = Connected ? shownTabs : [];
+            previousStrip = connected ? shownTabs : [];
             TerminalTabs.TabItemsSource = shownTabs = next;
         }
         // Only reflect the requested terminal view. A refresh (including the selected terminal's exit) never picks one here.
         TerminalTabs.SelectedItem = selected;
-        UpdatePaneName();
+        UpdatePaneName(snapshot);
     }
 
     // A warm view can be ready before the new strip; a cold grant arrives after it.
-    void UpdatePaneName()
+    void UpdatePaneName(MultiplexerSnapshot snapshot)
     {
         if (viewed is { } pane && TerminalTabs.SelectedItem is TabViewItem { Tag: TabId id } tab &&
-            shown.FindPlacement(pane)?.Tab.Id == id)
+            snapshot.FindPlacement(pane)?.Tab.Id == id)
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 

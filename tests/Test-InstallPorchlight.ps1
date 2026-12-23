@@ -36,6 +36,9 @@ try {
     New-Item -ItemType Directory -Path $build | Out-Null
     $source = Join-Path $build 'Porchlight.exe'
     [IO.File]::WriteAllText($source, 'old')
+    $font = Join-Path $PSScriptRoot '../src/Porchlight.Core/ProgramIcons/Generated/PorchlightProgramIcons.ttf'
+    $assets = New-Item -ItemType Directory -Path (Join-Path $build 'Assets')
+    Copy-Item -LiteralPath $font -Destination $assets.FullName
 
     # Never clear the contents of another directory through a junction at the install path.
     New-Item -ItemType Directory -Path (Split-Path $target) | Out-Null
@@ -63,6 +66,8 @@ try {
     if ([IO.File]::ReadAllText($installedExe) -ne 'new' -or (Test-Path -LiteralPath $stale.FullName)) {
         throw 'The update did not replace all installed contents.'
     }
+    $installedFont = Join-Path $target 'Assets/PorchlightProgramIcons.ttf'
+    if ((Get-FileHash $installedFont).Hash -ne (Get-FileHash $font).Hash) { throw 'Missing or damaged program icon font.' }
     if ($shell.TargetPath -ne $installedExe -or $shell.WorkingDirectory -ne $target) { throw 'Incorrect shortcut.' }
     if ($shell.Launches -ne 1) { throw 'A retry with -Restart must launch once even when Porchlight is already closed.' }
 } finally {

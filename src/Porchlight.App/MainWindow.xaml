@@ -199,10 +199,11 @@
                   <StackPanel x:Name="Breadcrumbs" Orientation="Horizontal" VerticalAlignment="Center" />
                 </ScrollViewer>
                 <Button x:Name="CardSwitcher" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Click="SwitchBackstage" Padding="8,4">
-                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                  <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
                     <TextBlock x:Name="ExecutionMachine" MaxWidth="128" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                    <TextBlock x:Name="CardTitle" Grid.Column="1" MaxWidth="240" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="12" />
+                    <FontIcon x:Name="CardIcon" Grid.Column="1" FontSize="16" />
+                    <TextBlock x:Name="CardTitle" Grid.Column="2" MaxWidth="240" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <FontIcon Grid.Column="3" Glyph="&#xE70D;" FontSize="12" />
                   </Grid>
                 </Button>
               </Grid>

@@ -134,35 +134,44 @@ public sealed partial class MainWindow
         }
         var pane = entry.OriginPaneSessionId is { } paneId ? snapshot.FindPlacement(paneId) : null;
         var space = pane?.Space ?? (entry.OriginSpaceId is { } id ? snapshot.FindSpace(id) : null);
-        if (cardScope.AgentTarget == null || pane?.Session.Id != cardScope.AgentTarget ||
-            !snapshot.Agents.Any(a => a.SessionId == cardScope.AgentTarget))
+        bool paneIsAgent = pane != null && snapshot.Agents.Any(a => a.SessionId == pane.Session.Id);
+        if (!paneIsAgent || pane?.Session.Id != cardScope.AgentTarget)
             cardScope = new(origin.Id, space?.Id);
         CardSwitcher.IsEnabled = snapshot.Backstage.Any(cardScope.Contains);
+        ProgramIcon.SetSession(CardIcon, terminal);
         CardTitle.Text = terminal.Title;
         bool remote = execution.Id != origin.Id;
         ExecutionMachine.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
         ExecutionMachine.Text = execution.DisplayName;
         AutomationProperties.SetName(CardSwitcher, remote ? $"{execution.DisplayName} · {terminal.Title}" : terminal.Title);
         Breadcrumbs.Children.Clear();
-        if (space == null || space.Id != SelectedSpace?.Id)
+        if (space == null || space.Id != selection.Space)
         {
             Crumb(origin.DisplayName);
             if (space != null) Crumb(space.DisplayName);
         }
-        if (pane != null) Crumb(pane.Tab.Title, pane.Session.Id, isPane: true);
+        if (pane != null) Crumb(pane.Tab.Title, pane.Session, isPane: true, isAgent: paneIsAgent);
         foreach (var ancestor in ancestors)
-            if (snapshot.FindBackstage(ancestor) != null) Crumb(snapshot.Sessions[ancestor].Title, ancestor);
+        {
+            if (snapshot.FindBackstage(ancestor) == null) continue;
+            var session = snapshot.Sessions[ancestor];
+            Crumb(session.Title, session);
+        }
     }
 
-    void Crumb(string label, TerminalSessionId? target = null, bool isPane = false)
+    void Crumb(string label, TerminalSessionSnapshot? target = null, bool isPane = false, bool isAgent = false)
     {
         var text = new TextBlock { Text = label, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center, Margin = new(6, 0, 6, 0) };
-        if (target is not { } id) Breadcrumbs.Children.Add(text);
+        if (target == null) Breadcrumbs.Children.Add(text);
         else
         {
+            var id = target.Id;
+            var icon = new FontIcon { FontSize = 14, Margin = new(6, 0, 0, 0) };
+            ProgramIcon.SetSession(icon, target, isAgent);
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, text } };
             var button = new Button {
-                Content = text, Style = (Style)Application.Current.Resources["SubtleButtonStyle"], Padding = new(2, 4, 2, 4)
+                Content = content, Style = (Style)Application.Current.Resources["SubtleButtonStyle"], Padding = new(2, 4, 2, 4)
             };
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetAutomationId(button, $"Crumb-{id.Value}");

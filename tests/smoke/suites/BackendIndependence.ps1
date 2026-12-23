@@ -3,6 +3,7 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/NotificationLog.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/ThemePixels.ps1"
 
 # A shipping executable launched without an explicit gateway could discover a live core.
 if (Test-Path -LiteralPath (Join-Path (Split-Path $exePath) 'Porchlight.Multiplexer.HerdrCore.dll')) {
@@ -86,6 +87,7 @@ function OpenBackstagePicker {
         (FindId MachineBackstage-z:9).Current.Name -ceq 'Machine Backstage, 2' -and !(FindId MachineBackstage-a:1)
     })
     OpenFlatPicker MachineBackstage-z:9 Zinc Argon
+    if ((FindId ProgramIcon (FindId Results)).Current.Name -cne 'Zinc editor') { throw 'Missing Backstage program icon' }
 }
 function OpenFlatPicker($button, $first, $second) {
     InvokeButton $button
@@ -104,7 +106,8 @@ function OpenBackstage {
     SendFixtureKey $root Enter
     [void](WaitForTerminalText BackstageCard $root 'VT zinc:6')
     [void](WaitFor 'execution machine badge on the card' {
-        (FindId CardSwitcher).Current.Name -ceq 'Alpine · Zinc' -and (FindId ExecutionMachine).Current.Name -ceq 'Alpine'
+        (FindId CardSwitcher).Current.Name -ceq 'Alpine · Zinc' -and (FindId ExecutionMachine).Current.Name -ceq 'Alpine' -and
+            (FindId ProgramIcon (FindId CardSwitcher)).Current.Name -ceq 'Zinc editor'
     })
 }
 
@@ -195,9 +198,30 @@ Invoke-MultiplexerFixture -ExpectLaunchError -ExtraArguments '--pipe=\\.\pipe\po
     })
 }
 
+# Compare the same unselected tab against canonical glyphs on this display, not a fixed DPI bitmap.
+Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
+    Step icon-references
+    $tab = WaitFor 'Zulu reference tab' { FindId 'TerminalTab-z@nine' }
+    function TabMask {
+        $mask = CaptureRectGlyphMask $hwnd (TabIconRect $tab)
+        if ($mask.Owned -and $mask.Ink -gt 0 -and $mask.Ink -lt $mask.MaskLength) { $mask.Hash }
+    }
+    WithTopMostOnScreen $hwnd {
+        $program = WaitFor 'canonical program' { TabMask }
+        Step agent-reference
+        $agent = WaitFor 'distinct canonical agent' { $hash = TabMask; if ($hash -ne $program) { $hash } }
+        Step unknown-program
+        [void](WaitFor 'unknown terminal uses program glyph' { (TabMask) -eq $program })
+        Step unknown-agent
+        [void](WaitFor 'roster membership alone changes fallback to agent' { (TabMask) -eq $agent })
+    }
+}
+
 Invoke-MultiplexerFixture -ExtraArguments '--select=east:9' -Test {
     Step launch
     CheckPane 'p@pair' 'east:9'
+    # West (the first pane) supplies the alias even though the active agent is East.
+    CheckClaudeTab (FindId 'TerminalTab-p@pair') Pair Dark
 }
 
 Invoke-MultiplexerFixture -ExtraArguments '--machine=Alpine','--select=argon:8' -Test {
@@ -224,7 +248,8 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
     $group.Expand()
     [void](WaitFor 'expanded Zephyr spaces' { $group.Current.ExpandCollapseState -eq 'Expanded' -and (FindId Space-a:lab) })
     SelectItem AgentsMode
-    [void](WaitFor 'agent on the other space' { FindId AgentRow-east:9 })
+    $agent = WaitFor 'agent on the other space' { FindId AgentRow-east:9 }
+    if ((FindId ProgramIcon $agent).Current.Name -cne 'pi') { throw 'Missing agent program icon' }
     SelectItem SpacesMode
     [void](WaitFor 'returned to Work' { Selected Space-z:work })
     CheckCatalogOrder
@@ -387,8 +412,11 @@ Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'ambe
     [void](WaitForTerminalText BackstageCard $root 'Enter 1')
     $settings = OpenSettings
     Step dark
+    $switcher = FindId CardSwitcher
+    CheckClaudeIcon $switcher Dark
     SelectColorMode $settings Light
     Step light
+    CheckClaudeIcon $switcher Light
     SelectColorMode $settings System
     CloseSettings $settings
     ActivateFixtureWindow
@@ -431,7 +459,11 @@ Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'ambe
     CheckPane 'a@two' 'amber:4'
 
     Step foreground
-    [void](WaitFor 'foreground attention for Zulu' { (FindId NoticeTitle).Current.Name -ceq 'private-Zulu' })
+    [void](WaitFor 'foreground attention for Zulu' {
+        $notice = FindId ActivateNotice
+        $notice -and $notice.Current.Name -ceq 'Pi · Needs input, private-Zulu, Zephyr · Work' -and
+            (FindId Eyebrow $notice).Current.Name -ceq 'Needs input' -and (FindId ProgramIcon $notice).Current.Name -ceq 'Pi'
+    })
     InvokeButton ActivateNotice
     CheckPane 'z@nine' 'olive:7'
     [void](WaitFor 'watch retracts the notice' { !(FindId ActivateNotice) })

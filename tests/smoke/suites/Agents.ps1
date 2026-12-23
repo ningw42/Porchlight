@@ -131,15 +131,15 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         SendFixtureKey $root Tab
         [void](WaitFor 'Tab from the agent to its Backstage button' { $stack.Current.HasKeyboardFocus })
     }
-    $app = AgentText $agent Pi
-    $appBounds = $app.Current.BoundingRectangle
-    $stackBounds = $stack.Current.BoundingRectangle
-    if (!$app -or $app.Current.IsOffscreen -or $stack.Current.IsOffscreen -or $stackBounds.Bottom -gt $appBounds.Top -or
-        [Math]::Abs($appBounds.Right - $stackBounds.Right) -gt 1) { throw 'Expected Pi below the Backstage button, including on focus' }
+    $icon = FindId ProgramIcon $agent
+    if (!$icon -or $icon.Current.IsOffscreen -or $stack.Current.IsOffscreen -or
+        $icon.Current.BoundingRectangle.Right -ge $stack.Current.BoundingRectangle.Left) {
+        throw 'Expected leading program icon beside the focused Backstage button'
+    }
     $stack.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
-    [void](WaitFor 'agent picker opens without navigating or hiding the app' {
+    [void](WaitFor 'agent picker opens without navigating or hiding the icon' {
         $search = FindId BackstageSearch
-        $search -and (!$CheckFocus -or $search.Current.HasKeyboardFocus) -and (FindId Results) -and !$app.Current.IsOffscreen -and !$state.roots.Count
+        $search -and (!$CheckFocus -or $search.Current.HasKeyboardFocus) -and (FindId Results) -and !$icon.Current.IsOffscreen -and !$state.roots.Count
     })
     SendFixtureKey $root Escape
     [void](WaitFor 'agent picker closed' { !(FindId BackstageSearch) })
@@ -153,10 +153,11 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $agent.SetFocus()
         [void](WaitFor 'keyboard focus on the agent' { $agent.Current.HasKeyboardFocus })
     }
-    SendAgentEvent status t76 @{status=@{app='pi'; state='working'}}
-    [void](WaitFor 'focused row follows its agent to Working' {
+    SendAgentEvent status t76 @{status=@{app='codex'; state='working'}}
+    [void](WaitFor 'focused row and icon tooltip follow the new program to Working' {
         $group = FindId AgentGroup-Working
-        $group -and (FindId AgentRow-session/core-local/t76 $group) -and (!$CheckFocus -or $agent.Current.HasKeyboardFocus)
+        $group -and (FindId AgentRow-session/core-local/t76 $group) -and $icon.Current.Name -ceq 'Codex' -and
+            $agent.Current.Name -ceq 'Working, work sibling, Codex, Local · Tools' -and (!$CheckFocus -or $agent.Current.HasKeyboardFocus)
     })
     if ($CheckFocus) {
         $header = FindId AgentGroupHeader-Working
@@ -254,15 +255,20 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         if ([Math]::Abs($row.Current.BoundingRectangle.Height - $rows[0].Current.BoundingRectangle.Height) -gt 1) {
             throw 'All four states must have the same two-line row height'
         }
-    }
-    foreach ($row in $rows[1,2,3]) {
-        $caption = (AgentText $row Pi).Current.BoundingRectangle
-        if (!$caption -or $caption.IsEmpty -or [Math]::Abs($row.Current.BoundingRectangle.Right - $caption.Right - 8 * $scale) -gt 1) {
-            throw "Missing right-aligned app caption: $($row.Current.Name)"
+        $app = if ($row -eq $rows[0]) { 'Codex' } else { 'Pi' }
+        # The icon name is bound to the actual WinUI tooltip.
+        $title = (FindId TitleText $row).Current
+        $bounds = LeadingProgramIcon $row $app 16 $title.BoundingRectangle
+        if (!$bounds -or $bounds.Right -ge (FindId ContextText $row).Current.BoundingRectangle.Left -or
+            [Math]::Abs($bounds.Top + $bounds.Bottom - $row.Current.BoundingRectangle.Top - $row.Current.BoundingRectangle.Bottom) -gt 2) {
+            throw "Expected a centered 16 DIP leading $app icon with tooltip in '$($row.Current.Name)'"
         }
+        $captions = $row.FindAll('Descendants', [AndCondition]::new(
+            [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text),
+            [PropertyCondition]::new([AutomationElement]::NameProperty, $app)))
+        if ($captions.Count -ne [int]($title.Name -ceq $app)) { throw "Duplicate app caption for $app" }
     }
-    $pi = [PropertyCondition]::new([AutomationElement]::NameProperty, 'Pi')
-    if ($rows[4].FindAll('Descendants', $pi).Count -ne 1 -or (FindId AgentBackstage-session/core-local/t80)) {
+    if ($rows[4].Current.Name -cne 'Idle, Pi, Local · Personal' -or !(AgentText $rows[4] Pi) -or (FindId AgentBackstage-session/core-local/t80)) {
         throw 'A title matching the app must appear only once, with no empty Backstage button'
     }
     CheckSwitcherLayout $rows[0] 2 $scale

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Input;
+using Porchlight.Core;
 using Porchlight.Multiplexer;
 using Windows.System;
 
@@ -23,6 +24,8 @@ internal sealed record BackstageChoice(TerminalSessionSnapshot Session, Terminal
     string Path, MachineSnapshot? ExecutionMachine, bool Current)
 {
     public string Title => Session.Title;
+    public ProgramIconSpec Icon => ProgramIcon.ForSession(Session);
+    public string ProgramName => ProgramIcon.ProgramName(Session);
     public string Caption => string.Join(" · ", new[] { Session.DisplayLocator, Session.Folder }.Where(s => !string.IsNullOrEmpty(s)));
     public bool HasPath => Path.Length > 0;
     public bool ShowLocalIcon => ExecutionMachine is { IsLocal: true };

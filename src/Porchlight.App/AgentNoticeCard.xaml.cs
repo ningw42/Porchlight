@@ -17,9 +17,12 @@ public sealed partial class AgentNoticeCard : Grid
         InitializeComponent();
         Notice = notice;
         TypeBar.Style = (Style)Resources[notice.Kind == AttentionKind.NeedsInput ? "NeedsInputBar" : "DoneBar"];
-        var text = FormatNoticeText(notice);
-        (Eyebrow.Text, NoticeTitle.Text, NoticeContext.Text) = text;
-        AutomationProperties.SetName(ActivateNotice, text.AccessibleName);
+        ProgramIcon.SetAgent(NoticeIcon, notice.Program);
+        var copy = SystemAgentNotice.From(notice);
+        Eyebrow.Text = copy.StatusText();
+        NoticeTitle.Text = notice.Title;
+        NoticeContext.Text = copy.Context();
+        AutomationProperties.SetName(ActivateNotice, AccessibleName(copy, notice.Title));
         ActivateNotice.Click += (_, _) => activate();
         DismissNotice.Click += (_, _) => dismiss();
     }
@@ -50,17 +53,10 @@ public sealed partial class AgentNoticeCard : Grid
     internal void Announce(AgentAttention arrival)
     {
         FrameworkElementAutomationPeer.CreatePeerForElement(ActivateNotice)?.RaiseNotificationEvent(
-            AutomationNotificationKind.Other, AutomationNotificationProcessing.All, FormatNoticeText(arrival).AccessibleName, "AgentNotice");
+            AutomationNotificationKind.Other, AutomationNotificationProcessing.All,
+            AccessibleName(SystemAgentNotice.From(arrival), arrival.Title), "AgentNotice");
     }
 
-    readonly record struct NoticeText(string Eyebrow, string Title, string Context)
-    {
-        public string AccessibleName => $"{Eyebrow}, {Title}, {Context}";
-    }
-
-    static NoticeText FormatNoticeText(AgentAttention notice)
-    {
-        var copy = SystemAgentNotice.From(notice);
-        return new(notice.Title == copy.App ? copy.StatusText() : copy.Heading(), notice.Title, copy.Context());
-    }
+    static string AccessibleName(SystemAgentNotice copy, string title) =>
+        $"{(title == copy.App ? copy.StatusText() : copy.Heading())}, {title}, {copy.Context()}";
 }

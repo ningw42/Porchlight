@@ -9,6 +9,7 @@
 # Live catalog
 
 - Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WindowTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.
+- Resolve tab icons from `Layout.FirstPane()` and pane breadcrumbs from their own session. Use the same snapshot’s `Agents` membership for both fallbacks.
 - Preserve adapter order and copy. Key groups, rows and tabs by opaque machine, space and tab IDs; use session IDs for agents and Backstage links. Append ID values verbatim to automation prefixes.
 - Order Agents groups by triage priority and preserve adapter order within each group. Keep expansion per status for the window lifetime, including when a group empties.
 - Group space pickers only if the unfiltered scope has an origin pane. Show the selected pane first, then other panes in tab order and “Closed Terminals” last. Keep flat lists in adapter order.
@@ -41,6 +42,7 @@
 - Stage sidebar-driven `TermControl` `SwapChainPanel` resizes explicitly because `TermControl` resizes asynchronously without a XAML present fence.
 - Keep zero control padding, ignore VT program window-resize requests, and apply live `ControlSettings` snapshots in place without detaching (redrawing the read-only Settings preview only when rendered options change).
 - Use `ReflowExpander` instead of stock `Expander` (which animates visual offset inside a full-height slot), never subclass CommunityToolkit `Segmented` (exact-type `AncestorType` template binding), and attach `TitleBarFrame` whenever `ExtendsContentIntoTitleBar` is enabled (mixed-DPI `WM_NCCALCSIZE`).
+- `TabView` copies `IconSource`: replace it only when the glyph or tint changes. Listen to `UISettings.ColorValuesChanged` while loaded because High Contrast can change without `ActualThemeChanged`. Leave `Foreground` unset for High Contrast and monochrome icons.
 - Never leave `SystemBackdrop` null without `AppTheme`’s solid composition brush (disposing on `Window.Closed`), guard `RequestedTheme` updates against synchronous `ActualThemeChanged` re-entrancy, and wrap control-level `<StaticResource>` brush aliases inside `ThemeDictionaries` (`Default`, `Light`, `HighContrast`) so runtime theme switches re-evaluate them.
 
 # Notifications and privacy

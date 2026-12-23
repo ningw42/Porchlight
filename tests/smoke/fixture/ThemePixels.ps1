@@ -153,6 +153,56 @@ function WithTopMostOnScreen([IntPtr]$targetHwnd, [scriptblock]$Action) {
     finally { RestoreWindowNotTopMost $targetHwnd $original }
 }
 
+# Claude's block silhouette should have a solid middle, unlike a missing-glyph box.
+function TestClaudeGlyph($rect, $mode) {
+    $sample = ReadOwnedWindowPixels $hwnd $rect
+    if (!$sample.Owned) { return $false }
+    $ink = switch ($mode) {
+        Dark { 0xFFDB7F61 }
+        Light { 0xFF9E5740 }
+        Button { [Drawing.SystemColors]::ControlText.ToArgb() }
+        Selected { [Drawing.SystemColors]::Highlight.ToArgb() }
+        Unselected { [Drawing.SystemColors]::WindowText.ToArgb() }
+    }
+    $center = [int]($rect.Height / 2) * $rect.Width + [int]($rect.Width / 2)
+    $sample.Pixels[$center] -eq $ink -and ($sample.Pixels -eq $ink).Count -gt $sample.Pixels.Count * 0.15
+}
+
+function CheckClaudeIcon($parent, $mode) {
+    WithTopMostOnScreen $hwnd {
+        [void](WaitFor "Claude glyph in $($parent.Current.AutomationId) in $mode" {
+            $bounds = (FindId ProgramIcon $parent).Current.BoundingRectangle
+            if (!$bounds -or $bounds.IsEmpty) { return }
+            $rect = NewScreenRect $bounds.Left $bounds.Top $bounds.Width $bounds.Height
+            if (WindowsHighContrastEnabled) { $mode = 'Button' }
+            TestClaudeGlyph $rect $mode
+        })
+    }
+}
+
+# WinUI's tab IconSource is decorative (no UIA peer). Sample the 16 DIP slot before the title.
+function TabIconRect($tab) {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    $bounds = $tab.Current.BoundingRectangle
+    NewScreenRect ($bounds.Left + 8 * $scale) (($bounds.Top + $bounds.Bottom) / 2 - 8 * $scale) (16 * $scale) (16 * $scale)
+}
+
+function CheckClaudeTab($tab, $title, $mode) {
+    WithTopMostOnScreen $hwnd {
+        [void](WaitFor "leading Claude glyph beside '$title' in $mode" {
+            $label = $tab.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, $title))
+            if (!$label -or $label.Current.IsOffscreen) { return }
+            $rect = TabIconRect $tab
+            if ($label.Current.BoundingRectangle.Left -le $rect.Right) { return }
+            if (WindowsHighContrastEnabled) {
+                # Follow the native TabViewItem selected/unselected foreground resources.
+                $mode = if ($tab.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected) { 'Selected' } else { 'Unselected' }
+            }
+            TestClaudeGlyph $rect $mode
+        })
+    }
+}
+
 function WaitForSidebarToggleTheme([ValidateSet('Light','Dark')]$expected, [string]$label) {
     if (WindowsHighContrastEnabled) {
         Write-Host "Skipping $label SidebarToggle luminance check: Windows High Contrast is active."

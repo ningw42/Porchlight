@@ -130,6 +130,14 @@ function SpaceItem($machine, $space) {
 function SpacePattern($machine, $space) {
     (WaitFor "$machine / $space" { SpaceItem $machine $space }).GetCurrentPattern([SelectionItemPattern]::Pattern)
 }
+function LeadingProgramIcon($parent, $name, $size, $title) {
+    $icon = FindId ProgramIcon $parent
+    if (!$icon -or $icon.Current.IsOffscreen -or $icon.Current.Name -cne $name -or !$title -or $title.IsEmpty) { return }
+    $bounds = $icon.Current.BoundingRectangle
+    $pixels = $size * [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    if (!$bounds.IsEmpty -and [Math]::Abs($bounds.Width - $pixels) -le 1 -and [Math]::Abs($bounds.Height - $pixels) -le 1 -and
+        $bounds.Right -lt $title.Left -and $bounds.Top -lt $title.Bottom -and $bounds.Bottom -gt $title.Top) { $bounds }
+}
 function HasExecutionBadge($row, $icon, $machine) {
     $badges = $row.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, $machine))
     $badges.Count -eq 1 -and $badges[0].Current.AutomationId -ceq $icon -and !$badges[0].Current.IsOffscreen

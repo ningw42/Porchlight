@@ -26,21 +26,22 @@
     <Border x:Name="CurrentMark" Background="{ThemeResource CurrentAgentFill}" CornerRadius="4" Visibility="Collapsed">
       <Border Background="{ThemeResource CurrentAgentIndicator}" HorizontalAlignment="Left" Width="3" CornerRadius="2" Margin="1,7,0,7" />
     </Border>
-    <StackPanel Margin="9,5,7,5" Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}">
-      <Grid ColumnDefinitions="*,Auto" MinHeight="20">
-        <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-        <local:BackstageStack x:Name="StackButton" Grid.Column="1" Height="20" Margin="6,0,0,0" />
-      </Grid>
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel x:Name="Prompt" Orientation="Horizontal" Spacing="5" Margin="0,0,5,0" Visibility="Collapsed">
-          <TextBlock x:Name="PromptText" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
-          <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-        </StackPanel>
-        <TextBlock x:Name="ContextText" Grid.Column="1" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-        <TextBlock x:Name="AppText" Grid.Column="2" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                   Margin="5,0,0,0" MaxWidth="80" TextTrimming="CharacterEllipsis" />
-      </Grid>
-    </StackPanel>
+    <Grid ColumnDefinitions="16,*" ColumnSpacing="8" Margin="9,5,7,5" Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}">
+      <FontIcon x:Name="AgentIcon" FontSize="16" />
+      <StackPanel Grid.Column="1">
+        <Grid ColumnDefinitions="*,Auto" MinHeight="20">
+          <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <local:BackstageStack x:Name="StackButton" Grid.Column="1" Height="20" Margin="6,0,0,0" />
+        </Grid>
+        <Grid ColumnDefinitions="Auto,*">
+          <StackPanel x:Name="Prompt" Orientation="Horizontal" Spacing="5" Margin="0,0,5,0" Visibility="Collapsed">
+            <TextBlock x:Name="PromptText" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+            <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+          </StackPanel>
+          <TextBlock x:Name="ContextText" Grid.Column="1" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+        </Grid>
+      </StackPanel>
+    </Grid>
   </Grid>
 </Button>
