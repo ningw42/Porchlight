@@ -153,10 +153,11 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $agent.SetFocus()
         [void](WaitFor 'keyboard focus on the agent' { $agent.Current.HasKeyboardFocus })
     }
-    SendAgentEvent status t76 @{status=@{app='pi'; state='working'}}
-    [void](WaitFor 'focused row follows its agent to Working' {
+    SendAgentEvent status t76 @{status=@{app='codex'; state='working'}}
+    [void](WaitFor 'focused row and icon tooltip follow the new program to Working' {
         $group = FindId AgentGroup-Working
-        $group -and (FindId AgentRow-session/core-local/t76 $group) -and (!$CheckFocus -or $agent.Current.HasKeyboardFocus)
+        $group -and (FindId AgentRow-session/core-local/t76 $group) -and $icon.Current.Name -ceq 'Codex' -and
+            $agent.Current.Name -ceq 'Working, work sibling, Codex, Local · Tools' -and (!$CheckFocus -or $agent.Current.HasKeyboardFocus)
     })
     if ($CheckFocus) {
         $header = FindId AgentGroupHeader-Working

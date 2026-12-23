@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Media;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
@@ -18,16 +19,26 @@ internal sealed class ProgramIcon : DependencyObject
     public static readonly DependencyProperty SpecProperty = DependencyProperty.RegisterAttached(
         "Spec", typeof(ProgramIconSpec), typeof(ProgramIcon), new PropertyMetadata(null, OnSpecChanged));
 
-    public static ProgramIconSpec? GetSpec(FrameworkElement owner) => (ProgramIconSpec?)owner.GetValue(SpecProperty);
-    public static void SetSpec(FrameworkElement owner, ProgramIconSpec spec)
+    public static ProgramIconSpec? GetSpec(FontIcon icon) => (ProgramIconSpec?)icon.GetValue(SpecProperty);
+    public static void SetSpec(FontIcon icon, ProgramIconSpec spec)
     {
-        if (GetSpec(owner) != spec) owner.SetValue(SpecProperty, spec);
+        if (GetSpec(icon) != spec) icon.SetValue(SpecProperty, spec);
+    }
+
+    internal static void SetTab(TabViewItem tab, TerminalSessionSnapshot session, bool agent)
+    {
+        var spec = ForSession(session, agent);
+        if (!Equals(tab.GetValue(SpecProperty), spec)) tab.SetValue(SpecProperty, spec);
     }
 
     internal static void SetAgent(FontIcon icon, ProgramIdentity program)
     {
+        if (GetSpec(icon) == null)
+            icon.SetBinding(AutomationProperties.NameProperty, new Binding {
+                RelativeSource = new RelativeSource { Mode = RelativeSourceMode.Self },
+                Path = new PropertyPath("(ToolTipService.ToolTip)")
+            });
         SetSpec(icon, ProgramIconCatalog.Resolve(program, ProgramIconRole.Agent));
-        // Agent rows and notices bind their icon's accessible name to this tooltip.
         if (!Equals(ToolTipService.GetToolTip(icon), program.DisplayName))
             ToolTipService.SetToolTip(icon, program.DisplayName);
     }
@@ -45,19 +56,10 @@ internal sealed class ProgramIcon : DependencyObject
 
     static void OnSpecChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
-        var owner = (FrameworkElement)sender;
-        if (args.OldValue == null)
-        {
-            if (owner is FontIcon icon)
-            {
-                icon.FontFamily = Family;
-                icon.IsTextScaleFactorEnabled = false;
-                icon.Width = icon.Height = icon.FontSize;
-                AutomationProperties.SetAutomationId(icon, "ProgramIcon");
-            }
-            WatchTheme(owner);
-        }
-        Render(owner);
+        if (sender is not FrameworkElement owner) throw new ArgumentException("Expected a program icon or tab.");
+        bool first = args.OldValue == null;
+        if (first) WatchTheme(owner);
+        Render(owner, first);
     }
 
     static void WatchTheme(FrameworkElement owner)
@@ -76,19 +78,26 @@ internal sealed class ProgramIcon : DependencyObject
         if (owner.IsLoaded) Colors.ColorValuesChanged += ContrastChanged;
     }
 
-    static void Render(FrameworkElement owner)
+    static void Render(FrameworkElement owner, bool first = false)
     {
-        if (GetSpec(owner) is not { } spec) return;
+        if (owner.GetValue(SpecProperty) is not ProgramIconSpec spec) return;
         var tint = Accessibility.HighContrast ? null : owner.ActualTheme == ElementTheme.Light ? spec.LightTint : spec.DarkTint;
         Color? color = tint is { } rgb ? Color.FromArgb(255, rgb.R, rgb.G, rgb.B) : null;
         if (owner is FontIcon icon)
         {
+            if (first)
+            {
+                icon.FontFamily = Family;
+                icon.IsTextScaleFactorEnabled = false;
+                icon.Width = icon.Height = icon.FontSize;
+                AutomationProperties.SetAutomationId(icon, "ProgramIcon");
+            }
             icon.Glyph = spec.Glyph;
             if (color is { } ink) icon.Foreground = new SolidColorBrush(ink);
             else icon.ClearValue(IconElement.ForegroundProperty);
             return;
         }
-        var tab = (TabViewItem)owner;
+        if (owner is not TabViewItem tab) throw new ArgumentException("Expected a program icon or tab.");
         if (tab.IconSource is FontIconSource current && current.Glyph == spec.Glyph &&
             (current.Foreground as SolidColorBrush)?.Color == color) return;
         // TabView copies IconSource into its template; editing an existing source doesn't repaint it.

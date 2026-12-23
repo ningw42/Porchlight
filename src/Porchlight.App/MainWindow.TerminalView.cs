@@ -146,7 +146,7 @@ public sealed partial class MainWindow
             if (!await bridge.Ready || !Current() || bridge.Retiring) return;
             viewed = target;
             SyncNotifications();
-            UpdatePaneName();
+            UpdatePaneName(shown);
             // Give a ready neighbor focus before ShowTerminalTabs removes the focused
             // header. A later dispatcher turn can't distinguish XAML fallback from a user click.
             var focused = WindowFocusMarker();

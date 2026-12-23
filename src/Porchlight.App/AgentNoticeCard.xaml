@@ -18,8 +18,7 @@
       <Border x:Name="TypeBar" CornerRadius="2" />
       <StackPanel Grid.Column="1" Spacing="3">
         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" Margin="0,0,24,0" MinHeight="20">
-          <FontIcon x:Name="NoticeIcon" FontSize="14"
-                    AutomationProperties.Name="{Binding RelativeSource={RelativeSource Self}, Path=(ToolTipService.ToolTip)}" />
+          <FontIcon x:Name="NoticeIcon" FontSize="14" />
           <TextBlock x:Name="Eyebrow" Grid.Column="1" VerticalAlignment="Center"
                      Style="{ThemeResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
         </Grid>

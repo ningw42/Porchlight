@@ -31,7 +31,8 @@ public sealed partial class MainWindow : Window
     MultiplexerSnapshot shown = MultiplexerSnapshot.Connecting(0);
     bool Connected => shown.Connection == ConnectionState.Connected;
     MachineSnapshot? SelectedMachine => selection?.Machine is { } machine ? shown.FindMachine(machine) : null;
-    SpaceSnapshot? SelectedSpace => selection?.Space is { } space ? shown.FindSpace(space) : null;
+    SpaceSnapshot? SelectedSpace => SelectedSpaceIn(shown);
+    SpaceSnapshot? SelectedSpaceIn(MultiplexerSnapshot snapshot) => selection?.Space is { } space ? snapshot.FindSpace(space) : null;
     Task<SettingsStore>? loadingSettings;
     bool closing, mayClose, updatingSelection;
     enum StatusScope { Sidebar, Pane, Backstage }
@@ -362,8 +363,8 @@ public sealed partial class MainWindow : Window
             ApplyTerminalView(change.TerminalView, out captureCloseFocus);
             ApplyNotice(change.Notice);
             EvictPaneViews(snapshot);
-            var selected = SelectedSpace;
-            ShowTerminalTabs(selected?.Tabs ?? []);
+            var selected = SelectedSpaceIn(snapshot);
+            ShowTerminalTabs(snapshot, selected?.Tabs ?? []);
             SpaceBackstage.Display("Space", selected == null ? 0 :
                 snapshot.Backstage.Count(new BackstageScope(selected.MachineId, selected.Id).Contains));
             SyncNotifications();
