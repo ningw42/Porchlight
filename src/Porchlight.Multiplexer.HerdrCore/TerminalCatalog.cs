@@ -91,15 +91,15 @@ internal sealed partial class TerminalCatalog
 
     sealed record Entry(string Address, string? Name, string? SpaceLabel, AgentReport Report,
         ulong FirstSeen, string? LaunchFolder, string? ForegroundFolder,
-        ProgramName Launch, ProgramName? Foreground, ProgramName? Agent, string? TitleCandidate)
+        ProgramIdentity Launch, ProgramIdentity? Foreground, ProgramName? Agent, string? TitleCandidate)
     {
         // Only a creation can turn out to be a rename echo. Partial observations keep this fact.
         public bool Restarted { get; init; }
         public string? Folder => ForegroundFolder ?? LaunchFolder;
-        public ProgramName Program => Agent ?? Foreground ?? Launch;
-        public string Title => TabTitles.Format(Address, Name, Program, Agent != null, TitleCandidate);
+        public ProgramIdentity Program => Agent?.Identity ?? Foreground ?? Launch;
+        public string Title => TabTitles.Format(Address, Name, Program.DisplayName, Agent?.Key, TitleCandidate);
         public LiveTerminal Describe(Machine machine, string localId, TerminalSpace space) => new(machine, localId, Name, space) {
-            Report = Report, Folder = Folder, Program = Program.Identity, Title = Title
+            Report = Report, Folder = Folder, Program = Program, Title = Title
         };
     }
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);

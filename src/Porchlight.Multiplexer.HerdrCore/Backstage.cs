@@ -106,7 +106,7 @@ internal sealed partial class TerminalCatalog
                         else if (awaiting) directory.PendingPlacements.Add(target);
                         if (origin.Available && id != null)
                         {
-                            parent = new(target, machine, origin, space, tab, parent, entry.Title, entry.Program.Identity, entry.Folder) {
+                            parent = new(target, machine, origin, space, tab, parent, entry.Title, entry.Program, entry.Folder) {
                                 FirstSeen = entry.FirstSeen
                             };
                             nodes.Add(parent);

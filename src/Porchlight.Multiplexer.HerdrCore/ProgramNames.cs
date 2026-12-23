@@ -17,7 +17,7 @@ internal sealed class ProgramNames
     readonly HashSet<string> shells, interpreters;
     readonly Dictionary<string, ProgramName> keys = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, ProgramName> aliases = new(StringComparer.OrdinalIgnoreCase);
-    public ProgramName Shell => keys["shell"];
+    public ProgramIdentity Shell => keys["shell"].Identity;
 
     ProgramNames(Table table)
     {
@@ -47,11 +47,11 @@ internal sealed class ProgramNames
         return key == null || key.Key == "agent" ? aliases.GetValueOrDefault(text) ?? key : key;
     }
 
-    ProgramName Identify(string token, string category) => Find(token) ?? new(category, new(token, token.ToLowerInvariant()));
+    static ProgramIdentity Observed(string token) => new(token, token.ToLowerInvariant());
 
-    public ProgramName Agent(string app) => Identify(app, "agent");
+    public ProgramName Agent(string app) => Find(app) ?? new("agent", Observed(app));
 
-    public ProgramName? FromArgv(JsonElement record)
+    public ProgramIdentity? FromArgv(JsonElement record)
     {
         if (record.ValueKind != JsonValueKind.Object || !record.TryGetProperty("argv", out var array) ||
             array.ValueKind != JsonValueKind.Array) return null;
@@ -77,7 +77,7 @@ internal sealed class ProgramNames
         return dot >= 0 && name[dot..] is ".js" or ".mjs" or ".cjs" or ".ts" or ".py" or ".rb" ? name[..dot] : name;
     }
 
-    ProgramName? Resolve(ReadOnlySpan<string> argv)
+    ProgramIdentity? Resolve(ReadOnlySpan<string> argv)
     {
         while (!argv.IsEmpty)
         {
@@ -102,8 +102,8 @@ internal sealed class ProgramNames
             if (interpreters.Contains(first))
                 foreach (var arg in argv[1..])
                     if (!arg.StartsWith('-') && Find(ScriptName(arg)) is { } match && !interpreters.Contains(match.Key))
-                        return match;
-            return Identify(first, shells.Contains(first) ? "shell" : "program");
+                        return match.Identity;
+            return Find(first)?.Identity ?? Observed(first);
         }
         return null;
     }
