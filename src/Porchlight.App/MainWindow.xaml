@@ -62,7 +62,6 @@
                  CloseButtonOverlayMode="OnPointerOver" TabCloseRequested="TerminalCloseRequested"
                  IsAddTabButtonVisible="False" AddTabButtonClick="AddTabClicked" CanDragTabs="False" CanReorderTabs="False" AllowDropTabs="False">
           <TabView.Resources>
-            <!-- Keep the native tab Viewbox from scaling the 14-DIP program glyph back up. -->
             <x:Double x:Key="TabViewItemHeaderIconSize">14</x:Double>
             <Style TargetType="primitives:TabViewListView">
               <!-- WinUI leaves 8 DIPs before the tab fill. Remove 4 here to leave room for the curve;
