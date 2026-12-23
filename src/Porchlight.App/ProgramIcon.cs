@@ -101,7 +101,7 @@ internal sealed class ProgramIcon : DependencyObject
         if (tab.IconSource is FontIconSource current && current.Glyph == spec.Glyph &&
             (current.Foreground as SolidColorBrush)?.Color == color) return;
         // TabView copies IconSource into its template; editing an existing source doesn't repaint it.
-        var source = new FontIconSource { FontFamily = Family, Glyph = spec.Glyph, FontSize = 16, IsTextScaleFactorEnabled = false };
+        var source = new FontIconSource { FontFamily = Family, Glyph = spec.Glyph, IsTextScaleFactorEnabled = false };
         if (color is { } value) source.Foreground = new SolidColorBrush(value);
         tab.IconSource = source;
     }

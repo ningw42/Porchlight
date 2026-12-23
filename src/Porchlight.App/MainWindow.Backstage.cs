@@ -161,7 +161,7 @@ public sealed partial class MainWindow
 
     void Crumb(string label, TerminalSessionSnapshot? target = null, bool isPane = false, bool isAgent = false)
     {
-        var text = new TextBlock { Text = label, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis,
+        var text = new TextBlock { Text = label, FontSize = 12, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center, Margin = new(6, 0, 6, 0) };
         if (target == null) Breadcrumbs.Children.Add(text);
         else

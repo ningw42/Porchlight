@@ -187,7 +187,7 @@ Invoke-SmokeFixture -BeforeConnect {
     })
     if (FindId BackstageCard) { throw 'A single item bypassed the picker' }
     CheckGroupHeader pwsh
-    CheckBackstageIcon @(Results)[0] Codex 14 worker
+    CheckBackstageIcon @(Results)[0] Codex 16 worker
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('no match')
     [void](WaitFor 'filtered out worker' { @(Results).Count -eq 0 })
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('CoDeX')
@@ -210,7 +210,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $child.SetFocus()
     CheckCard core-studio/t85
     $switcher = FindId CardSwitcher
-    CheckBackstageIcon $switcher Codex 16 worker
+    CheckBackstageIcon $switcher Codex 14 worker
     if ($switcher.Current.Name -cne 'studio · worker' -or
         (FindId ExecutionMachine).Current.BoundingRectangle.Right -ge (FindId ProgramIcon $switcher).Current.BoundingRectangle.Left) {
         throw 'Missing remote execution cue before the icon'

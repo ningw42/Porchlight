@@ -7,7 +7,7 @@
       <ControlTemplate TargetType="local:ReflowExpander">
         <Grid RowDefinitions="Auto,Auto">
           <!-- The reserved ExpanderHeader part redirects its automation peer to the group. Keep a distinct toggle peer. -->
-          <ToggleButton x:Name="HeaderToggle" Height="26" Padding="3,0" CornerRadius="5"
+          <ToggleButton x:Name="HeaderToggle" Height="24" Padding="3,0" CornerRadius="5"
                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Content="{TemplateBinding Header}"
                         AutomationProperties.AutomationId="{TemplateBinding Tag}" AutomationProperties.Name="{TemplateBinding AutomationProperties.Name}"
                         IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
@@ -65,7 +65,6 @@
       <VisualStateGroup x:Name="CountStyles">
         <VisualState x:Name="AttentionCount">
           <VisualState.Setters>
-            <Setter Target="Count.FontSize" Value="11" />
             <Setter Target="Pill.BorderThickness" Value="1" />
             <Setter Target="Pill.Padding" Value="5,0" />
           </VisualState.Setters>
@@ -105,15 +104,15 @@
     <Expander.Header>
       <!-- Keep semantic window-text brushes on the matching window surface in High Contrast, even on hover. -->
       <Grid ColumnDefinitions="14,14,*,Auto" ColumnSpacing="6" Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}">
-        <FontIcon Glyph="&#xE76C;" FontSize="11" Width="14" Height="14" Foreground="{ThemeResource TextFillColorTertiaryBrush}" RenderTransformOrigin="0.5,0.5">
+        <FontIcon Glyph="&#xE76C;" FontSize="10" Width="14" Height="14" Foreground="{ThemeResource TextFillColorTertiaryBrush}" RenderTransformOrigin="0.5,0.5">
           <FontIcon.RenderTransform><RotateTransform x:Name="Chevron" /></FontIcon.RenderTransform>
         </FontIcon>
         <Grid Grid.Column="1" Width="14" Height="14" x:Name="IconSlot">
-          <FontIcon x:Name="StateIcon" Glyph="&#xEA3A;" FontSize="14" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-          <ProgressRing x:Name="Ring" Width="14" Height="14" MinWidth="0" MinHeight="0" IsActive="False" Visibility="Collapsed"
+          <FontIcon x:Name="StateIcon" Glyph="&#xEA3A;" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+          <ProgressRing x:Name="Ring" Width="12" Height="12" MinWidth="0" MinHeight="0" IsActive="False" Visibility="Collapsed"
                         Foreground="{ThemeResource ProgressRingForegroundThemeBrush}" />
         </Grid>
-        <TextBlock x:Name="Label" Grid.Column="2" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+        <TextBlock x:Name="Label" Grid.Column="2" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
                    TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
         <Border x:Name="Pill" Grid.Column="3" CornerRadius="99" VerticalAlignment="Center"
                 BackgroundSizing="OuterBorderEdge" BorderBrush="{ThemeResource SystemControlForegroundTransparentBrush}">

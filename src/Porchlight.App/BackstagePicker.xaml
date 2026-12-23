@@ -21,7 +21,7 @@
           <TextBlock Grid.Row="0" Text="{x:Bind Path}" Visibility="{x:Bind HasPath}" Style="{ThemeResource CaptionTextBlockStyle}"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
           <Grid Grid.Row="1" ColumnDefinitions="Auto,*" ColumnSpacing="6">
-            <FontIcon FontSize="14" local:ProgramIcon.Spec="{x:Bind Icon}"
+            <FontIcon FontSize="16" local:ProgramIcon.Spec="{x:Bind Icon}"
                       AutomationProperties.Name="{x:Bind ProgramName}" />
             <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
           </Grid>

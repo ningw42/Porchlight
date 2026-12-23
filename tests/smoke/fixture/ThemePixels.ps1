@@ -180,11 +180,11 @@ function CheckClaudeIcon($parent, $mode) {
     }
 }
 
-# WinUI's tab IconSource is decorative (no UIA peer). Sample the 16 DIP slot before the title.
+# WinUI's tab IconSource is decorative (no UIA peer). Sample the 14 DIP slot before the title.
 function TabIconRect($tab) {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $bounds = $tab.Current.BoundingRectangle
-    NewScreenRect ($bounds.Left + 8 * $scale) (($bounds.Top + $bounds.Bottom) / 2 - 8 * $scale) (16 * $scale) (16 * $scale)
+    NewScreenRect ($bounds.Left + 8 * $scale) (($bounds.Top + $bounds.Bottom) / 2 - 7 * $scale) (14 * $scale) (14 * $scale)
 }
 
 function CheckClaudeTab($tab, $title, $mode) {
