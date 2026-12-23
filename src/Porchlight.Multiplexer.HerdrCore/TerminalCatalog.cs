@@ -28,7 +28,7 @@ internal sealed record LiveTerminal
     internal const string SpaceLabel = "porchlight.space", SeenLabel = "porchlight.seen";
     internal string? Folder { get; init; }
     internal AgentReport Report { get; init; } = new();
-    internal string Program { get; init; } = "";
+    internal required ProgramIdentity Program { get; init; }
     public string Title { get; init; }
     // The compact header is just Title. Details/automation also disambiguate identical captions.
     public string Label => Name == null || Name == Title ? $"{Address} · {Title}" : $"{Address} · {Name} · {Title}";
@@ -99,7 +99,7 @@ internal sealed partial class TerminalCatalog
         public ProgramName Program => Agent ?? Foreground ?? Launch;
         public string Title => TabTitles.Format(Address, Name, Program, Agent != null, TitleCandidate);
         public LiveTerminal Describe(Machine machine, string localId, TerminalSpace space) => new(machine, localId, Name, space) {
-            Report = Report, Folder = Folder, Program = Program.Name, Title = Title
+            Report = Report, Folder = Folder, Program = Program.Identity, Title = Title
         };
     }
     readonly Dictionary<string, Entry> live = new(StringComparer.Ordinal);

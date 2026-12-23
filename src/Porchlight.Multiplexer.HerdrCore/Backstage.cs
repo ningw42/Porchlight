@@ -2,7 +2,7 @@ namespace Porchlight.Multiplexer.HerdrCore;
 
 // Parent is the nearest live intermediate, never a tab or an exited hop.
 internal sealed class BackstageTerminal(TerminalRef target, Machine machine, Machine origin, TerminalSpace? space,
-    LiveTerminal? root, BackstageTerminal? parent, string title, string program, string? folder)
+    LiveTerminal? root, BackstageTerminal? parent, string title, ProgramIdentity program, string? folder)
 {
     public TerminalRef Target { get; } = target;
     public string Address => Machine.AddressOf(Target.LocalId);
@@ -12,7 +12,7 @@ internal sealed class BackstageTerminal(TerminalRef target, Machine machine, Mac
     public LiveTerminal? Root { get; } = root;
     public BackstageTerminal? Parent { get; } = parent;
     public string Title { get; } = title;
-    public string Program { get; } = program;
+    public ProgramIdentity Program { get; } = program;
     public string? Folder { get; } = folder;
     internal ulong FirstSeen { get; init; }
 }
@@ -106,7 +106,7 @@ internal sealed partial class TerminalCatalog
                         else if (awaiting) directory.PendingPlacements.Add(target);
                         if (origin.Available && id != null)
                         {
-                            parent = new(target, machine, origin, space, tab, parent, entry.Title, entry.Program.Name, entry.Folder) {
+                            parent = new(target, machine, origin, space, tab, parent, entry.Title, entry.Program.Identity, entry.Folder) {
                                 FirstSeen = entry.FirstSeen
                             };
                             nodes.Add(parent);

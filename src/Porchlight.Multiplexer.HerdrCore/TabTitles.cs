@@ -7,9 +7,10 @@ internal static class TabTitles
 {
     public static string Format(string address, string? name, ProgramName program, bool agent, string? candidate)
     {
-        if (agent && (name == null || name == program.Name) && candidate != null && candidate != address &&
-            candidate != program.Name && candidate.ToLowerInvariant() != program.Key) return candidate;
-        return name ?? program.Name;
+        var displayName = program.Identity.DisplayName;
+        if (agent && (name == null || name == displayName) && candidate != null && candidate != address &&
+            candidate != displayName && candidate.ToLowerInvariant() != program.Key) return candidate;
+        return name ?? displayName;
     }
 
     // Keep only a possible display title (not status.title, screen contents or a spinning frame).

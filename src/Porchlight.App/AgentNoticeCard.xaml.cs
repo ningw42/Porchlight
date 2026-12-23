@@ -61,6 +61,6 @@ public sealed partial class AgentNoticeCard : Grid
     static NoticeText FormatNoticeText(AgentAttention notice)
     {
         var copy = SystemAgentNotice.From(notice);
-        return new(notice.Title == notice.App ? copy.StatusText() : copy.Heading(), notice.Title, copy.Context());
+        return new(notice.Title == copy.App ? copy.StatusText() : copy.Heading(), notice.Title, copy.Context());
     }
 }

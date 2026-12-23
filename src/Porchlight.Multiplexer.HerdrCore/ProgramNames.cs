@@ -3,7 +3,8 @@ using System.Text.Json;
 
 namespace Porchlight.Multiplexer.HerdrCore;
 
-internal sealed record ProgramName(string Key, string Name);
+// Title filtering uses the original catalog key, including generic categories that aren't program IDs.
+internal sealed record ProgramName(string Key, ProgramIdentity Identity);
 
 // Name and alias facts in ProgramNames.json: herdrdev/herdr-app v0.1.18,
 // defaults/programs.json (Apache-2.0). No artwork or launch commands are embedded.
@@ -16,17 +17,17 @@ internal sealed class ProgramNames
     readonly HashSet<string> shells, interpreters;
     readonly Dictionary<string, ProgramName> keys = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, ProgramName> aliases = new(StringComparer.OrdinalIgnoreCase);
-    public ProgramName Shell { get; }
+    public ProgramName Shell => keys["shell"];
 
     ProgramNames(Table table)
     {
         shells = table.Shells;
         interpreters = table.Interpreters;
-        Shell = new("shell", table.Programs["shell"].Name);
         // herdr-app uses the first matching key in lexical order when names collide.
         foreach (var (key, entry) in table.Programs.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
-            var program = new ProgramName(key, entry.Name);
+            var id = key is "agent" or "shell" or "program" ? null : key.ToLowerInvariant();
+            var program = new ProgramName(key, new(entry.Name, id));
             keys.TryAdd(key, program);
             foreach (var alias in entry.Match ?? []) aliases.TryAdd(alias, program);
         }
@@ -46,7 +47,9 @@ internal sealed class ProgramNames
         return key == null || key.Key == "agent" ? aliases.GetValueOrDefault(text) ?? key : key;
     }
 
-    public ProgramName Agent(string app) => app.Length == 0 ? Shell : Find(app) ?? new("agent", app);
+    ProgramName Identify(string token, string category) => Find(token) ?? new(category, new(token, token.ToLowerInvariant()));
+
+    public ProgramName Agent(string app) => Identify(app, "agent");
 
     public ProgramName? FromArgv(JsonElement record)
     {
@@ -100,7 +103,7 @@ internal sealed class ProgramNames
                 foreach (var arg in argv[1..])
                     if (!arg.StartsWith('-') && Find(ScriptName(arg)) is { } match && !interpreters.Contains(match.Key))
                         return match;
-            return Find(first) ?? new(shells.Contains(first) ? "shell" : "program", first);
+            return Identify(first, shells.Contains(first) ? "shell" : "program");
         }
         return null;
     }

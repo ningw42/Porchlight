@@ -6,12 +6,14 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class AgentRosterTests
 {
+    static readonly ProgramIdentity Pi = new("Pi", "pi"), Codex = new("Codex", "codex");
+
     [TestMethod]
     public void CollapseFollowsTheStateAcrossMovesAndEmptyRostersOnlyInThisWindow()
     {
         var roster = new AgentRoster();
-        var working = new AgentSnapshot(new("first"), "Pi", AgentStatus.Working);
-        var idle = new AgentSnapshot(new("second"), "Pi", AgentStatus.Idle);
+        var working = new AgentSnapshot(new("first"), Pi, AgentStatus.Working);
+        var idle = new AgentSnapshot(new("second"), Pi, AgentStatus.Idle);
         roster.SetExpanded(AgentStatus.Working, false);
         var groups = roster.Project([idle, working]);
         Assert.AreEqual(2, groups.Count);
@@ -35,14 +37,14 @@ public class AgentRosterTests
     public void GroupsStartExpandedInPriorityOrderWithAdapterOrderWithinEachState()
     {
         AgentSnapshot[] agents = [
-            new(new("z"), "Pi", AgentStatus.Idle),
-            new(new("y"), "Pi", AgentStatus.Working),
-            new(new("x"), "Pi", AgentStatus.Done),
-            new(new("w"), "Pi", AgentStatus.NeedsInput, InputRequest.Auth),
-            new(new("a"), "Codex", AgentStatus.Done),
-            new(new("b"), "Codex", AgentStatus.Idle),
-            new(new("c"), "Codex", AgentStatus.NeedsInput),
-            new(new("d"), "Codex", AgentStatus.Working)
+            new(new("z"), Pi, AgentStatus.Idle),
+            new(new("y"), Pi, AgentStatus.Working),
+            new(new("x"), Pi, AgentStatus.Done),
+            new(new("w"), Pi, AgentStatus.NeedsInput, InputRequest.Auth),
+            new(new("a"), Codex, AgentStatus.Done),
+            new(new("b"), Codex, AgentStatus.Idle),
+            new(new("c"), Codex, AgentStatus.NeedsInput),
+            new(new("d"), Codex, AgentStatus.Working)
         ];
 
         var groups = new AgentRoster().Project(agents);

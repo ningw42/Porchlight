@@ -16,6 +16,8 @@ internal sealed partial class ScriptedMultiplexer
 
     static readonly TerminalSessionId West = new("west:5"), East = new("east:9"), Zinc = new("zinc:6"), Argon = new("argon:8");
 
+    static readonly ProgramIdentity Pi = new("Pi", "pi");
+
     ImmutableArray<SpaceSnapshot> alpineSpaces = [];
     SpaceSnapshot work = new(Work, Zephyr, "Work", [
         new(Zulu, Work, "Zulu", "Zulu", new PaneNode(Olive)),
@@ -25,7 +27,7 @@ internal sealed partial class ScriptedMultiplexer
     ImmutableArray<(TerminalSessionSnapshot Session, SpaceId? Origin)> backstage = [
         (new(Zinc, Alpine, "Zinc"), null), (new(Argon, Alpine, "Argon"), null),
         (new(new("ruby:5"), Alpine, "Ruby"), Work), (new(new("jade:3"), Alpine, "Jade"), Work)];
-    ImmutableArray<AgentSnapshot> agents = [new(East, "pi", AgentStatus.Working)];
+    ImmutableArray<AgentSnapshot> agents = [new(East, new("pi", "pi"), AgentStatus.Working)];
 
     LaunchTarget? BindLaunch(MachineSnapshot[] machines, TerminalSessionSnapshot[] sessions)
     {
@@ -62,8 +64,8 @@ internal sealed partial class ScriptedMultiplexer
     {
         var pane = CurrentSnapshot.FindPlacement(id)!;
         Require(watched != id, "Unexpected watched pane");
-        agents = [new(id, "Pi", AgentStatus.NeedsInput)];
-        EnqueueAttention(new(id, AttentionKind.NeedsInput, null, "Pi",
+        agents = [new(id, Pi, AgentStatus.NeedsInput)];
+        EnqueueAttention(new(id, AttentionKind.NeedsInput, null, Pi,
             pane.Machine.DisplayName, pane.Space.DisplayName, pane.Session.Title));
         Catalog();
     }
@@ -140,7 +142,7 @@ internal sealed partial class ScriptedMultiplexer
             {
                 Require(watched == null && delivered.Count == 0 && outbox.Count == 0, "Expected drained retraction before reconnect");
                 renewingSession = Amber;
-                agents = [new(Olive, "Pi", AgentStatus.Done)]; // Baseline only, no attention edge.
+                agents = [new(Olive, Pi, AgentStatus.Done)]; // Baseline only, no attention edge.
                 Catalog();
             });
             yield return ("renewed", () => Require(renewingSession == null && watched == Amber && attachCalls == 2,
@@ -294,7 +296,7 @@ internal sealed partial class ScriptedMultiplexer
         {
             Require(watched == Olive && !delivered.Contains(Olive) && outbox.Count == 0,
                 "Expected the exact watch and a drained retraction");
-            agents = [new(Olive, "Pi", AgentStatus.Idle)];
+            agents = [new(Olive, Pi, AgentStatus.Idle)];
             Catalog();
         });
         yield return ("background", () => Raise(Amber));

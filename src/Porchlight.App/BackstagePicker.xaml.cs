@@ -98,8 +98,9 @@ public sealed partial class BackstagePicker : Grid
         var search = BackstageSearch.Text.Trim();
         bool Matches(string? text) => text?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
         var previous = (Results.SelectedItem as BackstageChoice)?.Session.Id;
-        var rows = items.Where(row => Matches(row.Title) || Matches(row.Session.DisplayLocator) || Matches(row.Session.Program) ||
-            Matches(row.Session.Folder) || Matches(row.PaneTitle) || Matches(row.Path)).ToList();
+        var rows = items.Where(row => Matches(row.Title) || Matches(row.Session.DisplayLocator) ||
+            Matches(row.Session.Program?.DisplayName) || Matches(row.Session.Folder) ||
+            Matches(row.PaneTitle) || Matches(row.Path)).ToList();
         if (grouped)
         {
             groups.Source = rows.GroupBy(r => r.OriginPane).Select(g => new BackstageGroup(g)).ToArray();

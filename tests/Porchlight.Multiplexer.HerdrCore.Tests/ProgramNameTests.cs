@@ -6,23 +6,69 @@ namespace Porchlight.Multiplexer.HerdrCore.Tests;
 [TestClass]
 public class ProgramNameTests
 {
-    static async Task<string> Title(string[]? argv = null, object? foreground = null, string? app = null)
+    static async Task<string> Title(string[]? argv = null, object? foreground = null)
     {
         using var p = new Peer();
-        await using var session = await p.OpenSnapshot([new { address = "t1", state = "live", labels = Peer.Labels, argv, foreground,
-            status = app == null ? null : new { app } }], docs: false);
-        return session.Directory.Terminals.Single().Title;
+        await using var mux = await p.OpenMultiplexer([
+            new { address = "t1", state = "live", labels = Peer.Labels, argv, foreground }
+        ]);
+        return mux.CurrentSnapshot.FindPlacement(mux.SessionId("t1"))!.Tab.Title;
     }
 
     static async Task Check(string name, params string[] argv) => Assert.AreEqual(name, await Title(argv));
 
     [TestMethod]
-    [DataRow("CLAUDE-Code", "Claude Code")]
-    [DataRow("AGENT", "Cursor")]
-    [DataRow("dsh-tui", "DeepSeek Harness")]
-    [DataRow("company/agent", "company/agent")]
-    public async Task AgentsMatchKeysOrAliasesButUnknownReportsKeepTheirOwnName(string app, string expected) =>
-        Assert.AreEqual(expected, await Title(app: app));
+    [DataRow("CLAUDE-Code", "Claude Code", "claude")]
+    [DataRow("AGENT", "Cursor", "cursor")]
+    [DataRow("dsh-tui", "DeepSeek Harness", "dsh-tui")]
+    [DataRow("Company/Agent", "Company/Agent", "company/agent")]
+    [DataRow("shell", "Shell", null)]
+    [DataRow("program", "Program", null)]
+    public async Task AgentIdentityFlowsFromTheReportToTheSessionRosterAndAttention(string app, string name, string? id)
+    {
+        using var p = new Peer();
+        await using var mux = await p.OpenMultiplexer([new { address = "t1", state = "live", labels = Peer.Labels,
+            argv = new[] { "pwsh" }, status = new { app, state = "working" } }]);
+        var expected = new ProgramIdentity(name, id);
+        var placement = mux.CurrentSnapshot.FindPlacement(mux.SessionId("t1"))!;
+        Assert.AreEqual(name, placement.Tab.Title);
+        Assert.AreEqual(expected, placement.Session.Program);
+
+        await p.TerminalEvent(81, "t1", "status", new { status = new { app, state = "blocked" } });
+        Assert.AreEqual(expected, mux.CurrentSnapshot.Agents.Single().Program);
+        var raised = Assert.IsInstanceOfType<AttentionChange.Raised>(mux.DrainAttention().Single());
+        Assert.AreEqual(expected, raised.Attention.Program);
+    }
+
+    [TestMethod]
+    public async Task GenericAgentTitleIsStillSuppressedWithoutBecomingTheProgramId()
+    {
+        using var p = new Peer();
+        await using var mux = await p.OpenMultiplexer([new { address = "t1", state = "live", labels = Peer.Labels,
+            title = "AGENT", status = new { app = "My.Tool" } }]);
+        var placement = mux.CurrentSnapshot.FindPlacement(mux.SessionId("t1"))!;
+        Assert.AreEqual("My.Tool", placement.Tab.Title);
+        Assert.AreEqual(new ProgramIdentity("My.Tool", "my.tool"), placement.Session.Program);
+    }
+
+    [TestMethod]
+    public async Task BackstageUsesEachSessionsOwnProgramWithoutExposingPathsOrArguments()
+    {
+        using var p = new Peer();
+        await using var mux = await p.OpenMultiplexer([
+            new { address = "t1", state = "live", labels = Peer.Labels, argv = new[] { "Rscript" } },
+            new { address = "t2", state = "live", parent = "t1", argv = new[] { "/bin/cursor-agent" } },
+            new { address = "t3", state = "live", parent = "t1", argv = new[] { "pwsh" },
+                foreground = new { argv = new[] { @"C:\private\My.Tool.exe", "--token=private" } } },
+            new { address = "t4", state = "live", parent = "t1" }
+        ]);
+        var snapshot = mux.CurrentSnapshot;
+        Assert.AreEqual(new ProgramIdentity("R", "r"), snapshot.FindPlacement(mux.SessionId("t1"))!.Session.Program);
+        var children = snapshot.Backstage.Select(b => snapshot.Sessions[b.SessionId]).ToDictionary(s => s.DisplayLocator!);
+        Assert.AreEqual(new ProgramIdentity("Cursor", "cursor"), children["t2"].Program);
+        Assert.AreEqual(new ProgramIdentity("My.Tool", "my.tool"), children["t3"].Program);
+        Assert.AreEqual(new ProgramIdentity("Shell"), children["t4"].Program);
+    }
 
     [TestMethod]
     public async Task LaunchAndForegroundUseExecutableNamesNotOtherArguments()
@@ -53,14 +99,14 @@ public class ProgramNameTests
             new { address = "t2", state = "live", labels = Peer.Labels, argv = new[] { "git" },
                 foreground = new { argv = new[] { "pwsh", "-NoExit", "-Command", $"& '{invalid}'" } } }
         ]);
-        CheckProgram("t1", "Shell");
-        CheckProgram("t2", "Git");
+        CheckProgram("t1", new("Shell"));
+        CheckProgram("t2", new("Git", "git"));
 
-        void CheckProgram(string address, string expected)
+        void CheckProgram(string address, ProgramIdentity expected)
         {
             var placement = mux.CurrentSnapshot.FindPlacement(mux.SessionId(address))!;
             Assert.AreEqual(expected, placement.Session.Program);
-            Assert.AreEqual(expected, placement.Tab.Title);
+            Assert.AreEqual(expected.DisplayName, placement.Tab.Title);
         }
     }
 
@@ -77,7 +123,7 @@ public class ProgramNameTests
         var snapshot = await observe();
         Assert.AreEqual(ConnectionState.Connected, snapshot.Connection);
         var session = snapshot.Sessions.Values.Single();
-        Assert.AreEqual("Shell", session.Program);
+        Assert.AreEqual(new ProgramIdentity("Shell"), session.Program);
         Assert.AreEqual("Shell", snapshot.FindPlacement(session.Id)!.Tab.Title);
         await p.Credit(9, bytes.Length);
         await p.Fence();

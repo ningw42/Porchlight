@@ -65,10 +65,11 @@ public sealed partial class HerdrCoreMultiplexer
             target == null ? null : SessionIdOf(target), Exact: launch.Select != null);
     }
 
-    static TerminalSessionSnapshot Session(TerminalRef target, string title, string program, string? folder, string address) =>
+    static TerminalSessionSnapshot Session(TerminalRef target, string title, ProgramIdentity program, string? folder, string address) =>
         new(SessionIdOf(target), new(target.MachineId), title, program, folder, address);
 
-    static AgentSnapshot ProjectAgent(Agent agent) => new(SessionIdOf(agent.Target), agent.App, agent.Status, agent.RequestedInput);
+    static AgentSnapshot ProjectAgent(Agent agent) =>
+        new(SessionIdOf(agent.Target), agent.Program, agent.Status, agent.RequestedInput);
 
     static AttentionChange ProjectChange(KeyValuePair<TerminalRef, AgentLedger.Arrival?> change)
     {

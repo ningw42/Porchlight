@@ -3,7 +3,7 @@ namespace Porchlight.Multiplexer;
 public enum AttentionKind { NeedsInput, Done }
 
 public sealed record AgentAttention(TerminalSessionId SessionId, AttentionKind Kind, InputRequest? RequestedInput,
-    string App, string MachineName, string SpaceName, string Title)
+    ProgramIdentity Program, string MachineName, string SpaceName, string Title)
 {
     public TerminalSessionId SessionId { get; } = SessionId != default ? SessionId : throw new ArgumentException(nameof(SessionId));
     public AttentionKind Kind { get; } = Enum.IsDefined(Kind) ? Kind : throw new ArgumentOutOfRangeException(nameof(Kind));
@@ -12,7 +12,7 @@ public sealed record AgentAttention(TerminalSessionId SessionId, AttentionKind K
         { } request when Kind == AttentionKind.NeedsInput && Enum.IsDefined(request) => request,
         _ => throw new ArgumentException(nameof(RequestedInput))
     };
-    public string App { get; } = App ?? throw new ArgumentNullException(nameof(App));
+    public ProgramIdentity Program { get; } = Program ?? throw new ArgumentNullException(nameof(Program));
     public string MachineName { get; } = MachineName ?? throw new ArgumentNullException(nameof(MachineName));
     public string SpaceName { get; } = SpaceName ?? throw new ArgumentNullException(nameof(SpaceName));
     public string Title { get; } = Title ?? throw new ArgumentNullException(nameof(Title));
