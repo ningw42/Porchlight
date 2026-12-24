@@ -61,9 +61,22 @@ function AgentText($row, $text) {
         [PropertyCondition]::new([AutomationElement]::NameProperty, $text)))
 }
 
-function HeaderShows($header, $label, $count) {
+function ExpandedAgentHeaders($roster) {
+    foreach ($status in 'NeedsInput','Done','Working','Idle') {
+        $group = WaitFor "$status group" { FindId "AgentGroup-$status" $roster }
+        if ($group.GetCurrentPattern([ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -ne 'Expanded') {
+            throw "Expected expanded $status group"
+        }
+        FindId "AgentGroupHeader-$status" $group
+    }
+}
+
+function HeaderCountBounds($header, $label, $count) {
+    if ($header.Current.Name -cne "$label, $count") { return }
     $value = AgentText $header "$count"
-    $header.Current.Name -ceq "$label, $count" -and $value -and !$value.Current.IsOffscreen -and !$value.Current.BoundingRectangle.IsEmpty
+    if (!$value -or $value.Current.IsOffscreen) { return }
+    $bounds = $value.Current.BoundingRectangle
+    if (!$bounds.IsEmpty) { $bounds }
 }
 
 function CheckPrompt($row, $kind, $context) {
@@ -223,16 +236,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $found = @(AgentButtons)
         if ($found.Count -eq 6) { $found }
     }
-    $headers = foreach ($status in 'NeedsInput','Done','Working','Idle') {
-        $group = FindId "AgentGroup-$status" $roster
-        if (!$group -or $group.GetCurrentPattern([ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -ne 'Expanded') {
-            throw "Expected expanded $status group"
-        }
-        FindId "AgentGroupHeader-$status" $group
-    }
+    $headers = ExpandedAgentHeaders $roster
     [void](WaitFor 'visible group counts in priority order' {
-        (HeaderShows $headers[0] 'Needs input' 1) -and (HeaderShows $headers[1] Done 1) -and
-            (HeaderShows $headers[2] Working 1) -and (HeaderShows $headers[3] Idle 3) -and !(FindId AgentEmpty) -and
+        (HeaderCountBounds $headers[0] 'Needs input' 1) -and (HeaderCountBounds $headers[1] Done 1) -and
+            (HeaderCountBounds $headers[2] Working 1) -and (HeaderCountBounds $headers[3] Idle 3) -and !(FindId AgentEmpty) -and
             $headers[0].Current.BoundingRectangle.Top -lt $headers[1].Current.BoundingRectangle.Top -and
             $headers[1].Current.BoundingRectangle.Top -lt $headers[2].Current.BoundingRectangle.Top -and
             $headers[2].Current.BoundingRectangle.Top -lt $headers[3].Current.BoundingRectangle.Top
@@ -299,7 +306,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $header.Toggle()
     [void](WaitFor 'only Working collapses, leaving its count and the selected pane intact' {
         $working.Current.ExpandCollapseState -eq 'Collapsed' -and $header.Current.ToggleState -eq 'Off' -and
-            (HeaderShows $headers[2] Working 1) -and
+            (HeaderCountBounds $headers[2] Working 1) -and
             ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[0,1,3,4,5] -join ',') -and !$state.roots.Count
     })
     [void](WaitForWithDetail '10 DIP gap between collapsed Working and Idle' {
@@ -310,7 +317,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     })
     SendCatalogEdit agent-resumed -NoWait
     [void](WaitFor 'Needs input empties and collapsed Working gains its second member' {
-        (HeaderShows $headers[2] Working 2) -and $working.Current.ExpandCollapseState -eq 'Collapsed' -and
+        (HeaderCountBounds $headers[2] Working 2) -and $working.Current.ExpandCollapseState -eq 'Collapsed' -and
             !(FindId AgentGroupHeader-NeedsInput) -and !(FindId AgentGroup-NeedsInput) -and
             ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[1,3,4,5] -join ',') -and
             (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1'
@@ -327,7 +334,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'exact remote pane, read state and pinned seen write' {
         $row = FindId $parentId (FindId AgentGroup-Idle)
-        !(FindId AgentGroup-Done) -and !(FindId AgentGroupHeader-Done) -and (HeaderShows $headers[3] Idle 4) -and
+        !(FindId AgentGroup-Done) -and !(FindId AgentGroupHeader-Done) -and (HeaderCountBounds $headers[3] Idle 4) -and
             $agentsMode.Current.IsSelected -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) -and !$state.expectSeen -and
             $row.Current.Name -ceq 'Idle, remote sibling, Pi, studio · Work' -and $row.Current.ItemStatus -ceq 'Current terminal' -and
             (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(VisibleBadge)
@@ -396,19 +403,18 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     }
 } -Test {
     SelectMode AgentsMode
-    $headers = foreach ($status in 'NeedsInput','Done','Working','Idle') {
-        WaitFor "$status header" { FindId "AgentGroupHeader-$status" }
-    }
+    $headers = ExpandedAgentHeaders (FindId AgentRoster)
     function WaitForCountColumn($idle) {
         WaitForWithDetail "aligned counts with $idle idle agents" {
             param($capture)
-            if (!(HeaderShows $headers[0] 'Needs input' 1) -or !(HeaderShows $headers[1] Done 1) -or
-                !(HeaderShows $headers[2] Working 1) -or !(HeaderShows $headers[3] Idle $idle)) { return }
             # Compare the text itself, not the badge or header bounds.
-            $counts = 1,1,1,$idle
-            $bounds = for ($i = 0; $i -lt $headers.Count; ++$i) {
-                (AgentText $headers[$i] "$($counts[$i])").Current.BoundingRectangle
-            }
+            $bounds = @(
+                HeaderCountBounds $headers[0] 'Needs input' 1
+                HeaderCountBounds $headers[1] Done 1
+                HeaderCountBounds $headers[2] Working 1
+                HeaderCountBounds $headers[3] Idle $idle
+            )
+            if ($bounds.Count -ne 4) { return }
             $capture.Last = "count right edges: $($bounds.Right) px"
             $range = $bounds.Right | Measure-Object -Minimum -Maximum
             if ($range.Maximum - $range.Minimum -le 1) { $bounds[3] }
