@@ -35,7 +35,7 @@ The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26
 
 ## Choose a local core and terminal
 
-By default Porchlight opens the first live tab in the first space with live terminals on **Local**. Use these launch options for a different starting point:
+By default Porchlight opens the first live tab in the first space with live terminals on your local machine, shown under its Windows hostname. Use these launch options for a different starting point:
 
 ```powershell
 & $app --browse          # Show the catalog without attaching

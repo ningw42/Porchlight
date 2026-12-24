@@ -74,7 +74,7 @@ public class AgentSessionTests
         await Send(peer, Status(1, "blocked", "question"));
         var target = mux.SessionId("t1");
         Assert.AreEqual(new AgentAttention(target, AttentionKind.NeedsInput, Multiplexer.InputRequest.Question,
-            new("Pi", "pi"), "Local", "Work", "Public tab"), DrainRaised(mux));
+            new("Pi", "pi"), System.Net.Dns.GetHostName(), "Work", "Public tab"), DrainRaised(mux));
         await Send(peer, Status(2, "error", "permission"));
         Assert.IsEmpty(mux.DrainAttention());
         Assert.AreEqual(Multiplexer.InputRequest.Permission, mux.CurrentSnapshot.Agents[0].RequestedInput);

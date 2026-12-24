@@ -22,7 +22,8 @@ internal sealed record Machine(string Id, string Name, string State, bool IsLoca
     internal string? RouteAlias => IsLocal ? null : Name;
     internal TerminalRef? ResolveAddress(string? address) => address != null && LiveTerminal.IsAddress(address) && LiveTerminal.AliasOf(address) == RouteAlias
         ? new(Id, LiveTerminal.LocalIdOf(address)) : null;
-    public string DisplayName => IsLocal ? "Local" : Name;
+    // The Windows hostname preserves casing that the gateway alias and NetBIOS name lose.
+    public string DisplayName { get; } = IsLocal ? System.Net.Dns.GetHostName() : Name;
 }
 
 internal sealed record TerminalSpace(string Id, string DisplayName)

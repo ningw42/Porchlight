@@ -147,6 +147,7 @@ try {
     $togglePattern = $toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($togglePattern.Current.ToggleState -ne 'On') { $togglePattern.Toggle() }
 
+    $localHostName = [System.Net.Dns]::GetHostName()
     $startingStatus = 'Starting herdr-core…'
     $sawStarting = $false
     $connectedGroupId = $null
@@ -161,7 +162,7 @@ try {
         $browser = Find-ById $root 'MachineBrowser'
         if ($browser) {
             $groups = $browser.FindAll('Descendants', [Windows.Automation.PropertyCondition]::new(
-                [Windows.Automation.AutomationElement]::NameProperty, 'Local, connected'))
+                [Windows.Automation.AutomationElement]::NameProperty, "$localHostName, connected"))
             foreach ($g in $groups) {
                 $aid = $g.Current.AutomationId
                 if ($g.Current.ProcessId -eq $viewer.Id -and !$g.Current.IsOffscreen -and $aid -like 'MachineGroup-*') {
@@ -181,7 +182,7 @@ try {
         $statusElem = Find-ById $root 'Status'
         $statusText = if ($statusElem) { $statusElem.Current.Name } else { '<missing>' }
         $pipeUp = Test-PipeExists $pipePath
-        throw "Timed out waiting for Local, connected after cold start (sawStarting=$sawStarting, Status='$statusText', pipeUp=$pipeUp)."
+        throw "Timed out waiting for $localHostName, connected after cold start (sawStarting=$sawStarting, Status='$statusText', pipeUp=$pipeUp)."
     }
 
     # Verify identity on the original scratch pipe and scratch state directory before recording ownership.
@@ -225,7 +226,7 @@ try {
         throw "Scratch core identity changed after Porchlight closed ($($after.Hello.core.id)/$($after.Status.pid) vs $ownedCoreId/$ownedPid)."
     }
 
-    "Passed: cold launch showed '$startingStatus', connected to Local [$ownedCoreId, PID $ownedPid] on $pipePath, and daemon survived Porchlight close."
+    "Passed: cold launch showed '$startingStatus', connected to $localHostName [$ownedCoreId, PID $ownedPid] on $pipePath, and daemon survived Porchlight close."
 } catch {
     $mainFailed = $true
     throw

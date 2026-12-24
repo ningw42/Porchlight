@@ -88,7 +88,7 @@ function CheckUnavailable($button) {
 }
 function CheckCreateBlocked {
     CheckUnavailable (FindId AddButton (FindId TerminalTabs))
-    CheckUnavailable (SpaceButton Local)
+    CheckUnavailable (SpaceButton $localHostName)
     CheckUnavailable (SpaceButton studio)
 }
 function CheckTabsAndPane($terminals, $address) {
@@ -112,13 +112,16 @@ function CheckLateCreate($terminals, $address) {
 
 # Arm exactly one shell request before invoking the real control in this client.
 function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
-    $on = if ($machine -ceq 'studio') { 'core-studio' }
-    $address = if ($on) { "$machine/$id" } else { $id }
+    $on = if ($machine -ceq 'core-studio') { $machine }
+    $address = if ($on) { "studio/$id" } else { $id }
     $route = if ($on) { "$on/$id" } else { $id }
     $button = if ($space) {
         WaitFor 'tab strip AddButton' { FindId AddButton (FindId TerminalTabs) }
     } else {
-        WaitFor "Create space on $machine" { $b = SpaceButton $machine; if ($b -and $b.Current.IsEnabled) { $b } }
+        WaitFor "Create space on $machine" {
+            $b = FindId CreateSpaceButton (FindId "MachineGroupHeader-$machine")
+            if ($b -and $b.Current.IsEnabled) { $b }
+        }
     }
     $state.runSpace = $null
     $state.expectRun = @{ on=$on; route=$route; address=$address; cwd=$cwd; space=$space; ackFirst=$ackFirst.IsPresent }
@@ -392,7 +395,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $ringCondition = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ProgressBar)
     $machineHeaders = @(
-        @{ id='core-local';  name='Local';  expectedState='connected' }
+        @{ id='core-local';  name=$localHostName; expectedState='connected' }
         @{ id='core-studio'; name='studio'; expectedState='connected' }
         @{ id='core-extra';  name='extra';  expectedState='needs login' }
     ) + $extraMachines
@@ -504,7 +507,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Ack first: local t73 already exists in sp1 and a different studio tab appears in sp1.
     # Neither is the returned studio/t73; do not even detach the current terminal view yet.
-    ClickCreate studio t73 '/work/sibling' sp1 -ackFirst
+    ClickCreate core-studio t73 '/work/sibling' sp1 -ackFirst
     $remoteWork['core-studio/t83'] = 'studio/t83 · other shell'
     CheckLateCreate $remoteWork core-studio/t74
 
@@ -521,7 +524,7 @@ Invoke-SmokeFixture -BeforeConnect {
     }
     SendCatalogEdit confirm-after-navigation -NoWait
     # Fence on the launch completing, not just the earlier UI selection of t76.
-    [void](WaitFor 'creation unblocked after the exact event' { (SpaceButton Local).Current.IsEnabled })
+    [void](WaitFor 'creation unblocked after the exact event' { (SpaceButton $localHostName).Current.IsEnabled })
     $remoteWork['core-studio/t73'] = 'studio/t73 · fixture shell'
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
     $strip = FindId TerminalTabs
@@ -535,7 +538,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Event first: a new sidebar space can appear before the run acknowledgement, without selecting it.
     $localDraft = @{ t81='t81 · fixture shell' }
-    ClickCreate Local t81 'C:/fixture/Local Draft'
+    ClickCreate core-local t81 'C:/fixture/Local Draft'
     [void](WaitFor 'local space named for its first terminal cwd' { SpaceItem core-local 'Local Draft' })
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
     SendCatalogEdit confirm-create -NoWait
@@ -543,7 +546,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Event first, late ack, no navigation: add a tab without reopening its collapsed machine.
     ExpandGroup core-local $false
-    ClickCreate Local t82 'C:/fixture/second pane' $state.runSpace
+    ClickCreate core-local t82 'C:/fixture/second pane' $state.runSpace
     $localDraft.t82 = 't82 · fixture shell'
     CheckLateCreate $localDraft t81
     SendCatalogEdit confirm-create -NoWait
@@ -558,7 +561,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Click the collapsed studio header while the local twin is active. Only studio/t82 may attach.
     ExpandGroup core-studio $false
-    ClickCreate studio t82 '/work/Studio Draft'
+    ClickCreate core-studio t82 '/work/Studio Draft'
     CheckScope core-local 'second pane' $localDraft t82
     if (IsExpanded core-studio) { throw 'Invoking Create space toggled the machine before confirmation' }
     SendCatalogEdit confirm-create -NoWait

@@ -9,6 +9,7 @@ namespace Porchlight.Multiplexer.HerdrCore.Tests;
 public class LayoutPersistenceTests
 {
     const string Work = "sp1";
+    static readonly string LocalSaveWarning = $"{System.Net.Dns.GetHostName()}: tab order can't be saved.";
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(4);
     static readonly object Unwritten = new { version = 0, value = (object?)null };
 
@@ -102,7 +103,7 @@ public class LayoutPersistenceTests
         await p.Reply(remote, new { version = 4, value = new { schema = 2 } });
         await p.Fence();
         const string update = "studio: space layout uses an unsupported version. Update Porchlight to save changes.";
-        Assert.AreEqual($"Local: tab order can't be saved.{Environment.NewLine}{update}", s.Directory.LayoutWarning);
+        Assert.AreEqual($"{LocalSaveWarning}{Environment.NewLine}{update}", s.Directory.LayoutWarning);
         await p.Reply(await p.ChangedDocument(81), Unwritten); await p.Fence();
         Assert.AreEqual(update, s.Directory.LayoutWarning);
         await p.Reply(await p.ChangedDocument(82, remote: true), Unwritten); await p.Fence();
@@ -217,7 +218,7 @@ public class LayoutPersistenceTests
         using var p = new Peer(); var s = await Connect(p, [Terminal("t8", "Logs", Labels)]);
         int read = await p.ReadDocument();
         if (result == "refused") await p.Refuse(read); else await p.Reply(read, JsonSerializer.Deserialize<JsonElement>(result));
-        await p.Fence(); Assert.AreEqual("Local: tab order can't be saved.", s.Directory.LayoutWarning);
+        await p.Fence(); Assert.AreEqual(LocalSaveWarning, s.Directory.LayoutWarning);
         await p.Credit(9, await Created(p, 81, "t1", Terminal("t1", "New", Labels)));
         await p.Fence(); await Closed(p, s);
     }
@@ -260,7 +261,7 @@ public class LayoutPersistenceTests
         using var p = new Peer(); var s = await Connect(p, [Terminal("t4", "Shell"), Terminal("t7", "Editor"), Terminal("t8", "Logs", Labels)]);
         await p.Reply(await p.ReadDocument(), new { value = Layout("t7", "t4") }); await p.Fence();
         AssertShown(s, s.Directory.Machines.Single(), "Editor", "Shell", "Logs");
-        Assert.AreEqual("Local: tab order can't be saved.", s.Directory.LayoutWarning);
+        Assert.AreEqual(LocalSaveWarning, s.Directory.LayoutWarning);
         var refresh = await p.ChangedDocument(81);
         await p.Reply(refresh, new { version = 2, value = Layout("t7", "t4") });
         var save = await Save(p, 2); AssertSaved(save.Value, "t7", "t4", "t8");
@@ -274,7 +275,7 @@ public class LayoutPersistenceTests
         var otherFields = new { schema = 1, spaces = Array.Empty<object>(), future = new { key = "preserved" } };
         await p.Reply(await p.ReadDocument(), new { version = 1, value = otherFields });
         var refused = await Save(p, 1); await p.Refuse(refused.Id); await p.Fence();
-        Assert.AreEqual("Local: tab order can't be saved.", s.Directory.LayoutWarning);
+        Assert.AreEqual(LocalSaveWarning, s.Directory.LayoutWarning);
         await p.Credit(9, await Created(p, 81, "t1", Terminal("t1", "New", Labels))); await p.Fence();
         AssertShown(s, s.Directory.Machines.Single(), "Logs", "New");
         await p.Reply(await p.ChangedDocument(82), new { version = 2, value = otherFields });

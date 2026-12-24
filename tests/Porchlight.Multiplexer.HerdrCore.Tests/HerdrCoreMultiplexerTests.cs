@@ -432,7 +432,7 @@ public class HerdrCoreMultiplexerTests
         var snapshot = mux.CurrentSnapshot;
         Assert.AreEqual(new MultiplexerCapabilities(true, true, true), snapshot.Capabilities);
         var local = snapshot.Machines.First();
-        Assert.AreEqual("Local", local.DisplayName);
+        Assert.AreEqual(System.Net.Dns.GetHostName(), local.DisplayName);
         Assert.IsTrue(local.IsLocal);
         var machine = snapshot.Machines.Last();
         Assert.AreEqual(new MachineId(Peer.Studio), machine.Id);
@@ -609,7 +609,7 @@ public class HerdrCoreMultiplexerTests
         Assert.AreEqual("t1 · fixture", spaces[0].Tabs[1].AccessibleLabel);
         await peer.Reply(await peer.ChangedDocument(81), new { version = 2, value = new { schema = 77 } });
         await peer.Fence();
-        const string warning = "Local: space layout uses an unsupported version. Update Porchlight to save changes.";
+        var warning = $"{System.Net.Dns.GetHostName()}: space layout uses an unsupported version. Update Porchlight to save changes.";
         Assert.AreEqual(warning, mux.CurrentSnapshot.DiagnosticWarning);
         await peer.TerminalEvent(82, "t1", "finished", null);
         Assert.AreEqual(warning, mux.CurrentSnapshot.DiagnosticWarning);
