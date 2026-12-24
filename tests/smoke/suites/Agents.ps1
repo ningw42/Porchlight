@@ -385,6 +385,55 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 
 Invoke-SmokeFixture -Instant -BeforeConnect {
     ResizeFixtureInDips 920 700
+    $state.extraTargets = @{
+        t77 = @{ address='t77'; state='live'; status=@{app='pi'; state='blocked'} }
+        t78 = @{ address='t78'; state='live'; turn=2; labels=@{'porchlight.seen'='1'}; status=@{app='pi'; state='idle'} }
+        t76 = @{ address='t76'; name='work sibling'; state='live'; labels=@{'porchlight.space'='sp1'}; status=@{app='pi'; state='working'} }
+    }
+    foreach ($n in 100..108) {
+        $id = "t$n"
+        $state.extraTargets[$id] = @{ address=$id; state='live'; labels=@{'porchlight.space'='sp4'}; status=@{app='pi'; state='idle'} }
+    }
+} -Test {
+    SelectMode AgentsMode
+    $headers = foreach ($status in 'NeedsInput','Done','Working','Idle') {
+        WaitFor "$status header" { FindId "AgentGroupHeader-$status" }
+    }
+    function WaitForCountColumn($idle) {
+        WaitForWithDetail "aligned counts with $idle idle agents" {
+            param($capture)
+            if (!(HeaderShows $headers[0] 'Needs input' 1) -or !(HeaderShows $headers[1] Done 1) -or
+                !(HeaderShows $headers[2] Working 1) -or !(HeaderShows $headers[3] Idle $idle)) { return }
+            # Compare the text itself, not the badge or header bounds.
+            $counts = 1,1,1,$idle
+            $bounds = for ($i = 0; $i -lt $headers.Count; ++$i) {
+                (AgentText $headers[$i] "$($counts[$i])").Current.BoundingRectangle
+            }
+            $capture.Last = "count right edges: $($bounds.Right) px"
+            $range = $bounds.Right | Measure-Object -Minimum -Maximum
+            if ($range.Maximum - $range.Minimum -le 1) { $bounds[3] }
+        }
+    }
+    function CheckIdleGrowth {
+        $nine = WaitForCountColumn 9
+        SendAgentEvent status t74 @{status=@{app='pi'; state='idle'}}
+        $ten = WaitForCountColumn 10
+        if ($ten.Left -ge $nine.Left -or [Math]::Abs($ten.Right - $nine.Right) -gt 1) {
+            throw "Idle count must grow to the left from 9 ($nine) to 10 ($ten)"
+        }
+    }
+    CheckIdleGrowth
+    foreach ($header in $headers) {
+        $disclosure = $header.GetCurrentPattern([TogglePattern]::Pattern)
+        $disclosure.Toggle()
+        [void](WaitFor "collapse $($header.Current.Name)" { $disclosure.Current.ToggleState -eq 'Off' })
+    }
+    SendAgentEvent status t74 @{status=$null}
+    CheckIdleGrowth
+}
+
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    ResizeFixtureInDips 920 700
     $clientWidth = (GetWindowFrameGeometry $hwnd).Client.Width
     $state.emptyLabel = WaitFor 'visible Agents label in the wide sidebar before the catalog arrives' {
         $label = FindId AgentsLabel; $browser = FindId MachineBrowser; $frame = FindId TerminalArea

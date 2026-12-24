@@ -21,7 +21,6 @@ public sealed partial class AgentStateGroup : UserControl
         Group.Tag = $"AgentGroupHeader-{Status}";
         Label.Text = group.Label;
         VisualStateManager.GoToState(this, Status.ToString(), false);
-        if (Status is AgentStatus.NeedsInput or AgentStatus.Done) VisualStateManager.GoToState(this, nameof(AttentionCount), false);
         Group.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
         {
             Chevron.Angle = Group.IsExpanded ? 90 : 0;
