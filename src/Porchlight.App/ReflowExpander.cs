@@ -19,6 +19,9 @@ public sealed class ReflowExpander : Expander
 
     public ReflowExpander()
     {
+        // Groups align their rows to this chrome before the header template is applied.
+        BorderThickness = new Thickness(1);
+        Padding = new Thickness(3, 0, 3, 0);
         RegisterPropertyChangedCallback(IsExpandedProperty, (_, _) => UpdateReveal());
         Unloaded += (_, _) => Settle();
     }

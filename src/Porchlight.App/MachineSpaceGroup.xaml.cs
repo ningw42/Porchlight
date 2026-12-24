@@ -7,6 +7,7 @@ namespace Porchlight.App;
 
 public sealed partial class MachineSpaceGroup : UserControl
 {
+    readonly Thickness rowPadding;
     internal BackstageStack Stack => StackButton;
     internal MachineSnapshot Machine { get; private set; } = null!;
     internal event Action<MachineSpaceGroup>? SpaceChanged;
@@ -26,6 +27,13 @@ public sealed partial class MachineSpaceGroup : UserControl
     public MachineSpaceGroup()
     {
         InitializeComponent();
+        // Bleed the mark to the toggle edges; line up row text with the icon after the disclosure.
+        var border = Group.BorderThickness;
+        var padding = Group.Padding;
+        double left = border.Left + padding.Left, right = border.Right + padding.Right;
+        CurrentMark.Margin = new Thickness(-left, -border.Top - padding.Top, -right, -border.Bottom - padding.Bottom);
+        rowPadding = new Thickness(left + Disclosure.Width + HeaderLayout.ColumnSpacing, 0, right, 0);
+
         Group.Loaded += (_, _) => Bindings.Update(); // The header toggle is a template child.
         Group.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) => UpdateDisclosure());
         // For an explicit ListViewItem, ItemClick reports its content, not the container.
@@ -86,7 +94,11 @@ public sealed partial class MachineSpaceGroup : UserControl
             var space = spaces[i];
             if (!existing.TryGetValue(space.Id, out var row))
             {
-                row = new ListViewItem { Tag = space.Id, Content = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis } };
+                row = new ListViewItem
+                {
+                    Tag = space.Id, Padding = rowPadding,
+                    Content = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis }
+                };
                 AutomationProperties.SetAutomationId(row, $"Space-{space.Id.Value}");
                 rows.Insert(i, row);
             }
@@ -104,7 +116,8 @@ public sealed partial class MachineSpaceGroup : UserControl
             if (space.Id == selected) active = row;
         }
         Spaces.SelectedItem = active;
-        Disclosure.Visibility = Spaces.Visibility = spaces.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Disclosure.Opacity = spaces.Count == 0 ? 0 : 1; // Reserve the column even while disconnected.
+        Spaces.Visibility = spaces.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     void UpdateDisclosure()

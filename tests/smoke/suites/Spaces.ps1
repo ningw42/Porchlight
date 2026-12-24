@@ -211,7 +211,7 @@ function WaitForHover($bounds, $description) {
     })
 }
 
-function CheckHeaderAction($machine) {
+function CheckHeaderAction($machine, $previousTabStop) {
     $header = FindId "MachineGroupHeader-$machine"
     $name = (FindId MachineName $header).Current.BoundingRectangle
     $stack = FindId "MachineBackstage-$machine" $header
@@ -264,7 +264,14 @@ function CheckHeaderAction($machine) {
         WaitForHover (FindId TerminalArea).Current.BoundingRectangle 'the terminal area'
     }
     if ($CheckFocus) {
-        $header.SetFocus()
+        # UIA SetFocus alone can give the toggle programmatic rather than keyboard focus.
+        $previous = FindId $previousTabStop
+        $previous.SetFocus()
+        [void](WaitFor "focus before $machine" { $previous.Current.HasKeyboardFocus })
+        SendFixtureKey $root Tab
+        [void](WaitFor "Tab to $machine header reveals the action without moving the identity" {
+            $header.Current.HasKeyboardFocus -and (Revealed)
+        })
         if ($stack) {
             SendFixtureKey $root Tab
             [void](WaitFor 'Tab to Backstage brightens the stack and reveals Create space' { $stack.Current.HasKeyboardFocus -and (Revealed) })
@@ -307,7 +314,9 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     ActivateFixtureWindow
     WithMachineHeaders {
         $local = FindId MachineGroupHeader-core-local
-        foreach ($machine in 'core-local','core-extra','core-offline') { CheckHeaderAction $machine }
+        CheckHeaderAction core-local SpacesMode
+        CheckHeaderAction core-extra Space-core-local/sp1
+        CheckHeaderAction core-offline RefreshMachine-core-extra
         CheckActiveMark $local $false
         $toggleHeader = $local.GetCurrentPattern([TogglePattern]::Pattern)
         $toggleHeader.Toggle()
@@ -329,7 +338,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         if (IsExpanded core-studio) { throw 'Moving selection reopened studio' }
         SendMachineEdit rename core-studio -Name production-eu-west-long-machine
         [void](WaitFor 'long remote name' { $studio.Current.Name -ceq 'production-eu-west-long-machine, connected' })
-        CheckHeaderAction core-studio
+        CheckHeaderAction core-studio RefreshMachine-core-offline
         (Pattern MachineBackstage-core-studio ([InvokePattern]::Pattern)).Invoke()
         [void](WaitFor 'machine picker without expanding studio' { (FindId BackstageSearch) -and !(IsExpanded core-studio) })
     }

@@ -85,9 +85,8 @@
       </VisualStateGroup>
     </VisualStateManager.VisualStateGroups>
     <Expander.Header>
-      <Grid ColumnDefinitions="14,16,*,Auto" ColumnSpacing="6" Height="22" Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}">
-        <!-- Extend through the toggle's padding and border to mark the same leading edge as the rows. -->
-        <Border x:Name="CurrentMark" Grid.ColumnSpan="4" Margin="-4,-1" Background="{ThemeResource CurrentSpaceFill}"
+      <Grid x:Name="HeaderLayout" ColumnDefinitions="Auto,16,*,Auto" ColumnSpacing="6" Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}">
+        <Border x:Name="CurrentMark" Grid.ColumnSpan="4" Background="{ThemeResource CurrentSpaceFill}"
                 Visibility="Collapsed" CornerRadius="5" IsHitTestVisible="False">
           <Border Background="{ThemeResource CurrentSpaceIndicator}" HorizontalAlignment="Left" Width="3" CornerRadius="2" Margin="1,4,0,4" />
         </Border>
@@ -145,8 +144,6 @@
           <Setter Property="Height" Value="32" />
           <Setter Property="MinHeight" Value="32" />
           <Setter Property="CornerRadius" Value="5" />
-          <!-- Align with Indicator: ReflowExpander border (1) + padding (3) + disclosure (14) + gap (6). -->
-          <Setter Property="Padding" Value="24,0,4,0" />
           <Setter Property="UseSystemFocusVisuals" Value="True" />
           <Setter Property="Template">
             <Setter.Value>
