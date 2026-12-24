@@ -404,6 +404,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
 } -Test {
     SelectMode AgentsMode
     $headers = ExpandedAgentHeaders (FindId AgentRoster)
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     function WaitForCountColumn($idle) {
         WaitForWithDetail "aligned counts with $idle idle agents" {
             param($capture)
@@ -417,7 +418,16 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             if ($bounds.Count -ne 4) { return }
             $capture.Last = "count right edges: $($bounds.Right) px"
             $range = $bounds.Right | Measure-Object -Minimum -Maximum
-            if ($range.Maximum - $range.Minimum -le 1) { $bounds[3] }
+            if ($range.Maximum - $range.Minimum -gt 1) { return }
+            # A shared shift would still align the column. Preserve the original badge inset.
+            for ($i = 0; $i -lt $headers.Count; ++$i) {
+                $inset = $headers[$i].Current.BoundingRectangle.Right - $bounds[$i].Right
+                if ([Math]::Abs($inset - 10 * $scale) -gt 1) {
+                    $capture.Last = "$($headers[$i].Current.Name): expected 10 DIP right inset, got $inset px at scale $scale"
+                    return
+                }
+            }
+            $bounds[3]
         }
     }
     function CheckIdleGrowth {
