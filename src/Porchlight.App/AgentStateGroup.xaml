@@ -1,7 +1,7 @@
 <UserControl x:Class="Porchlight.App.AgentStateGroup"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Porchlight.App">
-  <local:ReflowExpander x:Name="Group" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+  <local:ReflowExpander x:Name="Group" MinHeight="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
     <!-- Keep the native Expander peer and height reveal, without the machine card chrome. -->
     <local:ReflowExpander.Template>
       <ControlTemplate TargetType="local:ReflowExpander">

@@ -302,6 +302,12 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             (HeaderShows $headers[2] Working 1) -and
             ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[0,1,3,4,5] -join ',') -and !$state.roots.Count
     })
+    [void](WaitForWithDetail '10 DIP gap between collapsed Working and Idle' {
+        param($capture)
+        $gap = $headers[3].Current.BoundingRectangle.Top - $headers[2].Current.BoundingRectangle.Bottom
+        $capture.Last = "gap=$gap px at scale $scale"
+        [Math]::Abs($gap - 10 * $scale) -le 1
+    })
     SendCatalogEdit agent-resumed -NoWait
     [void](WaitFor 'Needs input empties and collapsed Working gains its second member' {
         (HeaderShows $headers[2] Working 2) -and $working.Current.ExpandCollapseState -eq 'Collapsed' -and
