@@ -199,7 +199,7 @@ function CheckSidebarClearance($browser, $scale) {
         $info = $control.Current
         $id = $info.AutomationId
         $r = $info.BoundingRectangle
-        if ($id -like 'MachineGroup-*') { # The expander includes its native chevron.
+        if ($id -like 'MachineGroup-*' -or $id -like 'MachineGroupHeader-*') {
             if ([Math]::Abs($r.Left - $view.Left - 16 * $scale) -gt 1 -or [Math]::Abs($view.Right - $r.Right - 16 * $scale) -gt 1) {
                 throw "Expected 16-DIP margins around ${id}: $r, viewport $view"
             }
@@ -217,7 +217,7 @@ function CheckGroupReflow($scale) {
     $next = FindId MachineGroup-core-extra
     $pattern = $local.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
     $expandedTop = $next.Current.BoundingRectangle.Top
-    $gap = 6 * $scale
+    $gap = 10 * $scale
     foreach ($action in 'Collapse','Expand') {
         $positions = [Collections.Generic.List[double]]::new()
         $positions.Add($next.Current.BoundingRectangle.Top)
@@ -263,9 +263,9 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     foreach ($width in 920,480) {
         # The standard catalog overflows this height with Local expanded, but fits with it collapsed.
         if ($width -eq 480) {
-            ResizeAcrossSidebarThreshold $width 410
+            ResizeAcrossSidebarThreshold $width 350
             $toggle.Toggle()
-        } else { ResizeFixtureInDips $width 410 }
+        } else { ResizeFixtureInDips $width 350 }
         $browser = WaitFor 'visible machine browser' { $b = FindId MachineBrowser; if ($b -and !$b.Current.IsOffscreen) { $b } }
         $scroll = $browser.GetCurrentPattern([ScrollPattern]::Pattern)
         [void](WaitFor 'overflowing machine groups' { $scroll.Current.VerticallyScrollable })

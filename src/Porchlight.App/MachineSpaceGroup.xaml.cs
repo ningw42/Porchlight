@@ -1,8 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Media;
 using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
@@ -16,7 +14,6 @@ public sealed partial class MachineSpaceGroup : UserControl
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
     internal SpaceId? SelectedSpaceId => (Spaces.SelectedItem as ListViewItem)?.Tag as SpaceId?;
 
-    ToggleButton? NativeHeader { get; set; }
     internal bool CanCreateSpace
     {
         set
@@ -29,7 +26,8 @@ public sealed partial class MachineSpaceGroup : UserControl
     public MachineSpaceGroup()
     {
         InitializeComponent();
-        Spaces.IsItemClickEnabled = true;
+        Group.Loaded += (_, _) => Bindings.Update(); // The header toggle is a template child.
+        Group.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) => UpdateDisclosure());
         // For an explicit ListViewItem, ItemClick reports its content, not the container.
         Spaces.ItemClick += (_, e) =>
         {
@@ -37,14 +35,7 @@ public sealed partial class MachineSpaceGroup : UserControl
         };
     }
 
-    void HeaderLoaded(object sender, RoutedEventArgs e)
-    {
-        // Observe the whole native header, including the chevron outside our header content.
-        DependencyObject? parent = VisualTreeHelper.GetParent((DependencyObject)sender);
-        while (parent is not null && parent is not ToggleButton) parent = VisualTreeHelper.GetParent(parent);
-        NativeHeader = parent as ToggleButton;
-        Bindings.Update();
-    }
+    double CaptionOpacity(Visibility refresh, double opacity) => refresh == Visibility.Visible ? 1 - opacity : 1;
 
     bool KeyboardFocused(FocusState state) => state == FocusState.Keyboard;
 
@@ -59,6 +50,8 @@ public sealed partial class MachineSpaceGroup : UserControl
             Machine = machine;
             AutomationProperties.SetAutomationId(StackButton, $"MachineBackstage-{machine.Id.Value}");
             AutomationProperties.SetName(CreateSpaceButton, $"Create space on {machine.DisplayName}");
+            AutomationProperties.SetAutomationId(RefreshMachineButton, $"RefreshMachine-{machine.Id.Value}");
+            AutomationProperties.SetName(RefreshMachineButton, $"Reconnect {machine.DisplayName}");
             MachineName.Text = machine.DisplayName;
             StateLabel.Text = machine.StatusLabel;
             StateLabel.Visibility = machine.State == MachineState.Connected ? Visibility.Collapsed : Visibility.Visible;
@@ -72,6 +65,7 @@ public sealed partial class MachineSpaceGroup : UserControl
             ToolTipService.SetToolTip(Indicator, machine.OfflineGuidance ?? "Connected");
             AutomationProperties.SetName(Group, $"{machine.DisplayName}, {StateLabel.Text}");
             AutomationProperties.SetAutomationId(Group, $"MachineGroup-{machine.Id.Value}");
+            Group.Tag = $"MachineGroupHeader-{machine.Id.Value}";
             AutomationProperties.SetName(Spaces, $"Spaces on {machine.DisplayName}");
             AutomationProperties.SetAutomationId(Spaces, $"Spaces-{machine.Id.Value}");
         }
@@ -110,8 +104,18 @@ public sealed partial class MachineSpaceGroup : UserControl
             if (space.Id == selected) active = row;
         }
         Spaces.SelectedItem = active;
-        Spaces.Visibility = spaces.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Disclosure.Visibility = Spaces.Visibility = spaces.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    void SpaceSelectionChanged(object sender, SelectionChangedEventArgs e) => SpaceChanged?.Invoke(this);
+    void UpdateDisclosure()
+    {
+        Chevron.Angle = Group.IsExpanded ? 90 : 0;
+        CurrentMark.Visibility = !Group.IsExpanded && SelectedSpaceId != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void SpaceSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateDisclosure();
+        SpaceChanged?.Invoke(this);
+    }
 }

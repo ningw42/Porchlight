@@ -144,7 +144,7 @@
             </controls:SegmentedItem>
           </controls:Segmented>
           <ScrollViewer x:Name="MachineBrowser" Grid.Row="1" Visibility="{x:Bind SpacesMode.IsSelected, Mode=OneWay}" AutomationProperties.Name="Machines" Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-            <StackPanel x:Name="MachineGroups" Spacing="6" />
+            <StackPanel x:Name="MachineGroups" Padding="0,2,0,0" Spacing="10" />
           </ScrollViewer>
           <ScrollViewer x:Name="AgentRoster" Grid.Row="1" AutomationProperties.Name="Active agents" Visibility="{x:Bind AgentsMode.IsSelected, Mode=OneWay}"
                         Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
