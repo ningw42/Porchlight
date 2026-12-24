@@ -114,7 +114,7 @@ if (!$env:HC_TERMINAL_SOCKET) { throw 'Pass the exact local Windows core pipe to
 pwsh -NoProfile -File .\tests\smoke\RealAttach.ps1 -Pipe $env:HC_TERMINAL_SOCKET
 ```
 
-**Cold start ([RealColdStart.ps1](smoke/RealColdStart.ps1)):** Starts an installed local `herdr-core` inside an isolated scratch `HC_SESSION` / `XDG_*` environment, verifies Porchlight transitions through `"Starting herdr-core…"` to a connected Local machine, confirms the daemon survives window close, and stops only that verified scratch daemon on cleanup (retaining `%TEMP%\porchlight-coldstart-*` if teardown is uncertain):
+**Cold start ([RealColdStart.ps1](smoke/RealColdStart.ps1)):** Starts an installed local `herdr-core` inside an isolated scratch `HC_SESSION` / `XDG_*` environment, verifies Porchlight transitions through `"Starting herdr-core…"` to `"<Windows hostname>, connected"` with the original casing, confirms the daemon survives window close, and stops only that verified scratch daemon on cleanup (retaining `%TEMP%\porchlight-coldstart-*` if teardown is uncertain):
 
 ```powershell
 pwsh -NoProfile -File .\tests\smoke\RealColdStart.ps1

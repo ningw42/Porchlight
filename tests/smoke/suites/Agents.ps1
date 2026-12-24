@@ -135,8 +135,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     })
     SelectMode AgentsMode
     $agent = WaitFor 'initial agent row after switching modes' { FindId AgentRow-session/core-local/t76 }
-    if ($agent.Current.Name -cne 'Needs input, work sibling, Pi, Local · Work') { throw 'Wrong initial agent context' }
-    CheckPrompt $agent $null 'Local · Work'
+    if ($agent.Current.Name -cne "Needs input, work sibling, Pi, $localHostName · Work") { throw 'Wrong initial agent context' }
+    CheckPrompt $agent $null "$localHostName · Work"
     ActivateFixtureWindow
     $stack = FindId AgentBackstage-session/core-local/t76
     if ($CheckFocus) {
@@ -157,7 +157,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     SendFixtureKey $root Escape
     [void](WaitFor 'agent picker closed' { !(FindId BackstageSearch) })
     SendCatalogEdit move-t76 -NoWait
-    [void](WaitFor 'agent move to Tools' { $agent.Current.Name -ceq 'Needs input, work sibling, Pi, Local · Tools' } -FastPoll)
+    [void](WaitFor 'agent move to Tools' { $agent.Current.Name -ceq "Needs input, work sibling, Pi, $localHostName · Tools" } -FastPoll)
     # Once the new roster is visible, do not wait for a second repaint to catch the strip up.
     if ((FindId TerminalTab-tab/core-local/t76) -or (FindId SpaceBackstage) -or
         (FindId AgentBackstage-session/core-local/t76).Current.Name -cne 'Agent Backstage, 1' -or
@@ -170,7 +170,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'focused row and icon tooltip follow the new program to Working' {
         $group = FindId AgentGroup-Working
         $group -and (FindId AgentRow-session/core-local/t76 $group) -and $icon.Current.Name -ceq 'Codex' -and
-            $agent.Current.Name -ceq 'Working, work sibling, Codex, Local · Tools' -and (!$CheckFocus -or $agent.Current.HasKeyboardFocus)
+            $agent.Current.Name -ceq "Working, work sibling, Codex, $localHostName · Tools" -and (!$CheckFocus -or $agent.Current.HasKeyboardFocus)
     })
     if ($CheckFocus) {
         $header = FindId AgentGroupHeader-Working
@@ -181,10 +181,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'collapsed working agent' { !(FindId AgentRow-session/core-local/t76) -and !(FindId AgentEmpty) })
     SendAgentEvent status t76 @{status=@{app='pi'; state='blocked'; kind='question'}}
     [void](WaitFor 'prompt replaces the empty Working group' { !(FindId AgentGroup-Working) -and (FindId AgentGroup-NeedsInput) })
-    CheckPrompt $agent Question 'Local · Tools'
+    CheckPrompt $agent Question "$localHostName · Tools"
     SendAgentEvent status t76 @{status=@{app='pi'; state='blocked'; kind='auth'}}
     [void](WaitFor 'prompt changes to Auth' { $agent.Current.Name -clike 'Needs input: Auth,*' })
-    CheckPrompt $agent Auth 'Local · Tools'
+    CheckPrompt $agent Auth "$localHostName · Tools"
     if ($CheckFocus) {
         $agent.SetFocus()
         [void](WaitFor 'focus before moving into a collapsed group' { $agent.Current.HasKeyboardFocus })
@@ -245,7 +245,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             $headers[2].Current.BoundingRectangle.Top -lt $headers[3].Current.BoundingRectangle.Top
     })
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
-    if ($rows[0].Current.Name -cne 'Needs input: Permission, build logs, Codex, Local · Tools' -or
+    if ($rows[0].Current.Name -cne "Needs input: Permission, build logs, Codex, $localHostName · Tools" -or
         $rows[1].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or (FindId $childId)) { throw "Wrong agent descriptions: $($rows.Current.Name)" }
     # UIA exposes the clipped viewport while the newly visible sidebar is being arranged.
     [void](WaitFor 'settled agent rows with 16-DIP sidebar insets' {
@@ -267,7 +267,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $gap = $headers[$i].Current.BoundingRectangle.Top - $rows[$i - 1].Current.BoundingRectangle.Bottom
         if ([Math]::Abs($gap - 10 * $scale) -gt 1) { throw "Expected 10 DIP group spacing, got $gap px at scale $scale" }
     }
-    CheckPrompt $rows[0] Permission 'Local · Tools'
+    CheckPrompt $rows[0] Permission "$localHostName · Tools"
     foreach ($row in $rows) {
         if ([Math]::Abs($row.Current.BoundingRectangle.Height - $rows[0].Current.BoundingRectangle.Height) -gt 1) {
             throw 'All four states must have the same two-line row height'
@@ -285,7 +285,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             [PropertyCondition]::new([AutomationElement]::NameProperty, $app)))
         if ($captions.Count -ne [int]($title.Name -ceq $app)) { throw "Duplicate app caption for $app" }
     }
-    if ($rows[4].Current.Name -cne 'Idle, Pi, Local · Personal' -or !(AgentText $rows[4] Pi) -or (FindId AgentBackstage-session/core-local/t80)) {
+    if ($rows[4].Current.Name -cne "Idle, Pi, $localHostName · Personal" -or !(AgentText $rows[4] Pi) -or (FindId AgentBackstage-session/core-local/t80)) {
         throw 'A title matching the app must appear only once, with no empty Backstage button'
     }
     CheckSwitcherLayout $rows[0] 2 $scale

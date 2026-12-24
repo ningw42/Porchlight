@@ -21,7 +21,9 @@ public class SpaceLayoutTests
         var dir = s.Directory;
         var local = dir.Machines.Single(m => m.IsLocal);
         var remote = dir.Machines.Single(m => !m.IsLocal);
-        Assert.AreEqual("Local", local.DisplayName); Assert.AreEqual("studio", remote.DisplayName);
+        Assert.AreEqual("test", local.Name);
+        Assert.AreEqual(System.Net.Dns.GetHostName(), local.DisplayName);
+        Assert.AreEqual("studio", remote.DisplayName);
         CollectionAssert.AreEqual(new[] { "Review", "Porchlight", "Empty" }, dir.SpacesFor(local).Select(s => s.DisplayName).ToArray());
         CollectionAssert.AreEqual(new[] { "t1", "t2" }, dir.TerminalsIn(local, new("sp1", "Review")).Select(t => t.Address).ToArray());
         Assert.AreEqual("t3", dir.TerminalsIn(local, new("sp2", "Porchlight")).Single().Address);

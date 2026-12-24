@@ -88,8 +88,8 @@ function CheckUnavailable($button) {
 }
 function CheckCreateBlocked {
     CheckUnavailable (FindId AddButton (FindId TerminalTabs))
-    CheckUnavailable (SpaceButton Local)
-    CheckUnavailable (SpaceButton studio)
+    CheckUnavailable (SpaceButton core-local $localHostName)
+    CheckUnavailable (SpaceButton core-studio studio)
 }
 function CheckTabsAndPane($terminals, $address) {
     $label = $terminals[$address]
@@ -112,13 +112,16 @@ function CheckLateCreate($terminals, $address) {
 
 # Arm exactly one shell request before invoking the real control in this client.
 function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
-    $on = if ($machine -ceq 'studio') { 'core-studio' }
-    $address = if ($on) { "$machine/$id" } else { $id }
+    $on = if ($machine -ceq 'core-studio') { $machine }
+    $address = if ($on) { "studio/$id" } else { $id }
     $route = if ($on) { "$on/$id" } else { $id }
     $button = if ($space) {
         WaitFor 'tab strip AddButton' { FindId AddButton (FindId TerminalTabs) }
     } else {
-        WaitFor "Create space on $machine" { $b = SpaceButton $machine; if ($b -and $b.Current.IsEnabled) { $b } }
+        WaitFor "Create space on $machine" {
+            $b = SpaceButton $machine
+            if ($b -and $b.Current.IsEnabled) { $b }
+        }
     }
     $state.runSpace = $null
     $state.expectRun = @{ on=$on; route=$route; address=$address; cwd=$cwd; space=$space; ackFirst=$ackFirst.IsPresent }
@@ -233,12 +236,6 @@ function CheckHeaderAction($machine, $previousTabStop) {
         if ($stack.Current.Name -cne 'Machine Backstage, 1' -or [Math]::Abs($live.Height - 20 * $scale) -gt 1 -or
             [Math]::Abs($live.Left - $name.Right - 5 * $scale) -gt 1 -or $live.Right -gt $button.Left -or
             (HeaderContrast $button 4 12) -gt 24) { throw "Expected inline Backstage and hidden +: $name, $live, $button" }
-        if ($machine -eq 'core-local') {
-            if ($name.Width -gt 40 * $scale) { throw "Backstage does not hug the short name: $name" }
-        } elseif ([Math]::Abs($button.Left - $live.Right - 6 * $scale) -gt 1 -or
-            $live.Width -ne (FindId MachineBackstage-core-local).Current.BoundingRectangle.Width) {
-            throw "Long name clipped Backstage: $live before $button"
-        }
         $rest = HeaderContrast $live 6 16
     }
 
@@ -336,9 +333,19 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         SelectSpace core-local Work $localWork ($startupTerminal ?? 't74')
         CheckActiveMark $studio $false
         if (IsExpanded core-studio) { throw 'Moving selection reopened studio' }
+        # Compare the same Backstage stack before and after a fixture-controlled rename.
+        CheckHeaderAction core-studio RefreshMachine-core-offline
+        $shortName = (FindId MachineName $studio).Current.BoundingRectangle
+        if ($shortName.Width -gt 40 * $scale) { throw "Backstage does not hug the short studio name: $shortName" }
+        $shortStack = (FindId MachineBackstage-core-studio $studio).Current.BoundingRectangle
         SendMachineEdit rename core-studio -Name production-eu-west-long-machine
         [void](WaitFor 'long remote name' { $studio.Current.Name -ceq 'production-eu-west-long-machine, connected' })
         CheckHeaderAction core-studio RefreshMachine-core-offline
+        $longStack = (FindId MachineBackstage-core-studio $studio).Current.BoundingRectangle
+        $button = (SpaceButton core-studio production-eu-west-long-machine).Current.BoundingRectangle
+        if ([Math]::Abs($button.Left - $longStack.Right - 6 * $scale) -gt 1 -or $longStack.Width -ne $shortStack.Width) {
+            throw "Long name clipped Backstage: $longStack before $button"
+        }
         (Pattern MachineBackstage-core-studio ([InvokePattern]::Pattern)).Invoke()
         [void](WaitFor 'machine picker without expanding studio' { (FindId BackstageSearch) -and !(IsExpanded core-studio) })
     }
@@ -392,7 +399,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $ringCondition = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ProgressBar)
     $machineHeaders = @(
-        @{ id='core-local';  name='Local';  expectedState='connected' }
+        @{ id='core-local';  name=$localHostName; expectedState='connected' }
         @{ id='core-studio'; name='studio'; expectedState='connected' }
         @{ id='core-extra';  name='extra';  expectedState='needs login' }
     ) + $extraMachines
@@ -408,13 +415,15 @@ Invoke-SmokeFixture -BeforeConnect {
         $connected = $m.expectedState -ceq 'connected'
         $connecting = $m.expectedState -ceq 'connecting'
         $label = FindId StateLabel $group
+        $create = SpaceButton $m.id $m.name
         if ($connected) {
+            if (!$create.Current.IsEnabled) { throw "Missing create action on $($m.id)" }
             if ($label) { throw "Connected machine $($m.id) should not have a state caption" }
         } else {
             if (!$label -or $label.Current.Name -cne $m.expectedState) {
                 throw "Missing or wrong state caption for $($m.id): '$($label.Current.Name)'"
             }
-            CheckUnavailable (SpaceButton $m.name) # non-connected: no launch armed in the peer
+            CheckUnavailable $create # non-connected: no launch armed in the peer
         }
         $machineName = WaitFor "visible MachineName for $($m.id)" {
             $n = FindId MachineName $group
@@ -450,12 +459,12 @@ Invoke-SmokeFixture -BeforeConnect {
         $dialing.Current.Name -ceq 'dialing, connected' -and (SpaceItem core-dialing 'Saved on dialing') -and
             $missing.Current.Name -ceq 'missing, unavailable'
     })
-    if ((FindId StateLabel $dialing) -or !(SpaceButton dialing).Current.IsEnabled -or
+    if ((FindId StateLabel $dialing) -or !(SpaceButton core-dialing dialing).Current.IsEnabled -or
         (FindId StateLabel $missing).Current.Name -cne 'unavailable' -or
         $dialing.FindFirst('Descendants', $ringCondition) -or $missing.FindFirst('Descendants', $ringCondition)) {
         throw 'Settled routes must clear their rings and show the corresponding caption and controls'
     }
-    CheckUnavailable (SpaceButton missing)
+    CheckUnavailable (SpaceButton core-missing missing)
     CheckScope core-local Work $localWork $startupTerminal
     if (IsExpanded core-extra) { throw 'Machine refresh reset expansion' }
     if ($CheckFocus -and !(FindId SettingsButton).Current.HasKeyboardFocus) { throw 'Machine refresh moved keyboard focus' }
@@ -504,7 +513,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Ack first: local t73 already exists in sp1 and a different studio tab appears in sp1.
     # Neither is the returned studio/t73; do not even detach the current terminal view yet.
-    ClickCreate studio t73 '/work/sibling' sp1 -ackFirst
+    ClickCreate core-studio t73 '/work/sibling' sp1 -ackFirst
     $remoteWork['core-studio/t83'] = 'studio/t83 · other shell'
     CheckLateCreate $remoteWork core-studio/t74
 
@@ -521,7 +530,7 @@ Invoke-SmokeFixture -BeforeConnect {
     }
     SendCatalogEdit confirm-after-navigation -NoWait
     # Fence on the launch completing, not just the earlier UI selection of t76.
-    [void](WaitFor 'creation unblocked after the exact event' { (SpaceButton Local).Current.IsEnabled })
+    [void](WaitFor 'creation unblocked after the exact event' { (SpaceButton core-local $localHostName).Current.IsEnabled })
     $remoteWork['core-studio/t73'] = 'studio/t73 · fixture shell'
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
     $strip = FindId TerminalTabs
@@ -535,7 +544,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Event first: a new sidebar space can appear before the run acknowledgement, without selecting it.
     $localDraft = @{ t81='t81 · fixture shell' }
-    ClickCreate Local t81 'C:/fixture/Local Draft'
+    ClickCreate core-local t81 'C:/fixture/Local Draft'
     [void](WaitFor 'local space named for its first terminal cwd' { SpaceItem core-local 'Local Draft' })
     CheckScope core-studio 'Renamed Work' $remoteWork core-studio/t76
     SendCatalogEdit confirm-create -NoWait
@@ -543,7 +552,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Event first, late ack, no navigation: add a tab without reopening its collapsed machine.
     ExpandGroup core-local $false
-    ClickCreate Local t82 'C:/fixture/second pane' $state.runSpace
+    ClickCreate core-local t82 'C:/fixture/second pane' $state.runSpace
     $localDraft.t82 = 't82 · fixture shell'
     CheckLateCreate $localDraft t81
     SendCatalogEdit confirm-create -NoWait
@@ -558,7 +567,7 @@ Invoke-SmokeFixture -BeforeConnect {
 
     # Click the collapsed studio header while the local twin is active. Only studio/t82 may attach.
     ExpandGroup core-studio $false
-    ClickCreate studio t82 '/work/Studio Draft'
+    ClickCreate core-studio t82 '/work/Studio Draft'
     CheckScope core-local 'second pane' $localDraft t82
     if (IsExpanded core-studio) { throw 'Invoking Create space toggled the machine before confirmation' }
     SendCatalogEdit confirm-create -NoWait

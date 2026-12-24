@@ -68,8 +68,8 @@ function CreationMatches($button, $expected) {
 }
 function CheckControls($space, $tab, $close) {
     [void](WaitFor "create space=$space, add tab=$tab, close=$close" {
-        (CreationMatches (SpaceButton Zephyr) $space) -and (CreationMatches (SpaceButton Alpine) $space) -and
-            (CreationMatches (SpaceButton Mesa) $false) -and (CreationMatches (FindId AddButton (FindId TerminalTabs)) $tab) -and
+        (CreationMatches (SpaceButton 'z:9' Zephyr) $space) -and (CreationMatches (SpaceButton 'a:1' Alpine) $space) -and
+            (CreationMatches (SpaceButton 'k:0' Mesa) $false) -and (CreationMatches (FindId AddButton (FindId TerminalTabs)) $tab) -and
             (Available (CloseGlyph 'z@nine')) -eq $close -and (Available (CloseGlyph 'a@two')) -eq $close
     })
 }
@@ -366,8 +366,8 @@ Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'ambe
     CheckPane 'z@nine' 'olive:7'
     Step space-close
     CheckControls $true $false $true
-    (SpaceButton Zephyr).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
-    [void](WaitFor 'pending space' { !(SpaceButton Zephyr) })
+    (SpaceButton 'z:9' Zephyr).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor 'pending space' { !(SpaceButton 'z:9' Zephyr) })
     Step refuse-space
     [void](WaitFor 'safe space refusal' { (FindId Status).Current.Name -ceq 'Space quota reached.' })
     CheckPane 'z@nine' 'olive:7'
@@ -396,8 +396,8 @@ Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'ambe
     CheckPane 'a@two' 'amber:4'
 
     $group = CollapseMachine 'a:1'
-    (SpaceButton Alpine).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
-    [void](WaitFor 'pending Alpine space' { !(SpaceButton Alpine) })
+    (SpaceButton 'a:1' Alpine).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor 'pending Alpine space' { !(SpaceButton 'a:1' Alpine) })
     Step create-space
     CheckPane 's@first' 'fern:3'
     [void](WaitFor 'confirmed Alpine space expanded and selected' {
@@ -489,7 +489,7 @@ Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -ExpectedNotification
     Step offline
     [void](WaitFor 'adapter guidance for offline launch target' {
         (FindId Status).Current.Name -ceq 'Wait for Mesa.' -and !(FindId TerminalTabs).Current.IsEnabled -and
-            !(Available (SpaceButton Mesa)) -and !(FindId AddButton (FindId TerminalTabs))
+            !(Available (SpaceButton 'k:0' Mesa)) -and !(FindId AddButton (FindId TerminalTabs))
     })
     SelectItem Space-z:work
     CheckPane 'z@nine' 'olive:7'

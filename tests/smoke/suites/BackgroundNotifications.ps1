@@ -47,7 +47,7 @@ try {
         SendAgentEvent status t75 @{status=@{app='pi'; state='blocked'; kind='auth'; msg='private-message'; title='private-status-title'}}
         $entry = WaitFor 'flushed background prompt' { Read-RecordedToast 'session/core-local/t75' }
         if ($entry.kind -cne 'NeedsInput' -or $entry.sound -cne 'Reminder' -or
-            $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne 'Local' -or $entry.spaceName -cne 'Personal') {
+            $entry.requestedInput -cne 'Auth' -or $entry.app -cne 'Pi' -or $entry.machineName -cne $localHostName -or $entry.spaceName -cne 'Personal') {
             throw 'Wrong background notification for the local prompt'
         }
         SendCatalogEdit background-turn -NoWait
@@ -62,7 +62,7 @@ try {
         })
         $button = WaitFor 'local prompt already in the card while away' {
             $b = FindId ActivateNotice
-            if ($b.Current.Name -ceq 'Pi · Needs input: Auth, π - ScopeJobs, Local · Personal') { $b }
+            if ($b.Current.Name -ceq "Pi · Needs input: Auth, π - ScopeJobs, $localHostName · Personal") { $b }
         }
         [void][PorchlightChrome]::ShowWindowAsync($hwnd, 4) # SW_SHOWNOACTIVATE
         [void](WaitFor 'restoring the main window clears toasts without taking focus from Settings' {

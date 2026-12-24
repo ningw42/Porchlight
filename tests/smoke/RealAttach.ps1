@@ -8,6 +8,7 @@ param(
     [ValidateSet('ARM64','x64')][string]$Platform = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 )
 $ErrorActionPreference = 'Stop'
+$localHostName = [System.Net.Dns]::GetHostName()
 $exe = & "$PSScriptRoot/Resolve-PorchlightExe.ps1" -Platform $Platform -Configuration $Configuration
 $program = (Resolve-Path "$PSScriptRoot/program.py").Path
 $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
@@ -53,7 +54,7 @@ function Find($property,$value) {
 }
 function WindowShowsCore {
     $group=Find $aid "MachineGroup-$($hello.core.id)"
-    $group -and $group.Current.ProcessId -eq $viewer.Id -and $group.Current.Name -ceq 'Local, connected' -and
+    $group -and $group.Current.ProcessId -eq $viewer.Id -and $group.Current.Name -ceq "$localHostName, connected" -and
         !$group.Current.IsOffscreen -and !$group.Current.BoundingRectangle.IsEmpty
 }
 function FindFixtureTab {

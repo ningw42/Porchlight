@@ -114,10 +114,14 @@ function ActivateFixtureWindow {
 function Pattern($id, $pattern) {
     (WaitFor $id { FindId $id }).GetCurrentPattern($pattern)
 }
-function SpaceButton($machine) {
-    $root.FindFirst('Descendants', [AndCondition]::new(
-        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button),
-        [PropertyCondition]::new([AutomationElement]::NameProperty, "Create space on $machine")))
+function SpaceButton($machineId, $expectedName) {
+    $header = FindId "MachineGroupHeader-$machineId"
+    if (!$header) { return }
+    $button = FindId CreateSpaceButton $header
+    if ($button -and $expectedName -and $button.Current.Name -cne "Create space on $expectedName") {
+        throw "Wrong create action on ${machineId}: $($button.Current.Name)"
+    }
+    $button
 }
 function SpaceItem($machine, $space) {
     $list = FindId "Spaces-$machine"

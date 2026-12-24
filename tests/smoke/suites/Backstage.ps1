@@ -80,7 +80,7 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'local execution cue in remote agent picker' {
         $row = @(Results)[0]
         $row -and $row.Current.Name -ceq 'local helper, t85' -and
-            (HasExecutionBadge $row LocalExecutionIcon Local)
+            (HasExecutionBadge $row LocalExecutionIcon $localHostName)
     })
     SendFixtureKey $root Escape
 }

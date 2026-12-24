@@ -18,6 +18,7 @@ if ($MeasureSwitchTabs -and ($CheckSidebarPixels -or $PSBoundParameters.Contains
     throw 'Run -MeasureSwitchTabs separately from -Suite or -CheckSidebarPixels.'
 }
 $exePath = (Get-Item -LiteralPath $Exe).FullName
+$localHostName = [System.Net.Dns]::GetHostName()
 . "$PSScriptRoot/fixture/Viewer.ps1"
 . "$PSScriptRoot/fixture/NotificationRegistration.ps1"
 $mainWindowLaunches = [Collections.Generic.List[object]]::new()
