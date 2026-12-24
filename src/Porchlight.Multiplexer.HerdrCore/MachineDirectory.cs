@@ -1,4 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 
 namespace Porchlight.Multiplexer.HerdrCore;
@@ -22,8 +24,24 @@ internal sealed record Machine(string Id, string Name, string State, bool IsLoca
     internal string? RouteAlias => IsLocal ? null : Name;
     internal TerminalRef? ResolveAddress(string? address) => address != null && LiveTerminal.IsAddress(address) && LiveTerminal.AliasOf(address) == RouteAlias
         ? new(Id, LiveTerminal.LocalIdOf(address)) : null;
-    // The Windows hostname preserves casing that the gateway alias and NetBIOS name lose.
-    public string DisplayName { get; } = IsLocal ? System.Net.Dns.GetHostName() : Name;
+    public string DisplayName => IsLocal ? LocalMachineName.Value : Name;
+}
+
+internal static class LocalMachineName
+{
+    // The Windows DNS hostname preserves casing that the gateway alias and NetBIOS name lose.
+    public static string Value { get; } = Resolve(Dns.GetHostName);
+
+    internal static string Resolve(Func<string> getHostName)
+    {
+        try
+        {
+            var name = getHostName();
+            if (!string.IsNullOrWhiteSpace(name)) return name;
+        }
+        catch (SocketException) { } // A missing display label must not prevent connecting.
+        return "Local";
+    }
 }
 
 internal sealed record TerminalSpace(string Id, string DisplayName)

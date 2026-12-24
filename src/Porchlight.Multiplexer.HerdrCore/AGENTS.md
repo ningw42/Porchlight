@@ -17,7 +17,8 @@
 
 - Use core machine IDs, never aliases. The gateway forbids `/` in machine IDs; a space key is `<machine>/<space>` (the space may contain slashes). Tab and session keys are `tab/<machine>/<local>` and `session/<machine>/<local>`. Use these tokens verbatim for automation; only this adapter may interpret them.
 - Resolve inbound terminal and `parent` addresses through the confirmed roster to `TerminalRef(MachineId, LocalId)`. Bare `tN` names Local; an ID or alias can qualify any machine, including Local. Reject ambiguous rosters.
-- Keep startup `ResolveAddress` alias-only for remotes and bare for Local. Display the execution machine’s current alias.
+- Keep startup `ResolveAddress` alias-only for remotes and bare for Local. Use `herdr-core` names and IDs for routing, never display labels.
+- Display the local machine’s Windows DNS hostname with its original casing (`Local` if unavailable or blank). Display each remote machine’s current `herdr-core` alias.
 - Pin `terminal.*`, `machine.exec` and `doc.*` requests to remote IDs, omit `on` on Local, and validate attach grants against the requested or current alias of that ID. Inbound `doc` events identify remotes by alias.
 - Retain layouts by machine ID across connected renames. Cache checkout names by machine ID and folder only while the folder stays visible.
 
