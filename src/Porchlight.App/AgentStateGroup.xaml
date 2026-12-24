@@ -62,14 +62,6 @@
       </ControlTemplate>
     </local:ReflowExpander.Template>
     <VisualStateManager.VisualStateGroups>
-      <VisualStateGroup x:Name="CountStyles">
-        <VisualState x:Name="AttentionCount">
-          <VisualState.Setters>
-            <Setter Target="Pill.BorderThickness" Value="1" />
-            <Setter Target="Pill.Padding" Value="5,0" />
-          </VisualState.Setters>
-        </VisualState>
-      </VisualStateGroup>
       <VisualStateGroup x:Name="AgentStates">
         <VisualState x:Name="NeedsInput">
           <VisualState.Setters>
@@ -78,6 +70,7 @@
             <Setter Target="Label.Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
             <Setter Target="Count.Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
             <Setter Target="Pill.Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}" />
+            <Setter Target="Pill.BorderBrush" Value="{ThemeResource SystemControlForegroundTransparentBrush}" />
           </VisualState.Setters>
         </VisualState>
         <VisualState x:Name="Done">
@@ -87,6 +80,7 @@
             <Setter Target="Label.Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
             <Setter Target="Count.Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
             <Setter Target="Pill.Background" Value="{ThemeResource SystemFillColorSuccessBackgroundBrush}" />
+            <Setter Target="Pill.BorderBrush" Value="{ThemeResource SystemControlForegroundTransparentBrush}" />
           </VisualState.Setters>
         </VisualState>
         <VisualState x:Name="Working">
@@ -114,9 +108,10 @@
         </Grid>
         <TextBlock x:Name="Label" Grid.Column="2" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
                    TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-        <Border x:Name="Pill" Grid.Column="3" CornerRadius="99" VerticalAlignment="Center"
-                BackgroundSizing="OuterBorderEdge" BorderBrush="{ThemeResource SystemControlForegroundTransparentBrush}">
-          <TextBlock x:Name="Count" FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+        <!-- Reserve the same inset for every count. Only attention badges get a High Contrast outline. -->
+        <Border x:Name="Pill" Grid.Column="3" Padding="5,0" BorderThickness="1" CornerRadius="99"
+                VerticalAlignment="Center" BackgroundSizing="OuterBorderEdge">
+          <TextBlock x:Name="Count" FontSize="12" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </Border>
       </Grid>
     </Expander.Header>

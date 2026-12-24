@@ -61,9 +61,22 @@ function AgentText($row, $text) {
         [PropertyCondition]::new([AutomationElement]::NameProperty, $text)))
 }
 
-function HeaderShows($header, $label, $count) {
+function ExpandedAgentHeaders($roster) {
+    foreach ($status in 'NeedsInput','Done','Working','Idle') {
+        $group = WaitFor "$status group" { FindId "AgentGroup-$status" $roster }
+        if ($group.GetCurrentPattern([ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -ne 'Expanded') {
+            throw "Expected expanded $status group"
+        }
+        FindId "AgentGroupHeader-$status" $group
+    }
+}
+
+function HeaderCountBounds($header, $label, $count) {
+    if ($header.Current.Name -cne "$label, $count") { return }
     $value = AgentText $header "$count"
-    $header.Current.Name -ceq "$label, $count" -and $value -and !$value.Current.IsOffscreen -and !$value.Current.BoundingRectangle.IsEmpty
+    if (!$value -or $value.Current.IsOffscreen) { return }
+    $bounds = $value.Current.BoundingRectangle
+    if (!$bounds.IsEmpty) { $bounds }
 }
 
 function CheckPrompt($row, $kind, $context) {
@@ -223,16 +236,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $found = @(AgentButtons)
         if ($found.Count -eq 6) { $found }
     }
-    $headers = foreach ($status in 'NeedsInput','Done','Working','Idle') {
-        $group = FindId "AgentGroup-$status" $roster
-        if (!$group -or $group.GetCurrentPattern([ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -ne 'Expanded') {
-            throw "Expected expanded $status group"
-        }
-        FindId "AgentGroupHeader-$status" $group
-    }
+    $headers = ExpandedAgentHeaders $roster
     [void](WaitFor 'visible group counts in priority order' {
-        (HeaderShows $headers[0] 'Needs input' 1) -and (HeaderShows $headers[1] Done 1) -and
-            (HeaderShows $headers[2] Working 1) -and (HeaderShows $headers[3] Idle 3) -and !(FindId AgentEmpty) -and
+        (HeaderCountBounds $headers[0] 'Needs input' 1) -and (HeaderCountBounds $headers[1] Done 1) -and
+            (HeaderCountBounds $headers[2] Working 1) -and (HeaderCountBounds $headers[3] Idle 3) -and !(FindId AgentEmpty) -and
             $headers[0].Current.BoundingRectangle.Top -lt $headers[1].Current.BoundingRectangle.Top -and
             $headers[1].Current.BoundingRectangle.Top -lt $headers[2].Current.BoundingRectangle.Top -and
             $headers[2].Current.BoundingRectangle.Top -lt $headers[3].Current.BoundingRectangle.Top
@@ -299,7 +306,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $header.Toggle()
     [void](WaitFor 'only Working collapses, leaving its count and the selected pane intact' {
         $working.Current.ExpandCollapseState -eq 'Collapsed' -and $header.Current.ToggleState -eq 'Off' -and
-            (HeaderShows $headers[2] Working 1) -and
+            (HeaderCountBounds $headers[2] Working 1) -and
             ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[0,1,3,4,5] -join ',') -and !$state.roots.Count
     })
     [void](WaitForWithDetail '10 DIP gap between collapsed Working and Idle' {
@@ -310,7 +317,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     })
     SendCatalogEdit agent-resumed -NoWait
     [void](WaitFor 'Needs input empties and collapsed Working gains its second member' {
-        (HeaderShows $headers[2] Working 2) -and $working.Current.ExpandCollapseState -eq 'Collapsed' -and
+        (HeaderCountBounds $headers[2] Working 2) -and $working.Current.ExpandCollapseState -eq 'Collapsed' -and
             !(FindId AgentGroupHeader-NeedsInput) -and !(FindId AgentGroup-NeedsInput) -and
             ((AgentButtons).Current.AutomationId -join ',') -ceq ($order[1,3,4,5] -join ',') -and
             (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and (VisibleBadge).Current.Name -ceq '1'
@@ -327,7 +334,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern $parentId ([InvokePattern]::Pattern)).Invoke()
     [void](WaitFor 'exact remote pane, read state and pinned seen write' {
         $row = FindId $parentId (FindId AgentGroup-Idle)
-        !(FindId AgentGroup-Done) -and !(FindId AgentGroupHeader-Done) -and (HeaderShows $headers[3] Idle 4) -and
+        !(FindId AgentGroup-Done) -and !(FindId AgentGroupHeader-Done) -and (HeaderCountBounds $headers[3] Idle 4) -and
             $agentsMode.Current.IsSelected -and (PaneMatches core-studio/t76 $remoteWork['core-studio/t76']) -and !$state.expectSeen -and
             $row.Current.Name -ceq 'Idle, remote sibling, Pi, studio · Work' -and $row.Current.ItemStatus -ceq 'Current terminal' -and
             (FindId AgentsMode).Current.Name -ceq 'Agents' -and !(VisibleBadge)
@@ -381,6 +388,64 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         (FindId AgentEmpty).Current.Name -ceq 'No active agents' -and
             !(FindId AgentRoster).Current.IsEnabled -and !(FindId $childId) -and !(VisibleBadge)
     })
+}
+
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    ResizeFixtureInDips 920 700
+    $state.extraTargets = @{
+        t77 = @{ address='t77'; state='live'; status=@{app='pi'; state='blocked'} }
+        t78 = @{ address='t78'; state='live'; turn=2; labels=@{'porchlight.seen'='1'}; status=@{app='pi'; state='idle'} }
+        t76 = @{ address='t76'; name='work sibling'; state='live'; labels=@{'porchlight.space'='sp1'}; status=@{app='pi'; state='working'} }
+    }
+    foreach ($n in 100..108) {
+        $id = "t$n"
+        $state.extraTargets[$id] = @{ address=$id; state='live'; labels=@{'porchlight.space'='sp4'}; status=@{app='pi'; state='idle'} }
+    }
+} -Test {
+    SelectMode AgentsMode
+    $headers = ExpandedAgentHeaders (FindId AgentRoster)
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    function WaitForCountColumn($idle) {
+        WaitForWithDetail "aligned counts with $idle idle agents" {
+            param($capture)
+            # Compare the text itself, not the badge or header bounds.
+            $bounds = @(
+                HeaderCountBounds $headers[0] 'Needs input' 1
+                HeaderCountBounds $headers[1] Done 1
+                HeaderCountBounds $headers[2] Working 1
+                HeaderCountBounds $headers[3] Idle $idle
+            )
+            if ($bounds.Count -ne 4) { return }
+            $capture.Last = "count right edges: $($bounds.Right) px"
+            $range = $bounds.Right | Measure-Object -Minimum -Maximum
+            if ($range.Maximum - $range.Minimum -gt 1) { return }
+            # A shared shift would still align the column. Preserve the original badge inset.
+            for ($i = 0; $i -lt $headers.Count; ++$i) {
+                $inset = $headers[$i].Current.BoundingRectangle.Right - $bounds[$i].Right
+                if ([Math]::Abs($inset - 10 * $scale) -gt 1) {
+                    $capture.Last = "$($headers[$i].Current.Name): expected 10 DIP right inset, got $inset px at scale $scale"
+                    return
+                }
+            }
+            $bounds[3]
+        }
+    }
+    function CheckIdleGrowth {
+        $nine = WaitForCountColumn 9
+        SendAgentEvent status t74 @{status=@{app='pi'; state='idle'}}
+        $ten = WaitForCountColumn 10
+        if ($ten.Left -ge $nine.Left -or [Math]::Abs($ten.Right - $nine.Right) -gt 1) {
+            throw "Idle count must grow to the left from 9 ($nine) to 10 ($ten)"
+        }
+    }
+    CheckIdleGrowth
+    foreach ($header in $headers) {
+        $disclosure = $header.GetCurrentPattern([TogglePattern]::Pattern)
+        $disclosure.Toggle()
+        [void](WaitFor "collapse $($header.Current.Name)" { $disclosure.Current.ToggleState -eq 'Off' })
+    }
+    SendAgentEvent status t74 @{status=$null}
+    CheckIdleGrowth
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect {
