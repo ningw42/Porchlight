@@ -8,6 +8,7 @@ param(
     [ValidateSet('Default','Select','Browse')][string]$Startup = 'Default',
     [switch]$CheckFocus,
     [switch]$CheckSidebarPixels,
+    [switch]$CheckMachineHover,
     [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsFocus','SettingsPlacement','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence','SettingsNotifications','SettingsSelection',
         'Sidebar','SpaceRows','Spaces','Backstage','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','WarmSwitch','Hyperlinks','MultiView','BackendIndependence','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
     [string[]]$Suite = @('Settings','Sidebar','SpaceRows','Spaces','Backstage','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','WarmSwitch')

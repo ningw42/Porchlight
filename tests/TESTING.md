@@ -90,7 +90,7 @@ $out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getPro
 
 ### Spaces header pointer interactions
 
-With a live machine Backstage count, hover the header, then the stack and the far-right **+**. The stack should brighten without moving, and **+** should stay visible over each control. Check a long machine name as well. On a machine that needs attention or is unavailable, hover the status: only the reconnect glyph should replace the caption, without shifting the name. Click it and move away; the caption should return without changing expansion or showing a message. Repeat in native High Contrast and check the hover outlines. The automated focus checks exercise the same reveal state without moving the desktop pointer.
+For attended hover checks, run `-Suite Spaces -CheckMachineHover` with the console visible beside the fixture. Follow the prompts within 10 seconds each: hover the machine name, the far-right action, then the terminal area, without clicking. The harness checks the reveal and status swap, including High Contrast hover outlines when enabled. Repeat with a Windows contrast theme. The unattended `-CheckFocus` checks exercise keyboard reveal and focus outlines without moving the pointer.
 
 ### Sidebar scrollbar clearance
 

@@ -186,66 +186,103 @@ function CheckMachineColors($mode) {
     CheckActiveMark (SpaceItem core-local Work) $true
 }
 
-function CheckInlineActions($machine) {
-    $header = FindId "MachineGroupHeader-$machine"
-    $stack = FindId "MachineBackstage-$machine" $header
-    $create = FindId CreateSpaceButton $header
-    $name = (FindId MachineName $header).Current.BoundingRectangle
-    $live = $stack.Current.BoundingRectangle
-    $plus = $create.Current.BoundingRectangle
-    if ($stack.Current.Name -cne 'Machine Backstage, 1' -or [Math]::Abs($live.Height - 20 * $scale) -gt 1 -or
-        [Math]::Abs($live.Left - $name.Right - 5 * $scale) -gt 1 -or $live.Right -gt $plus.Left -or
-        [Math]::Abs($header.Current.BoundingRectangle.Right - $plus.Right - 4 * $scale) -gt 1 -or
-        [Math]::Abs($plus.Width - 20 * $scale) -gt 1 -or [Math]::Abs($plus.Height - 20 * $scale) -gt 1 -or
-        (HeaderContrast $plus 3 14) -gt 24) {
-        throw "Expected inline Backstage and a reserved far-right create slot on ${machine}: $name, $live, $plus"
+# Keep resting-state probes clear of a parked pointer. Move only the fixture, never the pointer.
+function WithMachineHeaders([scriptblock]$test) {
+    WithTopMostOnScreen $hwnd {
+        $pt = [Drawing.Point]::Empty
+        $browser = (FindId MachineBrowser).Current.BoundingRectangle
+        if ([PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $browser.Contains($pt.X, $pt.Y)) {
+            $area = [Windows.Forms.Screen]::FromHandle($hwnd).WorkingArea
+            $window = SaveWindowRect $hwnd
+            $x = if ($pt.X - $area.Left -gt $browser.Width + 16 * $scale) { $area.Left } else { $pt.X + 1 }
+            if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, [intptr]::Zero, $x, $window.Y, 0, 0, 0x15)) {
+                throw 'Could not move the fixture sidebar away from the pointer'
+            }
+        }
+        & $test
     }
-    if ($machine -eq 'core-local') {
-        if ($name.Width -gt 40 * $scale) { throw "Backstage does not hug the short name: $name" }
-    } elseif ([Math]::Abs($plus.Left - $live.Right - 6 * $scale) -gt 1 -or
-        $live.Width -ne (FindId MachineBackstage-core-local).Current.BoundingRectangle.Width) {
-        throw "Long name clipped Backstage: $live before $plus"
-    }
-    if (!$CheckFocus) { return }
-    $rest = HeaderContrast $live 6 16
-    $header.SetFocus()
-    SendFixtureKey $root Tab
-    [void](WaitFor 'Tab to Backstage brightens the stack and reveals Create space' {
-        $stack.Current.HasKeyboardFocus -and (HeaderContrast $live 6 16) -gt $rest + 20 -and (HeaderContrast $plus 3 14) -gt 50
-    })
-    SendFixtureKey $root Tab
-    [void](WaitFor 'Tab to the visible create button' { $create.Current.HasKeyboardFocus -and (HeaderContrast $plus 3 14) -gt 50 })
-    if (!$name.Equals((FindId MachineName $header).Current.BoundingRectangle) -or !$live.Equals($stack.Current.BoundingRectangle)) {
-        throw "Revealing Create space moved the machine identity on $machine"
-    }
-    (FindId SettingsButton).SetFocus()
 }
 
-# Keyboard focus drives the same reveal as pointer-over without injecting desktop input.
-function CheckReconnectSwap($machine) {
+function WaitForHover($bounds, $description) {
+    Write-Host "Hover $description without clicking."
+    [void](WaitFor "pointer over $description" {
+        $pt = [Drawing.Point]::Empty
+        [PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $bounds.Contains($pt.X, $pt.Y)
+    })
+}
+
+function CheckHeaderAction($machine) {
     $header = FindId "MachineGroupHeader-$machine"
-    $refresh = FindId "RefreshMachine-$machine"
-    $label = FindId StateLabel $header
-    $status = $label.Current.Name
-    $slot = $label.Current.BoundingRectangle
     $name = (FindId MachineName $header).Current.BoundingRectangle
-    $button = $refresh.Current.BoundingRectangle
-    if ($slot.Right -ne $button.Right -or [Math]::Abs($button.Height - 20 * $scale) -gt 1 -or
-        [Math]::Abs($button.Width - 20 * $scale) -gt 1 -or (HeaderContrast $slot 2 30) -lt 40) {
-        throw "Expected status and reconnect in the same trailing slot: $slot, $button"
+    $stack = FindId "MachineBackstage-$machine" $header
+    $label = FindId StateLabel $header
+    $action = if ($label) { FindId "RefreshMachine-$machine" $header } else { FindId CreateSpaceButton $header }
+    $button = $action.Current.BoundingRectangle
+    if (!$action -or [Math]::Abs($header.Current.BoundingRectangle.Right - $button.Right - 4 * $scale) -gt 1 -or
+        [Math]::Abs($button.Width - 20 * $scale) -gt 1 -or [Math]::Abs($button.Height - 20 * $scale) -gt 1) {
+        throw "Expected a reserved 20 DIP trailing action on ${machine}: $button"
     }
-    $header.SetFocus()
-    SendFixtureKey $root Tab
-    [void](WaitFor "reconnect replaces $status without moving the name or losing accessible text" {
-        $refresh.Current.HasKeyboardFocus -and $label.Current.Name -ceq $status -and
-            $slot.Equals($label.Current.BoundingRectangle) -and $name.Equals((FindId MachineName $header).Current.BoundingRectangle) -and
-            (HeaderContrast $slot 2 30) -lt 24 -and (HeaderContrast $button 4 12) -gt 50
-    })
-    SendFixtureKey $root Spacebar
-    (FindId SettingsButton).SetFocus()
-    [void](WaitFor "unchanged $status restored on blur" {
-        (IsExpanded $machine) -and (StatusHidden) -and $label.Current.Name -ceq $status -and (HeaderContrast $slot 2 30) -gt 40
-    })
+    if ($label) {
+        $status = $label.Current.Name
+        $slot = $label.Current.BoundingRectangle
+        if ($slot.Right -ne $button.Right -or (HeaderContrast $slot 2 30) -lt 40) {
+            throw "Expected status and reconnect in the same trailing slot: $slot, $button"
+        }
+    } else {
+        $live = $stack.Current.BoundingRectangle
+        if ($stack.Current.Name -cne 'Machine Backstage, 1' -or [Math]::Abs($live.Height - 20 * $scale) -gt 1 -or
+            [Math]::Abs($live.Left - $name.Right - 5 * $scale) -gt 1 -or $live.Right -gt $button.Left -or
+            (HeaderContrast $button 4 12) -gt 24) { throw "Expected inline Backstage and hidden +: $name, $live, $button" }
+        if ($machine -eq 'core-local') {
+            if ($name.Width -gt 40 * $scale) { throw "Backstage does not hug the short name: $name" }
+        } elseif ([Math]::Abs($button.Left - $live.Right - 6 * $scale) -gt 1 -or
+            $live.Width -ne (FindId MachineBackstage-core-local).Current.BoundingRectangle.Width) {
+            throw "Long name clipped Backstage: $live before $button"
+        }
+        $rest = HeaderContrast $live 6 16
+    }
+
+    function Revealed {
+        if ((HeaderContrast $button 4 12) -lt 50 -or !$name.Equals((FindId MachineName $header).Current.BoundingRectangle)) { return }
+        if ($label) {
+            $label.Current.Name -ceq $status -and $slot.Equals($label.Current.BoundingRectangle) -and (HeaderContrast $slot 2 30) -lt 24
+        } else {
+            $live.Equals($stack.Current.BoundingRectangle) -and (HeaderContrast $live 6 16) -gt $rest + 20
+        }
+    }
+    if ($CheckMachineHover) {
+        WaitForHover $name "the name on $($header.Current.Name)"
+        [void](WaitFor 'header hover reveals the action without shifting the name' { Revealed })
+        WaitForHover $button $action.Current.Name
+        [void](WaitFor 'action remains visible under the pointer' { Revealed })
+        if (WindowsHighContrastEnabled) {
+            [void](WaitFor 'native High Contrast hover outline' {
+                $edge = ReadOwnedWindowPixels $hwnd (NewScreenRect ($button.Left + 6 * $scale) $button.Top (8 * $scale) (2 * $scale))
+                $edge.Owned -and $edge.Pixels -contains [Drawing.SystemColors]::Highlight.ToArgb()
+            })
+        }
+        WaitForHover (FindId TerminalArea).Current.BoundingRectangle 'the terminal area'
+    }
+    if ($CheckFocus) {
+        $header.SetFocus()
+        if ($stack) {
+            SendFixtureKey $root Tab
+            [void](WaitFor 'Tab to Backstage brightens the stack and reveals Create space' { $stack.Current.HasKeyboardFocus -and (Revealed) })
+        }
+        SendFixtureKey $root Tab
+        [void](WaitFor "visible $($action.Current.Name) with keyboard focus outline" {
+            if (!$action.Current.HasKeyboardFocus -or !(Revealed)) { return }
+            $edge = MeasureThemeRegion $hwnd (NewScreenRect ($button.Left + 6 * $scale) ($button.Top - 2 * $scale) (8 * $scale) (6 * $scale))
+            $edge.Owned -and $edge.Max - $edge.Min -gt 50
+        })
+        if ($label) { SendFixtureKey $root Spacebar }
+        (FindId SettingsButton).SetFocus()
+    }
+    if ($label) {
+        [void](WaitFor "unchanged $status restored on blur" {
+            (IsExpanded $machine) -and (StatusHidden) -and $label.Current.Name -ceq $status -and (HeaderContrast $slot 2 30) -gt 40
+        })
+    }
 }
 
 Invoke-SmokeFixture -Instant -BeforeConnect {
@@ -264,17 +301,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $settings = OpenSettings
     foreach ($mode in 'Dark','Light','Dark') {
         SelectColorMode $settings $mode
-        WithTopMostOnScreen $hwnd { CheckMachineColors $mode }
+        WithMachineHeaders { CheckMachineColors $mode }
     }
     CloseSettings $settings
     ActivateFixtureWindow
-    WithTopMostOnScreen $hwnd {
+    WithMachineHeaders {
         $local = FindId MachineGroupHeader-core-local
-        CheckInlineActions core-local
-        if ($CheckFocus) {
-            CheckReconnectSwap core-extra
-            CheckReconnectSwap core-offline
-        }
+        foreach ($machine in 'core-local','core-extra','core-offline') { CheckHeaderAction $machine }
         CheckActiveMark $local $false
         $toggleHeader = $local.GetCurrentPattern([TogglePattern]::Pattern)
         $toggleHeader.Toggle()
@@ -296,7 +329,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         if (IsExpanded core-studio) { throw 'Moving selection reopened studio' }
         SendMachineEdit rename core-studio -Name production-eu-west-long-machine
         [void](WaitFor 'long remote name' { $studio.Current.Name -ceq 'production-eu-west-long-machine, connected' })
-        CheckInlineActions core-studio
+        CheckHeaderAction core-studio
         (Pattern MachineBackstage-core-studio ([InvokePattern]::Pattern)).Invoke()
         [void](WaitFor 'machine picker without expanding studio' { (FindId BackstageSearch) -and !(IsExpanded core-studio) })
     }
