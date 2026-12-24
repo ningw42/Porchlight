@@ -1,10 +1,25 @@
 <UserControl x:Class="Porchlight.App.MachineSpaceGroup"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Porchlight.App">
-  <local:ReflowExpander x:Name="Group" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="0" BackgroundSizing="OuterBorderEdge">
-    <Expander.Resources>
-      <Thickness x:Key="ExpanderChevronMargin">4,0,8,0</Thickness>
-    </Expander.Resources>
+  <UserControl.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+          <StaticResource x:Key="CurrentSpaceFill" ResourceKey="SubtleFillColorSecondaryBrush" />
+          <StaticResource x:Key="CurrentSpaceIndicator" ResourceKey="AccentFillColorDefaultBrush" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <StaticResource x:Key="CurrentSpaceFill" ResourceKey="SubtleFillColorSecondaryBrush" />
+          <StaticResource x:Key="CurrentSpaceIndicator" ResourceKey="AccentFillColorDefaultBrush" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+          <StaticResource x:Key="CurrentSpaceFill" ResourceKey="SystemControlTransparentBrush" />
+          <StaticResource x:Key="CurrentSpaceIndicator" ResourceKey="SystemColorButtonTextColorBrush" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </UserControl.Resources>
+  <local:ReflowExpander x:Name="Group" IsExpanded="True">
     <VisualStateManager.VisualStateGroups>
       <VisualStateGroup x:Name="MachineStates">
         <VisualState x:Name="ConnectedLocal">
@@ -30,6 +45,8 @@
             <Setter Target="RackTop.Foreground" Value="{ThemeResource TextFillColorDisabledBrush}" />
             <Setter Target="RackBottomCaution.Visibility" Value="Visible" />
             <Setter Target="CautionBadge.Visibility" Value="Visible" />
+            <Setter Target="StateLabel.Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            <Setter Target="RefreshMachineButton.Visibility" Value="Visible" />
             <Setter Target="MachineName.Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
           </VisualState.Setters>
         </VisualState>
@@ -39,6 +56,8 @@
             <Setter Target="RackTop.Foreground" Value="{ThemeResource TextFillColorDisabledBrush}" />
             <Setter Target="RackBottomCritical.Visibility" Value="Visible" />
             <Setter Target="CriticalBadge.Visibility" Value="Visible" />
+            <Setter Target="StateLabel.Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+            <Setter Target="RefreshMachineButton.Visibility" Value="Visible" />
             <Setter Target="MachineName.Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
           </VisualState.Setters>
         </VisualState>
@@ -46,25 +65,36 @@
       <VisualStateGroup x:Name="HeaderActionStates">
         <VisualState x:Name="ActionRevealed">
           <VisualState.StateTriggers>
-            <StateTrigger IsActive="{x:Bind NativeHeader.IsPointerOver, Mode=OneWay}" />
+            <StateTrigger IsActive="{x:Bind Group.HeaderToggle.IsPointerOver, Mode=OneWay}" />
             <StateTrigger IsActive="{x:Bind StackButton.IsPointerOver, Mode=OneWay}" />
-            <StateTrigger IsActive="{x:Bind KeyboardFocused(StackButton.FocusState), Mode=OneWay}" />
             <StateTrigger IsActive="{x:Bind CreateSpaceButton.IsPointerOver, Mode=OneWay}" />
-            <StateTrigger IsActive="{x:Bind KeyboardFocused(NativeHeader.FocusState), Mode=OneWay}" />
+            <StateTrigger IsActive="{x:Bind RefreshMachineButton.IsPointerOver, Mode=OneWay}" />
+            <StateTrigger IsActive="{x:Bind KeyboardFocused(Group.HeaderToggle.FocusState), Mode=OneWay}" />
+            <StateTrigger IsActive="{x:Bind KeyboardFocused(StackButton.FocusState), Mode=OneWay}" />
             <StateTrigger IsActive="{x:Bind KeyboardFocused(CreateSpaceButton.FocusState), Mode=OneWay}" />
+            <StateTrigger IsActive="{x:Bind KeyboardFocused(RefreshMachineButton.FocusState), Mode=OneWay}" />
           </VisualState.StateTriggers>
           <VisualState.Setters>
             <Setter Target="StackButton.Opacity" Value="1" />
-            <Setter Target="StackButton.IsHitTestVisible" Value="True" />
             <Setter Target="CreateSpaceButton.Opacity" Value="1" />
             <Setter Target="CreateSpaceButton.IsHitTestVisible" Value="True" />
+            <Setter Target="RefreshMachineButton.Opacity" Value="1" />
+            <Setter Target="RefreshMachineButton.IsHitTestVisible" Value="True" />
           </VisualState.Setters>
         </VisualState>
       </VisualStateGroup>
     </VisualStateManager.VisualStateGroups>
     <Expander.Header>
-      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Padding="0,4" Loaded="HeaderLoaded">
-        <Grid x:Name="Indicator" Width="16" Height="16" VerticalAlignment="Center" Background="Transparent">
+      <Grid x:Name="HeaderLayout" ColumnDefinitions="Auto,16,*,Auto" ColumnSpacing="6" Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}">
+        <Border x:Name="CurrentMark" Grid.ColumnSpan="4" Background="{ThemeResource CurrentSpaceFill}"
+                Visibility="Collapsed" CornerRadius="5" IsHitTestVisible="False">
+          <Border Background="{ThemeResource CurrentSpaceIndicator}" HorizontalAlignment="Left" Width="3" CornerRadius="2" Margin="1,4,0,4" />
+        </Border>
+        <FontIcon x:Name="Disclosure" Glyph="&#xE76C;" FontSize="10" Width="14" Height="14"
+                  Foreground="{ThemeResource TextFillColorTertiaryBrush}" RenderTransformOrigin="0.5,0.5">
+          <FontIcon.RenderTransform><RotateTransform x:Name="Chevron" Angle="90" /></FontIcon.RenderTransform>
+        </FontIcon>
+        <Grid x:Name="Indicator" Grid.Column="1" Width="16" Height="16" VerticalAlignment="Center" Background="Transparent">
           <FontIcon x:Name="LocalIcon" Glyph="&#xE977;" FontSize="16" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed" />
           <!-- 16x16 2U rack on Segoe Fluent Icons' 1px integer grid (shared upper 1U + lower 1U variants); badges punch out ! and x so the translucent header shows through cleanly. -->
           <PathIcon x:Name="RackTop" Width="16" Height="16" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed"
@@ -79,24 +109,99 @@
                     Data="F1 M 11.303,9.124 A 0.85,0.85 0 0 1 12.797,9.124 L 15.747,14.544 A 0.85,0.85 0 0 1 15,15.8 H 9.1 A 0.85,0.85 0 0 1 8.353,14.544 Z M 11.57,11.43 V 12.47 A 0.48,0.48 0 0 0 12.53,12.47 V 11.43 A 0.48,0.48 0 0 0 11.57,11.43 Z M 12.61,14.3 A 0.56,0.56 0 1 0 11.49,14.3 A 0.56,0.56 0 1 0 12.61,14.3 Z" />
           <PathIcon x:Name="CriticalBadge" Width="16" Height="16" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed"
                     Data="F1 M 15.8,12.25 A 3.55,3.55 0 1 1 8.7,12.25 A 3.55,3.55 0 1 1 15.8,12.25 Z M 12.25,12.957 L 12.957,13.664 A 0.5,0.5 0 0 0 13.664,12.957 L 12.957,12.25 L 13.664,11.543 A 0.5,0.5 0 0 0 12.957,10.836 L 12.25,11.543 L 11.543,10.836 A 0.5,0.5 0 0 0 10.836,11.543 L 11.543,12.25 L 10.836,12.957 A 0.5,0.5 0 0 0 11.543,13.664 Z" />
-          <ProgressRing x:Name="ConnectingRing" Width="16" Height="16" IsActive="False" Visibility="Collapsed" />
+          <ProgressRing x:Name="ConnectingRing" Width="16" Height="16" MinWidth="0" MinHeight="0" IsActive="False" Visibility="Collapsed" />
         </Grid>
-        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-          <TextBlock x:Name="MachineName" Style="{ThemeResource BodyStrongTextBlockStyle}" Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-          <TextBlock x:Name="StateLabel" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-        </StackPanel>
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
-          <local:BackstageStack x:Name="StackButton" Height="32" Opacity="0" IsHitTestVisible="False" />
-          <Button x:Name="CreateSpaceButton" Style="{StaticResource SubtleButtonStyle}"
-                  Width="32" Height="32" Padding="0" VerticalAlignment="Center" Visibility="Collapsed" IsEnabled="False"
-                  Opacity="0" IsHitTestVisible="False" ToolTipService.ToolTip="Create space"
-                  AutomationProperties.Name="Create space" Click="CreateSpaceClicked">
-            <FontIcon Glyph="&#xE710;" FontSize="14" />
+        <!-- Size to the name until it must trim; the Auto column always reserves the live stack. -->
+        <Grid Grid.Column="2" ColumnDefinitions="*,Auto" HorizontalAlignment="Left" VerticalAlignment="Center">
+          <TextBlock x:Name="MachineName" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                     Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+          <local:BackstageStack x:Name="StackButton" Grid.Column="1" Height="20" Margin="5,0,0,0" Opacity="0.65" />
+        </Grid>
+        <!-- Keep the caption measured and accessible while the action occupies its trailing edge. -->
+        <Grid Grid.Column="3" VerticalAlignment="Center">
+          <TextBlock x:Name="StateLabel" FontSize="12" Padding="0,0,3,0" VerticalAlignment="Center" TextAlignment="Right"
+                     Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                     Opacity="{x:Bind CaptionOpacity(RefreshMachineButton.Visibility, RefreshMachineButton.Opacity), Mode=OneWay}" />
+          <Button x:Name="RefreshMachineButton" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Right"
+                  Width="20" Height="20" Padding="0" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False" ToolTipService.ToolTip="Reconnect">
+            <FontIcon Glyph="&#xE72C;" FontSize="12" />
           </Button>
-        </StackPanel>
+          <Button x:Name="CreateSpaceButton" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Right"
+                  Width="20" Height="20" Padding="0" Visibility="Collapsed" IsEnabled="False"
+                  Opacity="0" IsHitTestVisible="False" ToolTipService.ToolTip="Create space" Click="CreateSpaceClicked">
+            <FontIcon Glyph="&#xE710;" FontSize="12" />
+          </Button>
+        </Grid>
       </Grid>
     </Expander.Header>
-    <ListView x:Name="Spaces" Margin="4" SelectionMode="Single" SelectionChanged="SpaceSelectionChanged"
-              ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" />
+    <ListView x:Name="Spaces" SelectionMode="Single" IsItemClickEnabled="True" SelectionChanged="SpaceSelectionChanged"
+              ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+      <ListView.ItemsPanel>
+        <ItemsPanelTemplate><StackPanel Spacing="1" /></ItemsPanelTemplate>
+      </ListView.ItemsPanel>
+      <ListView.ItemContainerStyle>
+        <Style TargetType="ListViewItem">
+          <Setter Property="Height" Value="32" />
+          <Setter Property="MinHeight" Value="32" />
+          <Setter Property="CornerRadius" Value="5" />
+          <Setter Property="UseSystemFocusVisuals" Value="True" />
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ListViewItem">
+                <Grid Background="Transparent" CornerRadius="{TemplateBinding CornerRadius}">
+                  <VisualStateManager.VisualStateGroups>
+                    <VisualStateGroup x:Name="CommonStates">
+                      <VisualState x:Name="Normal" />
+                      <VisualState x:Name="PointerOver">
+                        <VisualState.Setters>
+                          <Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPointerOver}" />
+                          <Setter Target="Surface.BorderBrush" Value="{ThemeResource SubtleButtonBorderBrushPointerOver}" />
+                        </VisualState.Setters>
+                      </VisualState>
+                      <VisualState x:Name="Pressed">
+                        <VisualState.Setters>
+                          <Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPressed}" />
+                          <Setter Target="Surface.BorderBrush" Value="{ThemeResource SubtleButtonBorderBrushPressed}" />
+                        </VisualState.Setters>
+                      </VisualState>
+                      <VisualState x:Name="Selected">
+                        <VisualState.Setters>
+                          <Setter Target="Mark.Visibility" Value="Visible" />
+                          <Setter Target="Label.FontWeight" Value="SemiBold" />
+                        </VisualState.Setters>
+                      </VisualState>
+                      <VisualState x:Name="PointerOverSelected">
+                        <VisualState.Setters>
+                          <Setter Target="Mark.Visibility" Value="Visible" />
+                          <Setter Target="Label.FontWeight" Value="SemiBold" />
+                          <Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPointerOver}" />
+                          <Setter Target="Surface.BorderBrush" Value="{ThemeResource SubtleButtonBorderBrushPointerOver}" />
+                        </VisualState.Setters>
+                      </VisualState>
+                      <VisualState x:Name="PressedSelected">
+                        <VisualState.Setters>
+                          <Setter Target="Mark.Visibility" Value="Visible" />
+                          <Setter Target="Label.FontWeight" Value="SemiBold" />
+                          <Setter Target="Surface.Background" Value="{ThemeResource SubtleButtonBackgroundPressed}" />
+                          <Setter Target="Surface.BorderBrush" Value="{ThemeResource SubtleButtonBorderBrushPressed}" />
+                        </VisualState.Setters>
+                      </VisualState>
+                    </VisualStateGroup>
+                  </VisualStateManager.VisualStateGroups>
+                  <Border x:Name="Surface" Background="{ThemeResource SubtleButtonBackground}" BackgroundSizing="InnerBorderEdge"
+                          BorderThickness="1" BorderBrush="{ThemeResource SubtleButtonBorderBrush}" CornerRadius="{TemplateBinding CornerRadius}" />
+                  <Border x:Name="Mark" Visibility="Collapsed" Background="{ThemeResource CurrentSpaceFill}" CornerRadius="{TemplateBinding CornerRadius}">
+                    <Border Background="{ThemeResource CurrentSpaceIndicator}" HorizontalAlignment="Left" Width="3" CornerRadius="2" Margin="1,7,0,7" />
+                  </Border>
+                  <ContentPresenter x:Name="Label" Content="{TemplateBinding Content}" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
+                                    FontSize="14" FontWeight="Normal" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                    Background="{ThemeResource SystemControlPageBackgroundTransparentBrush}" />
+                </Grid>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+      </ListView.ItemContainerStyle>
+    </ListView>
   </local:ReflowExpander>
 </UserControl>

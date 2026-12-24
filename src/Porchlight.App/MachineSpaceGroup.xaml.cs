@@ -1,14 +1,13 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Media;
 using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
 
 public sealed partial class MachineSpaceGroup : UserControl
 {
+    readonly Thickness rowPadding;
     internal BackstageStack Stack => StackButton;
     internal MachineSnapshot Machine { get; private set; } = null!;
     internal event Action<MachineSpaceGroup>? SpaceChanged;
@@ -16,7 +15,6 @@ public sealed partial class MachineSpaceGroup : UserControl
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
     internal SpaceId? SelectedSpaceId => (Spaces.SelectedItem as ListViewItem)?.Tag as SpaceId?;
 
-    ToggleButton? NativeHeader { get; set; }
     internal bool CanCreateSpace
     {
         set
@@ -29,7 +27,15 @@ public sealed partial class MachineSpaceGroup : UserControl
     public MachineSpaceGroup()
     {
         InitializeComponent();
-        Spaces.IsItemClickEnabled = true;
+        // Bleed the mark to the toggle edges; line up row text with the icon after the disclosure.
+        var border = Group.BorderThickness;
+        var padding = Group.Padding;
+        double left = border.Left + padding.Left, right = border.Right + padding.Right;
+        CurrentMark.Margin = new Thickness(-left, -border.Top - padding.Top, -right, -border.Bottom - padding.Bottom);
+        rowPadding = new Thickness(left + Disclosure.Width + HeaderLayout.ColumnSpacing, 0, right, 0);
+
+        Group.Loaded += (_, _) => Bindings.Update(); // The header toggle is a template child.
+        Group.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) => UpdateDisclosure());
         // For an explicit ListViewItem, ItemClick reports its content, not the container.
         Spaces.ItemClick += (_, e) =>
         {
@@ -37,14 +43,7 @@ public sealed partial class MachineSpaceGroup : UserControl
         };
     }
 
-    void HeaderLoaded(object sender, RoutedEventArgs e)
-    {
-        // Observe the whole native header, including the chevron outside our header content.
-        DependencyObject? parent = VisualTreeHelper.GetParent((DependencyObject)sender);
-        while (parent is not null && parent is not ToggleButton) parent = VisualTreeHelper.GetParent(parent);
-        NativeHeader = parent as ToggleButton;
-        Bindings.Update();
-    }
+    double CaptionOpacity(Visibility refresh, double opacity) => refresh == Visibility.Visible ? 1 - opacity : 1;
 
     bool KeyboardFocused(FocusState state) => state == FocusState.Keyboard;
 
@@ -59,6 +58,8 @@ public sealed partial class MachineSpaceGroup : UserControl
             Machine = machine;
             AutomationProperties.SetAutomationId(StackButton, $"MachineBackstage-{machine.Id.Value}");
             AutomationProperties.SetName(CreateSpaceButton, $"Create space on {machine.DisplayName}");
+            AutomationProperties.SetAutomationId(RefreshMachineButton, $"RefreshMachine-{machine.Id.Value}");
+            AutomationProperties.SetName(RefreshMachineButton, $"Reconnect {machine.DisplayName}");
             MachineName.Text = machine.DisplayName;
             StateLabel.Text = machine.StatusLabel;
             StateLabel.Visibility = machine.State == MachineState.Connected ? Visibility.Collapsed : Visibility.Visible;
@@ -72,6 +73,7 @@ public sealed partial class MachineSpaceGroup : UserControl
             ToolTipService.SetToolTip(Indicator, machine.OfflineGuidance ?? "Connected");
             AutomationProperties.SetName(Group, $"{machine.DisplayName}, {StateLabel.Text}");
             AutomationProperties.SetAutomationId(Group, $"MachineGroup-{machine.Id.Value}");
+            Group.Tag = $"MachineGroupHeader-{machine.Id.Value}";
             AutomationProperties.SetName(Spaces, $"Spaces on {machine.DisplayName}");
             AutomationProperties.SetAutomationId(Spaces, $"Spaces-{machine.Id.Value}");
         }
@@ -92,7 +94,11 @@ public sealed partial class MachineSpaceGroup : UserControl
             var space = spaces[i];
             if (!existing.TryGetValue(space.Id, out var row))
             {
-                row = new ListViewItem { Tag = space.Id, Content = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis } };
+                row = new ListViewItem
+                {
+                    Tag = space.Id, Padding = rowPadding,
+                    Content = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis }
+                };
                 AutomationProperties.SetAutomationId(row, $"Space-{space.Id.Value}");
                 rows.Insert(i, row);
             }
@@ -110,8 +116,19 @@ public sealed partial class MachineSpaceGroup : UserControl
             if (space.Id == selected) active = row;
         }
         Spaces.SelectedItem = active;
+        Disclosure.Opacity = spaces.Count == 0 ? 0 : 1; // Reserve the column even while disconnected.
         Spaces.Visibility = spaces.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    void SpaceSelectionChanged(object sender, SelectionChangedEventArgs e) => SpaceChanged?.Invoke(this);
+    void UpdateDisclosure()
+    {
+        Chevron.Angle = Group.IsExpanded ? 90 : 0;
+        CurrentMark.Visibility = !Group.IsExpanded && SelectedSpaceId != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void SpaceSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateDisclosure();
+        SpaceChanged?.Invoke(this);
+    }
 }

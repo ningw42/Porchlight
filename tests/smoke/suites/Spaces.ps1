@@ -22,17 +22,32 @@ function CheckProgramTab($tab) {
     CloseSettings $settings
 }
 
-function CheckHeaderVisualMapping {
-    # Source-level guard against swapping visual states for the decorative icons absent from UIA.
-    [xml]$xaml = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../../src/Porchlight.App/MachineSpaceGroup.xaml') -Raw
-    $ns = [Xml.XmlNamespaceManager]::new($xaml.NameTable)
-    $ns.AddNamespace('p', 'http://schemas.microsoft.com/winfx/2006/xaml/presentation')
-    $ns.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')
-    $expected = @{ ConnectedLocal='LocalIcon'; ConnectedRemote='RackBottom'; NeedsAttention='CautionBadge'; Offline='CriticalBadge' }
-    foreach ($state in $expected.Keys) {
-        $target = "$($expected[$state]).Visibility"
-        $setter = $xaml.SelectSingleNode("//p:VisualStateGroup[@x:Name='MachineStates']/p:VisualState[@x:Name='$state']/p:VisualState.Setters/p:Setter[@Target='$target' and @Value='Visible']", $ns)
-        if (!$setter) { throw "MachineStates.$state must reveal $($expected[$state])" }
+function CheckMachineHeader($group, $m, $scale) {
+    $header = FindId "MachineGroupHeader-$($m.id)" $group
+    $bounds = $header.Current.BoundingRectangle
+    if (!$header -or $header.Current.Name -cne $group.Current.Name -or
+        $header.GetCurrentPattern([TogglePattern]::Pattern).Current.ToggleState -ne 'On' -or
+        [Math]::Abs($bounds.Height - 24 * $scale) -gt 1) {
+        throw "Expected a distinct 24 DIP expanded toggle for '$($group.Current.Name)', got $bounds"
+    }
+    $name = (FindId MachineName $header).Current.BoundingRectangle
+    if ([Math]::Abs($name.Left - $bounds.Left - 46 * $scale) -gt 2 -or
+        [Math]::Abs($name.Top + $name.Bottom - $bounds.Top - $bounds.Bottom) -gt 2) {
+        throw "Expected centered MachineName after the disclosure and machine icon: $name in $bounds"
+    }
+    $label = FindId StateLabel $header
+    if ($label -and [Math]::Abs($bounds.Right - $label.Current.BoundingRectangle.Right - 4 * $scale) -gt 2) {
+        throw "Expected right-aligned status on $($m.id)"
+    }
+    if ($m.expectedState -in 'connecting','connected') {
+        if (FindId "RefreshMachine-$($m.id)" $header) { throw "Unexpected reconnect for $($m.id)" }
+    } else {
+        $refresh = FindId "RefreshMachine-$($m.id)" $header
+        if ($refresh.Current.Name -cne "Reconnect $($m.name)") { throw "Missing reconnect on $($m.id)" }
+        $refresh.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+        if (!(IsExpanded $m.id) -or $label.Current.Name -cne $m.expectedState -or !(StatusHidden)) {
+            throw "Reconnect changed the machine or reported a status on $($m.id)"
+        }
     }
 }
 
@@ -112,6 +127,223 @@ function ClickCreate($machine, $id, $cwd, $space, [switch]$ackFirst) {
     if ($state.runColors -cne $state.roots[$state.activeAddress].colors) { throw 'Launch colors differ from the active scheme' }
 }
 
+# Sample the first six DIPs through the center, clear of the disclosure and the rounded ends of the bar.
+function CheckActiveMark($element, [bool]$expected) {
+    [void](WaitForWithDetail "active mark = $expected on $($element.Current.AutomationId)" {
+        param($capture)
+        $b = $element.Current.BoundingRectangle
+        if ($b.IsEmpty) { return }
+        $rect = NewScreenRect $b.Left (($b.Top + $b.Bottom) / 2 - $scale) (6 * $scale) (2 * $scale)
+        $strip = ReadOwnedWindowPixels $hwnd $rect
+        if (!$strip.Owned) { $capture.Last = $strip.Reason; return }
+        $ink = $strip.Pixels[[int][Math]::Floor(2.5 * $scale)]
+        $width = ($strip.Pixels -eq $ink).Count / $rect.Height
+        $capture.Last = "ink width $width px at scale $scale, bounds $b"
+        if (!$expected) {
+            $sample = SummarizeThemePixels $strip.Pixels
+            return $sample.Max - $sample.Min -lt 24 # Allow backdrop noise.
+        }
+        [Math]::Abs($width - 3 * $scale) -le 1 -and $ink -ne $strip.Pixels[$rect.Width - 1] -and
+            (!(WindowsHighContrastEnabled) -or $ink -eq [Drawing.SystemColors]::ControlText.ToArgb())
+    })
+}
+
+# Compare glyphs against their immediate background, inside button borders and focus visuals.
+function HeaderContrast($bounds, $from, $width) {
+    $rect = NewScreenRect ($bounds.Left + $from * $scale) (($bounds.Top + $bounds.Bottom) / 2 - 6 * $scale) ($width * $scale) (12 * $scale)
+    $sample = MeasureThemeRegion $hwnd $rect
+    if (!$sample.Owned) { throw $sample.Reason }
+    $sample.Max - $sample.Min
+}
+
+function CheckMachineColors($mode) {
+    $colors = if (WindowsHighContrastEnabled) {
+        @{ extra=[Drawing.SystemColors]::WindowText.ToArgb(); offline=[Drawing.SystemColors]::WindowText.ToArgb() }
+    } elseif ($mode -eq 'Dark') {
+        @{ extra=0xFFFCE100; offline=0xFFFF99A4 }
+    } else {
+        @{ extra=0xFF9D5D00; offline=0xFFC42B1C }
+    }
+    foreach ($machine in $colors.Keys) {
+        $header = FindId "MachineGroupHeader-core-$machine"
+        $b = (FindId StateLabel $header).Current.BoundingRectangle
+        [void](WaitFor "$mode semantic status text on $machine" {
+            $sample = ReadOwnedWindowPixels $hwnd (NewScreenRect $b.Left $b.Top $b.Width $b.Height)
+            $sample.Owned -and $sample.Pixels -contains $colors[$machine]
+        })
+        $bounds = $header.Current.BoundingRectangle
+        if ((HeaderContrast $bounds 5 12) -gt 24) { throw "Unexpected empty disclosure on $machine" }
+        $badge = ReadOwnedWindowPixels $hwnd (NewScreenRect ($bounds.Left + 32 * $scale) ($bounds.Top + 12 * $scale) (8 * $scale) (8 * $scale))
+        if (!$badge.Owned -or $badge.Pixels -notcontains $colors[$machine]) { throw "Missing $mode health badge on $machine" }
+    }
+    $local = FindId MachineGroupHeader-core-local
+    if ((HeaderContrast $local.Current.BoundingRectangle 5 12) -lt 35 -or
+        (HeaderContrast $local.Current.BoundingRectangle 24 16) -lt 50 -or
+        (HeaderContrast (FindId MachineGroupHeader-core-studio).Current.BoundingRectangle 24 16) -lt 50 -or
+        (HeaderContrast (FindId MachineBackstage-core-local).Current.BoundingRectangle 6 16) -lt 50) {
+        throw "Missing disclosure or resting Backstage icon in $mode"
+    }
+    CheckActiveMark (SpaceItem core-local Work) $true
+}
+
+# Keep resting-state probes clear of a parked pointer. Move only the fixture, never the pointer.
+function WithMachineHeaders([scriptblock]$test) {
+    WithTopMostOnScreen $hwnd {
+        $pt = [Drawing.Point]::Empty
+        $browser = (FindId MachineBrowser).Current.BoundingRectangle
+        if ([PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $browser.Contains($pt.X, $pt.Y)) {
+            $area = [Windows.Forms.Screen]::FromHandle($hwnd).WorkingArea
+            $window = SaveWindowRect $hwnd
+            $x = if ($pt.X - $area.Left -gt $browser.Width + 16 * $scale) { $area.Left } else { $pt.X + 1 }
+            if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, [intptr]::Zero, $x, $window.Y, 0, 0, 0x15)) {
+                throw 'Could not move the fixture sidebar away from the pointer'
+            }
+        }
+        & $test
+    }
+}
+
+function WaitForHover($bounds, $description) {
+    Write-Host "Hover $description without clicking."
+    [void](WaitFor "pointer over $description" {
+        $pt = [Drawing.Point]::Empty
+        [PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $bounds.Contains($pt.X, $pt.Y)
+    })
+}
+
+function CheckHeaderAction($machine, $previousTabStop) {
+    $header = FindId "MachineGroupHeader-$machine"
+    $name = (FindId MachineName $header).Current.BoundingRectangle
+    $stack = FindId "MachineBackstage-$machine" $header
+    $label = FindId StateLabel $header
+    $action = if ($label) { FindId "RefreshMachine-$machine" $header } else { FindId CreateSpaceButton $header }
+    $button = $action.Current.BoundingRectangle
+    if (!$action -or [Math]::Abs($header.Current.BoundingRectangle.Right - $button.Right - 4 * $scale) -gt 1 -or
+        [Math]::Abs($button.Width - 20 * $scale) -gt 1 -or [Math]::Abs($button.Height - 20 * $scale) -gt 1) {
+        throw "Expected a reserved 20 DIP trailing action on ${machine}: $button"
+    }
+    if ($label) {
+        $status = $label.Current.Name
+        $slot = $label.Current.BoundingRectangle
+        if ($slot.Right -ne $button.Right -or (HeaderContrast $slot 2 30) -lt 40) {
+            throw "Expected status and reconnect in the same trailing slot: $slot, $button"
+        }
+    } else {
+        $live = $stack.Current.BoundingRectangle
+        if ($stack.Current.Name -cne 'Machine Backstage, 1' -or [Math]::Abs($live.Height - 20 * $scale) -gt 1 -or
+            [Math]::Abs($live.Left - $name.Right - 5 * $scale) -gt 1 -or $live.Right -gt $button.Left -or
+            (HeaderContrast $button 4 12) -gt 24) { throw "Expected inline Backstage and hidden +: $name, $live, $button" }
+        if ($machine -eq 'core-local') {
+            if ($name.Width -gt 40 * $scale) { throw "Backstage does not hug the short name: $name" }
+        } elseif ([Math]::Abs($button.Left - $live.Right - 6 * $scale) -gt 1 -or
+            $live.Width -ne (FindId MachineBackstage-core-local).Current.BoundingRectangle.Width) {
+            throw "Long name clipped Backstage: $live before $button"
+        }
+        $rest = HeaderContrast $live 6 16
+    }
+
+    function Revealed {
+        if ((HeaderContrast $button 4 12) -lt 50 -or !$name.Equals((FindId MachineName $header).Current.BoundingRectangle)) { return }
+        if ($label) {
+            $label.Current.Name -ceq $status -and $slot.Equals($label.Current.BoundingRectangle) -and (HeaderContrast $slot 2 30) -lt 24
+        } else {
+            $live.Equals($stack.Current.BoundingRectangle) -and (HeaderContrast $live 6 16) -gt $rest + 20
+        }
+    }
+    if ($CheckMachineHover) {
+        WaitForHover $name "the name on $($header.Current.Name)"
+        [void](WaitFor 'header hover reveals the action without shifting the name' { Revealed })
+        WaitForHover $button $action.Current.Name
+        [void](WaitFor 'action remains visible under the pointer' { Revealed })
+        if (WindowsHighContrastEnabled) {
+            [void](WaitFor 'native High Contrast hover outline' {
+                $edge = ReadOwnedWindowPixels $hwnd (NewScreenRect ($button.Left + 6 * $scale) $button.Top (8 * $scale) (2 * $scale))
+                $edge.Owned -and $edge.Pixels -contains [Drawing.SystemColors]::Highlight.ToArgb()
+            })
+        }
+        WaitForHover (FindId TerminalArea).Current.BoundingRectangle 'the terminal area'
+    }
+    if ($CheckFocus) {
+        # UIA SetFocus alone can give the toggle programmatic rather than keyboard focus.
+        $previous = FindId $previousTabStop
+        $previous.SetFocus()
+        [void](WaitFor "focus before $machine" { $previous.Current.HasKeyboardFocus })
+        SendFixtureKey $root Tab
+        [void](WaitFor "Tab to $machine header reveals the action without moving the identity" {
+            $header.Current.HasKeyboardFocus -and (Revealed)
+        })
+        if ($stack) {
+            SendFixtureKey $root Tab
+            [void](WaitFor 'Tab to Backstage brightens the stack and reveals Create space' { $stack.Current.HasKeyboardFocus -and (Revealed) })
+        }
+        SendFixtureKey $root Tab
+        [void](WaitFor "visible $($action.Current.Name) with keyboard focus outline" {
+            if (!$action.Current.HasKeyboardFocus -or !(Revealed)) { return }
+            $edge = MeasureThemeRegion $hwnd (NewScreenRect ($button.Left + 6 * $scale) ($button.Top - 2 * $scale) (8 * $scale) (6 * $scale))
+            $edge.Owned -and $edge.Max - $edge.Min -gt 50
+        })
+        if ($label) { SendFixtureKey $root Spacebar }
+        (FindId SettingsButton).SetFocus()
+    }
+    if ($label) {
+        [void](WaitFor "unchanged $status restored on blur" {
+            (IsExpanded $machine) -and (StatusHidden) -and $label.Current.Name -ceq $status -and (HeaderContrast $slot 2 30) -gt 40
+        })
+    }
+}
+
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    ResizeFixtureInDips 920 680
+    $state.supportsRun = $true
+    $state.extraMachines = @(@{ id='core-offline'; name='offline'; state='unreachable' })
+    # Live children whose origin spaces are gone belong to the machine, not a space.
+    $state.extraTargets = @{
+        t99 = @{ address='t99'; state='finished'; labels=@{'porchlight.space'='removed'} }
+        'core-studio/t99' = @{ address='studio/t99'; state='finished'; labels=@{'porchlight.space'='removed'} }
+        t85 = @{ address='t85'; name='helper'; state='live'; parent='t99' }
+        'core-studio/t85' = @{ address='studio/t85'; name='worker'; state='live'; parent='core-studio/t99' }
+    }
+} -Test {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    $settings = OpenSettings
+    foreach ($mode in 'Dark','Light','Dark') {
+        SelectColorMode $settings $mode
+        WithMachineHeaders { CheckMachineColors $mode }
+    }
+    CloseSettings $settings
+    ActivateFixtureWindow
+    WithMachineHeaders {
+        $local = FindId MachineGroupHeader-core-local
+        CheckHeaderAction core-local SpacesMode
+        CheckHeaderAction core-extra Space-core-local/sp1
+        CheckHeaderAction core-offline RefreshMachine-core-extra
+        CheckActiveMark $local $false
+        $toggleHeader = $local.GetCurrentPattern([TogglePattern]::Pattern)
+        $toggleHeader.Toggle()
+        [void](WaitFor 'collapsed active Local' { !(IsExpanded core-local) -and !(FindId Spaces-core-local) })
+        CheckActiveMark $local $true
+        $toggleHeader.Toggle()
+        [void](WaitFor 'expanded Local' { IsExpanded core-local })
+        CheckActiveMark $local $false
+        CheckActiveMark (SpaceItem core-local Work) $true
+
+        SelectSpace core-studio Work $remoteWork core-studio/t74
+        ExpandGroup core-studio $false
+        $studio = FindId MachineGroupHeader-core-studio
+        # WinUI may focus the disclosure on collapse. Measure the mark without the keyboard focus outline.
+        if ($CheckFocus) { (FindId SettingsButton).SetFocus() }
+        CheckActiveMark $studio $true
+        SelectSpace core-local Work $localWork ($startupTerminal ?? 't74')
+        CheckActiveMark $studio $false
+        if (IsExpanded core-studio) { throw 'Moving selection reopened studio' }
+        SendMachineEdit rename core-studio -Name production-eu-west-long-machine
+        [void](WaitFor 'long remote name' { $studio.Current.Name -ceq 'production-eu-west-long-machine, connected' })
+        CheckHeaderAction core-studio RefreshMachine-core-offline
+        (Pattern MachineBackstage-core-studio ([InvokePattern]::Pattern)).Invoke()
+        [void](WaitFor 'machine picker without expanding studio' { (FindId BackstageSearch) -and !(IsExpanded core-studio) })
+    }
+}
+
 # A read-only gateway can still publish a layout warning and live tabs.
 Invoke-SmokeFixture -BeforeConnect {
     $state.noKill = $true
@@ -156,7 +388,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $state.layouts = [hashtable]::Synchronized(@{})
     $state.extraMachines = @(ExtraRoutes | ForEach-Object { [hashtable]::Synchronized($_) })
 } -Test {
-    CheckNoAttachButtons; CheckLocalOrder; CheckHeaderVisualMapping
+    CheckNoAttachButtons; CheckLocalOrder
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $ringCondition = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ProgressBar)
     $machineHeaders = @(
@@ -192,11 +424,13 @@ Invoke-SmokeFixture -BeforeConnect {
         elseif ([Math]::Abs($machineName.Current.BoundingRectangle.Left - $nameLeft) -gt 1) {
             throw "MachineName horizontal shift on $($m.id): $($machineName.Current.BoundingRectangle.Left) vs $nameLeft"
         }
+        CheckMachineHeader $group $m $scale
         $ring = $group.FindFirst('Descendants', $ringCondition)
         if ($connecting) {
             if (!$ring -or $ring.Current.IsOffscreen) { throw "Connecting machine $($m.id) must show native ProgressRing" }
             $bounds = $ring.Current.BoundingRectangle
-            if ([Math]::Abs($bounds.Width / $scale - 16) -gt 1 -or [Math]::Abs($bounds.Height / $scale - 16) -gt 1) {
+            if ([Math]::Abs($bounds.Left - $group.Current.BoundingRectangle.Left - 24 * $scale) -gt 2 -or
+                [Math]::Abs($bounds.Width / $scale - 16) -gt 1 -or [Math]::Abs($bounds.Height / $scale - 16) -gt 1) {
                 throw "ProgressRing must be 16x16 DIPs, got $([Math]::Round($bounds.Width / $scale, 1))x$([Math]::Round($bounds.Height / $scale, 1))"
             }
         } elseif ($ring) {
@@ -326,6 +560,7 @@ Invoke-SmokeFixture -BeforeConnect {
     ExpandGroup core-studio $false
     ClickCreate studio t82 '/work/Studio Draft'
     CheckScope core-local 'second pane' $localDraft t82
+    if (IsExpanded core-studio) { throw 'Invoking Create space toggled the machine before confirmation' }
     SendCatalogEdit confirm-create -NoWait
     CheckScope core-studio 'Studio Draft' @{'core-studio/t82'='studio/t82 · fixture shell'} core-studio/t82
     if (!(IsExpanded core-studio) -or (SpaceItem core-local 'Studio Draft') -or (SpaceItem core-studio 'second pane')) {
@@ -411,13 +646,21 @@ Invoke-SmokeFixture -BeforeConnect {
     }
 
     # A recovery in the background must not reselect, attach, or move typing focus.
+    ExpandGroup core-lab $false
     SendMachineEdit drop core-lab -Status needs_login
     [void](WaitFor 'lab offline again' { !$state.roots['core-lab/t3'] -and (EmptyTerminalArea) })
+    WithTopMostOnScreen $hwnd {
+        $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+        CheckActiveMark (FindId MachineGroupHeader-core-lab) $false
+    }
     SelectSpace core-local Work $localWork t74
     SendMachineEdit reconnect core-lab
-    [void](WaitFor 'saved lab spaces restored in the background' { SpaceItem core-lab Second })
+    [void](WaitFor 'lab reconnected without opening its disclosure' { (FindId MachineGroup-core-lab).Current.Name -ceq 'lab, connected' })
+    if (IsExpanded core-lab) { throw 'Dropping and reconnecting lab reset its collapse choice' }
     CheckScope core-local Work $localWork t74
     if ($CheckFocus) { CheckTerminalFocus t74 }
+    ExpandGroup core-lab $true
+    [void](WaitFor 'saved lab spaces restored after reconnect' { SpaceItem core-lab Second })
     if (IsExpanded core-extra) { throw 'Reconnecting lab expanded extra' }
 
     # Reordering and removing a group above the focused row must not reinsert that row.

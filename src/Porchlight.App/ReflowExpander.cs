@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Foundation;
 using Windows.UI.ViewManagement;
@@ -14,8 +15,13 @@ public sealed class ReflowExpander : Expander
     Storyboard? animation;
     double targetHeight;
 
+    internal ToggleButton? HeaderToggle => GetTemplateChild("HeaderToggle") as ToggleButton;
+
     public ReflowExpander()
     {
+        // Groups align their rows to this chrome before the header template is applied.
+        BorderThickness = new Thickness(1);
+        Padding = new Thickness(3, 0, 3, 0);
         RegisterPropertyChangedCallback(IsExpandedProperty, (_, _) => UpdateReveal());
         Unloaded += (_, _) => Settle();
     }
@@ -24,30 +30,21 @@ public sealed class ReflowExpander : Expander
     {
         if (clip?.Child is FrameworkElement oldBody) oldBody.SizeChanged -= BodySizeChanged;
         Settle();
-        base.OnApplyTemplate(); // WinUI clips ExpanderContentClip and wires the native header/peer.
+        base.OnApplyTemplate(); // WinUI clips ExpanderContentClip and supplies the ExpandCollapse peer.
         clip = (Border)GetTemplateChild("ExpanderContentClip");
         ((FrameworkElement)clip.Child).SizeChanged += BodySizeChanged;
         Settle();
-        UpdateExpandedHeader();
     }
 
     void BodySizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (!IsExpanded || e.PreviousSize.Height == e.NewSize.Height) return;
-        if (animation is not null && e.NewSize.Height != targetHeight) UpdateReveal();
-        else if (e.PreviousSize.Height == 0 || e.NewSize.Height == 0) UpdateExpandedHeader();
-    }
-
-    void UpdateExpandedHeader()
-    {
-        // A logically expanded but empty group has no card body to finish its bottom corners.
-        if (IsExpanded) VisualStateManager.GoToState(this, Content is UIElement { Visibility: Visibility.Collapsed } ? "Empty" : "ExpandDown", false);
+        if (IsExpanded && animation is not null && e.PreviousSize.Height != e.NewSize.Height && e.NewSize.Height != targetHeight)
+            UpdateReveal();
     }
 
     void UpdateReveal()
     {
         if (clip is null) return;
-        UpdateExpandedHeader();
         if (!IsLoaded || !uiSettings.AnimationsEnabled)
         {
             Settle();

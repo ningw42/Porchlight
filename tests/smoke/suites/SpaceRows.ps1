@@ -1,3 +1,5 @@
+using namespace System.Windows.Automation
+
 # Sample a strip through Archive's text, above every edit. A settled screenshot misses the flash.
 function ArchivePixels {
     $frame = CaptureRectGlyphMask $hwnd $band
@@ -22,11 +24,31 @@ function CheckSpaceEdit($description, [scriptblock]$edit, [scriptblock]$applied)
 }
 
 function CheckSpaceRows {
-    $unchangedRows = @{}
+    $unchangedRows = [ordered]@{}
     # --select can attach before the saved layout supplies all four rows.
     foreach ($name in 'Archive','Work','Personal','Tools') {
         $unchangedRows[$name] = WaitFor "initial Local / $name" { SpaceItem core-local $name }
     }
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    [void](WaitForWithDetail 'settled full-width 32 DIP rows with icon-aligned text' {
+        param($capture)
+        $header = (FindId MachineGroupHeader-core-local).Current.BoundingRectangle
+        $top = $header.Bottom + 2 * $scale
+        foreach ($row in $unchangedRows.Values) {
+            $bounds = $row.Current.BoundingRectangle
+            $text = $row.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text))
+            $capture.Last = "$($row.Current.Name): $bounds, expected top $top, text $($text.Current.BoundingRectangle), header $header"
+            if ($bounds.Left -ne $header.Left -or $bounds.Right -ne $header.Right -or
+                [Math]::Abs($bounds.Height - 32 * $scale) -gt 1 -or [Math]::Abs($bounds.Top - $top) -gt 1 -or
+                !$text -or [Math]::Abs($text.Current.BoundingRectangle.Left - $header.Left - 24 * $scale) -gt 1) { return }
+            $range = $text.GetCurrentPattern([TextPattern]::Pattern).DocumentRange
+            $weight = if ($row.Current.Name -ceq 'Work') { 600 } else { 400 }
+            if ($range.GetAttributeValue([TextPattern]::FontSizeAttribute) -ne 14 -or
+                $range.GetAttributeValue([TextPattern]::FontWeightAttribute) -ne $weight) { throw "Wrong typography on $($row.Current.Name)" }
+            $top = $bounds.Bottom + $scale
+        }
+        $true
+    })
     Add-Type -AssemblyName PresentationFramework
     $baseline = $null
     if ([Windows.SystemParameters]::ClientAreaAnimation -and !(WindowsHighContrastEnabled)) {
@@ -49,6 +71,11 @@ function CheckSpaceRows {
     $unchangedRows.Remove('Tools')
     CheckSpaceEdit 'rename Tools, update saved Work folder' { SendCatalogEdit update-folders } {
         (SpaceItem core-local 'Renamed Tools') -and !(SpaceItem core-local Tools)
+    }
+    if ($CheckFocus) {
+        SendFixtureKey $root UpArrow
+        CheckScope core-local Archive @{}
+        if (!$unchangedRows.Archive.Current.HasKeyboardFocus) { throw 'Up arrow did not move focus to Archive' }
     }
 }
 

@@ -88,6 +88,10 @@ $out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getPro
 - Open a shell with word movement inside the Backstage card (picker closed) and confirm `Alt+Left` moves by word in the shell rather than navigating, and `Escape` goes to the shell.
 - Type in a workspace pane, click **Settings** with a mouse, close it, and type again without clicking: the first key must reach that pane. Focus the sidebar toggle, click **Settings**, close it, and confirm `Space` toggles the sidebar rather than typing into the terminal (automated UIA `Invoke` does not exercise WinUI pointer focus).
 
+### Spaces header pointer interactions
+
+For attended hover checks, run `-Suite Spaces -CheckMachineHover` with the console visible beside the fixture. Follow the prompts within 10 seconds each: hover the machine name, the far-right action, then the terminal area, without clicking. The harness checks the reveal and status swap, including High Contrast hover outlines when enabled. Repeat with a Windows contrast theme. The unattended `-CheckFocus` checks exercise keyboard reveal and focus outlines without moving the pointer.
+
 ### Sidebar scrollbar clearance
 
 Expand enough machines or shorten the window until the sidebar scrolls. Hover the scrollbar and click a chevron and the right edge of a space row—each should activate without grabbing the scrollbar track—then drag the thumb to select the last space. Repeat with Windows **Settings → Accessibility → Visual effects → Always show scrollbars** both off and on, then restore the setting.
