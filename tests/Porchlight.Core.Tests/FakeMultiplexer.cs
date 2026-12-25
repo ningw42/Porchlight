@@ -47,6 +47,14 @@ internal sealed class FakeMultiplexer(MultiplexerSnapshot snapshot) : IMultiplex
         return batch;
     }
 
+    public readonly Dictionary<MachineId, TaskCompletionSource<ReconnectResult>> Reconnects = [];
+    public Task<ReconnectResult> ReconnectMachineAsync(MachineId machineId)
+    {
+        Assert.IsFalse(Reconnects.TryGetValue(machineId, out var prior) && !prior.Task.IsCompleted);
+        Reconnects[machineId] = new();
+        return Reconnects[machineId].Task;
+    }
+
     public readonly Dictionary<TabId, TaskCompletionSource<CloseResult>> Closes = [];
     public Task<CloseResult> CloseTabAsync(TabId tabId)
     {

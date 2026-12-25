@@ -18,6 +18,16 @@ public class SnapshotTests
     static PaneNode Pane(TerminalSessionSnapshot session) => new(session.Id);
 
     [TestMethod]
+    public void OnlyOfflineMachinesAreEligibleForReconnect()
+    {
+        var machine = Machine(Remote);
+        Assert.IsFalse(machine.IsReconnectEligible);
+        Assert.IsFalse((machine with { State = MachineState.Connecting }).IsReconnectEligible);
+        Assert.IsTrue((machine with { State = MachineState.NeedsAttention }).IsReconnectEligible);
+        Assert.IsTrue((machine with { State = MachineState.Unavailable }).IsReconnectEligible);
+    }
+
+    [TestMethod]
     public void RemovingPanesPreservesTheSurvivingTabThenLeavesAnEmptySpace()
     {
         var split = new SplitNode(SplitDirection.Horizontal, 0.25, Pane(Shell),

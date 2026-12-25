@@ -20,6 +20,7 @@ public sealed record MachineSnapshot(MachineId Id, string DisplayName, bool IsLo
 {
     public string DisplayName { get; init => field = Required(value); } = Required(DisplayName);
     public string StatusLabel { get; init => field = Required(value); } = Required(StatusLabel);
+    public bool IsReconnectEligible => State is MachineState.NeedsAttention or MachineState.Unavailable;
     public long AddedRevision { get; internal init; }
     public long DroppedRevision { get; internal init; }
 }

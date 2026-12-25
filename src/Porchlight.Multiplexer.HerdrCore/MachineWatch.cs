@@ -5,7 +5,7 @@ namespace Porchlight.Multiplexer.HerdrCore;
 internal sealed class MachineWatch(TimeProvider time, object gate, Action request)
 {
     readonly HashSet<string> spentAliases = [], unrequestedAliases = [];
-    bool missed;
+    bool missed, refreshPending;
     ITimer? timer;
     ulong consumed;
     public bool PassivePoll { get; private set; }
@@ -27,7 +27,18 @@ internal sealed class MachineWatch(TimeProvider time, object gate, Action reques
     public void Consumed(ulong sequence, bool hasHolds)
     {
         consumed = sequence;
-        if (RequestedAt == null && (missed || hasHolds || unrequestedAliases.Count != 0)) Request();
+        if (RequestedAt != null || !(refreshPending || missed || hasHolds || unrequestedAliases.Count != 0)) return;
+        refreshPending = missed = false;
+        unrequestedAliases.Clear();
+        Request();
+    }
+
+    // Under gate. A command can race the reader collecting hints for an uncredited
+    // frame, so only Consumed may spend those hints or advance the sequence.
+    public void Refresh()
+    {
+        if (RequestedAt == null) Request();
+        else refreshPending = true;
     }
 
     public void Confirmed(MachineDirectory directory, bool hasHolds)
@@ -55,11 +66,6 @@ internal sealed class MachineWatch(TimeProvider time, object gate, Action reques
     {
         Stop();
         PassivePoll = passive;
-        if (!passive)
-        {
-            missed = false;
-            unrequestedAliases.Clear();
-        }
         RequestedAt = consumed;
         request();
     }

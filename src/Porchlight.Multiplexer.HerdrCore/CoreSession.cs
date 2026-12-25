@@ -32,14 +32,14 @@ internal sealed partial class CoreSession : IAsyncDisposable
     MachineDirectory directory = new([], []);
     readonly TimeProvider time;
     MachineWatch? machineWatch;
-    bool supportsDocuments, supportsCheckout, supportsLabel, supportsCreate, supportsKill;
+    bool supportsDocuments, supportsCheckout, supportsLabel, supportsCreate, supportsKill, supportsReconnect;
     ulong machinesConfirmedThrough;
     // Odd IDs are unique user actions, allocated under gate.
     // Even IDs >= 6 remain reader-owned metadata requests.
     int nextActionId = 3, nextMetadataId = 6;
     int NextActionId() { int id = nextActionId; nextActionId = checked(id + 2); return id; }
-    // Only one unacknowledged mutation per method. Attach has its own channel/lifetime contract.
-    sealed record Mutation(string Method, TaskCompletionSource<JsonElement> Reply);
+    // One pending run, one kill, and one reconnect per machine, independent of attachments.
+    sealed record Mutation(string Method, MachineId? Machine, TaskCompletionSource<JsonElement> Reply);
     readonly Dictionary<int, Mutation> mutations = [];
     readonly CheckoutNames checkoutNames;
     int NextMetadataId() { int id = nextMetadataId; nextMetadataId = checked(id + 2); return id; }
@@ -195,6 +195,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         localMachine = new(id, core.GetProperty("name").GetString() ?? "unnamed", "connected", IsLocal: true);
         helloAuto = Wire.Contains(h,"features","automatic_input");
         bool supportsMachineList = Wire.Contains(h, "methods", "machine.list");
+        supportsReconnect = Wire.Contains(h, "methods", "machine.connect");
         supportsKill = Wire.Contains(h, "methods", "terminal.kill");
         supportsLabel = Wire.Contains(h, "methods", "terminal.label");
         supportsCreate = Wire.Contains(h, "methods", "terminal.run");
@@ -264,14 +265,42 @@ internal sealed partial class CoreSession : IAsyncDisposable
 
     // Caller holds gate through route validation and enqueue. The reader retires the slot only
     // on a matching reply or disconnect, even if a caller stops waiting for its result.
-    Task<JsonElement> SendMutation(string method, object args)
+    Task<JsonElement> SendMutation(string method, object args, MachineId? machine = null)
     {
-        if (mutations.Values.Any(m => m.Method == method)) throw new CoreException($"A {method} request is already awaiting confirmation.");
+        if (mutations.Values.Any(m => m.Method == method && m.Machine == machine))
+            throw new CoreException(machine != null ? "That machine is already reconnecting." : $"A {method} request is already awaiting confirmation.");
         var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         int id = NextActionId();
-        mutations.Add(id, new(method, reply));
+        mutations.Add(id, new(method, machine, reply));
         Enqueue(new(0, Kind.Data, Wire.Request(id, method, args)));
         return reply.Task;
+    }
+
+    internal async Task<ReconnectResult> ReconnectMachineAsync(MachineId machineId)
+    {
+        try
+        {
+            Task<JsonElement> reply;
+            lock (gate)
+            {
+                if (Stopping) return new ReconnectResult.Disconnected();
+                if (!supportsReconnect) return new ReconnectResult.Failed("This core does not support reconnecting machines.");
+                var machine = catalog.Routes.Machines.FirstOrDefault(m => m.Id == machineId.Value);
+                if (machine is not { IsLocal: false } || machineWatch == null)
+                    return new ReconnectResult.Failed("That remote machine is no longer available.");
+                if (machine.Available) return new ReconnectResult.Accepted();
+                if (machine.State == "connecting") return new ReconnectResult.Failed("That machine is already connecting.");
+                reply = SendMutation("machine.connect", new { machine = machine.Name }, machineId);
+                machineWatch.Refresh();
+            }
+            // The core takes an alias, not an ID. Detect reassignment, never retry against the new owner.
+            var response = await reply.ConfigureAwait(false);
+            return response.TryGetProperty("result", out var result) && Wire.Text(result, "id") == machineId.Value
+                ? new ReconnectResult.Accepted()
+                : new ReconnectResult.Failed("Could not confirm the reconnect request. Check the machine and try again.");
+        }
+        catch (CoreException ex) { return new ReconnectResult.Failed(ex.Message); }
+        catch (OperationCanceledException) { return new ReconnectResult.Disconnected(); }
     }
 
     // Only the event stream changes the catalog. Keep the slot until the answer or disconnect.
@@ -617,6 +646,12 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 // Keep malformed replies in the pending set for disconnect to settle.
                 if (call.Method == "terminal.kill" && response is { ValueKind: not JsonValueKind.Object })
                     throw new InvalidDataException("Invalid terminal.kill result.");
+                if (call.Method == "machine.connect")
+                {
+                    if (response is { } view && (!Machine.ValidId(Wire.Text(view, "id")) || Wire.Text(view, "state") == null))
+                        throw new InvalidDataException("Invalid machine.connect result.");
+                    if (!Stopping) machineWatch!.Refresh();
+                }
                 mutations.Remove(id);
                 if (call.Method == "terminal.run" && response is { } run) ProtectPendingPlacement(run);
                 // Disposal can still be reading replies while waiting for attachment CLOSEs.

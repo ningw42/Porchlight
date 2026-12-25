@@ -32,6 +32,11 @@ public interface IMultiplexer : IAsyncDisposable
     Task<CreateResult> CreateSpaceAsync(MachineId machineId, TerminalSessionId? sourceSessionId = null);
     Task<CreateResult> CreateTabAsync(SpaceId spaceId, TerminalSessionId? sourceSessionId = null);
 
+    // Retry this configured machine without selecting it or creating a session.
+    // Independent across machines. Only a default ID throws (synchronously).
+    // On loss or disposal publish and signal Ended before returning Disconnected.
+    Task<ReconnectResult> ReconnectMachineAsync(MachineId machineId);
+
     // Gate on CanCloseTab. Only a default ID throws (synchronously). Confirm the
     // request without selecting, detaching or waiting for removal. On connection
     // loss or disposal publish and signal Ended before completing as Disconnected.

@@ -131,6 +131,20 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
 
     Creation? creating;
     Closure? closing;
+    readonly Dictionary<MachineId, TaskCompletionSource<ReconnectResult>> reconnecting = [];
+
+    public Task<ReconnectResult> ReconnectMachineAsync(MachineId machineId)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(machineId, default);
+        lock (gate)
+        {
+            if (CurrentSnapshot.Connection != ConnectionState.Connected) return Task.FromResult<ReconnectResult>(new ReconnectResult.Disconnected());
+            if (CurrentSnapshot.FindMachine(machineId)?.IsReconnectEligible != true || reconnecting.ContainsKey(machineId))
+                return Task.FromResult<ReconnectResult>(new ReconnectResult.Failed(failure ??= "Unexpected reconnect request"));
+            reconnecting[machineId] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return reconnecting[machineId].Task;
+        }
+    }
 
     public Task<CreateResult> CreateSpaceAsync(MachineId machineId, TerminalSessionId? sourceSessionId = null)
     {
@@ -207,6 +221,8 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         outbox.RemoveAll(edge => edge is AttentionChange.Raised);
         foreach (var id in delivered) Retract(id);
         Publish(MultiplexerSnapshot.Ended("Test multiplexer offline."));
+        foreach (var retry in reconnecting.Values) retry.SetResult(new ReconnectResult.Disconnected());
+        reconnecting.Clear();
         if (creating != null) CompleteCreation(new CreateResult.Disconnected());
         if (closing != null) CompleteClose(closing.Tab, new CloseResult.Disconnected());
         foreach (var attachment in attachments.Values) attachment.End(new(AttachmentEndKind.Disconnected, "Test multiplexer offline."));
@@ -282,7 +298,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         lock (gate)
         {
             if (closeCalls != expectedCloses) failure ??= "Unexpected CloseTabAsync call count";
-            if (creating != null || closing != null) failure ??= "Unexpected pending operation";
+            if (creating != null || closing != null || reconnecting.Count != 0) failure ??= "Unexpected pending operation";
             if (CurrentSnapshot.Connection != ConnectionState.Ended &&
                 attachments.Values.Any(attachment => !attachment.EndedAsExpected))
                 failure ??= "Unexpected attachment outcome";

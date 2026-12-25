@@ -62,6 +62,21 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         return changes is { Length: > 0 } ? [.. changes.Select(ProjectChange)] : [];
     }
 
+    public Task<ReconnectResult> ReconnectMachineAsync(MachineId machineId)
+    {
+        if (machineId == default) throw new ArgumentException("Expected a machine.", nameof(machineId));
+        return ReconnectMachine(machineId);
+    }
+
+    async Task<ReconnectResult> ReconnectMachine(MachineId machineId)
+    {
+        var connected = await SessionForMutationAsync().ConfigureAwait(false);
+        if (connected == null) return new ReconnectResult.Disconnected();
+        var result = await connected.ReconnectMachineAsync(machineId).ConfigureAwait(false);
+        if (result is ReconnectResult.Disconnected) await connected.GatewayEnded.ConfigureAwait(false);
+        return result;
+    }
+
     public Task<CloseResult> CloseTabAsync(TabId tabId)
     {
         if (tabId == default) throw new ArgumentException("Expected a tab.", nameof(tabId));
