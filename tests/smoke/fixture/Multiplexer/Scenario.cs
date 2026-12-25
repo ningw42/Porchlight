@@ -165,10 +165,12 @@ internal sealed partial class ScriptedMultiplexer
         {
             expectedCloses = 1;
             yield return ("offline", Launch);
+            yield return ("refuse-mesa", () => CompleteReconnect(Mesa, new ReconnectResult.Failed("Mesa cannot retry yet.")));
             yield return ("alert", () => Raise(Amber));
             yield return ("disconnect", () =>
             {
-                Require(creating?.Space == Work && closing?.Tab == Atlas, "Expected both operations in flight");
+                Require(creating?.Space == Work && closing?.Tab == Atlas && reconnecting.ContainsKey(Mesa),
+                    "Expected creation, close and Mesa reconnect in flight");
                 Require(watched == null && delivered.Contains(Amber), "Expected an alert over the covered pane");
                 Disconnect();
             });
@@ -191,6 +193,7 @@ internal sealed partial class ScriptedMultiplexer
             Require(attachment.FocusChanges.SkipWhile(f => !f).Contains(false), "Missing focus transition");
             Catalog(new(false, false, false));
         });
+        yield return ("accept-mesa", () => CompleteReconnect(Mesa, new ReconnectResult.Accepted()));
         yield return ("tab-only", () => Catalog(new(false, true, false)));
         yield return ("refuse-tab", () =>
         {

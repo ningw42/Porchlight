@@ -200,6 +200,12 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
         creating = null;
     }
 
+    void CompleteReconnect(MachineId target, ReconnectResult result)
+    {
+        Require(reconnecting.Remove(target, out var reply), $"Expected reconnect of {target.Value}");
+        reply!.SetResult(result);
+    }
+
     void CompleteClose(TabId target, CloseResult result)
     {
         Require(closing?.Tab == target, $"Expected close of {target.Value}");

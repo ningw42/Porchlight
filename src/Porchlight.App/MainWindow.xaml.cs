@@ -214,7 +214,7 @@ public sealed partial class MainWindow : Window
         {
             case NoticeTransition.Show show:
                 windowNotice = (show.Message, show.Scope == NoticeScope.Pane ? StatusScope.Pane : StatusScope.Sidebar);
-                if (requested != null || !Connected) ShowStatus(show.Message, windowNotice.Scope);
+                if (requested != null || card != null || !Connected) ShowStatus(show.Message, windowNotice.Scope);
                 break;
             case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == windowNotice.Text:
                 if (windowNotice.Text == Status.Text) ShowStatus();
@@ -418,6 +418,7 @@ public sealed partial class MainWindow : Window
                 };
                 group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
+                group.ReconnectRequested += sender => Apply(selection.BeginReconnectMachine(sender.Machine.Id));
             }
             if (i == rows.Count || rows[i] != group)
             {
@@ -496,7 +497,9 @@ public sealed partial class MainWindow : Window
     void SelectionStatus()
     {
         if (requested != null || card != null || !Connected || closing) return;
-        if (SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
+        // A refused command must be visible even when the selected machine has no live pane.
+        if (windowNotice is { Scope: StatusScope.Sidebar, Text: { } message }) ShowStatus(message);
+        else if (SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
         else ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
     }
     void Controls()
@@ -507,7 +510,10 @@ public sealed partial class MainWindow : Window
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
+        {
             group.CanCreateSpace = CanCreateSpace(group.Machine.Id);
+            group.CanReconnect = !closing && selection.CanReconnectMachine(group.Machine.Id);
+        }
         TerminalTabs.IsAddTabButtonVisible = NewTabTarget != null;
     }
 }

@@ -339,6 +339,8 @@ public sealed partial class WindowSelection : IDisposable
         settlingDeadline.Cancel();
         foreach (var close in closes.Values) close.Feedback.Cancel();
         closes.Clear();
+        reconnecting.Clear();
+        reconnectNotice = null;
         creation = null;
         DisarmCreation();
     }

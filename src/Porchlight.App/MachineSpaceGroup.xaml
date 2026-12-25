@@ -46,7 +46,6 @@
             <Setter Target="RackBottomCaution.Visibility" Value="Visible" />
             <Setter Target="CautionBadge.Visibility" Value="Visible" />
             <Setter Target="StateLabel.Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
-            <Setter Target="RefreshMachineButton.Visibility" Value="Visible" />
             <Setter Target="MachineName.Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
           </VisualState.Setters>
         </VisualState>
@@ -57,7 +56,6 @@
             <Setter Target="RackBottomCritical.Visibility" Value="Visible" />
             <Setter Target="CriticalBadge.Visibility" Value="Visible" />
             <Setter Target="StateLabel.Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
-            <Setter Target="RefreshMachineButton.Visibility" Value="Visible" />
             <Setter Target="MachineName.Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
           </VisualState.Setters>
         </VisualState>
@@ -123,7 +121,7 @@
                      Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                      Opacity="{x:Bind CaptionOpacity(RefreshMachineButton.Visibility, RefreshMachineButton.Opacity), Mode=OneWay}" />
           <Button x:Name="RefreshMachineButton" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Right"
-                  Width="20" Height="20" Padding="0" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False" ToolTipService.ToolTip="Reconnect">
+                  Width="20" Height="20" Padding="0" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False" ToolTipService.ToolTip="Reconnect" Click="ReconnectClicked">
             <FontIcon Glyph="&#xE72C;" FontSize="12" />
           </Button>
           <Button x:Name="CreateSpaceButton" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Right"
