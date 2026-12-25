@@ -33,11 +33,12 @@ internal static class TomlDocumentPatcher
 
     // Tomlyn may omit bad tokens from its recovery tree. Only isolate errors inside recognized
     // section tables when the other sections parse and we can reproduce the exact input.
-    public static (DocumentSyntax Syntax, TomlTable Model)? IsolateSection(string text, DocumentSyntax parsed, string section)
+    public static (DocumentSyntax Syntax, TomlTable Model, string? Key)? IsolateSection(string text, DocumentSyntax parsed, string section)
     {
         var tables = parsed.Tables.ToArray();
         var clean = new StringBuilder(text);
         var blocks = new Stack<string>();
+        string? key = null;
         for (int i = tables.Length - 1; i >= 0; i--)
         {
             var table = tables[i];
@@ -45,8 +46,11 @@ internal static class TomlDocumentPatcher
             int start = table.Span.Start.Offset;
             int end = i + 1 == tables.Length ? text.Length : tables[i + 1].Span.Start.Offset;
             if (start < 0 || end <= start || end > text.Length) return null;
+            var error = parsed.Diagnostics.FirstOrDefault(d => d.Span.Start.Offset >= start && d.Span.Start.Offset <= end);
             end = FindSectionBoundary(text, parsed, table, end, section);
             blocks.Push(text[start..end]);
+            if (error != null && table.Items.LastOrDefault(item => item.Span.Start.Offset <= error.Span.Start.Offset)?.Key is { } name)
+                key = $"{name.ToString().Trim()}: ";
             // Array headers reserve independent table slots even for duplicate declarations.
             clean.Remove(start, end - start).Insert(start, $"[[{section}]]\n");
         }
@@ -65,7 +69,7 @@ internal static class TomlDocumentPatcher
             table.EndOfLineToken = new SyntaxToken(TokenKind.Eof, raw);
         }
         if (syntax.ToString() != text) return null;
-        return (syntax, TomlSerializer.Deserialize<TomlTable>(remaining)!);
+        return (syntax, TomlSerializer.Deserialize<TomlTable>(remaining)!, key);
     }
 
     // An unfinished value can swallow later headers. Keep swallowed siblings in this

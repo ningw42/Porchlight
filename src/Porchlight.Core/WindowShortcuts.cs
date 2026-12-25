@@ -21,9 +21,19 @@ public sealed class WindowShortcutChrome
 public sealed class ShortcutMap
 {
     readonly FrozenDictionary<KeyChord, ShortcutAction> bindings;
-    ShortcutMap(IEnumerable<ShortcutAction> actions) => bindings = actions.ToFrozenDictionary(action => action.DefaultChord);
+    ShortcutMap(Dictionary<KeyChord, ShortcutAction> actions) => bindings = actions.ToFrozenDictionary();
     public static ShortcutMap Empty { get; } = new([]);
-    public static ShortcutMap Resolve(ShortcutSettings settings) => new(settings.Actions);
+
+    public static ShortcutMap Resolve(ShortcutSettings settings)
+    {
+        var actions = new Dictionary<KeyChord, ShortcutAction>();
+        foreach (var action in settings.Actions)
+            if (!settings.Overrides.ContainsKey(action)) actions.Add(action.DefaultChord, action);
+        foreach (var (action, chord) in settings.Overrides)
+            if (chord is { } key) actions[key] = action;
+        return new(actions);
+    }
+
     public ShortcutAction? this[KeyChord chord] => bindings.GetValueOrDefault(chord);
 }
 

@@ -1,0 +1,142 @@
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Core.Configuration;
+
+namespace Porchlight.Core.Tests;
+
+[TestClass]
+public class ShortcutSettingsTests
+{
+    static readonly ShortcutAction Other = new ShortcutAction.Catalog().Define("other", KeyChord.Parse("Ctrl+E"),
+        RepeatPolicy.SuppressRepeat, BackstagePolicy.Keep, FocusPolicy.Preserve, (_, _) => null);
+
+    [TestMethod]
+    public async Task AnExplicitOverrideCanShadowAnUntouchedDefaultButNotAnotherOverride()
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        const string original = "[shortcuts]\nswitch_sidebar_mode = 'Ctrl+E'\n";
+        var section = ShortcutSettings.CreateSection([Toggle, Other]);
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, original);
+        var store = await SettingsStore.OpenAsync(temp.Root);
+        var shadowed = ShortcutMap.Resolve(store.Read(section));
+        Assert.AreSame(Toggle, shadowed[Other.DefaultChord]);
+        Assert.IsNull(shadowed[DefaultChord]);
+        await store.FlushAsync();
+        Assert.AreEqual(original, await File.ReadAllTextAsync(temp.Root.SettingsPath));
+
+        string duplicate = original + "other = 'ctrl+e'\n";
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, duplicate);
+        var warnings = new WarningCollector();
+        store = await SettingsStore.OpenAsync(temp.Root, warnings);
+        var fallback = ShortcutMap.Resolve(store.Read(section));
+        StringAssert.Contains(warnings.Snapshot().Single(), "shortcuts.other");
+        Assert.AreSame(Other, fallback[Other.DefaultChord]);
+        Assert.AreSame(Toggle, fallback[DefaultChord]);
+        await store.FlushAsync();
+        Assert.AreEqual(duplicate, await File.ReadAllTextAsync(temp.Root.SettingsPath));
+    }
+
+    [TestMethod]
+    public async Task InteractiveEditsCannotStealAnotherEffectiveChord()
+    {
+        var settings = new SettingsCoordinator(await SettingsStore.OpenAsync(null), LaunchAppearanceOverrides.None);
+        Assert.ThrowsExactly<InvalidOperationException>(() => settings.SetShortcut(Other, DefaultChord));
+        settings.SetShortcut(Toggle, KeyChord.Parse("Alt+1"));
+        Assert.ThrowsExactly<InvalidOperationException>(() => settings.SetShortcut(Other, KeyChord.Parse("Alt+1")));
+        Assert.AreSame(Toggle, settings.Shortcuts[KeyChord.Parse("Alt+1")]);
+    }
+
+    [TestMethod]
+    [DataRow("switch_sidebar_mode = 'Ctrl+Invalid'", "switch_sidebar_mode")]
+    [DataRow("switch_sidebar_mode = 'S'", "switch_sidebar_mode")]
+    [DataRow("switch_sidebar_mode = 7", "switch_sidebar_mode")]
+    [DataRow("[shortcuts.nested]\nkey = 1", "nested")]
+    [DataRow("switch_sidebar_mode = Ctrl+S", "switch_sidebar_mode")]
+    [DataRow("switch_sidebar_mode = [", "switch_sidebar_mode")]
+    public async Task BadShortcutsWarnOnStartupAndOnlyBlockShortcutWrites(string bad, string key)
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        string broken = $"[shortcuts]\n{bad}\n";
+        string original = $"[appearance]\nmode='Light'\n{broken}[terminal]\nfont_size=18\n[notifications]\nenabled=false\n";
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, original);
+        var warnings = new WarningCollector();
+        var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+        var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        string warning = warnings.Snapshot().Single();
+        StringAssert.Contains(warning, "[shortcuts]");
+        StringAssert.Contains(warning, key);
+        Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
+        Assert.AreEqual(ColorMode.Light, settings.Mode);
+        Assert.AreEqual(18m, settings.FontSize);
+        Assert.IsFalse(settings.NotificationOptions.Enabled);
+        settings.UnbindShortcut(Toggle);
+        await Assert.ThrowsExactlyAsync<IOException>(store.FlushAsync);
+        Assert.AreEqual(original, await File.ReadAllTextAsync(temp.Root.SettingsPath));
+        settings.SetColorMode(ColorMode.Dark);
+        settings.SetFontSize(16);
+        settings.SetNotificationsEnabled(true);
+        await Assert.ThrowsExactlyAsync<IOException>(store.FlushAsync);
+        StringAssert.Contains(await File.ReadAllTextAsync(temp.Root.SettingsPath), broken);
+        var reloaded = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+        Assert.AreEqual(ColorMode.Dark, reloaded.Mode);
+        Assert.AreEqual(16m, reloaded.FontSize);
+        Assert.IsTrue(reloaded.NotificationOptions.Enabled);
+    }
+
+    [TestMethod]
+    public async Task OverridesUnbindsAndResetsOnlyPatchTheSelectedKey()
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        const string original = "# choices\n[appearance]\nmode='Light'\n[shortcuts]\nfuture  =  42 # unknown\nswitch_sidebar_mode  =  '' # mine\n";
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, original);
+        var store = await SettingsStore.OpenAsync(temp.Root);
+        var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
+        var replacement = KeyChord.Parse("shift+ctrl+e");
+        settings.SetShortcut(Toggle, replacement);
+        await store.FlushAsync();
+        Assert.AreEqual(original.Replace("''", "\"Ctrl+Shift+E\""), await File.ReadAllTextAsync(temp.Root.SettingsPath));
+        var edited = await Reopen();
+        Assert.AreSame(Toggle, edited[replacement]);
+        Assert.IsNull(edited[DefaultChord]);
+
+        settings.UnbindShortcut(Toggle);
+        await store.FlushAsync();
+        Assert.AreEqual(original.Replace("''", "\"none\""), await File.ReadAllTextAsync(temp.Root.SettingsPath));
+        var unbound = await Reopen();
+        Assert.IsNull(unbound[replacement]);
+        Assert.IsNull(unbound[DefaultChord]);
+
+        settings.ResetShortcut(Toggle);
+        await store.FlushAsync();
+        Assert.AreSame(Toggle, (await Reopen())[DefaultChord]);
+        var reset = await File.ReadAllTextAsync(temp.Root.SettingsPath);
+        StringAssert.StartsWith(reset, original[..original.IndexOf("switch_sidebar_mode", StringComparison.Ordinal)]);
+        Assert.DoesNotContain("switch_sidebar_mode", reset);
+
+        settings.UnbindShortcut(Toggle);
+        settings.ResetAllShortcuts();
+        await store.FlushAsync();
+        Assert.AreEqual(reset, await File.ReadAllTextAsync(temp.Root.SettingsPath));
+
+        async Task<ShortcutMap> Reopen() => new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None).Shortcuts;
+    }
+
+    static readonly ShortcutAction Toggle = ShortcutActions.SwitchSidebarMode;
+    static readonly KeyChord DefaultChord = KeyChord.Parse("Ctrl+Shift+S");
+
+    [TestMethod]
+    public async Task ReadingAndResettingInheritedShortcutsDoesNotCreateSettings()
+    {
+        using var temp = new TempSettingsDirectory();
+        var store = await SettingsStore.OpenAsync(temp.Root);
+        var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
+        settings.ResetShortcut(Toggle);
+        settings.ResetAllShortcuts();
+        await store.FlushAsync();
+        Assert.IsFalse(Directory.Exists(temp.Path));
+    }
+}

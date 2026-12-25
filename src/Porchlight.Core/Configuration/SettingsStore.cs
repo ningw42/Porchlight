@@ -367,10 +367,12 @@ public sealed class SettingsStore
             if (parsed.HasErrors)
             {
                 var detail = parsed.Diagnostics.FirstOrDefault()?.ToString() ?? "Invalid TOML syntax.";
-                string section = NotificationSettings.Section.Name;
-                if (TomlDocumentPatcher.IsolateSection(text, parsed, section) is { } isolated)
+                foreach (var section in new[] { NotificationSettings.Section.Name, ShortcutSettings.Section.Name })
+                {
+                    if (TomlDocumentPatcher.IsolateSection(text, parsed, section) is not { } isolated) continue;
                     return new(isolated.Syntax, isolated.Model, null,
-                        $"Invalid syntax in [{section}] in '{root.SettingsPath}': {detail} Using defaults for [{section}].", section);
+                        $"Invalid syntax in [{section}] in '{root.SettingsPath}': {isolated.Key}{detail} Using defaults for [{section}].", section);
+                }
                 return LoadResult.Blocked(root, "parse", detail);
             }
             return new LoadResult(parsed, TomlSerializer.Deserialize<TomlTable>(text)!, null, null);
