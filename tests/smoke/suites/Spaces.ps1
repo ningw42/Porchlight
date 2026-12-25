@@ -388,11 +388,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         CheckHeaderAction core-studio RefreshMachine-core-offline
         $longStack = (FindId MachineBackstage-core-studio $studio).Current.BoundingRectangle
         $button = (SpaceButton core-studio production-eu-west-long-machine).Current.BoundingRectangle
-        # Character ellipsis can leave less than one glyph unused before the fixed 6-DIP gutter.
-        $gap = $button.Left - $longStack.Right
-        if (!$reserved.Equals($button) -or (FindId MachineName $studio).Current.BoundingRectangle.Left -ne $shortName.Left -or
-            $gap -lt 6 * $scale - 1 -or $gap -gt (6 + 14) * $scale -or $longStack.Width -ne $shortStack.Width) {
-            throw "Long name clipped Backstage: $longStack before $button"
+        # At 14 DIP this fixture's ellipsized name occupies 127 DIP. Pin the text edge rather than
+        # treating the fractional glyph left over before the 6-DIP action gutter as extra padding.
+        $longName = (FindId MachineName $studio).Current.BoundingRectangle
+        if (!$reserved.Equals($button) -or $longName.Left -ne $shortName.Left -or
+            [Math]::Abs($longName.Width - 127 * $scale) -gt 1 -or $longStack.Width -ne $shortStack.Width -or
+            $button.Left - $longStack.Right -lt 6 * $scale - 1) {
+            throw "Expected trimmed name $longName beside Backstage $longStack before reserved action $button"
         }
         (Pattern MachineBackstage-core-studio ([InvokePattern]::Pattern)).Invoke()
         [void](WaitFor 'machine picker without expanding studio' { (FindId BackstageSearch) -and !(IsExpanded core-studio) })

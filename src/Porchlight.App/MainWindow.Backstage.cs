@@ -46,7 +46,7 @@ public sealed partial class MainWindow
             if (target is { } id) OpenCard(id, scope.AgentTarget);
             else RestorePaneFocus((cardView ?? terminalViewHost)?.Mounted);
         });
-        picker.Update(snapshot, requested);
+        picker.Update(snapshot, requested, selection.Space);
         picker.Show(anchor, placement);
     }
 
@@ -122,7 +122,7 @@ public sealed partial class MainWindow
 
     void RefreshBackstage(MultiplexerSnapshot snapshot)
     {
-        picker?.Update(snapshot, requested);
+        picker?.Update(snapshot, requested, selection.Space);
         if (card == null || cardScope == null) return;
         if (snapshot.FindBackstage(card.Session.Id) is { } live) card = CardState.From(snapshot, live);
         var (entry, terminal, ancestors) = card;

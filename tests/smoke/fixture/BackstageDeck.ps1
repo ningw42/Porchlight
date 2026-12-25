@@ -1,5 +1,8 @@
 using namespace System.Windows.Automation
 
+# The numeral is visible text, but not a second action or announcement in the control view.
+function DeckNumeral($button) { [TreeWalker]::RawViewWalker.GetFirstChild($button) }
+
 function CheckDeck($button, $scope, $count, $height = 30) {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $digits = "$count".Length
@@ -8,8 +11,7 @@ function CheckDeck($button, $scope, $count, $height = 30) {
         param($capture)
         $info = $button.Current
         $b = $info.BoundingRectangle
-        # The numeral is visible text, but not a second action or announcement in the control view.
-        $text = [TreeWalker]::RawViewWalker.GetFirstChild($button)
+        $text = DeckNumeral $button
         $bounds = $text.Current.BoundingRectangle
         $capture.Last = "'$($info.Name)' at $b, text '$($text.Current.Name)' at $bounds"
         # UIA rounds the outer and inner edges independently, including the header's 1-DIP border.
@@ -40,7 +42,7 @@ function CheckDeckFan($button, [bool]$active) {
     # The rear window's raised right edge enters this strip. The focus ring and resting art do not.
     [void](WaitForWithDetail "$($button.Current.Name) fanned = $fanned" {
         param($capture)
-        $face = [TreeWalker]::RawViewWalker.GetFirstChild($button).Current.BoundingRectangle
+        $face = (DeckNumeral $button).Current.BoundingRectangle
         $x = ($face.Left + $face.Right) / 2
         $y = ($face.Top + $face.Bottom) / 2
         $top = [Math]::Round($y - 12.5 * $scale)

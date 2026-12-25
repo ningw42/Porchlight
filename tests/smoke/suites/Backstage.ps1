@@ -47,6 +47,32 @@ function CheckGroupHeader($name) {
     })
 }
 
+# A selected terminal follows a layout edit. Both spaces still have live children, but only the new one owns the deck.
+$Startup = 'Select'
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    $state.extraTargets = @{
+        t85 = @{address='t85'; name='stays'; state='live'; parent='t74'}
+        t86 = @{address='t86'; name='moves'; state='live'; parent='t76'}
+    }
+    ActivateFixtureWindow
+} -Test {
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'Work picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
+    SendCatalogEdit move-t76
+    $tools.t76 = $localWork.t76
+    CheckScope core-local Tools $tools t76
+    [void](WaitFor 'Work picker dismissed when its deck changes to Tools' {
+        !(FindId BackstageSearch) -and (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 1'
+    })
+    CheckTerminalFocus t76
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'Tools picker contains only the moved child' {
+        $rows = @(Results)
+        $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'moves, t86'
+    })
+    SendFixtureKey $root Escape
+}
+
 # Change one set of children in complete gateway snapshots while the space picker is filtered.
 $Startup = 'Browse'
 Invoke-SmokeFixture -Instant -BeforeConnect {
@@ -120,6 +146,16 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
                 [void](WaitFor 'agent search' { (FindId BackstageSearch).Current.HasKeyboardFocus })
                 (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('other pane')
                 [void](WaitFor 'agent excludes the sibling pane' { @(Results).Count -eq 0 })
+                SendAgentEvent status t76 @{status=@{app='pi';state='idle'}}
+                # WinUI dismisses a flyout when its placement target leaves the tree during regrouping.
+                [void](WaitFor 'Done agent reappears without a stale picker' {
+                    $done = FindId AgentGroup-Done
+                    $done -and (FindId $agentId $done) -and !(FindId BackstageSearch)
+                })
+                (FindId SettingsButton).SetFocus()
+                CheckDeckFan $agent $false
+                InvokeButton $agentId
+                [void](WaitFor 'regrouped agent can reopen its picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
                 CheckDeckFan $agent $true
                 $state.extraTargets.t93.state = 'finished'
             }

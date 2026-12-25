@@ -1,5 +1,6 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/BackstageDeck.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
 function CheckTyping($route) {
@@ -295,11 +296,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     foreach ($row in $rows[0..3]) {
         $id = $row.Current.AutomationId -replace '^AgentRow-', 'AgentBackstage-'
         $deck = FindId $id $row
+        CheckDeck $deck Agent 1 36
         $b = $deck.Current.BoundingRectangle
         $icon = (FindId ProgramIcon $row).Current.BoundingRectangle
-        if ($deck.Current.Name -cne 'Agent Backstage, 1' -or !$deck.Current.IsKeyboardFocusable -or
-            [Math]::Abs($b.Width - 32 * $scale) -gt 1 -or [Math]::Abs($b.Height - 36 * $scale) -gt 1 -or
-            [Math]::Abs($b.Top + $b.Bottom - $icon.Top - $icon.Bottom) -gt 2 -or
+        if ([Math]::Abs($b.Top + $b.Bottom - $icon.Top - $icon.Bottom) -gt 2 -or
             [Math]::Abs($row.Current.BoundingRectangle.Height - 48 * $scale) -gt 2 * $scale) {
             throw "Expected full-row deck opposite $icon on $id, got $b in $($row.Current.BoundingRectangle)"
         }
