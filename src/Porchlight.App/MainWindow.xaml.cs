@@ -17,6 +17,8 @@ public sealed partial class MainWindow : Window
     readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
     WindowSelection selection = null!;
+    WindowShortcuts shortcuts = null!;
+    WindowShortcutHook? shortcutHook;
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
@@ -86,6 +88,7 @@ public sealed partial class MainWindow : Window
             e.Cancel = true;
             if (closing) return;
             closing = true;
+            shortcutHook?.Dispose();
             StopRefreshes();
             var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
             var stop = multiplexer?.DisposeAsync() ?? ValueTask.CompletedTask;
@@ -134,10 +137,23 @@ public sealed partial class MainWindow : Window
         notifications = NotificationCenter.Deferred(multiplexer, inApp, system, action => dispatcher.TryEnqueue(action.Invoke));
         notifications.Activated += ActivateNotification;
         SyncNotifications();
-        loadingSettings = LoadSettingsAsync(storageRoot);
         DispatcherQueueHandler? handler = null;
         refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
         selection = new(multiplexer, TimeProvider.System, refreshes.Post, options.Browse);
+        shortcuts = new(selection, roster, new WindowShortcutChrome {
+            ApplyTransition = Apply,
+            DismissBackstage = () => DismissCard(),
+            ExpandMachine = ExpandMachine,
+            SwitchSidebarMode = () => SidebarMode.SelectedItem = AgentsMode.IsSelected ? SpacesMode : AgentsMode,
+            RunPreservingFocus = update =>
+            {
+                var focused = FocusedTerminalView();
+                try { update(); }
+                finally { RestorePaneFocus(focused); }
+            }
+        });
+        shortcutHook = new(this, shortcuts);
+        loadingSettings = LoadSettingsAsync(storageRoot);
         RefreshSnapshot();
         StartHyperlinkFixture();
     }
@@ -158,6 +174,7 @@ public sealed partial class MainWindow : Window
         AppearancePreferences = new(coordinator, SyncTerminalOptions);
         SyncTerminalOptions(coordinator);
         settingsCoordinator = coordinator;
+        shortcuts.ApplyBindings(coordinator.Shortcuts);
         Controls();
         return store;
     }

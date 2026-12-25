@@ -6,6 +6,11 @@
 - Subscribe to `ControlCore.FontSizeChanged` before parenting the view. Send only physical width and height directly to that mount’s options session, and revoke with focus on failure or close.
 - Preserve per-view Ctrl+wheel zoom through unrelated settings reloads. A font-size edit replaces the view’s zoom; never infer physical cell pixels from points.
 
+# Window shortcuts
+
+- Share one UI-thread `WH_GETMESSAGE` hook across main windows. Only consume removed keydowns for the target HWND subtree, before character translation. Leave keyups and other windows alone; detach synchronously before shutdown.
+- Start with empty bindings until settings resolve. Suspend for open XAML popups except tooltips. Pass only scalar gestures to Core; use the native terminal focus marker, never routed key events or managed `TermControl` projections (#113).
+
 # Live catalog
 
 - Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WindowTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.

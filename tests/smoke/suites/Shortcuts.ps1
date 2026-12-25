@@ -1,0 +1,201 @@
+using namespace System.Windows.Automation
+
+. "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+
+# Only this opt-in suite uses real desktop input. PostMessage doesn't set GetKeyState.
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class ShortcutInput {
+    // INPUT on x64/ARM64: type, aligned union of KEYBDINPUT and MOUSEINPUT.
+    [StructLayout(LayoutKind.Explicit, Size=40)]
+    struct Input {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public ushort Key;
+        [FieldOffset(12)] public uint Flags;
+        [FieldOffset(8)] public int X;
+        [FieldOffset(12)] public int Y;
+        [FieldOffset(20)] public uint MouseFlags;
+    }
+    [DllImport("user32")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32", SetLastError=true)] static extern uint SendInput(uint count, Input[] batch, int size);
+
+    [DllImport("user32")] static extern int GetSystemMetrics(int metric);
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+    [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, int flags);
+    [DllImport("user32")] public static extern bool GetCursorPos(out System.Drawing.Point point);
+
+    public static void Move(IntPtr hwnd, uint pid, System.Drawing.Point point, bool restore) {
+        if (!restore && GetAncestor(WindowFromPoint(point), 2) != hwnd)
+            throw new InvalidOperationException("Hover point is not on the fixture.");
+        var move = new Input {
+            X = (int)((point.X - GetSystemMetrics(76) + 0.5) * 65536 / GetSystemMetrics(78)),
+            Y = (int)((point.Y - GetSystemMetrics(77) + 0.5) * 65536 / GetSystemMetrics(79)),
+            MouseFlags = 0xC001 // ABSOLUTE | VIRTUALDESK | MOVE
+        };
+        Send(hwnd, pid, new[] { move });
+    }
+
+    public static void Press(IntPtr hwnd, uint pid, ushort[] chord, int downs) {
+        var batch = new List<Input>();
+        // VK_RMENU needs KEYEVENTF_EXTENDEDKEY to distinguish AltGr from left Alt.
+        foreach (var key in chord) batch.Add(new Input { Type=1, Key=key, Flags=key == 0xA5 ? 1u : 0u });
+        for (int i=1; i<downs; i++) batch.Add(batch[^1]);
+        for (int i=chord.Length-1; i>=0; i--)
+            batch.Add(new Input { Type=1, Key=chord[i], Flags=batch[i].Flags | 2 });
+        Send(hwnd, pid, batch.ToArray());
+    }
+
+    static void Send(IntPtr hwnd, uint pid, Input[] batch) {
+        foreach (int key in new[] { 1, 2, 4, 0x10, 0x11, 0x12, 0x5B, 0x5C })
+            if (GetAsyncKeyState(key) < 0) throw new InvalidOperationException("Release desktop modifiers before testing.");
+        if (GetWindowThreadProcessId(hwnd, out var owner) == 0 || owner != pid || GetForegroundWindow() != hwnd)
+            throw new InvalidOperationException("Foreground window is not the expected fixture; refusing input.");
+        if (SendInput((uint)batch.Length, batch, Marshal.SizeOf<Input>()) != batch.Length)
+            throw new System.ComponentModel.Win32Exception();
+    }
+}
+'@
+
+function Press([ushort[]]$keys, $downs = 1, $window = $root) {
+    [ShortcutInput]::Press([IntPtr]$window.Current.NativeWindowHandle, $viewer.Id, $keys, $downs)
+}
+function CheckMode($mode) {
+    [void](WaitFor "sidebar in $mode (line $($MyInvocation.ScriptLineNumber), binding: $binding)" { (Pattern $mode ([SelectionItemPattern]::Pattern)).Current.IsSelected })
+}
+function CheckTyping {
+    CheckTerminalFocus t74
+    $view = $state.roots.t74
+    $view.expectInputByte = [byte][char]'k'
+    Press 0x4B
+    [void](WaitFor 'typed k on t74' { $null -eq $view.expectInputByte })
+}
+
+$Startup = 'Default'
+$CheckFocus = $true
+$defaultChord = 0xA2,0xA0,0x53 # Left Ctrl + Left Shift + S
+Invoke-SmokeFixture -Instant -Test {
+    CheckTyping
+    Press $defaultChord
+    CheckMode AgentsMode
+    CheckTyping
+    Press $defaultChord -downs 4
+    CheckTyping # Fence the whole burst before testing the final selection.
+    CheckMode SpacesMode
+
+    $old = [Drawing.Point]::Empty
+    if (![ShortcutInput]::GetCursorPos([ref]$old)) { throw 'Cursor position unavailable' }
+    $bounds = (FindId SidebarToggle).Current.BoundingRectangle
+    $point = [Drawing.Point]::new($bounds.Left + $bounds.Width / 2, $bounds.Top + $bounds.Height / 2)
+    [ShortcutInput]::Move($hwnd, $viewer.Id, $point, $false)
+    try {
+        $tooltip = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ToolTip)
+        [void](WaitFor 'live hover tooltip' { $root.FindFirst('Descendants', $tooltip) })
+        Press $defaultChord
+        CheckMode AgentsMode
+        CheckTyping
+        Press $defaultChord
+        CheckMode SpacesMode
+    } finally {
+        [ShortcutInput]::Move($hwnd, $viewer.Id, $old, $true)
+    }
+
+    $toggle.Toggle()
+    [void](WaitFor 'collapsed sidebar' { !(FindId SidebarMode) })
+    FocusFixturePane t74
+    Press $defaultChord
+    CheckTyping
+    if ($toggle.Current.ToggleState -ne 'Off') { throw 'Shortcut expanded the sidebar' }
+    $toggle.Toggle()
+    CheckMode AgentsMode
+    FocusFixturePane t74
+    $settings = OpenSettings
+    # Closing via UIA can overtake queued input. Fence it with a real Settings focus move.
+    $category = WaitFor 'Appearance category' { FindId AppearanceCategory $settings }
+    $category.SetFocus()
+    [void](WaitFor 'keyboard focus on Settings navigation' { $category.Current.HasKeyboardFocus })
+    Press $defaultChord -window $settings
+    Press 0x09 -window $settings
+    [void](WaitFor 'Tab moved focus inside Settings' { !$category.Current.HasKeyboardFocus })
+    CloseSettings $settings
+    [void](WaitFor 'active main window' { [PorchlightChrome]::GetForegroundWindow() -eq $hwnd })
+    CheckMode AgentsMode
+    CheckTyping
+}
+
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t74'} }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t85'; resizeCount=0})
+} -Test {
+    $open = Pattern SpaceBackstage ([InvokePattern]::Pattern)
+    $open.Invoke()
+    [void](WaitFor 'picker search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    Press $defaultChord
+    Press 0x1B # Escape belongs to the picker
+    [void](WaitFor 'picker closed' { !(FindId BackstageSearch) })
+    CheckTerminalFocus t74
+    CheckMode SpacesMode
+    Press $defaultChord
+    CheckMode AgentsMode
+    CheckTyping
+    $open.Invoke()
+    [void](WaitFor 'picker search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    Press 0x0D
+    $card = (WaitForTerminalText BackstageCard $root 'Fixture t85').DocumentRange.GetEnclosingElement()
+    [void](WaitFor 'card focus' { $card.Current.HasKeyboardFocus -and $state.auxiliary.focusedAddress -ceq 't85' })
+    Press $defaultChord
+    CheckMode SpacesMode
+    if (!$card.Current.HasKeyboardFocus) { throw 'Shortcut stole focus from Backstage' }
+    $state.auxiliary.expectInputByte = [byte][char]'k'
+    Press 0x4B
+    [void](WaitFor 'typed k on card' { $null -eq $state.auxiliary.expectInputByte })
+}
+
+$Startup = 'Browse'
+Invoke-SmokeFixture -Test {
+    $button = FindId SidebarToggle
+    $button.SetFocus()
+    [void](WaitFor 'sidebar button focus without a terminal' { $button.Current.HasKeyboardFocus })
+    Press $defaultChord
+    CheckMode AgentsMode
+    if (!$button.Current.HasKeyboardFocus) { throw 'Shortcut moved keyboard focus' }
+}
+
+$Startup = 'Default'
+$path = Join-Path ([IO.Path]::GetTempPath()) "porchlight-shortcuts-$([guid]::NewGuid()).toml"
+try {
+    $bindings = [ordered]@{
+        'Ctrl+Tab' = 0xA2,0x09
+        'Ctrl+A' = 0xA2,0x41
+        'Alt+1' = 0xA4,0x31
+        'Ctrl+Alt+Q' = 0xA2,0xA4,0x51
+        'none' = $null
+    }
+    foreach ($binding in $bindings.Keys) {
+        [IO.File]::WriteAllText($path, "[shortcuts]`nswitch_sidebar_mode = '$binding'`n")
+        Invoke-SmokeFixture -SettingsPath $path -Test {
+            # The old default now reaches the terminal as Ctrl+S (DC3).
+            $state.roots.t74.expectInputByte = 19
+            Press $defaultChord
+            [void](WaitFor "unbound Ctrl+Shift+S ($binding)" { $null -eq $state.roots.t74.expectInputByte })
+            CheckMode SpacesMode
+            if ($binding -eq 'Ctrl+Alt+Q') {
+                $state.roots.t74.expectInputBytes = [byte[]](27,113) # ESC q on the US keyboard layout
+                Press 0xA2,0xA5,0x51
+                [void](WaitFor 'AltGr+Q passed through' { $null -eq $state.roots.t74.expectInputBytes })
+                CheckMode SpacesMode
+            }
+            if ($bindings[$binding]) {
+                Press $bindings[$binding]
+                CheckMode AgentsMode
+                CheckTyping
+                if (!(TabsMatch $localWork.Values $localWork.t74)) { throw "$binding switched tabs" }
+            }
+        }
+    }
+} finally {
+    Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+}
