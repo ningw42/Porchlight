@@ -5,9 +5,16 @@ namespace Porchlight.Core;
 public sealed partial class WindowSelection
 {
     readonly HashSet<MachineId> reconnecting = [];
-    (MachineId Machine, NoticeTransition.Show Notice)? reconnectNotice;
+    (MachineId Machine, string Message)? reconnectNotice;
 
-    public bool HasReconnectNotice => reconnectNotice != null;
+    void ExpireReconnectNotice(MultiplexerSnapshot next)
+    {
+        if (reconnectNotice is not { } refusal) return;
+        // Removal can explain a refusal. Keep it until the route returns or health changes.
+        bool Changed(MachineId id) => next.FindMachine(id) is { } current &&
+            (Snapshot.FindMachine(id) is not { } prior || current.State != prior.State || current.OfflineGuidance != prior.OfflineGuidance);
+        if (Changed(refusal.Machine) || Machine is { } selected && Changed(selected)) ClearNotice(refusal.Message);
+    }
 
     public bool IsReconnectingMachine(MachineId machineId) => reconnecting.Contains(machineId);
     public bool CanReconnectMachine(MachineId machineId) => multiplexer != null && Snapshot.Connection == ConnectionState.Connected &&
@@ -18,7 +25,7 @@ public sealed partial class WindowSelection
         if (CanReconnectMachine(machineId))
         {
             if (reconnectNotice is { } prior && prior.Machine == machineId)
-                notice = new NoticeTransition.Clear(prior.Notice.Message);
+                ClearNotice(prior.Message);
             reconnecting.Add(machineId);
             _ = CompleteReconnect(machineId);
         }
@@ -27,20 +34,11 @@ public sealed partial class WindowSelection
 
     async Task CompleteReconnect(MachineId machineId)
     {
-        TerminalViewToken? priorLoss = exit is { StreamLost: true } ? exit.Token : null;
         var result = await multiplexer!.ReconnectMachineAsync(machineId).ConfigureAwait(false);
         Post(() =>
         {
-            if (result is ReconnectResult.Disconnected) reconnecting.Clear();
-            else reconnecting.Remove(machineId);
-            // Keep a newer pane failure visible, but allow a deliberate retry after the loss.
-            if (exit is { StreamLost: true } && exit.Token != priorLoss) return;
-            if (result is ReconnectResult.Failed failed)
-            {
-                var refusal = new NoticeTransition.Show(failed.Message);
-                reconnectNotice = (machineId, refusal);
-                notice = refusal;
-            }
+            reconnecting.Remove(machineId);
+            if (result is ReconnectResult.Failed failed) ShowNotice(failed.Message, reconnect: machineId);
         });
     }
 }

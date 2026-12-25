@@ -108,7 +108,7 @@ public partial class WindowSelectionTests
     }
 
     [TestMethod]
-    public void LateRetryRefusalDoesNotReplaceANewerStreamLoss()
+    public void RetryRefusalIsIndependentOfStreamLossOnAnotherMachine()
     {
         using var window = OpenWindow();
         mux.Publish(Connecting.Next(default, [Local, Amber], [new(Map, Home, "")], [], []));
@@ -117,10 +117,10 @@ public partial class WindowSelectionTests
         Cleared(window.AttachmentEnded(token, new(AttachmentEndKind.Disconnected, "Stream lost."), true),
             new NoticeTransition.Show("Stream lost.", NoticeScope.Pane));
         mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("Refused."));
-        Kept(window.Refresh());
+        Kept(window.Refresh(), new NoticeTransition.Show("Refused.", NoticeScope.Sidebar));
         Assert.IsTrue(window.CanReconnectMachine(Amber.Id));
 
-        Kept(window.BeginReconnectMachine(Amber.Id));
+        Kept(window.BeginReconnectMachine(Amber.Id), new NoticeTransition.Clear("Refused."));
         mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("Try later."));
         Kept(window.Refresh(), new NoticeTransition.Show("Try later."));
     }
@@ -157,6 +157,115 @@ public partial class WindowSelectionTests
         Cleared(window.Refresh(), new NoticeTransition.Show("Machine changed."));
         Assert.IsNull(window.Machine);
         Assert.IsFalse(window.IsReconnectingMachine(Amber.Id));
+    }
+
+    [TestMethod]
+    public void RetryKeepsTheSettlingBackstageLaunchAndItsCoveredPane()
+    {
+        using var window = OpenWindow();
+        var pending = Connecting.Next(default, [RemoteMachine, Local, Amber], BothMachines, [], [],
+            launch: new(Remote, Child, Exact: true, Settling: true));
+        mux.Publish(pending);
+        Kept(window.Refresh());
+        Kept(window.BeginReconnectMachine(Amber.Id));
+        clock.Advance(TimeSpan.FromSeconds(4));
+        Kept(window.Refresh());
+        mux.Publish(pending.Next(default, pending.Machines, [.. BothMachines, new(Child, Remote, "")],
+            [new(Child, Home, Other, Map)], [], launch: new(Remote, Child, Exact: true)));
+        Selected(Map, window.Refresh(), card: Child);
+        Kept(window.EnterBackstage());
+        Assert.IsTrue(window.IsReconnectingMachine(Amber.Id));
+        mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Accepted());
+        Kept(window.Refresh());
+        Kept(window.BeginReconnectMachine(Amber.Id));
+        mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("No route."));
+        Kept(window.Refresh(), new NoticeTransition.Show("No route."));
+        Assert.AreEqual(Home, window.Machine);
+        Assert.AreEqual(Other, window.Space);
+        Assert.AreEqual(new TabId("chart"), window.Tab);
+        Assert.AreEqual(Map, window.Focus);
+        Assert.IsTrue(window.CanReconnectMachine(Amber.Id));
+    }
+
+    [TestMethod]
+    public void SupersededRetryCannotPreserveCreationFeedbackWhenTheSelectedMachineIsRemoved()
+    {
+        using var window = OpenWindow();
+        var live = Connecting.Next(Full, [Amber, Local], [new(Map, Home, "")], [], [], launch: new(Amber.Id));
+        mux.Publish(live);
+        Cleared(window.Refresh());
+        Kept(window.BeginReconnectMachine(Amber.Id));
+        Kept(window.BeginCreateSpace(Home));
+        mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("Retry refused."));
+        mux.Launch.SetResult(new CreateResult.Failed("No space."));
+        mux.Publish(live.Next(Full, [Local], [new(Map, Home, "")], [], []));
+        Cleared(window.Refresh());
+        Assert.IsNull(window.Machine);
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void RetryRefusalExpiresWhenTheTargetStartsDialingOrRecovers(bool recovered)
+    {
+        using var window = OpenWindow();
+        var selected = Amber with { OfflineGuidance = "Check access." };
+        var live = Connecting.Next(default, [selected, Indigo], [], [], []);
+        mux.Publish(live);
+        Cleared(window.Refresh());
+        Assert.AreEqual("Check access.", window.OfflineGuidance);
+        var target = recovered ? Indigo : selected;
+        Kept(window.BeginReconnectMachine(target.Id));
+        mux.Reconnects[target.Id].SetResult(new ReconnectResult.Failed("Already retrying."));
+        Kept(window.Refresh(), new NoticeTransition.Show("Already retrying."));
+        Assert.IsNull(window.OfflineGuidance);
+
+        var changed = live.Next(default, recovered
+            ? [selected, Indigo with { State = MachineState.Connected }]
+            : [selected with { State = MachineState.Connecting }, Indigo], [], [], []);
+        mux.Publish(changed);
+        Kept(window.Refresh(), new NoticeTransition.Clear("Already retrying."));
+        Assert.AreEqual("Check access.", window.OfflineGuidance);
+        if (!recovered)
+        {
+            mux.Publish(changed.Next(default, [selected with { State = MachineState.Unavailable, OfflineGuidance = "Check network." }, Indigo], [], [], []));
+            Kept(window.Refresh());
+            Assert.AreEqual("Check network.", window.OfflineGuidance);
+            Assert.IsTrue(window.CanReconnectMachine(Amber.Id));
+        }
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void RetryRefusalYieldsToNewGuidanceOnEitherMachineWithinTheSameFold(bool targetChanged)
+    {
+        using var window = OpenWindow();
+        var selected = Amber with { OfflineGuidance = "Selected guidance." };
+        var live = Connecting.Next(default, [selected, Indigo], [], [], []);
+        mux.Publish(live);
+        Cleared(window.Refresh());
+        Kept(window.BeginReconnectMachine(Indigo.Id));
+        mux.Reconnects[Indigo.Id].SetResult(new ReconnectResult.Failed("Not now."));
+        var updated = live.Next(default, targetChanged
+            ? [selected, Indigo with { OfflineGuidance = "Target guidance." }]
+            : [selected with { OfflineGuidance = "New guidance." }, Indigo], [], [], []);
+        mux.Publish(updated);
+        Kept(window.Refresh(), new NoticeTransition.Clear("Not now."));
+        Assert.AreEqual(targetChanged ? "Selected guidance." : "New guidance.", window.OfflineGuidance);
+    }
+
+    [TestMethod]
+    public void RetryRefusalIsNotClearedByUnrelatedCreationFeedbackCleanup()
+    {
+        using var window = OpenWindow();
+        var live = Connecting.Next(Full, [Local, Amber], [new(Map, Home, "")], [], []);
+        mux.Publish(live);
+        Selected(Map, window.Refresh());
+        Kept(window.BeginCreateSpace(Home));
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Kept(window.Refresh(), new NoticeTransition.Show(WindowSelection.CreationSlowNotice));
+        Kept(window.BeginReconnectMachine(Amber.Id));
+        mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("No route."));
+        Kept(window.Refresh(), new NoticeTransition.Show("No route."));
+        Kept(window.EnterBackstage());
+        Kept(window.BeginReconnectMachine(Amber.Id), new NoticeTransition.Clear("No route."));
     }
 
     [TestMethod]

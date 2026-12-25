@@ -55,12 +55,12 @@ public sealed partial class WindowSelection
         if (!AwaitingCreatedSelection) return;
         DisarmCreation();
         if (result is CreateResult.Failed failed)
-            notice = new NoticeTransition.Show(creationNotice = failed.Message);
+            ShowNotice(creationNotice = failed.Message);
         else if (result is CreateResult.Created created && Snapshot.FindTab(created.TabId) is { } tab &&
             tab.SpaceId == created.SpaceId && Snapshot.FindSpace(created.SpaceId) is { } space &&
             (pending.Machine is { } owner ? space.MachineId == owner : space.Id == pending.Space))
             Enter(space.MachineId, space, tab, tab.Layout.FirstPane(), expandMachine: pending.Machine);
-        else notice = new NoticeTransition.Clear(CreationSlowNotice);
+        else ClearNotice(CreationSlowNotice);
     }
 
     void DisarmCreation()
