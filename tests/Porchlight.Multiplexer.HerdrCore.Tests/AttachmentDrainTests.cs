@@ -99,6 +99,22 @@ public class AttachmentDrainTests
         await p.Detach(sibling, 4);
     }
 
+    [TestMethod]
+    public async Task LastHealthyDetachPreservesTheStrandedRenderFailure()
+    {
+        using var p = new Peer();
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(), Peer.Owned("t8")]);
+        var sibling = await p.Attach(mux);
+        var failed = await p.Attach(mux, new TestOutput(_ => throw new InvalidOperationException()), "t8", channel: 5);
+        await p.Write(5, 0, [65]);
+        Assert.IsEmpty(await p.Expect(5, 2));
+        Assert.AreEqual(RenderFailure, await failed.Completion.WaitAsync(Limit));
+        p.Clock.Advance(TimeSpan.FromSeconds(2));
+        var next = mux.Observe();
+        await p.Detach(sibling, 4);
+        Assert.AreEqual(RenderFailure.Message, (await next()).Status);
+    }
+
     [TestMethod, DataRow(false, false), DataRow(false, true), DataRow(true, true)]
     public async Task EarlierRetirementWinsWhenCallbackThrows(bool writeBackup, bool lateClose)
     {
@@ -148,6 +164,112 @@ public class AttachmentDrainTests
         finally { renderer.Release(); }
         Assert.AreEqual(new AttachmentEnd(AttachmentEndKind.Disconnected, loss.Message), await lease.Completion.WaitAsync(Limit));
         CheckDelivery(renderer, trailing: false, flushed: false);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task OfflineRelayTimeoutKeepsTheCatalogAndLocalAttachmentsLive(bool localAttached)
+    {
+        using var p = new Peer();
+        const string remote = "studio/t8";
+        var mux = await p.OpenMultiplexer([Peer.Owned(), Peer.Owned(remote)], remote: true);
+        try
+        {
+            var output = new TestOutput();
+            var sibling = localAttached ? await p.Attach(mux, output) : null;
+            var retired = new TestOutput();
+            var relay = await p.Attach(mux, retired, remote, channel: 5);
+            await p.DropRelay(5);
+            await p.ExpireDetach(relay);
+            if (sibling != null)
+            {
+                await CheckSibling(p, sibling, output);
+                await p.Detach(sibling, 4);
+            }
+
+            await p.TerminalEvent(81, "t9", "created", Peer.Owned("t9"));
+            var snapshot = mux.CurrentSnapshot;
+            Assert.AreEqual(ConnectionState.Connected, snapshot.Connection);
+            Assert.IsNotNull(snapshot.FindPlacement(mux.SessionId("t9")));
+            StringAssert.Contains(snapshot.FindMachine(new(Peer.Studio))!.OfflineGuidance!, "unreachable");
+            var local = await p.Attach(mux, output);
+            await p.Write(5, 0, "late"u8.ToArray());
+            await CheckSibling(p, local, output);
+            Assert.IsEmpty(retired.Bytes);
+            Assert.AreEqual(0, retired.Flushes);
+            await p.Detach(local, 4);
+        }
+        finally { await mux.DisposeAsync().AsTask().WaitAsync(Limit); }
+    }
+
+    [TestMethod]
+    public async Task OfflineRelayTimeoutFreesBackstageButReservesTheRemoteTargetUntilClose()
+    {
+        using var p = new Peer();
+        const string remote = "studio/t8";
+        await using var mux = await p.OpenMultiplexer(
+            [Peer.Owned(), AttachmentPeer.Child(remote), AttachmentPeer.Child("t9")], remote: true);
+        var target = mux.SessionId(remote);
+        var relay = await p.Attach(mux, address: remote, channel: 5);
+        await p.DropRelay(5);
+        await p.ExpireDetach(relay);
+
+        var output = new TestOutput();
+        var local = await p.Attach(mux, output, "t9");
+        await p.Write(5, 0, "late"u8.ToArray());
+        await CheckSibling(p, local, output);
+        await p.Detach(local, 4);
+
+        await p.PollRemote(Peer.Studio, "studio");
+        Assert.AreEqual(ConnectionState.Connected, mux.CurrentSnapshot.Connection);
+        Assert.IsNotNull(mux.CurrentSnapshot.FindBackstage(target));
+        var denied = mux.Attach(target, new(24, 80), new TestOutput());
+        Assert.AreEqual(AttachmentEndKind.Unavailable, (await denied.Completion.WaitAsync(Limit)).Kind);
+        await p.Write(5, 2, []);
+        await p.Fence();
+        var next = await p.Attach(mux, address: remote, channel: 5);
+        await p.Detach(next, 5);
+    }
+
+    [TestMethod]
+    public async Task OfflineRelayTimeoutHonorsTheOriginalDeadlineWhenRouteLossCrossesDetach()
+    {
+        using var p = new Peer();
+        const string remote = "studio/t8";
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(), Peer.Owned(remote)], remote: true);
+        var relay = await p.Attach(mux, address: remote, channel: 5);
+        p.AdvancePoll();
+        await p.Call("machine.list");
+        var closing = relay.DisposeAsync();
+        Assert.IsEmpty(await p.Expect(5, 2));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        await p.ReplyMachines(Peer.Machine(state: "unreachable"));
+        await p.Fence();
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        await closing.AsTask().WaitAsync(Limit);
+        Assert.AreEqual(AttachmentEndKind.Disconnected, (await relay.Completion).Kind);
+        await p.Fence();
+
+        var next = mux.Observe();
+        p.Dispose(); // Loss of the actual gateway still ends the catalog.
+        Assert.AreEqual(ConnectionState.Ended, (await next()).Connection);
+    }
+
+    [TestMethod]
+    public async Task OfflineRelayTimeoutCannotMaskAnUnansweredLocalAttach()
+    {
+        using var p = new Peer();
+        const string remote = "studio/t8";
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(), Peer.Owned(remote)], remote: true);
+        await p.Attach(mux, address: remote, channel: 5);
+        var pending = mux.Attach(mux.SessionId(), new(24, 80), new TestOutput());
+        await p.Request("terminal.attach");
+        await p.DropRelay(5); // The local request expires at the poll, before the relay detaches.
+        var timeout = await pending.Completion.WaitAsync(Limit);
+        Assert.AreEqual(AttachmentEndKind.Disconnected, timeout.Kind);
+        var next = mux.Observe();
+        p.Clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.AreEqual(ConnectionState.Ended, (await next()).Connection);
+        Assert.AreEqual(timeout.Message, mux.CurrentSnapshot.Status);
     }
 
     [TestMethod]

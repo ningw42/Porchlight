@@ -340,7 +340,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
 
             var machine = AvailableMachine(target.MachineId);
             if (machine == null || originId != null && AvailableMachine(originId) == null) return RejectedAttachment.Offline;
-            if (attachments.Exists(a => a.Target == target || originId != null && a.IsBackstage))
+            if (attachments.Exists(a => a.Target == target || originId != null && a.OccupiesBackstageSlot))
                 return RejectedAttachment.Occupied;
 
             int id = NextActionId();
@@ -564,7 +564,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 bool unwatch = !lease.IsEnding && ledger.Unwatch(lease.Target);
                 publish = unwatch || end.Kind == AttachmentEndKind.Exited ? CaptureCatalog() : null;
                 lease.EndWire(end);
-                detached = closing && !PipeNeeded();
+                detached = closing && !AttachmentsNeedPipe();
             }
             publish?.Invoke();
             if (detached) return new(EndKind.Detached, "Detached.");
@@ -701,13 +701,18 @@ internal sealed partial class CoreSession : IAsyncDisposable
     {
         ClearDeadline(lease);
         attachments.Remove(lease);
-        // A timed-out slot was reserved only to protect a surviving viewer.
-        if (Stopping || PipeNeeded()) return;
-        if (attachments.Find(a => a.Deadline == null && !a.WireClosed)?.Retirement is { } stranded)
-        {
-            fault ??= stranded.Message;
-            stop.Cancel();
-        }
+        DisconnectIfStranded();
+    }
+
+    // An offline relay can swallow CLOSE. Its reserved channel is not evidence
+    // of gateway failure, even when only the catalog still needs the pipe.
+    void DisconnectIfStranded(AttachmentEnd? cause = null)
+    {
+        if (Stopping || AttachmentsNeedPipe()) return;
+        cause ??= attachments.Select(a => a.StrandedRetirement).FirstOrDefault(end => end != null);
+        if (cause == null) return;
+        fault ??= cause.Message;
+        stop.Cancel();
     }
 
     static void ClearDeadline(AttachmentLease lease) { lease.Deadline?.Dispose(); lease.Deadline = null; }
@@ -721,16 +726,19 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 // Dispose does not retract a timer callback already waiting for gate.
                 if (lease.Deadline != timer || finished || stop.IsCancellationRequested) return;
                 ClearDeadline(lease);
-                string message = detach ? "Detach was not confirmed. Reconnect; no program exit confirmed." : "Core did not answer terminal.attach. Reconnect and reselect.";
-                // Record the timeout before cancelling the pipe: even a crossing CLOSE
-                // cannot replace it. Keep an uncertain slot while a sibling needs it.
                 if (lease.Channel == 0) lease.Writes.Clear();
-                lease.Retire(closing ? new(AttachmentEndKind.Detached, null) : new(AttachmentEndKind.Disconnected, message));
-                if (!PipeNeeded())
+                if (closing)
                 {
-                    if (!closing) fault = message;
-                    stop.Cancel();
+                    lease.Retire(new(AttachmentEndKind.Detached, null));
+                    if (!AttachmentsNeedPipe()) stop.Cancel();
+                    return;
                 }
+                // Retire before cancelling the pipe so a crossing CLOSE cannot replace the timeout.
+                var timeout = new AttachmentEnd(AttachmentEndKind.Disconnected, detach
+                    ? "Detach was not confirmed. Reconnect; no program exit confirmed."
+                    : "Core did not answer terminal.attach. Reconnect and reselect.");
+                lease.Retire(timeout);
+                DisconnectIfStranded(lease.IsDroppedRelay ? null : timeout);
             }
         }, null, TimeSpan.FromSeconds(detach ? 2 : 10), Timeout.InfiniteTimeSpan);
     }
@@ -756,7 +764,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
     }
 
     // Pending grants need the pipe during normal operation, but never delay shutdown.
-    bool PipeNeeded() =>
+    bool AttachmentsNeedPipe() =>
         attachments.Exists(a => !a.WireClosed && a.Retirement == null && (!closing || a.Channel != 0));
 
     public ValueTask DisposeAsync()
@@ -768,7 +776,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 closing = true;
                 machineWatch?.Stop();
                 foreach (var lease in attachments) BeginDetach(lease);
-                if (!PipeNeeded()) stop.Cancel();
+                if (!AttachmentsNeedPipe()) stop.Cancel();
             }
         }
         return new(Completion);

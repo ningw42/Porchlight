@@ -266,7 +266,9 @@ internal sealed partial class CoreSession
                     lease.OriginId = card.Origin.Id;
                     continue;
                 }
-                if (!directory.IsAvailable(lease.Target.MachineId) || lease.OriginId != null &&
+                // Remember a drop even if it crosses a grant or a detach already in progress.
+                if (!directory.IsAvailable(lease.Target.MachineId)) lease.ExecutionRouteLost = true;
+                if (lease.ExecutionRouteLost || lease.OriginId != null &&
                     (!directory.IsAvailable(lease.OriginId) || directory.OfflineSessions.Contains(lease.Target)))
                     BeginDetach(lease, publishingCatalog: true);
                 else if (lease.IsBackstage ? catalog.IsLive(lease.Target) : Disowned(lease.Target))

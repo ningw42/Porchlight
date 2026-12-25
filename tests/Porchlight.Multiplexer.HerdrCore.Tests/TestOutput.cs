@@ -15,6 +15,22 @@ static class AttachmentPeer
         return lease;
     }
 
+    internal static async Task DropRelay(this Peer peer, uint channel)
+    {
+        peer.AdvancePoll();
+        await peer.ListMachines(Peer.Machine(state: "unreachable"));
+        Assert.IsEmpty(await peer.Expect(channel, 2));
+        await peer.Fence(); // The offline listing is published; leave CLOSE unanswered.
+    }
+
+    internal static async Task ExpireDetach(this Peer peer, ITerminalAttachment lease)
+    {
+        peer.Clock.Advance(TimeSpan.FromSeconds(2));
+        var end = await lease.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(AttachmentEndKind.Disconnected, end.Kind);
+        StringAssert.Contains(end.Message, "Detach was not confirmed");
+    }
+
     internal static async Task Detach(this Peer peer, ITerminalAttachment lease, uint channel)
     {
         var close = lease.DisposeAsync();

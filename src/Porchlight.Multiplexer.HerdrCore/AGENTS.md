@@ -72,7 +72,9 @@
 - Drain trailing output and call `EndOfStream` only for `exited` or `killed`. An interrupted drain disconnects; a late callback failure cannot override an earlier retirement.
 - Discard queued output on detach. An empty `CLOSE` confirms the recorded cause only after the client issues `CLOSE`; honor a crossing exit, refusal or disconnect.
 - Treat an unsolicited empty `CLOSE` as stream loss only on a granted channel with a remote execution machine, regardless of Backstage origin or roster health. Reject it on local or unknown channels.
-- Send `CLOSE` across granted channels on shutdown; while another viewer needs the pipe, retire a timed-out renderer but keep its channel slot reserved until refusal or `CLOSE` so late frames or grants cannot crash `ReadLoop` or replay input.
+- Retirement frees the shared Backstage slot for other sessions. Reserve the retired target and its request or channel until refusal, `CLOSE` or gateway teardown.
+- A missing `CLOSE` after a granted relay loses its execution route cannot end the catalog, even after the last healthy attachment leaves.
+- Send `CLOSE` across granted channels on shutdown. Pending grants and retired attachments never delay pipe closure.
 
 # Agent attention
 
