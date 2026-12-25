@@ -508,6 +508,13 @@ Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -ExpectedNotification
         (FindId Status).Current.Name -ceq 'Wait for Mesa.' -and !(FindId TerminalTabs).Current.IsEnabled -and
             !(Available (SpaceButton 'k:0' Mesa)) -and !(FindId AddButton (FindId TerminalTabs))
     })
+    $elsewhere = WaitFor 'creation available on Alpine' { SpaceButton 'a:1' Alpine }
+    $elsewhere.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor 'pending creation elsewhere' { !(SpaceButton 'a:1' Alpine) })
+    Step refuse-elsewhere
+    [void](WaitFor 'unrelated creation feedback does not replace offline guidance' {
+        (Available (SpaceButton 'a:1' Alpine)) -and (FindId Status).Current.Name -ceq 'Wait for Mesa.'
+    })
     RetryMesa
     Step refuse-mesa
     [void](WaitFor 'sidebar refusal on the selected offline machine' {

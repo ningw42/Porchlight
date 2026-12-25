@@ -90,6 +90,9 @@ public sealed partial class WindowSelection : IDisposable
 
     WindowTransition Finish()
     {
+        if (reconnectNotice is { } prior && (notice is NoticeTransition.Show && !ReferenceEquals(notice, prior.Notice) ||
+            notice is NoticeTransition.Clear clear && (clear.OnlyIf == null || clear.OnlyIf == prior.Notice.Message)))
+            reconnectNotice = null;
         var change = new WindowTransition(Snapshot, terminalView, notice, card);
         terminalView = new TerminalViewTransition.Keep();
         notice = new NoticeTransition.Keep();
@@ -175,19 +178,24 @@ public sealed partial class WindowSelection : IDisposable
         var machine = Machine is { } key ? Snapshot.FindMachine(key) : null;
         if (Machine != null && (machine == null || machine.AddedRevision > previous))
         {
+            // The refresh confirming a removal can race the refusal for that same target.
+            var feedback = reconnectNotice?.Machine == Machine ? notice : null;
             Enter(null, null);
+            if (feedback != null) notice = feedback;
             return;
         }
         if (startup || machine == null) return;
-        if (machine.State != MachineState.Connected || machine.DroppedRevision > previous)
+        // Clear once on the drop, not on every unrelated revision while offline.
+        // Repeated clears would discard a reconnect refusal in the same fold.
+        if (machine.DroppedRevision > previous)
         {
             settlingDeadline.Cancel();
             // Recover a destination, never substitute a neighbor for a pending exit.
             if (exit == null || !exit.Pending && !IsClosingTab(exit.Tab)) suspended ??= Space;
             Space = null;
             ClearSelection();
-            if (machine.State != MachineState.Connected) return;
         }
+        if (machine.State != MachineState.Connected) return;
         if (suspended is { } desired)
         {
             if (!machine.Settling && Snapshot.FindSpace(desired)?.Settling != true)

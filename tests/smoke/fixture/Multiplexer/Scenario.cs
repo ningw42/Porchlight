@@ -165,6 +165,11 @@ internal sealed partial class ScriptedMultiplexer
         {
             expectedCloses = 1;
             yield return ("offline", Launch);
+            yield return ("refuse-elsewhere", () =>
+            {
+                Require(creating?.Machine == Alpine, "Expected creation on Alpine");
+                CompleteCreation(new CreateResult.Failed("Alpine is full."));
+            });
             yield return ("refuse-mesa", () => CompleteReconnect(Mesa, new ReconnectResult.Failed("Mesa cannot retry yet.")));
             yield return ("alert", () => Raise(Amber));
             yield return ("disconnect", () =>

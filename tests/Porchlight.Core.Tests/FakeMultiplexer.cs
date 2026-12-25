@@ -50,6 +50,7 @@ internal sealed class FakeMultiplexer(MultiplexerSnapshot snapshot) : IMultiplex
     public readonly Dictionary<MachineId, TaskCompletionSource<ReconnectResult>> Reconnects = [];
     public Task<ReconnectResult> ReconnectMachineAsync(MachineId machineId)
     {
+        if (machineId == default) throw new ArgumentException("Expected a machine.", nameof(machineId));
         Assert.IsFalse(Reconnects.TryGetValue(machineId, out var prior) && !prior.Task.IsCompleted);
         Reconnects[machineId] = new();
         return Reconnects[machineId].Task;

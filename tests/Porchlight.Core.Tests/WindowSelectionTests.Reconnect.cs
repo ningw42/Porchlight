@@ -108,6 +108,58 @@ public partial class WindowSelectionTests
     }
 
     [TestMethod]
+    public void LateRetryRefusalDoesNotReplaceANewerStreamLoss()
+    {
+        using var window = OpenWindow();
+        mux.Publish(Connecting.Next(default, [Local, Amber], [new(Map, Home, "")], [], []));
+        var token = Selected(Map, window.Refresh()).Token;
+        Kept(window.BeginReconnectMachine(Amber.Id));
+        Cleared(window.AttachmentEnded(token, new(AttachmentEndKind.Disconnected, "Stream lost."), true),
+            new NoticeTransition.Show("Stream lost.", NoticeScope.Pane));
+        mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("Refused."));
+        Kept(window.Refresh());
+        Assert.IsTrue(window.CanReconnectMachine(Amber.Id));
+
+        Kept(window.BeginReconnectMachine(Amber.Id));
+        mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("Try later."));
+        Kept(window.Refresh(), new NoticeTransition.Show("Try later."));
+    }
+
+    [TestMethod]
+    public void RetryRefusalSurvivesUnrelatedUpdatesWhileTheSelectedMachineIsOffline()
+    {
+        using var window = OpenWindow();
+        var live = Connecting.Next(Full, [Amber, Indigo], [], [], []);
+        mux.Publish(live);
+        Cleared(window.Refresh());
+        Kept(window.BeginReconnectMachine(Amber.Id));
+        mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("Not configured."));
+        var updated = live.Next(Full, [Amber, Indigo with { DisplayName = "Elsewhere" }], [], [], []);
+        mux.Publish(updated);
+        Kept(window.Refresh(), new NoticeTransition.Show("Not configured."));
+        mux.Publish(updated.Next(Full, [Amber], [], [], []));
+        Kept(window.Refresh());
+        Assert.IsTrue(window.CanReconnectMachine(Amber.Id));
+    }
+
+    [TestMethod, DataRow(true), DataRow(false)]
+    public void RetryRefusalIsVisibleWhenTheSelectedAliasWasReassigned(bool replyFirst)
+    {
+        using var window = OpenWindow();
+        var live = Connecting.Next(default, [Amber], [], [], []);
+        mux.Publish(live);
+        window.Refresh();
+        Kept(window.BeginReconnectMachine(Amber.Id));
+        void Refuse() => mux.Reconnects[Amber.Id].SetResult(new ReconnectResult.Failed("Machine changed."));
+        if (replyFirst) Refuse();
+        mux.Publish(live.Next(default, [Indigo with { DisplayName = Amber.DisplayName }], [], [], []));
+        if (!replyFirst) Refuse();
+        Cleared(window.Refresh(), new NoticeTransition.Show("Machine changed."));
+        Assert.IsNull(window.Machine);
+        Assert.IsFalse(window.IsReconnectingMachine(Amber.Id));
+    }
+
+    [TestMethod]
     public void OnlyOfflineMachinesCanRetryAndAcceptanceWakesWithoutARevision()
     {
         using var window = OpenWindow();

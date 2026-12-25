@@ -22,7 +22,7 @@
 - Suspend the destination across drops. Renew a terminal view across a coalesced reconnect. A live timeout fallback ends recovery: follow its placement without redirecting input. Navigation supersedes recovery.
 - Fold every cursor revision on the window thread. Stamp create, close and reconnect replies with the current revision, apply them after that revision and evaluate deadlines last. Invalidation, timers and replies only wake the window.
 - On `WindowSelection` disposal, keep the last observed `Snapshot` readable. Release the cursor, publisher, wake callback and queued replies so later revisions can be collected.
-- Track reconnect requests by machine, independent of navigation, Backstage and other requests. Wake on replies even without a revision. Let snapshots alone restore a suspended destination.
+- Track reconnect requests by machine, independent of navigation, Backstage and other requests. Wake on replies even without a revision. Keep refusals across unchanged offline revisions, but preserve a newer stream loss. Let snapshots alone restore a suspended destination.
 - Keep startup/reconnect settling and 10s launch and per-tab close feedback independent. Feedback never cancels a request.
 - Explicit navigation, including opening a Backstage card, disarms automatic selection and launch feedback without releasing the creation slot. A picker or catalog reconciliation does neither.
 - Recheck the confirmed tab in its requested destination. Select its first pane and expand the owning machine only for a new space.

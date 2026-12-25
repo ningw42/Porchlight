@@ -214,7 +214,7 @@ public sealed partial class MainWindow : Window
         {
             case NoticeTransition.Show show:
                 windowNotice = (show.Message, show.Scope == NoticeScope.Pane ? StatusScope.Pane : StatusScope.Sidebar);
-                if (requested != null || card != null || !Connected) ShowStatus(show.Message, windowNotice.Scope);
+                if (requested != null || selection.HasReconnectNotice || !Connected) ShowStatus(show.Message, windowNotice.Scope);
                 break;
             case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == windowNotice.Text:
                 if (windowNotice.Text == Status.Text) ShowStatus();
@@ -497,9 +497,7 @@ public sealed partial class MainWindow : Window
     void SelectionStatus()
     {
         if (requested != null || card != null || !Connected || closing) return;
-        // A refused command must be visible even when the selected machine has no live pane.
-        if (windowNotice is { Scope: StatusScope.Sidebar, Text: { } message }) ShowStatus(message);
-        else if (SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
+        if (!selection.HasReconnectNotice && SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
         else ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
     }
     void Controls()
