@@ -25,11 +25,11 @@
 # Machine reconnect
 
 - Resolve the confirmed remote ID under the session gate. Only `machine.connect` takes the current alias; check support and allow one outstanding attempt per ID. Never restart a connecting or healthy route.
-- Request a fresh listing on dispatch and reply, coalescing behind any older listing. Only the listing changes health. Refuse reassigned IDs and RPC errors safely; malformed replies end the gateway.
+- Request a fresh listing on dispatch and reply, coalescing behind any older listing. Only the listing changes health. If the reply says the dial continues, guard against another attempt through the first post-reply listing. Refuse reassigned IDs and RPC errors safely; malformed replies end the gateway.
 
 # Machine changes
 
-- Run one `MachineWatch` request at a time: poll after 1s while any machine is `connecting`, 10s otherwise. Credit the subscription frame before checking immediately on `missed`, bound remote `removed`, or a new unbound/offline alias edge. Coalesce unresolved hints into one follow-up; viewer activity never polls.
+- Run one `MachineWatch` request at a time: poll after 1s while any machine is `connecting` or a reconnect is outstanding, 10s otherwise. Credit the subscription frame before checking immediately on `missed`, bound remote `removed`, or a new unbound/offline alias edge. Coalesce unresolved hints into one follow-up; viewer activity never polls.
 - Confirm only observations consumed before dispatch. Even a same-sequence `missed` is newer than an outstanding listing. Hold missing or removed mirrors until confirmation.
 - Batch alias moves before releasing buffered arrivals. Only the obsolete alias consumes a rename’s removal echo. A split echo gets until the next scheduled check, not an extra RPC.
 - Snapshot omissions apply only to the missing spelling. An explicit exit or confirmed removal ends the session across confirmed spellings. Match buffered arrivals to their owner after alias moves; discard only that session’s pre-exit arrivals.

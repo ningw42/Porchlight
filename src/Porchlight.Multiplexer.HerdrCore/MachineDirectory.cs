@@ -69,10 +69,12 @@ internal sealed class GatewayRoutes
     public Machine? FindAlias(string? alias) => prefixes.TryGetValue(alias ?? "", out var machine) && machine.RouteAlias == alias
         ? machine : null;
 
+    public Machine? FindById(string id) => prefixes.TryGetValue(id, out var machine) && machine.Id == id ? machine : null;
+
     // Bounded reverse lookup for the catalog's raw wire keys, including Local's bare ID.
     public IEnumerable<string> Spellings(TerminalRef target)
     {
-        if (!prefixes.TryGetValue(target.MachineId, out var machine) || machine.Id != target.MachineId) yield break;
+        if (FindById(target.MachineId) is not { } machine) yield break;
         if (machine.IsLocal) yield return target.LocalId;
         if (machine.Name != machine.Id && machine.Name.Length != 0) yield return $"{machine.Name}/{target.LocalId}";
         yield return $"{machine.Id}/{target.LocalId}";

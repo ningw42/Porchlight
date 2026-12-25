@@ -61,11 +61,11 @@ public class ReconnectTests
         var other = Peer.Machine("other", Other.Value, "unavailable");
         await using var mux = await Open(p, true, Offline, other);
         var first = mux.ReconnectMachineAsync(Studio);
-        int a = await ExpectConnect(p);
+        int studioRequestId = await ExpectConnect(p);
         await p.Call("machine.list");
         Assert.IsInstanceOfType<ReconnectResult.Failed>(await mux.ReconnectMachineAsync(Studio).WaitAsync(Limit));
         var second = mux.ReconnectMachineAsync(Other);
-        int b = await ExpectConnect(p, "other");
+        int otherRequestId = await ExpectConnect(p, "other");
         var launch = mux.CreateSpaceAsync(new("peer"));
         int run = (await p.Request("terminal.run")).Id;
         var close = mux.CloseTabAsync(mux.CurrentSnapshot.FindPlacement(mux.SessionId())!.Tab.Id);
@@ -75,10 +75,10 @@ public class ReconnectTests
         Assert.IsInstanceOfType<CreateResult.Failed>(await launch.WaitAsync(Limit));
         Assert.AreEqual(new CloseResult.Accepted(), await close.WaitAsync(Limit));
         Assert.IsFalse(first.IsCompleted || second.IsCompleted);
-        await p.Reply(b, other);
+        await p.Reply(otherRequestId, other);
         Assert.AreEqual(new ReconnectResult.Accepted(), await second.WaitAsync(Limit));
         Assert.IsFalse(first.IsCompleted);
-        await p.Reply(a, Offline);
+        await p.Reply(studioRequestId, Offline);
         Assert.AreEqual(new ReconnectResult.Accepted(), await first.WaitAsync(Limit));
         await p.Fence(); // Still waiting on the dispatch listing; no overlapping poll.
         await p.ReplyMachines(Offline, other);
@@ -194,6 +194,56 @@ public class ReconnectTests
         var after = mux.ReconnectMachineAsync(Studio);
         Assert.IsTrue(after.IsCompletedSuccessfully);
         Assert.AreEqual(new ReconnectResult.Disconnected(), await after);
+    }
+
+    [TestMethod]
+    public async Task DispatchListingCanBeatTheDialWithoutDelayingTheNextCheck()
+    {
+        using var p = new Peer(); await using var mux = await Open(p);
+        var retry = mux.ReconnectMachineAsync(Studio);
+        int id = await ExpectConnect(p);
+        await p.ListMachines(Offline);
+        await p.Fence();
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        var dialing = Peer.Machine(state: "connecting");
+        await p.ListMachines(dialing);
+        await p.Fence();
+        Assert.AreEqual(MachineState.Connecting, mux.CurrentSnapshot.FindMachine(Studio)!.State);
+        await p.Reply(id, Offline);
+        await p.ListMachines(Offline);
+        await p.Fence();
+        Assert.AreEqual(new ReconnectResult.Accepted(), await retry.WaitAsync(Limit));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        await p.Fence(); // No longer on the fast cadence.
+    }
+
+    [TestMethod]
+    public async Task ContinuingDialCannotBeRestartedThroughAnOlderOfflineListing()
+    {
+        using var p = new Peer(); await using var mux = await Open(p);
+        var retry = mux.ReconnectMachineAsync(Studio);
+        int id = await ExpectConnect(p);
+        await p.Call("machine.list");
+        await p.Reply(id, Peer.Machine(state: "connecting"));
+        Assert.AreEqual(new ReconnectResult.Accepted(), await retry.WaitAsync(Limit));
+        async Task CannotRestart()
+        {
+            Assert.IsTrue(mux.CurrentSnapshot.FindMachine(Studio)!.IsReconnectEligible);
+            var duplicate = mux.ReconnectMachineAsync(Studio);
+            await p.Fence();
+            Assert.IsInstanceOfType<ReconnectResult.Failed>(await duplicate.WaitAsync(Limit));
+        }
+        await CannotRestart();
+        await p.ReplyMachines(Offline);
+        await p.Call("machine.list");
+        await CannotRestart(); // The completed listing predates the timeout reply.
+        await p.ReplyMachines(Offline);
+        await p.Fence();
+        var next = mux.ReconnectMachineAsync(Studio);
+        int nextId = await ExpectConnect(p);
+        await p.ListMachines(Offline);
+        await p.Reply(nextId, Offline);
+        Assert.AreEqual(new ReconnectResult.Accepted(), await next.WaitAsync(Limit));
     }
 
     [TestMethod]
