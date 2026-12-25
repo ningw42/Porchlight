@@ -24,7 +24,8 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
     internal bool IsBackstage => OriginId != null;
     internal ITimer? Deadline { get; set; }
     internal AttachmentEnd? Retirement { get; private set; }
-    internal string? GatewayTimeoutMessage { get; set; }
+    internal bool ExecutionRouteLost { get; set; }
+    internal bool IsDroppedRelay => Channel != 0 && ExecutionRouteLost;
     internal bool WireClosed => wireEnd != null;
     bool OutputRevoked => sink == null;
     internal int RequestId { get; } = requestId;

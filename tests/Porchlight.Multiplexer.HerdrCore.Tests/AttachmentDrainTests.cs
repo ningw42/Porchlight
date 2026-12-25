@@ -99,6 +99,22 @@ public class AttachmentDrainTests
         await p.Detach(sibling, 4);
     }
 
+    [TestMethod]
+    public async Task LastHealthyDetachPreservesTheStrandedRenderFailure()
+    {
+        using var p = new Peer();
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(), Peer.Owned("t8")]);
+        var sibling = await p.Attach(mux);
+        var failed = await p.Attach(mux, new TestOutput(_ => throw new InvalidOperationException()), "t8", channel: 5);
+        await p.Write(5, 0, [65]);
+        Assert.IsEmpty(await p.Expect(5, 2));
+        Assert.AreEqual(RenderFailure, await failed.Completion.WaitAsync(Limit));
+        p.Clock.Advance(TimeSpan.FromSeconds(2));
+        var next = mux.Observe();
+        await p.Detach(sibling, 4);
+        Assert.AreEqual(RenderFailure.Message, (await next()).Status);
+    }
+
     [TestMethod, DataRow(false, false), DataRow(false, true), DataRow(true, true)]
     public async Task EarlierRetirementWinsWhenCallbackThrows(bool writeBackup, bool lateClose)
     {
@@ -163,8 +179,7 @@ public class AttachmentDrainTests
             var retired = new TestOutput();
             var relay = await p.Attach(mux, retired, remote, channel: 5);
             await p.DropRelay(5);
-            p.Clock.Advance(TimeSpan.FromSeconds(2));
-            Assert.AreEqual(AttachmentEndKind.Disconnected, (await relay.Completion.WaitAsync(Limit)).Kind);
+            await p.ExpireDetach(relay);
             if (sibling != null)
             {
                 await CheckSibling(p, sibling, output);
@@ -184,6 +199,30 @@ public class AttachmentDrainTests
             await p.Detach(local, 4);
         }
         finally { await mux.DisposeAsync().AsTask().WaitAsync(Limit); }
+    }
+
+    [TestMethod]
+    public async Task OfflineRelayTimeoutHonorsTheOriginalDeadlineWhenRouteLossCrossesDetach()
+    {
+        using var p = new Peer();
+        const string remote = "studio/t8";
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(), Peer.Owned(remote)], remote: true);
+        var relay = await p.Attach(mux, address: remote, channel: 5);
+        p.AdvancePoll();
+        await p.Call("machine.list");
+        var closing = relay.DisposeAsync();
+        Assert.IsEmpty(await p.Expect(5, 2));
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        await p.ReplyMachines(Peer.Machine(state: "unreachable"));
+        await p.Fence();
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
+        await closing.AsTask().WaitAsync(Limit);
+        Assert.AreEqual(AttachmentEndKind.Disconnected, (await relay.Completion).Kind);
+        await p.Fence();
+
+        var next = mux.Observe();
+        p.Dispose(); // Loss of the actual gateway still ends the catalog.
+        Assert.AreEqual(ConnectionState.Ended, (await next()).Connection);
     }
 
     [TestMethod]

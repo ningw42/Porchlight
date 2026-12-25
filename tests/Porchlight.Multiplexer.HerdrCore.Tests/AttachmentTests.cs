@@ -457,8 +457,8 @@ public class AttachmentTests
         finally { renderer.Release(); p.Dispose(); }
     }
 
-    [TestMethod]
-    public async Task SolePendingGrantAfterDropClosesOnlyItsChannel()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task SolePendingGrantAfterDropClosesOnlyItsChannel(bool timeout)
     {
         using var p = new Peer();
         await using var mux = await p.OpenMultiplexer([Peer.Owned("studio/t74")], remote: true);
@@ -467,10 +467,21 @@ public class AttachmentTests
         int id = (await p.Request("terminal.attach")).Id;
         lease.SendInput([1]);
         await p.ReplyMachines(Peer.Machine(state: "unreachable"));
+        await p.Fence();
+        p.Clock.Advance(TimeSpan.FromSeconds(1));
         await p.Attached(id, address: "studio/t74");
         Assert.IsFalse(await lease.Ready.WaitAsync(Limit));
-        Assert.IsEmpty(await p.Expect(4, 2)); await p.Write(4, 2, []);
-        Assert.AreEqual(new AttachmentEnd(AttachmentEndKind.Detached, null), await lease.Completion.WaitAsync(Limit));
+        Assert.IsEmpty(await p.Expect(4, 2));
+        if (timeout)
+        {
+            p.Clock.Advance(TimeSpan.FromSeconds(1)); // The grant does not restart the detach deadline.
+            Assert.AreEqual(AttachmentEndKind.Disconnected, (await lease.Completion.WaitAsync(Limit)).Kind);
+        }
+        else
+        {
+            await p.Write(4, 2, []);
+            Assert.AreEqual(new AttachmentEnd(AttachmentEndKind.Detached, null), await lease.Completion.WaitAsync(Limit));
+        }
         await p.PollRemote(Peer.Studio, "studio");
         Assert.AreEqual("studio/t74", mux.CurrentSnapshot.Sessions.Values.Single().DisplayLocator);
     }

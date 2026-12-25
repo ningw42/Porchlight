@@ -347,7 +347,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
             var lease = new AttachmentLease(this, gate, id, target, machine.AddressOf(target.LocalId), output, originId, display);
             attachments.Add(lease);
             if (lease.IsBackstage && ledger.Watch(null)) WatchChanged();
-            ArmDeadline(lease, DeadlineKind.Attach);
+            ArmDeadline(lease, detach: false);
             var args = new Dictionary<string, object>
             {
                 ["terminal"] = machine.RouteOf(target.LocalId), ["rows"] = size.Rows, ["cols"] = size.Columns,
@@ -688,7 +688,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
             if (lease.IsEnding)
             {
                 // Preserve an in-flight detach deadline. A grant after timeout has none.
-                if (lease.Deadline == null) ArmDeadline(lease, DeadlineKind.Detach);
+                if (lease.Deadline == null) ArmDeadline(lease, detach: true);
                 Queue(lease.Writes, new(ch, Kind.Close, []));
             }
             else { ClearDeadline(lease); writable.Writer.TryWrite(true); }
@@ -706,29 +706,19 @@ internal sealed partial class CoreSession : IAsyncDisposable
 
     // An offline relay can swallow CLOSE. Its reserved channel is not evidence
     // of gateway failure, even when only the catalog still needs the pipe.
-    void DisconnectIfStranded()
+    void DisconnectIfStranded(AttachmentEnd? timeout = null)
     {
         if (Stopping || AttachmentsNeedPipe()) return;
-        if (attachments.Find(a => a.GatewayTimeoutMessage != null)?.GatewayTimeoutMessage is { } message)
-        {
-            fault ??= message;
-            stop.Cancel();
-        }
+        timeout ??= attachments.Find(a => a.Deadline == null && !a.WireClosed && !a.IsDroppedRelay)?.Retirement;
+        if (timeout == null) return;
+        fault ??= timeout.Message;
+        stop.Cancel();
     }
 
-    enum DeadlineKind { Attach, Detach, OfflineRelayDetach }
-
-    static void ClearDeadline(AttachmentLease lease)
-    {
-        lease.Deadline?.Dispose();
-        lease.Deadline = null;
-        lease.GatewayTimeoutMessage = null;
-    }
-
-    void ArmDeadline(AttachmentLease lease, DeadlineKind kind)
+    static void ClearDeadline(AttachmentLease lease) { lease.Deadline?.Dispose(); lease.Deadline = null; }
+    void ArmDeadline(AttachmentLease lease, bool detach)
     {
         ClearDeadline(lease);
-        bool detach = kind != DeadlineKind.Attach;
         ITimer? timer = null;
         lease.Deadline = timer = time.CreateTimer(_ => {
             lock (gate)
@@ -736,9 +726,6 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 // Dispose does not retract a timer callback already waiting for gate.
                 if (lease.Deadline != timer || finished || stop.IsCancellationRequested) return;
                 ClearDeadline(lease);
-                string message = detach ? "Detach was not confirmed. Reconnect; no program exit confirmed." : "Core did not answer terminal.attach. Reconnect and reselect.";
-                // Record the timeout before cancelling the pipe: even a crossing CLOSE
-                // cannot replace it. Only a wire response can free the slot.
                 if (lease.Channel == 0) lease.Writes.Clear();
                 if (closing)
                 {
@@ -746,9 +733,12 @@ internal sealed partial class CoreSession : IAsyncDisposable
                     if (!AttachmentsNeedPipe()) stop.Cancel();
                     return;
                 }
-                if (kind != DeadlineKind.OfflineRelayDetach) lease.GatewayTimeoutMessage = message;
-                lease.Retire(new(AttachmentEndKind.Disconnected, message));
-                DisconnectIfStranded();
+                // Retire before cancelling the pipe so a crossing CLOSE cannot replace the timeout.
+                var timeout = new AttachmentEnd(AttachmentEndKind.Disconnected, detach
+                    ? "Detach was not confirmed. Reconnect; no program exit confirmed."
+                    : "Core did not answer terminal.attach. Reconnect and reselect.");
+                lease.Retire(timeout);
+                DisconnectIfStranded(lease.IsDroppedRelay ? null : timeout);
             }
         }, null, TimeSpan.FromSeconds(detach ? 2 : 10), Timeout.InfiniteTimeSpan);
     }
@@ -761,8 +751,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
         if (stop.IsCancellationRequested) return lease.TryBeginDetach(null);
         if (!lease.TryBeginDetach(cause)) return false;
         if (ledger.Unwatch(lease.Target) && !publishingCatalog) WatchChanged();
-        bool offlineRelay = lease.Channel != 0 && !directory.IsAvailable(lease.Target.MachineId);
-        ArmDeadline(lease, offlineRelay ? DeadlineKind.OfflineRelayDetach : DeadlineKind.Detach);
+        ArmDeadline(lease, detach: true);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));
         return true;
