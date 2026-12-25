@@ -62,27 +62,14 @@ public sealed partial class BackstagePicker : Grid
 
     internal void Show(FrameworkElement anchor, FlyoutPlacementMode placement)
     {
-        if (anchor is BackstageStack deck)
-        {
-            deck.PickerOpen = true;
-            flyout.Closed += (_, _) => deck.PickerOpen = false;
-        }
         flyout.Placement = placement;
         flyout.ShowAt(anchor);
     }
 
-    internal void Update(MultiplexerSnapshot snapshot, TerminalSessionId? selected, SpaceId? selectedSpace)
-    {
-        // A deck can change scope without unloading (space switch) or unload without
-        // changing scope (agent regrouping). Follow the snapshot, not the visual tree.
-        if (flyout.Target is BackstageStack &&
-            (scope.SpaceId is { } space && space != selectedSpace ||
-             scope.AgentTarget is { } agent && !snapshot.Agents.Any(a => a.SessionId == agent)))
-        {
-            flyout.Hide();
-            return;
-        }
+    internal void Hide() => flyout.Hide();
 
+    internal void Update(MultiplexerSnapshot snapshot, TerminalSessionId? selected)
+    {
         var entries = snapshot.Backstage.Where(scope.Contains).ToArray();
         if (entries.Length == 0) { flyout.Hide(); return; }
         // Filtering out every live pane must not flatten a mixed scope.

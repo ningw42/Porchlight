@@ -208,7 +208,10 @@ Invoke-SmokeFixture -BeforeConnect {
         $row -and $row.Current.Name -ceq 'local helper, t85' -and
             (HasExecutionBadge $row LocalExecutionIcon $localHostName)
     })
-    SendFixtureKey $root Escape
+    SendAgentEvent status studio/t74 @{status=$null}
+    [void](WaitFor 'agent deck and picker disappear when its pane stops reporting as an agent' {
+        !(FindId AgentRow-session/core-studio/t74) -and !(FindId BackstageSearch)
+    })
 }
 
 # A switch can lose its target while the old card is still detaching. In
@@ -442,8 +445,14 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'covered completion is unread with foreground notice above veil' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Done,*' -and (FindId ActivateNotice) })
     SendCatalogEdit grant-attach
     CheckCard t85
+    InvokeButton CardSwitcher
+    [void](WaitFor 'card picker for the Personal agent over Work' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
     SendAgentEvent status t75 @{status=$null}
-    [void](WaitFor 'Agent shortcut disappears' { !(FindId AgentRow-session/core-local/t75) })
+    [void](WaitFor 'agent shortcut disappears without dismissing the card picker' {
+        !(FindId AgentRow-session/core-local/t75) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3
+    })
+    SendFixtureKey $root Escape
+    CheckCard t85
     InvokeButton CardSwitcher
     [void](WaitFor 'switcher steps down to grouped Space scope' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
     SendFixtureKey $root Escape
