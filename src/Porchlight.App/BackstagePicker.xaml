@@ -27,7 +27,8 @@
           </Grid>
           <TextBlock Grid.Row="2" Text="{x:Bind Caption}" Style="{ThemeResource CaptionTextBlockStyle}"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-          <FontIcon x:Name="LocalExecutionIcon" Grid.Column="1" Grid.Row="2" Glyph="&#xE977;" FontSize="14" Visibility="{x:Bind ShowLocalIcon}"
+          <FontIcon x:Name="LocalExecutionIcon" Grid.Column="1" Grid.Row="2" FontSize="14" Visibility="{x:Bind ShowLocalIcon}"
+                    Glyph="{x:Bind local:LocalMachineIcon.Source.Glyph, Mode=OneWay}"
                     AutomationProperties.Name="{x:Bind ExecutionMachine.DisplayName}" ToolTipService.ToolTip="{x:Bind ExecutionMachine.DisplayName}" />
           <!-- Two 6px rack units on the picker's 14px grid. -->
           <PathIcon x:Name="RemoteExecutionIcon" Grid.Column="1" Grid.Row="2" Width="14" Height="14" Visibility="{x:Bind ShowRemoteIcon}"
