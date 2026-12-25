@@ -70,7 +70,8 @@
 - Serialize output admission and revocation under the session gate. Drain raw VT off `ReadLoop`; count the in-flight frame against the 256 KiB window until `Write` returns.
 - On gateway loss, discard queued output, clear the live catalog and retract alerts before signaling `GatewayEnded`. Only `CoreSession.Completion` and `DisposeAsync()` join all renderers.
 - Drain trailing output and call `EndOfStream` only for `exited` or `killed`. An interrupted drain disconnects; a late callback failure cannot override an earlier retirement.
-- If detach precedes `CLOSE`, discard queued output. An empty acknowledgment confirms the recorded detach cause; honor a crossing exit, refusal or disconnect.
+- Discard queued output on detach. An empty `CLOSE` confirms the recorded cause only after the client issues `CLOSE`; honor a crossing exit, refusal or disconnect.
+- Treat an unsolicited empty `CLOSE` as stream loss only on a granted channel with a remote execution machine, regardless of Backstage origin or roster health. Reject it on local or unknown channels.
 - Send `CLOSE` across granted channels on shutdown; while another viewer needs the pipe, retire a timed-out renderer but keep its channel slot reserved until refusal or `CLOSE` so late frames or grants cannot crash `ReadLoop` or replay input.
 
 # Agent attention

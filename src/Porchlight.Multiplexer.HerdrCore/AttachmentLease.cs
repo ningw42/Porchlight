@@ -207,19 +207,23 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
         return worker;
     }
 
-    internal AttachmentEnd ParseClose(byte[] bytes)
+    static readonly AttachmentEnd StreamLost = new(AttachmentEndKind.Disconnected, "Terminal stream lost; no program exit confirmed.");
+
+    internal AttachmentEnd ParseClose(byte[] bytes, bool relayed)
     {
         // TakeWrite shares this gate. A CLOSE still queued behind blocked input
         // cannot have been acknowledged.
         if (bytes.Length == 0)
         {
-            if (!closeIssued) throw new InvalidDataException("Unsolicited close.");
-            return detachEnd;
+            if (closeIssued) return detachEnd;
+            // A relay can fail to restore a viewer between machine listings.
+            if (relayed) return StreamLost;
+            throw new InvalidDataException("Unsolicited close.");
         }
         var msg = Wire.Parse(bytes);
         var reason = msg.GetProperty("reason").GetString();
         if (reason is "holder_lost" or "host_shutdown" or "server_stop" or "stopped_by_restart" or "signaled")
-            return new(AttachmentEndKind.Disconnected, "Terminal stream lost; no program exit confirmed.");
+            return StreamLost;
         if (reason is not ("exited" or "killed")) throw new InvalidDataException("Invalid close reason.");
         string code = msg.TryGetProperty("exit_code", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out var n) ? $" (code {n})" : "";
         return new(AttachmentEndKind.Exited, "Program " + reason + code + ".");
