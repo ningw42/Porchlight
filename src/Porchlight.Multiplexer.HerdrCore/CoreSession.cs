@@ -340,7 +340,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
 
             var machine = AvailableMachine(target.MachineId);
             if (machine == null || originId != null && AvailableMachine(originId) == null) return RejectedAttachment.Offline;
-            if (attachments.Exists(a => a.Target == target || originId != null && a.IsBackstage))
+            if (attachments.Exists(a => a.Target == target || originId != null && a.OccupiesBackstageSlot))
                 return RejectedAttachment.Occupied;
 
             int id = NextActionId();
@@ -706,12 +706,12 @@ internal sealed partial class CoreSession : IAsyncDisposable
 
     // An offline relay can swallow CLOSE. Its reserved channel is not evidence
     // of gateway failure, even when only the catalog still needs the pipe.
-    void DisconnectIfStranded(AttachmentEnd? timeout = null)
+    void DisconnectIfStranded(AttachmentEnd? cause = null)
     {
         if (Stopping || AttachmentsNeedPipe()) return;
-        timeout ??= attachments.Find(a => a.Deadline == null && !a.WireClosed && !a.IsDroppedRelay)?.Retirement;
-        if (timeout == null) return;
-        fault ??= timeout.Message;
+        cause ??= attachments.Select(a => a.StrandedRetirement).FirstOrDefault(end => end != null);
+        if (cause == null) return;
+        fault ??= cause.Message;
         stop.Cancel();
     }
 

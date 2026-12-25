@@ -202,6 +202,35 @@ public class AttachmentDrainTests
     }
 
     [TestMethod]
+    public async Task OfflineRelayTimeoutFreesBackstageButReservesTheRemoteTargetUntilClose()
+    {
+        using var p = new Peer();
+        const string remote = "studio/t8";
+        await using var mux = await p.OpenMultiplexer(
+            [Peer.Owned(), AttachmentPeer.Child(remote), AttachmentPeer.Child("t9")], remote: true);
+        var target = mux.SessionId(remote);
+        var relay = await p.Attach(mux, address: remote, channel: 5);
+        await p.DropRelay(5);
+        await p.ExpireDetach(relay);
+
+        var output = new TestOutput();
+        var local = await p.Attach(mux, output, "t9");
+        await p.Write(5, 0, "late"u8.ToArray());
+        await CheckSibling(p, local, output);
+        await p.Detach(local, 4);
+
+        await p.PollRemote(Peer.Studio, "studio");
+        Assert.AreEqual(ConnectionState.Connected, mux.CurrentSnapshot.Connection);
+        Assert.IsNotNull(mux.CurrentSnapshot.FindBackstage(target));
+        var denied = mux.Attach(target, new(24, 80), new TestOutput());
+        Assert.AreEqual(AttachmentEndKind.Unavailable, (await denied.Completion.WaitAsync(Limit)).Kind);
+        await p.Write(5, 2, []);
+        await p.Fence();
+        var next = await p.Attach(mux, address: remote, channel: 5);
+        await p.Detach(next, 5);
+    }
+
+    [TestMethod]
     public async Task OfflineRelayTimeoutHonorsTheOriginalDeadlineWhenRouteLossCrossesDetach()
     {
         using var p = new Peer();

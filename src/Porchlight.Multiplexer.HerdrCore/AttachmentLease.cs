@@ -22,10 +22,12 @@ internal sealed class AttachmentLease(CoreSession session, object gate, int requ
     // request/channel stays reserved until the reader sees refusal or CLOSE.
     internal string? OriginId { get; set; } = originId;
     internal bool IsBackstage => OriginId != null;
+    internal bool OccupiesBackstageSlot => IsBackstage && Retirement == null;
     internal ITimer? Deadline { get; set; }
     internal AttachmentEnd? Retirement { get; private set; }
     internal bool ExecutionRouteLost { get; set; }
     internal bool IsDroppedRelay => Channel != 0 && ExecutionRouteLost;
+    internal AttachmentEnd? StrandedRetirement => Deadline == null && !WireClosed && !IsDroppedRelay ? Retirement : null;
     internal bool WireClosed => wireEnd != null;
     bool OutputRevoked => sink == null;
     internal int RequestId { get; } = requestId;
