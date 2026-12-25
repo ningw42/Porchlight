@@ -34,7 +34,8 @@
 # Startup, windows, and WinUI chrome
 
 - Validate client options in `LaunchOptions`. Parse remaining arguments in `DesktopApp.ParseMultiplexer` before resolving storage or notifications. Invoke its opener once per window after synchronous validation succeeds.
-- Keep `--pipe` and the concrete adapter in `App.HerdrCore.cs`. Use `IMultiplexer` and opaque IDs elsewhere. The private `MultiplexerFixture` build replaces that file and omits the adapter reference; isolate its restore assets from shipping builds.
+- Keep `--pipe` and the concrete adapter in `App.HerdrCore.cs`. Use `IMultiplexer` and opaque IDs elsewhere.
+- Keep `MultiplexerFixture` independent of the backend and local hardware. Replace `App.HerdrCore.cs` and `LocalChassis.cs`, omit the adapter and `System.Management` references, and isolate restore assets from shipping builds.
 - Publish launch colors on every settings resolution, including unchanged defaults and system theme transitions. Keep the catalog browsable immediately; wait for the initial colors before enabling Settings, space/tab creation or mounting views.
 - Marshal Core callbacks onto `DispatcherQueue` (dropping late callbacks after settle or close), and keep sticky settings and layout warnings separate from transient status.
 - Size `MainWindow` in physical pixels before `InitializeComponent()` to avoid spurious initial narrow-window sidebar collapse, then configure title bar and `AppTheme` before `Activate()`.

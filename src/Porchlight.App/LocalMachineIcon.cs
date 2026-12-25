@@ -9,5 +9,10 @@ internal static class LocalMachineIcon
 
     static LocalMachineIcon() => _ = DetectAsync();
 
-    static async Task DetectAsync() => Source.Glyph = await LocalMachineGlyph.DetectAsync(LocalChassis.ReadAsync());
+    static async Task DetectAsync()
+    {
+        var dispatcher = Source.DispatcherQueue;
+        var glyph = await LocalMachineGlyph.DetectAsync(LocalChassis.ReadAsync()).ConfigureAwait(false);
+        dispatcher.TryEnqueue(() => Source.Glyph = glyph);
+    }
 }
