@@ -1,9 +1,16 @@
 using CommunityToolkit.WinUI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Porchlight.Core.Configuration;
 using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
+
+internal static class LocalChassis
+{
+    internal static readonly TaskCompletionSource<ushort[]> Lookup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal static Task<ushort[]> ReadAsync() => Lookup.Task;
+}
 
 public sealed partial class MainWindow
 {
@@ -13,6 +20,24 @@ public sealed partial class MainWindow
     {
         var fixture = (ScriptedMultiplexer)multiplexer!;
         var dispatcher = DispatcherQueue;
+        fixture.DetectLaptop = () => dispatcher.EnqueueAsync(async () =>
+        {
+            var local = MachineGroups.Children.Cast<MachineSpaceGroup>().Single(group => group.Machine.IsLocal);
+            var header = (FontIcon)local.FindName("LocalIcon");
+            var badge = picker?.View.FindDescendant<FontIcon>(icon => icon.Name == "LocalExecutionIcon");
+            if (header is not { Visibility: Visibility.Visible, Glyph: "\uE977" } ||
+                badge is not { Visibility: Visibility.Visible, Glyph: "\uE977" })
+                throw new InvalidOperationException("Expected PC icons in Spaces and Backstage while detection is pending");
+
+            LocalChassis.Lookup.SetResult([9]);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while (header.Glyph != "\uE7F8" || badge.Glyph != "\uE7F8")
+            {
+                if (timeout.IsCancellationRequested)
+                    throw new InvalidOperationException("Spaces and the open Backstage picker did not both switch to laptop");
+                await Task.Delay(10);
+            }
+        });
         fixture.ToggleSystemTheme = () => dispatcher.EnqueueAsync(async () =>
         {
             // Exercise the real ActualThemeChanged subscription in System mode

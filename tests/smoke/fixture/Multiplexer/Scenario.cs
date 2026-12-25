@@ -41,11 +41,11 @@ internal sealed partial class ScriptedMultiplexer
         return new(machine, session?.ExecutionMachineId == machine ? session?.Id : null, Exact: requestedSession != null);
     }
 
-    void Catalog(MultiplexerCapabilities? capabilities = null)
+    void Catalog(MultiplexerCapabilities? capabilities = null, bool localAlpine = false)
     {
         MachineSnapshot[] machines = [
             new(Zephyr, "Zephyr", false, MachineState.Connected, "Ready", null, [work, lab]),
-            new(Alpine, "Alpine", false, MachineState.Connected, "Ready", null, alpineSpaces),
+            new(Alpine, "Alpine", localAlpine, MachineState.Connected, "Ready", null, alpineSpaces),
             new(Mesa, "Mesa", false, MachineState.Unavailable, "Behind schedule", "Wait for Mesa.", [])
         ];
         var placedSessions = from machine in machines
@@ -82,14 +82,16 @@ internal sealed partial class ScriptedMultiplexer
         void Launch()
         {
             SettingsGate.SetResult();
-            Catalog(new(true, true, true));
+            Catalog(new(true, true, true), localAlpine: firstStep == "local-icons");
         }
 
-        if (firstStep is "launch" or "launch-unattached")
+        if (firstStep is "launch" or "launch-unattached" or "local-icons")
         {
             yield return (firstStep, Launch);
             if (firstStep == "launch-unattached")
                 yield return ("unattached", () => Require(attachCalls == 0, "Unexpected startup attachment"));
+            if (firstStep == "local-icons")
+                yield return ("detect-laptop", () => { });
             yield break;
         }
 

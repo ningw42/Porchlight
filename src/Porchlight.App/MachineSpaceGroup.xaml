@@ -92,7 +92,8 @@
           <FontIcon.RenderTransform><RotateTransform x:Name="Chevron" Angle="90" /></FontIcon.RenderTransform>
         </FontIcon>
         <Grid x:Name="Indicator" Grid.Column="1" Width="16" Height="16" VerticalAlignment="Center" Background="Transparent">
-          <FontIcon x:Name="LocalIcon" Glyph="&#xE977;" FontSize="16" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed" />
+          <FontIcon x:Name="LocalIcon" Glyph="{x:Bind local:LocalMachineIcon.Source.Glyph, Mode=OneWay}" FontSize="16"
+                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed" />
           <!-- 16x16 2U rack on Segoe Fluent Icons' 1px integer grid (shared upper 1U + lower 1U variants); badges punch out ! and x so the translucent header shows through cleanly. -->
           <PathIcon x:Name="RackTop" Width="16" Height="16" Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed"
                     Data="F1 M 2.5,1 H 13.5 A 1.5,1.5 0 0 1 15,2.5 V 5.5 A 1.5,1.5 0 0 1 13.5,7 H 2.5 A 1.5,1.5 0 0 1 1,5.5 V 2.5 A 1.5,1.5 0 0 1 2.5,1 Z M 2.5,2 A 0.5,0.5 0 0 0 2,2.5 V 5.5 A 0.5,0.5 0 0 0 2.5,6 H 13.5 A 0.5,0.5 0 0 0 14,5.5 V 2.5 A 0.5,0.5 0 0 0 13.5,2 Z M 4.85,4 A 0.6,0.6 0 1 1 3.65,4 A 0.6,0.6 0 1 1 4.85,4 Z M 8.5,3.5 H 12 A 0.5,0.5 0 0 1 12,4.5 H 8.5 A 0.5,0.5 0 0 1 8.5,3.5 Z" />

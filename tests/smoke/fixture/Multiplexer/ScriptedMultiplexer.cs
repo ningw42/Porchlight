@@ -12,6 +12,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
     readonly Task worker;
     internal readonly TaskCompletionSource SettingsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Func<Task> ToggleSystemTheme = null!;
+    internal Func<Task> DetectLaptop = null!;
     readonly Dictionary<TerminalSessionId, ScriptedAttachment> attachments = [];
     (TerminalSessionId Session, AttachmentEnd Outcome)? rejection;
     TerminalSessionId? renewingSession;
@@ -264,6 +265,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
                 script ??= Scenario(step).GetEnumerator();
                 if (!script.MoveNext() || step != script.Current.Name) throw new InvalidOperationException($"Unexpected step: {step}");
                 if (step == "toggle-system-theme") await ToggleSystemTheme(); // UI callbacks need the gate.
+                if (step == "detect-laptop") await DetectLaptop();
                 lock (gate)
                 {
                     if (failure != null) throw new InvalidOperationException(failure);

@@ -99,16 +99,16 @@ function OpenBackstagePicker {
     OpenFlatPicker MachineBackstage-z:9 Zinc Argon
     if ((FindId ProgramIcon (FindId Results)).Current.Name -cne 'Zinc editor') { throw 'Missing Backstage program icon' }
 }
-function OpenFlatPicker($button, $first, $second) {
+function OpenFlatPicker($button, $first, $second, $badge = 'RemoteExecutionIcon') {
     InvokeButton $button
-    [void](WaitFor "flat $button in adapter order with a remote-to-remote execution badge" {
+    [void](WaitFor "flat $button in adapter order with $badge" {
         $list = FindId Results
         if (!$list -or !(FindId BackstageSearch).Current.HasKeyboardFocus) { return }
         $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
         $rows.Count -eq 2 -and $rows[0].Current.Name -ceq $first -and $rows[1].Current.Name -ceq $second -and
             !$list.FindFirst('Children', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Group)) -and
             !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Closed Terminals')) -and
-            (HasExecutionBadge $rows[0] RemoteExecutionIcon Alpine)
+            (HasExecutionBadge $rows[0] $badge Alpine)
     })
 }
 function OpenBackstage {
@@ -206,6 +206,15 @@ Invoke-MultiplexerFixture -ExpectLaunchError -ExtraArguments '--pipe=\\.\pipe\po
         $settings -and !$settings.Current.IsEnabled -and (FindId Status).Current.Name -ceq
             'Launch settings: Unknown launch option. See build-and-run.md. Correct the options and reopen Porchlight.'
     })
+}
+
+Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
+    Step local-icons
+    [void](WaitFor 'local Alpine and remote Zephyr' { (FindId MachineGroup-a:1) -and (FindId MachineBackstage-z:9) })
+    OpenFlatPicker MachineBackstage-z:9 Zinc Argon LocalExecutionIcon
+    Step detect-laptop
+    SendFixtureKey $root Escape
+    [void](WaitFor 'dismissed local execution picker' { !(FindId BackstageSearch) })
 }
 
 # Compare the same unselected tab against canonical glyphs on this display, not a fixed DPI bitmap.
