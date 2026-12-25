@@ -559,7 +559,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 }
                 if (f.Kind != Kind.Close) throw new InvalidDataException();
                 ClearDeadline(lease);
-                var end = lease.ParseClose(f.Bytes);
+                var end = lease.ParseClose(f.Bytes, relayed: lease.Target.MachineId != localMachine.Id);
                 if (end.Kind == AttachmentEndKind.Exited) ledger.PaneExited(lease.Target);
                 bool unwatch = !lease.IsEnding && ledger.Unwatch(lease.Target);
                 publish = unwatch || end.Kind == AttachmentEndKind.Exited ? CaptureCatalog() : null;

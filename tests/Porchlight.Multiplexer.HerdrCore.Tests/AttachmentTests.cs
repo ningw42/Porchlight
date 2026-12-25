@@ -865,18 +865,41 @@ public class AttachmentTests
     }
 
     [TestMethod]
-    public async Task EmptyCloseCannotAcknowledgeACloseStillQueuedBehindInput()
+    [DataRow("t8", 4u, "")] // A remote Backstage origin does not make a local stream relayed.
+    [DataRow("studio/t74", 7u, "")]
+    [DataRow("studio/t74", 4u, "{\"reason\":false}")]
+    public async Task InvalidCloseStillEndsTheGateway(string address, uint channel, string payload)
     {
-        using var p = new Peer(); var session = await p.Connect();
+        using var p = new Peer();
+        const string remote = "studio/t74";
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(remote), AttachmentPeer.Child("t8", remote)], remote: true);
+        var lease = await p.Attach(mux, address: address);
+        var next = mux.Observe();
+        await p.Write(channel, 2, System.Text.Encoding.UTF8.GetBytes(payload));
+        Assert.AreEqual(ConnectionState.Ended, (await next()).Connection);
+        Assert.AreEqual(AttachmentEndKind.Disconnected, (await lease.Completion.WaitAsync(Limit)).Kind);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task EmptyCloseCannotAcknowledgeACloseStillQueuedBehindInput(bool remote)
+    {
+        using var p = new Peer();
+        string address = remote ? "studio/t74" : Peer.Address;
+        var session = await p.OpenSnapshot([Peer.Owned(address)], docs: false, remote: remote);
         await using IMultiplexer mux = new HerdrCoreMultiplexer(session);
-        var a = await p.Attach(mux);
+        var a = await p.Attach(mux, address: address);
         byte[] bulk = new byte[1 << 20]; a.SendInput(bulk);
         Assert.AreEqual((4u, (byte)0, bulk.Length), await p.ReadHeader()); // leave the writer blocked in A's payload
         var closing = a.DisposeAsync();
         await p.Write(4, 2, []); // the peer has not received a CLOSE and has no process exit reason
         await closing.AsTask().WaitAsync(Limit);
         Assert.AreEqual(AttachmentEndKind.Disconnected, (await a.Completion).Kind);
-        Assert.AreEqual(EndKind.Disconnected, (await session.Completion.WaitAsync(Limit)).Kind);
+        if (remote)
+        {
+            await p.ReadPayload(bulk.Length);
+            await p.Fence(); // No queued CLOSE survives the relay ending its channel.
+        }
+        else Assert.AreEqual(EndKind.Disconnected, (await session.Completion.WaitAsync(Limit)).Kind);
     }
 
     [TestMethod]

@@ -151,16 +151,63 @@ public class AttachmentDrainTests
     }
 
     [TestMethod]
+    public async Task EmptyRelayCloseLeavesTheGatewayOpenForALocalAttachment()
+    {
+        using var p = new Peer();
+        const string remote = "studio/t8";
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(), Peer.Owned(remote)], remote: true);
+        var renderer = new TestOutput();
+        var lease = await p.Attach(mux, renderer, remote);
+        await p.Write(4, 2, []);
+        Assert.AreEqual(new AttachmentEnd(AttachmentEndKind.Disconnected, "Terminal stream lost; no program exit confirmed."),
+            await lease.Completion.WaitAsync(Limit));
+        Assert.AreEqual(0, renderer.Flushes);
+        Assert.AreEqual(ConnectionState.Connected, mux.CurrentSnapshot.Connection);
+
+        var output = new TestOutput();
+        var local = await p.Attach(mux, output); // Reuse the closed channel.
+        await CheckSibling(p, local, output);
+        await p.Detach(local, 4);
+    }
+
+    [TestMethod]
+    public async Task EmptyRelayCloseJoinsOnlyTheRemoteCardAndKeepsItsLocalRootLive()
+    {
+        using var p = new Peer();
+        using var renderer = new BlockedOutput();
+        const string remote = "studio/t8";
+        await using var mux = await p.OpenMultiplexer([Peer.Owned(), AttachmentPeer.Child(remote)], remote: true);
+        var output = new TestOutput();
+        var local = await p.Attach(mux, output);
+        var target = mux.SessionId(remote);
+        var card = await p.Attach(mux, renderer, remote, channel: 5);
+        await CheckInterruptedOutput(p, card, renderer, closePayload: []);
+        await CheckSibling(p, local, output);
+
+        await p.TerminalEvent(81, "t9", "created", Peer.Owned("t9"));
+        var snapshot = mux.CurrentSnapshot;
+        Assert.IsNotNull(snapshot.FindPlacement(mux.SessionId("t9")));
+        Assert.IsNotNull(snapshot.FindBackstage(target));
+        Assert.AreEqual(MachineState.Connected, snapshot.FindMachine(snapshot.Sessions[target].ExecutionMachineId)!.State);
+        await p.Detach(local, 4);
+    }
+
+    [TestMethod]
     public async Task HolderLossRevokesQueuedOutputButJoinsTheAdmittedWrite()
     {
         using var p = new Peer();
         using var renderer = new BlockedOutput();
         await using var mux = await p.OpenMultiplexer([Peer.Owned()]);
         var lease = await p.Attach(mux, renderer, channel: 5);
+        await CheckInterruptedOutput(p, lease, renderer, "{\"reason\":\"holder_lost\"}"u8.ToArray());
+    }
+
+    static async Task CheckInterruptedOutput(Peer p, ITerminalAttachment lease, BlockedOutput renderer, byte[] closePayload)
+    {
         try
         {
             await QueueOutput(p, renderer);
-            await p.Write(5, 2, "{\"reason\":\"holder_lost\"}"u8.ToArray());
+            await p.Write(5, 2, closePayload);
             await p.Fence();
             Assert.IsTrue(lease.IsEnding);
             Assert.IsFalse(lease.Completion.IsCompleted);
