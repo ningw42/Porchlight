@@ -29,6 +29,43 @@ public class ReconnectTests
         return id;
     }
 
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task OfflineRelayTimeoutAllowsReconnectWhileTheChannelIsReserved(bool loseGateway)
+    {
+        using var p = new Peer();
+        await using var mux = await Open(p, true, Peer.Machine());
+        const string remote = "studio/t8";
+        await p.TerminalEvent(81, remote, "created", Peer.Owned(remote));
+        var target = mux.SessionId(remote);
+        var relay = await p.Attach(mux, address: remote);
+        await p.DropRelay(4);
+        p.Clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.AreEqual(AttachmentEndKind.Disconnected, (await relay.Completion.WaitAsync(Limit)).Kind);
+
+        var retry = mux.ReconnectMachineAsync(Studio);
+        int id = await ExpectConnect(p);
+        await p.ListMachines(Peer.Machine(state: "unreachable"));
+        if (loseGateway)
+        {
+            p.Dispose();
+            Assert.AreEqual(new ReconnectResult.Disconnected(), await retry.WaitAsync(Limit));
+            Assert.AreEqual(ConnectionState.Ended, mux.CurrentSnapshot.Connection);
+            return;
+        }
+        await p.Reply(id, Peer.Machine());
+        Assert.AreEqual(new ReconnectResult.Accepted(), await retry.WaitAsync(Limit));
+        await p.ListMachines(Peer.Machine());
+        await p.Fence();
+        Assert.IsNotNull(mux.CurrentSnapshot.FindPlacement(target));
+        var denied = mux.Attach(target, new(24, 80), new TestOutput());
+        Assert.AreEqual(AttachmentEndKind.Unavailable, (await denied.Completion.WaitAsync(Limit)).Kind);
+
+        await p.Write(4, 2, []); // Only the late CLOSE permits reuse of channel 4.
+        await p.Fence();
+        var local = await p.Attach(mux);
+        await p.Detach(local, 4);
+    }
+
     [TestMethod]
     public async Task UnsupportedReconnectRefusesOfflineMachinesWithoutDispatch()
     {

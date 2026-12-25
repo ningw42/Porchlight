@@ -347,7 +347,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
             var lease = new AttachmentLease(this, gate, id, target, machine.AddressOf(target.LocalId), output, originId, display);
             attachments.Add(lease);
             if (lease.IsBackstage && ledger.Watch(null)) WatchChanged();
-            ArmDeadline(lease, detach: false);
+            ArmDeadline(lease, DeadlineKind.Attach);
             var args = new Dictionary<string, object>
             {
                 ["terminal"] = machine.RouteOf(target.LocalId), ["rows"] = size.Rows, ["cols"] = size.Columns,
@@ -564,7 +564,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 bool unwatch = !lease.IsEnding && ledger.Unwatch(lease.Target);
                 publish = unwatch || end.Kind == AttachmentEndKind.Exited ? CaptureCatalog() : null;
                 lease.EndWire(end);
-                detached = closing && !PipeNeeded();
+                detached = closing && !AttachmentsNeedPipe();
             }
             publish?.Invoke();
             if (detached) return new(EndKind.Detached, "Detached.");
@@ -688,7 +688,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
             if (lease.IsEnding)
             {
                 // Preserve an in-flight detach deadline. A grant after timeout has none.
-                if (lease.Deadline == null) ArmDeadline(lease, detach: true);
+                if (lease.Deadline == null) ArmDeadline(lease, DeadlineKind.Detach);
                 Queue(lease.Writes, new(ch, Kind.Close, []));
             }
             else { ClearDeadline(lease); writable.Writer.TryWrite(true); }
@@ -701,19 +701,34 @@ internal sealed partial class CoreSession : IAsyncDisposable
     {
         ClearDeadline(lease);
         attachments.Remove(lease);
-        // A timed-out slot was reserved only to protect a surviving viewer.
-        if (Stopping || PipeNeeded()) return;
-        if (attachments.Find(a => a.Deadline == null && !a.WireClosed)?.Retirement is { } stranded)
+        DisconnectIfStranded();
+    }
+
+    // An offline relay can swallow CLOSE. Its reserved channel is not evidence
+    // of gateway failure, even when only the catalog still needs the pipe.
+    void DisconnectIfStranded()
+    {
+        if (Stopping || AttachmentsNeedPipe()) return;
+        if (attachments.Find(a => a.GatewayTimeoutMessage != null)?.GatewayTimeoutMessage is { } message)
         {
-            fault ??= stranded.Message;
+            fault ??= message;
             stop.Cancel();
         }
     }
 
-    static void ClearDeadline(AttachmentLease lease) { lease.Deadline?.Dispose(); lease.Deadline = null; }
-    void ArmDeadline(AttachmentLease lease, bool detach)
+    enum DeadlineKind { Attach, Detach, OfflineRelayDetach }
+
+    static void ClearDeadline(AttachmentLease lease)
+    {
+        lease.Deadline?.Dispose();
+        lease.Deadline = null;
+        lease.GatewayTimeoutMessage = null;
+    }
+
+    void ArmDeadline(AttachmentLease lease, DeadlineKind kind)
     {
         ClearDeadline(lease);
+        bool detach = kind != DeadlineKind.Attach;
         ITimer? timer = null;
         lease.Deadline = timer = time.CreateTimer(_ => {
             lock (gate)
@@ -723,14 +738,17 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 ClearDeadline(lease);
                 string message = detach ? "Detach was not confirmed. Reconnect; no program exit confirmed." : "Core did not answer terminal.attach. Reconnect and reselect.";
                 // Record the timeout before cancelling the pipe: even a crossing CLOSE
-                // cannot replace it. Keep an uncertain slot while a sibling needs it.
+                // cannot replace it. Only a wire response can free the slot.
                 if (lease.Channel == 0) lease.Writes.Clear();
-                lease.Retire(closing ? new(AttachmentEndKind.Detached, null) : new(AttachmentEndKind.Disconnected, message));
-                if (!PipeNeeded())
+                if (closing)
                 {
-                    if (!closing) fault = message;
-                    stop.Cancel();
+                    lease.Retire(new(AttachmentEndKind.Detached, null));
+                    if (!AttachmentsNeedPipe()) stop.Cancel();
+                    return;
                 }
+                if (kind != DeadlineKind.OfflineRelayDetach) lease.GatewayTimeoutMessage = message;
+                lease.Retire(new(AttachmentEndKind.Disconnected, message));
+                DisconnectIfStranded();
             }
         }, null, TimeSpan.FromSeconds(detach ? 2 : 10), Timeout.InfiniteTimeSpan);
     }
@@ -743,7 +761,8 @@ internal sealed partial class CoreSession : IAsyncDisposable
         if (stop.IsCancellationRequested) return lease.TryBeginDetach(null);
         if (!lease.TryBeginDetach(cause)) return false;
         if (ledger.Unwatch(lease.Target) && !publishingCatalog) WatchChanged();
-        ArmDeadline(lease, detach: true);
+        bool offlineRelay = lease.Channel != 0 && !directory.IsAvailable(lease.Target.MachineId);
+        ArmDeadline(lease, offlineRelay ? DeadlineKind.OfflineRelayDetach : DeadlineKind.Detach);
         if (lease.Channel == 0) lease.Writes.Clear(); // do not send any pre-grant input
         else Queue(lease.Writes, new(lease.Channel, Kind.Close, []));
         return true;
@@ -756,7 +775,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
     }
 
     // Pending grants need the pipe during normal operation, but never delay shutdown.
-    bool PipeNeeded() =>
+    bool AttachmentsNeedPipe() =>
         attachments.Exists(a => !a.WireClosed && a.Retirement == null && (!closing || a.Channel != 0));
 
     public ValueTask DisposeAsync()
@@ -768,7 +787,7 @@ internal sealed partial class CoreSession : IAsyncDisposable
                 closing = true;
                 machineWatch?.Stop();
                 foreach (var lease in attachments) BeginDetach(lease);
-                if (!PipeNeeded()) stop.Cancel();
+                if (!AttachmentsNeedPipe()) stop.Cancel();
             }
         }
         return new(Completion);
