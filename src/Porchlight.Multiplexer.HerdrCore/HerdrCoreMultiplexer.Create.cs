@@ -30,14 +30,10 @@ public sealed partial class HerdrCoreMultiplexer
             throw new ArgumentException("Expected a terminal session.", nameof(sourceSessionId));
     }
 
-    async Task<CreateResult> Create(MachineId? machine, SpaceId? space, TerminalSessionId? source)
+    Task<CreateResult> Create(MachineId? machine, SpaceId? space, TerminalSessionId? source)
     {
         var display = launchDisplay;
-        var connected = await SessionForMutationAsync().ConfigureAwait(false);
-        if (connected == null) return new CreateResult.Disconnected();
-        var hint = source is { } sessionId ? TryTarget(sessionId.Value, "session") : null;
-        var result = await connected.CreateShellAsync(machine, space, hint, display).ConfigureAwait(false);
-        if (result is CreateResult.Disconnected) await connected.GatewayEnded.ConfigureAwait(false);
-        return result;
+        return RunMutationAsync<CreateResult, CreateResult.Disconnected>(core =>
+            core.CreateShellAsync(machine, space, source is { } id ? TryTarget(id.Value, "session") : null, display));
     }
 }

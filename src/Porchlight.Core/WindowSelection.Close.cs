@@ -56,7 +56,7 @@ public sealed partial class WindowSelection
             close.Waiting = $"Still waiting to close {Label(close)}. Check the machine before trying again.";
             if (!CanShow(close, waiting: true)) continue;
             waitingTab = close.Tab;
-            notice = new NoticeTransition.Show(close.Waiting);
+            ShowNotice(close.Waiting);
         }
     }
 
@@ -73,7 +73,7 @@ public sealed partial class WindowSelection
         if (waitingTab == close.Tab)
         {
             waitingTab = null;
-            if (notice is NoticeTransition.Keep) notice = new NoticeTransition.Clear(close.Waiting);
+            if (notice is NoticeTransition.Keep) ClearNotice(close.Waiting);
         }
         bool feedback = CanShow(close);
         if (exit is { } current && current.Tab == close.Tab)
@@ -82,6 +82,6 @@ public sealed partial class WindowSelection
             Reconcile(Snapshot.FindMachine(current.Machine)!);
         }
         if (feedback && result is CloseResult.Failed failed)
-            notice = new NoticeTransition.Show($"Could not confirm closing {Label(close)}. {failed.Message}");
+            ShowNotice($"Could not confirm closing {Label(close)}. {failed.Message}");
     }
 }

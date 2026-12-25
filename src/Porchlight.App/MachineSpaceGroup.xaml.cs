@@ -13,7 +13,10 @@ public sealed partial class MachineSpaceGroup : UserControl
     internal event Action<MachineSpaceGroup>? SpaceChanged;
     internal event Action? SpaceInvoked;
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
+    internal event Action<MachineSpaceGroup>? ReconnectRequested;
     internal SpaceId? SelectedSpaceId => (Spaces.SelectedItem as ListViewItem)?.Tag as SpaceId?;
+
+    internal bool CanReconnect { set => RefreshMachineButton.IsEnabled = value; }
 
     internal bool CanCreateSpace
     {
@@ -47,6 +50,7 @@ public sealed partial class MachineSpaceGroup : UserControl
 
     bool KeyboardFocused(FocusState state) => state == FocusState.Keyboard;
 
+    void ReconnectClicked(object sender, RoutedEventArgs e) => ReconnectRequested?.Invoke(this);
     void CreateSpaceClicked(object sender, RoutedEventArgs e) => CreateSpaceRequested?.Invoke(this);
 
     internal void Expand() => Group.IsExpanded = true;
@@ -60,6 +64,7 @@ public sealed partial class MachineSpaceGroup : UserControl
             AutomationProperties.SetName(CreateSpaceButton, $"Create space on {machine.DisplayName}");
             AutomationProperties.SetAutomationId(RefreshMachineButton, $"RefreshMachine-{machine.Id.Value}");
             AutomationProperties.SetName(RefreshMachineButton, $"Reconnect {machine.DisplayName}");
+            RefreshMachineButton.Visibility = machine.IsReconnectEligible ? Visibility.Visible : Visibility.Collapsed;
             MachineName.Text = machine.DisplayName;
             StateLabel.Text = machine.StatusLabel;
             StateLabel.Visibility = machine.State == MachineState.Connected ? Visibility.Collapsed : Visibility.Visible;

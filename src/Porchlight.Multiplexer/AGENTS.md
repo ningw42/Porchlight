@@ -5,6 +5,11 @@
 - Use `ProgramIdentity.Id` as an optional semantic key for matching and grouping programs across backends, not as an entity ID. Display `DisplayName` and leave program catalogs to adapters.
 - Construct complete immutable revisions. Validate placement and lineage at the root: every session is in exactly one pane or Backstage, and only placed sessions can have agents. Execution and ownership may differ.
 
+# Machine reconnect
+
+- Retry a configured machine by opaque ID, independent of selection, creation, closure and other machines. Use `MachineSnapshot.IsReconnectEligible`, not a capability or display label.
+- Acceptance confirms the request, not recovery. Only snapshots report health. Reject default IDs synchronously, return safe refusals, and signal `Ended` before settling pending requests as disconnected.
+
 # Creation
 
 - Keep launch colors local to one client. Capture them per creation attempt without changing the catalog; cell pixels belong to a view.

@@ -39,14 +39,20 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         lock (gate) return stopping.IsCancellationRequested ? published with { Session = null } : published;
     }
 
-    async ValueTask<CoreSession?> SessionForMutationAsync()
+    async Task<T> RunMutationAsync<T, TDisconnected>(Func<CoreSession, Task<T>> execute) where TDisconnected : T, new()
     {
         var current = ForCommand();
-        // Ended is visible before its signal returns. Before Bind, Connect owns
-        // that signal; after Bind, Core finishes it before completing GatewayEnded.
-        if (current.Session != null || current.Snapshot.Connection == ConnectionState.Connecting) return current.Session;
-        await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
-        return null;
+        if (current.Session is not { } connected)
+        {
+            // Ended is visible before its signal returns. Before Bind, Connect owns
+            // that signal; after Bind, Core finishes it before completing GatewayEnded.
+            if (current.Snapshot.Connection != ConnectionState.Connecting)
+                await (session?.GatewayEnded ?? startup).ConfigureAwait(false);
+            return new TDisconnected();
+        }
+        var result = await execute(connected).ConfigureAwait(false);
+        if (result is TDisconnected) await connected.GatewayEnded.ConfigureAwait(false);
+        return result;
     }
 
     public void Watch(TerminalSessionId? sessionId)
@@ -62,19 +68,16 @@ public sealed partial class HerdrCoreMultiplexer : IMultiplexer
         return changes is { Length: > 0 } ? [.. changes.Select(ProjectChange)] : [];
     }
 
+    public Task<ReconnectResult> ReconnectMachineAsync(MachineId machineId)
+    {
+        if (machineId == default) throw new ArgumentException("Expected a machine.", nameof(machineId));
+        return RunMutationAsync<ReconnectResult, ReconnectResult.Disconnected>(core => core.ReconnectMachineAsync(machineId));
+    }
+
     public Task<CloseResult> CloseTabAsync(TabId tabId)
     {
         if (tabId == default) throw new ArgumentException("Expected a tab.", nameof(tabId));
-        return CloseTab(tabId);
-    }
-
-    async Task<CloseResult> CloseTab(TabId tabId)
-    {
-        var connected = await SessionForMutationAsync().ConfigureAwait(false);
-        if (connected == null) return new CloseResult.Disconnected();
-        var result = await connected.CloseTerminalAsync(TryTarget(tabId.Value, "tab")).ConfigureAwait(false);
-        if (result is CloseResult.Disconnected) await connected.GatewayEnded.ConfigureAwait(false);
-        return result;
+        return RunMutationAsync<CloseResult, CloseResult.Disconnected>(core => core.CloseTerminalAsync(TryTarget(tabId.Value, "tab")));
     }
 
     public ITerminalAttachment Attach(TerminalSessionId sessionId, TerminalSize initialSize, ITerminalOutput output, TerminalDisplay? display = null)

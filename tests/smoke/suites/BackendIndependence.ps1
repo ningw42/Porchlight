@@ -73,6 +73,16 @@ function CheckControls($space, $tab, $close) {
             (Available (CloseGlyph 'z@nine')) -eq $close -and (Available (CloseGlyph 'a@two')) -eq $close
     })
 }
+function RetryMesa {
+    $button = WaitFor 'enabled Mesa retry' {
+        $action = FindId RefreshMachine-k:0
+        if ((Available $action) -and $action.Current.Name -ceq 'Reconnect Mesa') { $action }
+    }
+    $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor 'disabled retry with the same adapter status' {
+        !$button.Current.IsEnabled -and (FindId MachineGroup-k:0).Current.Name -ceq 'Mesa, Behind schedule'
+    })
+}
 function AddTab {
     InvokeButton AddButton
     [void](WaitFor 'pending creation' { !(Available (FindId AddButton (FindId TerminalTabs))) })
@@ -358,6 +368,13 @@ Invoke-MultiplexerFixture -ExpectedNotifications @($chime, (ExpectedPrompt 'ambe
     Step warm
 
     CheckControls $false $false $false
+    $mesa = CollapseMachine 'k:0'
+    RetryMesa
+    Step accept-mesa
+    [void](WaitFor 'accepted retry without a catalog change or navigation' {
+        (Available (FindId RefreshMachine-k:0)) -and $mesa.Current.ExpandCollapseState -eq 'Collapsed' -and
+            (Selected 'TerminalTab-z@nine') -and (Selected Space-z:work) -and (StatusHidden)
+    })
     Step tab-only
     CheckControls $false $true $false
     AddTab
@@ -491,11 +508,26 @@ Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -ExpectedNotification
         (FindId Status).Current.Name -ceq 'Wait for Mesa.' -and !(FindId TerminalTabs).Current.IsEnabled -and
             !(Available (SpaceButton 'k:0' Mesa)) -and !(FindId AddButton (FindId TerminalTabs))
     })
+    $elsewhere = WaitFor 'creation available on Alpine' { SpaceButton 'a:1' Alpine }
+    $elsewhere.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitFor 'pending creation elsewhere' { !(SpaceButton 'a:1' Alpine) })
+    Step refuse-elsewhere
+    [void](WaitFor 'unrelated creation feedback does not replace offline guidance' {
+        (Available (SpaceButton 'a:1' Alpine)) -and (FindId Status).Current.Name -ceq 'Wait for Mesa.'
+    })
+    RetryMesa
+    Step refuse-mesa
+    [void](WaitFor 'sidebar refusal on the selected offline machine' {
+        (FindId Status).Current.Name -ceq 'Mesa cannot retry yet.' -and (Available (FindId RefreshMachine-k:0))
+    })
     SelectItem Space-z:work
     CheckPane 'z@nine' 'olive:7'
     AddTab
     CloseTab 'a@two'
     OpenBackstage
+    RetryMesa
+    [void](WaitForTerminalText BackstageCard $root 'VT zinc:6')
+    if (!(Selected 'TerminalTab-z@nine') -or !(Selected Space-z:work)) { throw 'Retry under Backstage moved selection' }
     Step alert
     [void](WaitFor 'notice over Backstage' { (FindId NoticeTitle).Current.Name -ceq 'private-Atlas' })
     Step disconnect

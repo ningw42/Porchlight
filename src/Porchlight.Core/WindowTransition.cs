@@ -34,6 +34,7 @@ public abstract record NoticeTransition
     public sealed record Clear(string? OnlyIf = null) : NoticeTransition
     {
         public string? OnlyIf { get; } = OnlyIf == null ? null : RequireMessage(OnlyIf);
+        public bool Matches(string? message) => OnlyIf == null || OnlyIf == message;
     }
     public sealed record Show(string Message, NoticeScope Scope = NoticeScope.Sidebar) : NoticeTransition
     {

@@ -214,9 +214,9 @@ public sealed partial class MainWindow : Window
         {
             case NoticeTransition.Show show:
                 windowNotice = (show.Message, show.Scope == NoticeScope.Pane ? StatusScope.Pane : StatusScope.Sidebar);
-                if (requested != null || !Connected) ShowStatus(show.Message, windowNotice.Scope);
+                if (requested != null || card != null || !Connected) ShowStatus(show.Message, windowNotice.Scope);
                 break;
-            case NoticeTransition.Clear clear when clear.OnlyIf == null || clear.OnlyIf == windowNotice.Text:
+            case NoticeTransition.Clear clear when clear.Matches(windowNotice.Text):
                 if (windowNotice.Text == Status.Text) ShowStatus();
                 windowNotice = default;
                 break;
@@ -418,6 +418,7 @@ public sealed partial class MainWindow : Window
                 };
                 group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
+                group.ReconnectRequested += ReconnectRequested;
             }
             if (i == rows.Count || rows[i] != group)
             {
@@ -431,6 +432,12 @@ public sealed partial class MainWindow : Window
 
     void ExpandMachine(MachineId id) =>
         MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == id)?.Expand();
+
+    void ReconnectRequested(MachineSpaceGroup group)
+    {
+        if (closing || !Connected) return;
+        Apply(selection.BeginReconnectMachine(group.Machine.Id));
+    }
 
     void SpaceChanged(MachineSpaceGroup group)
     {
@@ -496,7 +503,7 @@ public sealed partial class MainWindow : Window
     void SelectionStatus()
     {
         if (requested != null || card != null || !Connected || closing) return;
-        if (SelectedMachine?.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
+        if (selection.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
         else ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
     }
     void Controls()
@@ -507,7 +514,10 @@ public sealed partial class MainWindow : Window
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
+        {
             group.CanCreateSpace = CanCreateSpace(group.Machine.Id);
+            group.CanReconnect = !closing && selection.CanReconnectMachine(group.Machine.Id);
+        }
         TerminalTabs.IsAddTabButtonVisible = NewTabTarget != null;
     }
 }

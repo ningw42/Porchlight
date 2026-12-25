@@ -88,6 +88,23 @@ public sealed partial class WindowSelection : IDisposable
     NoticeTransition notice = new NoticeTransition.Keep();
     TerminalSessionId? card;
 
+    public string? OfflineGuidance => reconnectNotice == null && Machine is { } id ? Snapshot.FindMachine(id)?.OfflineGuidance : null;
+
+    // Update ownership as each reply folds, before a later revision can consume it.
+    void ShowNotice(string message, NoticeScope scope = NoticeScope.Sidebar, MachineId? reconnect = null)
+    {
+        notice = new NoticeTransition.Show(message, scope);
+        reconnectNotice = reconnect is { } id ? (id, message) : null;
+    }
+
+    void ClearNotice(string? onlyIf = null)
+    {
+        var clear = new NoticeTransition.Clear(onlyIf);
+        if (reconnectNotice is { } prior && !clear.Matches(prior.Message)) return;
+        reconnectNotice = null;
+        notice = clear;
+    }
+
     WindowTransition Finish()
     {
         var change = new WindowTransition(Snapshot, terminalView, notice, card);
@@ -125,7 +142,7 @@ public sealed partial class WindowSelection : IDisposable
             {
                 creationFeedbackDeadline.Cancel();
                 slowNotice = true;
-                notice = new NoticeTransition.Show(creationNotice = CreationSlowNotice);
+                ShowNotice(creationNotice = CreationSlowNotice);
             }
         }
         return Finish();
@@ -143,6 +160,7 @@ public sealed partial class WindowSelection : IDisposable
                 if (!completions.TryPeek(out reply) || reply.AtRevision > Snapshot.Revision)
                 {
                     if (cursor == null || !cursor.TryAdvance(out var next)) return;
+                    ExpireReconnectNotice(next);
                     Snapshot = next;
                     continue;
                 }
@@ -160,13 +178,13 @@ public sealed partial class WindowSelection : IDisposable
         {
             CancelRequests();
             Enter(null, null);
-            notice = new NoticeTransition.Show(Snapshot.Status!, connected ? NoticeScope.Pane : NoticeScope.Sidebar);
+            ShowNotice(Snapshot.Status!, connected ? NoticeScope.Pane : NoticeScope.Sidebar);
             connected = false;
             return;
         }
         if (Snapshot.Connection == ConnectionState.Connecting)
         {
-            if (Snapshot.Status != null) notice = new NoticeTransition.Show(Snapshot.Status);
+            if (Snapshot.Status != null) ShowNotice(Snapshot.Status);
             return;
         }
         connected = true;
@@ -179,15 +197,17 @@ public sealed partial class WindowSelection : IDisposable
             return;
         }
         if (startup || machine == null) return;
-        if (machine.State != MachineState.Connected || machine.DroppedRevision > previous)
+        // Clear once on the drop, not on every unrelated revision while offline.
+        // Repeated clears would discard a reconnect refusal in the same fold.
+        if (machine.DroppedRevision > previous)
         {
             settlingDeadline.Cancel();
             // Recover a destination, never substitute a neighbor for a pending exit.
             if (exit == null || !exit.Pending && !IsClosingTab(exit.Tab)) suspended ??= Space;
             Space = null;
             ClearSelection();
-            if (machine.State != MachineState.Connected) return;
         }
+        if (machine.State != MachineState.Connected) return;
         if (suspended is { } desired)
         {
             if (!machine.Settling && Snapshot.FindSpace(desired)?.Settling != true)
@@ -221,7 +241,7 @@ public sealed partial class WindowSelection : IDisposable
         if (machine == null)
         {
             Enter(null, null);
-            if (launch != null) notice = new NoticeTransition.Show("The requested machine is not available.");
+            if (launch != null) ShowNotice("The requested machine is not available.");
             return;
         }
         Machine = machine.Id;
@@ -245,7 +265,7 @@ public sealed partial class WindowSelection : IDisposable
             }
         }
         Enter(machine.Id, null);
-        notice = new NoticeTransition.Show("The requested terminal is not live on this machine.");
+        ShowNotice("The requested terminal is not live on this machine.");
     }
 
     public void CancelStartup()
@@ -258,7 +278,7 @@ public sealed partial class WindowSelection : IDisposable
     public WindowTransition EnterBackstage()
     {
         CancelStartup();
-        if (slowNotice) notice = new NoticeTransition.Clear(CreationSlowNotice);
+        if (slowNotice) ClearNotice(CreationSlowNotice);
         DisarmCreation();
         return Finish();
     }
@@ -290,7 +310,7 @@ public sealed partial class WindowSelection : IDisposable
         var feedback = creationNotice;
         DisarmCreation();
         if (Tab != tab.Id || pane != null && Focus != pane) Enter(space.MachineId, space, tab, pane);
-        else if (feedback != null) notice = new NoticeTransition.Clear(feedback);
+        else if (feedback != null) ClearNotice(feedback);
     }
 
     void ClearSelection()
@@ -301,7 +321,8 @@ public sealed partial class WindowSelection : IDisposable
         terminalView = new TerminalViewTransition.Clear();
         if (slowNotice) return;
         creationNotice = null;
-        notice = new NoticeTransition.Clear();
+        // Losing the selected machine can explain a refusal. Preserve it until navigation.
+        if (Machine != null || reconnectNotice == null) ClearNotice();
     }
 
     void Enter(MachineId? machine, SpaceSnapshot? space, TabSnapshot? tab = null, TerminalSessionId? pane = null,
@@ -339,6 +360,8 @@ public sealed partial class WindowSelection : IDisposable
         settlingDeadline.Cancel();
         foreach (var close in closes.Values) close.Feedback.Cancel();
         closes.Clear();
+        reconnecting.Clear();
+        reconnectNotice = null;
         creation = null;
         DisarmCreation();
     }

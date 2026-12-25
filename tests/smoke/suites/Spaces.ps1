@@ -22,6 +22,33 @@ function CheckProgramTab($tab) {
     CloseSettings $settings
 }
 
+function StartReconnect($machine, [switch]$Keyboard, [switch]$Dial) {
+    $button = FindId "RefreshMachine-$machine"
+    $expanded = IsExpanded $machine
+    if (!$button.Current.IsEnabled) { throw "Expected enabled reconnect for $machine" }
+    $state.expectReconnect = @{ id=$machine; dial=$Dial.IsPresent }
+    if ($Keyboard) { SendFixtureKey $root Spacebar }
+    else { $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke() }
+    [void](WaitFor "machine.connect on $machine" { !$state.expectReconnect })
+    if ($Dial) {
+        [void](WaitFor "connecting indicator instead of retry on $machine" {
+            $group = FindId "MachineGroup-$machine"
+            (FindId StateLabel $group).Current.Name -ceq 'connecting' -and !(FindId "RefreshMachine-$machine" $group) -and
+                $group.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ProgressBar))
+        })
+    } else {
+        [void](WaitFor "pending reconnect on $machine" { !$button.Current.IsEnabled })
+        CheckUnavailable $button
+    }
+    if ((IsExpanded $machine) -ne $expanded) { throw "Reconnect toggled $machine" }
+}
+
+function CheckOfflineRetry($machine, [switch]$Keyboard) {
+    StartReconnect $machine -Keyboard:$Keyboard
+    SendCatalogEdit accept-reconnect
+    [void](WaitFor "retry enabled again on unchanged $machine" { (FindId "RefreshMachine-$machine").Current.IsEnabled })
+}
+
 function CheckMachineHeader($group, $m, $scale) {
     $header = FindId "MachineGroupHeader-$($m.id)" $group
     $bounds = $header.Current.BoundingRectangle
@@ -44,7 +71,7 @@ function CheckMachineHeader($group, $m, $scale) {
     } else {
         $refresh = FindId "RefreshMachine-$($m.id)" $header
         if ($refresh.Current.Name -cne "Reconnect $($m.name)") { throw "Missing reconnect on $($m.id)" }
-        $refresh.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+        CheckOfflineRetry $m.id
         if (!(IsExpanded $m.id) -or $label.Current.Name -cne $m.expectedState -or !(StatusHidden)) {
             throw "Reconnect changed the machine or reported a status on $($m.id)"
         }
@@ -279,7 +306,7 @@ function CheckHeaderAction($machine, $previousTabStop) {
             $edge = MeasureThemeRegion $hwnd (NewScreenRect ($button.Left + 6 * $scale) ($button.Top - 2 * $scale) (8 * $scale) (6 * $scale))
             $edge.Owned -and $edge.Max - $edge.Min -gt 50
         })
-        if ($label) { SendFixtureKey $root Spacebar }
+        if ($label) { CheckOfflineRetry $machine -Keyboard }
         (FindId SettingsButton).SetFocus()
     }
     if ($label) {
@@ -328,7 +355,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         ExpandGroup core-studio $false
         $studio = FindId MachineGroupHeader-core-studio
         # WinUI may focus the disclosure on collapse. Measure the mark without the keyboard focus outline.
-        if ($CheckFocus) { (FindId SettingsButton).SetFocus() }
+        (FindId SettingsButton).SetFocus()
         CheckActiveMark $studio $true
         SelectSpace core-local Work $localWork ($startupTerminal ?? 't74')
         CheckActiveMark $studio $false
@@ -468,6 +495,17 @@ Invoke-SmokeFixture -BeforeConnect {
     CheckScope core-local Work $localWork $startupTerminal
     if (IsExpanded core-extra) { throw 'Machine refresh reset expansion' }
     if ($CheckFocus -and !(FindId SettingsButton).Current.HasKeyboardFocus) { throw 'Machine refresh moved keyboard focus' }
+    # UIA requests focus before Invoke. Check the focused control across the live update, not that gesture.
+    CheckOfflineRetry core-missing
+    StartReconnect core-extra -Dial
+    if ($CheckFocus) { (FindId SettingsButton).SetFocus() }
+    SendCatalogEdit connect-retry
+    [void](WaitFor 'recovered extra with creation enabled and disclosure still closed' {
+        (FindId MachineGroup-core-extra).Current.Name -ceq 'extra, connected' -and !(FindId RefreshMachine-core-extra) -and
+            (SpaceButton core-extra extra).Current.IsEnabled -and !(IsExpanded core-extra)
+    })
+    if ($CheckFocus -and !(FindId SettingsButton).Current.HasKeyboardFocus) { throw 'Recovery moved keyboard focus' }
+    CheckScope core-local Work $localWork $startupTerminal
 
     foreach ($expanded in $false,$true) {
         ExpandGroup core-studio $expanded; CheckScope core-local Work $localWork $startupTerminal
@@ -647,8 +685,17 @@ Invoke-SmokeFixture -BeforeConnect {
         [void](WaitFor 'same offline guidance with sidebar hidden' { (FindId PaneStatus).Current.Name -ceq $status })
         $toggle.Toggle()
         [void](WaitFor 'offline guidance returns to the sidebar' { (FindId Status).Current.Name -ceq $status -and !(FindId PaneStatus) })
+        if ($stateName -eq 'needs_login') {
+            StartReconnect core-lab
+            SendCatalogEdit refuse-reconnect
+            [void](WaitFor 'safe reconnect refusal without opening another pane' {
+                (FindId Status).Current.Name -ceq 'Could not confirm the reconnect request. Check the machine and try again.' -and
+                    (FindId RefreshMachine-core-lab).Current.IsEnabled -and (EmptyTerminalArea)
+            })
+        }
+        StartReconnect core-lab -Dial
         AuthorizeAttach core-lab/t3
-        SendMachineEdit reconnect core-lab
+        SendCatalogEdit connect-retry
         CheckScope core-lab Second $second core-lab/t3
         [void](WaitForTerminalText PaneHost $root 'Fixture core-lab/t3')
         if ($state.roots['core-lab/t3'].colors -cne $state.roots.t74.colors) { throw 'Renewed view lost its colors' }
@@ -658,6 +705,8 @@ Invoke-SmokeFixture -BeforeConnect {
     ExpandGroup core-lab $false
     SendMachineEdit drop core-lab -Status needs_login
     [void](WaitFor 'lab offline again' { !$state.roots['core-lab/t3'] -and (EmptyTerminalArea) })
+    # Keep the disclosure's keyboard focus outline out of the active-mark sample.
+    (FindId SettingsButton).SetFocus()
     WithTopMostOnScreen $hwnd {
         $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
         CheckActiveMark (FindId MachineGroupHeader-core-lab) $false

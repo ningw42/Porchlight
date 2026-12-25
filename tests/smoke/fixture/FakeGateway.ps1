@@ -216,7 +216,7 @@ while (($b = $reader.ReadByte()) -ne 10) {
 }
 $hello = $utf8.GetString($line.ToArray()) | ConvertFrom-Json
 if ($hello.method -cne 'hello' -or !$hello.params.framed) { throw 'Expected framed hello' }
-$methods = @('machine.list','events.subscribe','terminal.attach','doc.get','machine.exec')
+$methods = @('machine.list','machine.connect','events.subscribe','terminal.attach','doc.get','machine.exec')
 if (!$state.noKill) { $methods += 'terminal.kill' }
 if ($state.supportsRun) { $methods += 'terminal.run' }
 if ($state.layouts) { $methods += 'doc.set','terminal.get' }
@@ -237,6 +237,13 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
         $state.catalogEdit = [Threading.Tasks.TaskCompletionSource[string]]::new()
         switch ($edit) {
             'machine' { EditMachine $machineEdit.operation $machineEdit }
+            { $_ -in 'accept-reconnect','connect-retry','refuse-reconnect' } {
+                if (!$retry) { throw 'No pending machine.connect' }
+                if ($edit -eq 'connect-retry') { $retry.machine.state = 'connected' }
+                if ($edit -eq 'refuse-reconnect') { Refuse $retry.id }
+                else { WriteFrame 0 0 (Reply $retry.id $retry.machine) }
+                $retry = $null
+            }
             { $_ -in 'confirm-create','confirm-after-navigation' } {
                 if (!$run -or $state.nextTerminal) { throw 'No isolated create to confirm' }
                 # No CLOSE or attach is authorized by a late confirmation after navigation.
@@ -452,6 +459,18 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
             $listed = $true
             $result = @{ machines=@($machines.Values) }
             $available = @($machines.Values | Where-Object state -CEQ connected | ForEach-Object id)
+        }
+        'machine.connect' {
+            $expected = $state.expectReconnect
+            $remote = $machines[$expected.id]
+            if (!$subscribed -or $retry -or !$remote -or $remote.state -in 'connected','connecting' -or
+                ($request.params.PSObject.Properties.Name -join ',') -cne 'machine' -or $request.params.machine -cne $remote.name) {
+                throw "Unexpected machine.connect: $($request.params.machine)"
+            }
+            $retry = @{ id=$request.id; machine=$remote }
+            if ($expected.dial) { $remote.state = 'connecting' }
+            $state.expectReconnect = $null
+            continue messages # Let listings and terminal traffic through while the request is pending.
         }
         'events.subscribe' {
             if (!$listed -or $subscribed) { throw 'Expected one subscription after the initial machine.list' }; $subscribed = $true

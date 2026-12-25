@@ -113,7 +113,7 @@ public sealed partial class WindowSelection
         if (exit is not { } current || current.Token != token ||
             !current.TryEndAttachment(end.Kind, paneFocused, AwaitingCreatedSelection)) return Finish();
         ClearTerminalView();
-        if (end.Message != null) notice = new NoticeTransition.Show(end.Message, NoticeScope.Pane);
+        if (end.Message != null) ShowNotice(end.Message, NoticeScope.Pane);
         Reconcile(Snapshot.FindMachine(current.Machine)!);
         return Finish();
     }
@@ -125,7 +125,7 @@ public sealed partial class WindowSelection
             // Failure to mount a cold pane does not cancel a close already sent for it.
             ClearTerminalView();
             if (!IsClosingTab(current.Tab) && !current.Accepted) exit = null;
-            notice = new NoticeTransition.Show(message);
+            ShowNotice(message);
         }
         return Finish();
     }
