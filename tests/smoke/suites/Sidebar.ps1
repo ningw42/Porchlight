@@ -1,5 +1,6 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/BackstageDeck.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 
@@ -123,6 +124,43 @@ function SelectedTabSides($label) {
     if ($glyph -and !$glyph.IsEmpty -and !$tab.IsEmpty) {
         [pscustomobject]@{ Left=$glyph.Left - $tab.Left; Right=$tab.Right - $glyph.Right }
     }
+}
+
+# Keep the same live deck through a maximize/restore round trip and both sidebar states.
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    ResizeFixtureInDips 1200 800
+    $state.extraTargets = @{}
+    foreach ($i in 100..199) {
+        $state.extraTargets["t$i"] = @{address="t$i"; state='live'; parent='t74'}
+    }
+} -Test {
+    $deck = WaitFor 'Work deck' { FindId SpaceBackstage }
+    function CheckDeckChrome($height, $sidebar) {
+        [void](WaitForWithDetail "$height DIP caption and interactive deck with sidebar $sidebar" {
+            param($capture)
+            $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+            $row = (FindId AppTitleBar).Current.BoundingRectangle
+            $tabs = (FindId TerminalTabs).Current.BoundingRectangle
+            $min = (FindId Minimize).Current.BoundingRectangle
+            $b = $deck.Current.BoundingRectangle
+            $capture.Last = "row $row, tabs $tabs, deck $b, minimize $min"
+            $toggle.Current.ToggleState -eq $sidebar -and (CaptionFits $height) -and (TabsInCaption $localWork.t74) -and
+                [Math]::Abs($row.Bottom - $b.Bottom - 2 * $scale) -le 1 -and
+                [Math]::Abs($b.Left - $tabs.Right - 4 * $scale) -le 1 -and [Math]::Abs($min.Left - $b.Right - 8 * $scale) -le 1 -and
+                [PorchlightChrome]::Hit($hwnd, $b.Left + 1, $b.Top + $b.Height / 2) -eq 1 -and
+                [PorchlightChrome]::Hit($hwnd, $b.Right - 1, $b.Top + $b.Height / 2) -eq 1
+        })
+        CheckDeck $deck Space 100
+    }
+    CheckDeckChrome 40 On
+    $toggle.Toggle()
+    CheckDeckChrome 40 Off
+    (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
+    CheckDeckChrome 32 Off
+    $toggle.Toggle()
+    CheckDeckChrome 32 On
+    (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
+    CheckDeckChrome 40 On
 }
 
 # The alignment checks require both Work tabs to fit without scroll buttons.

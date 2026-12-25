@@ -66,6 +66,8 @@ public sealed partial class BackstagePicker : Grid
         flyout.ShowAt(anchor);
     }
 
+    internal void Hide() => flyout.Hide();
+
     internal void Update(MultiplexerSnapshot snapshot, TerminalSessionId? selected)
     {
         var entries = snapshot.Backstage.Where(scope.Contains).ToArray();

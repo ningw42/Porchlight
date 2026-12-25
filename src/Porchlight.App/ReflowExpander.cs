@@ -15,6 +15,15 @@ public sealed class ReflowExpander : Expander
     Storyboard? animation;
     double targetHeight;
 
+    public static readonly DependencyProperty HeaderHeightProperty = DependencyProperty.Register(
+        nameof(HeaderHeight), typeof(double), typeof(ReflowExpander), new PropertyMetadata(24d));
+
+    public double HeaderHeight
+    {
+        get => (double)GetValue(HeaderHeightProperty);
+        set => SetValue(HeaderHeightProperty, value);
+    }
+
     internal ToggleButton? HeaderToggle => GetTemplateChild("HeaderToggle") as ToggleButton;
 
     public ReflowExpander()

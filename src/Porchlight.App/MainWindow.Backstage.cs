@@ -11,7 +11,7 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
-    BackstagePicker? picker;
+    (BackstagePicker View, BackstageScope? DeckScope)? picker;
     // Retain the last header through trailing output and the exit banner, not the entire catalog.
     sealed record CardState(BackstageEntry Entry, TerminalSessionSnapshot Session, TerminalSessionId[] Ancestors)
     {
@@ -39,15 +39,19 @@ public sealed partial class MainWindow
         var snapshot = shown;
         if (closing || picker != null || !snapshot.Backstage.Any(scope.Contains)) return;
         selection.CancelStartup();
-        picker = new(scope, card?.Session.Id, target =>
+        var deck = anchor as BackstageStack;
+        var view = new BackstagePicker(scope, card?.Session.Id, target =>
         {
             picker = null;
+            if (deck != null) deck.PickerOpen = false;
             if (closing) return;
             if (target is { } id) OpenCard(id, scope.AgentTarget);
             else RestorePaneFocus((cardView ?? terminalViewHost)?.Mounted);
         });
-        picker.Update(snapshot, requested);
-        picker.Show(anchor, placement);
+        picker = (view, deck == null ? null : scope);
+        if (deck != null) deck.PickerOpen = true;
+        view.Update(snapshot, requested);
+        view.Show(anchor, placement);
     }
 
     async void OpenCard(TerminalSessionId id, TerminalSessionId? agent = null)
@@ -122,7 +126,18 @@ public sealed partial class MainWindow
 
     void RefreshBackstage(MultiplexerSnapshot snapshot)
     {
-        picker?.Update(snapshot, requested);
+        if (picker is { } open)
+        {
+            // The space deck is reused across selections. Card switchers follow the card, not the sidebar.
+            bool lostDeck = open.DeckScope switch
+            {
+                { AgentTarget: { } agent } => !snapshot.Agents.Any(a => a.SessionId == agent),
+                { SpaceId: { } spaceId } => spaceId != selection.Space,
+                _ => false
+            };
+            if (lostDeck) open.View.Hide();
+            else open.View.Update(snapshot, requested);
+        }
         if (card == null || cardScope == null) return;
         if (snapshot.FindBackstage(card.Session.Id) is { } live) card = CardState.From(snapshot, live);
         var (entry, terminal, ancestors) = card;

@@ -1,5 +1,6 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/BackstageDeck.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
@@ -46,6 +47,131 @@ function CheckGroupHeader($name) {
     })
 }
 
+# A selected terminal follows a layout edit. Both spaces still have live children, but only the new one owns the deck.
+$Startup = 'Select'
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    $state.extraTargets = @{
+        t85 = @{address='t85'; name='stays'; state='live'; parent='t74'}
+        t86 = @{address='t86'; name='moves'; state='live'; parent='t76'}
+    }
+    ActivateFixtureWindow
+} -Test {
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'Work picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
+    SendCatalogEdit move-t76
+    $tools.t76 = $localWork.t76
+    CheckScope core-local Tools $tools t76
+    [void](WaitFor 'Work picker dismissed when its deck changes to Tools' {
+        !(FindId BackstageSearch) -and (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 1'
+    })
+    CheckTerminalFocus t76
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'Tools picker contains only the moved child' {
+        $rows = @(Results)
+        $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'moves, t86'
+    })
+    SendFixtureKey $root Escape
+}
+
+# Change one set of children in complete gateway snapshots while the space picker is filtered.
+$Startup = 'Browse'
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    ResizeFixtureInDips 920 680
+    $state.extraTargets = @{
+        t76 = @{address='t76'; name='work sibling'; state='live'; labels=@{'porchlight.space'='sp1'}; status=@{app='pi'; state='working'}}
+        t90 = @{address='t90'; state='finished'; labels=@{'porchlight.space'='gone'}}
+        t91 = @{address='t91'; state='live'; name='machine only'; parent='t90'}
+        t92 = @{address='t92'; state='live'; name='second'; parent='t90'}
+        t93 = @{address='t93'; state='finished'; name='other pane'; parent='t74'}
+    }
+    foreach ($i in 1..999) {
+        $id = "t$(1000 + $i)"
+        $state.extraTargets[$id] = @{address=$id; state='finished'; name="child $i"; parent='t76'}
+    }
+    ActivateFixtureWindow
+} -Test {
+    $agentId = 'AgentBackstage-session/core-local/t76'
+    if ((FindId SpaceBackstage) -or (FindId MachineBackstage-core-local).Current.Name -cne 'Machine Backstage, 2') {
+        throw 'An empty space must not include machine-only sessions'
+    }
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    [void](WaitFor 'working agent without a deck' { (FindId AgentRow-session/core-local/t76) -and !(FindId $agentId) })
+    WithTopMostOnScreen $hwnd {
+        foreach ($count in 1,12,99,100,999,0) {
+            foreach ($i in 1..999) {
+                $state.extraTargets["t$(1000 + $i)"].state = if ($i -le $count) { 'live' } else { 'finished' }
+            }
+            # Reconnecting a fixture machine republishes the full terminal catalog.
+            SendMachineEdit reconnect core-studio
+            if (!$count) {
+                [void](WaitFor 'last child gone, both anchors and picker removed' { !(FindId SpaceBackstage) -and !(FindId $agentId) -and !(FindId BackstageSearch) })
+                break
+            }
+            $space = WaitFor "space and agent counts of $count" {
+                $button = FindId SpaceBackstage
+                if ($button.Current.Name -ceq "Space Backstage, $count" -and (FindId $agentId).Current.Name -ceq "Agent Backstage, $count") { $button }
+            }
+            $agent = FindId $agentId
+            CheckDeck $space Space $count
+            CheckDeck $agent Agent $count 36
+            if ($count -eq 1) {
+                $initialSpace = $space.Current.BoundingRectangle
+                $initialAgent = $agent.Current.BoundingRectangle
+                CheckDeckFan $space $false
+                InvokeButton SpaceBackstage
+                [void](WaitFor 'open picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+                (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('t1001')
+            }
+            if (!$initialSpace.Equals($space.Current.BoundingRectangle) -or !$initialAgent.Equals($agent.Current.BoundingRectangle)) {
+                throw "Deck moved at $count sessions"
+            }
+            CheckDeckFan $space $true
+            [void](WaitFor 'filtered picker retains search and focus' {
+                $rows = @(Results)
+                (FindId BackstageSearch).Current.HasKeyboardFocus -and $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'child 1, t1001'
+            })
+            if ($count -eq 999) {
+                SendFixtureKey $root Escape
+                [void](WaitFor 'space picker dismissed' { !(FindId BackstageSearch) })
+                # In browse mode Escape can return keyboard focus to the deck itself.
+                (FindId SettingsButton).SetFocus()
+                [void](WaitFor 'keyboard focus away from the deck' { (FindId SettingsButton).Current.HasKeyboardFocus })
+                CheckDeckFan $space $false
+                # One more child in a different pane: the agent count stays put, the space grows past three digits.
+                $state.extraTargets.t93.state = 'live'
+                SendMachineEdit reconnect core-studio
+                CheckDeck $space Space 1000
+                CheckDeck $agent Agent 999 36
+                InvokeButton $agentId
+                [void](WaitFor 'agent search' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+                (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('other pane')
+                [void](WaitFor 'agent excludes the sibling pane' { @(Results).Count -eq 0 })
+                SendAgentEvent status t76 @{status=@{app='pi';state='idle'}}
+                # WinUI dismisses a flyout when its placement target leaves the tree during regrouping.
+                [void](WaitFor 'Done agent reappears without a stale picker' {
+                    $done = FindId AgentGroup-Done
+                    $done -and (FindId $agentId $done) -and !(FindId BackstageSearch)
+                })
+                (FindId SettingsButton).SetFocus()
+                CheckDeckFan $agent $false
+                InvokeButton $agentId
+                [void](WaitFor 'regrouped agent can reopen its picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+                CheckDeckFan $agent $true
+                $state.extraTargets.t93.state = 'finished'
+            }
+        }
+        (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
+        $machine = WaitFor 'machine deck survived' { FindId MachineBackstage-core-local }
+        CheckDeck $machine Machine 2
+        InvokeButton MachineBackstage-core-local
+        [void](WaitFor 'only machine-origin sessions' {
+            $names = @(Results).Current.Name
+            $names.Count -eq 2 -and 'machine only, t91' -in $names -and 'second, t92' -in $names
+        })
+        SendFixtureKey $root Escape
+    }
+}
+
 # When the last origin pane exits, keep its children in the open space picker as a flat list.
 $Startup = 'Browse'
 Invoke-SmokeFixture -BeforeConnect {
@@ -82,7 +208,10 @@ Invoke-SmokeFixture -BeforeConnect {
         $row -and $row.Current.Name -ceq 'local helper, t85' -and
             (HasExecutionBadge $row LocalExecutionIcon $localHostName)
     })
-    SendFixtureKey $root Escape
+    SendAgentEvent status studio/t74 @{status=$null}
+    [void](WaitFor 'agent deck and picker disappear when its pane stops reporting as an agent' {
+        !(FindId AgentRow-session/core-studio/t74) -and !(FindId BackstageSearch)
+    })
 }
 
 # A switch can lose its target while the old card is still detaching. In
@@ -316,8 +445,14 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'covered completion is unread with foreground notice above veil' { (FindId AgentRow-session/core-local/t74).Current.Name -like 'Done,*' -and (FindId ActivateNotice) })
     SendCatalogEdit grant-attach
     CheckCard t85
+    InvokeButton CardSwitcher
+    [void](WaitFor 'card picker for the Personal agent over Work' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
     SendAgentEvent status t75 @{status=$null}
-    [void](WaitFor 'Agent shortcut disappears' { !(FindId AgentRow-session/core-local/t75) })
+    [void](WaitFor 'agent shortcut disappears without dismissing the card picker' {
+        !(FindId AgentRow-session/core-local/t75) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3
+    })
+    SendFixtureKey $root Escape
+    CheckCard t85
     InvokeButton CardSwitcher
     [void](WaitFor 'switcher steps down to grouped Space scope' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
     SendFixtureKey $root Escape
