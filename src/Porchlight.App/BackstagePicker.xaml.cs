@@ -62,6 +62,17 @@ public sealed partial class BackstagePicker : Grid
 
     internal void Show(FrameworkElement anchor, FlyoutPlacementMode placement)
     {
+        if (anchor is BackstageStack deck)
+        {
+            void AnchorRemoved(object sender, RoutedEventArgs args) => flyout.Hide();
+            deck.PickerOpen = true;
+            deck.Unloaded += AnchorRemoved;
+            flyout.Closed += (_, _) =>
+            {
+                deck.Unloaded -= AnchorRemoved;
+                deck.PickerOpen = false;
+            };
+        }
         flyout.Placement = placement;
         flyout.ShowAt(anchor);
     }

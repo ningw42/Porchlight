@@ -30,7 +30,7 @@ function CheckSpaceRows {
         $unchangedRows[$name] = WaitFor "initial Local / $name" { SpaceItem core-local $name }
     }
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    [void](WaitForWithDetail 'settled full-width 32 DIP rows with icon-aligned text' {
+    [void](WaitForWithDetail 'settled full-width 28 DIP rows with icon-aligned text' {
         param($capture)
         $header = (FindId MachineGroupHeader-core-local).Current.BoundingRectangle
         $top = $header.Bottom + 2 * $scale
@@ -39,7 +39,7 @@ function CheckSpaceRows {
             $text = $row.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text))
             $capture.Last = "$($row.Current.Name): $bounds, expected top $top, text $($text.Current.BoundingRectangle), header $header"
             if ($bounds.Left -ne $header.Left -or $bounds.Right -ne $header.Right -or
-                [Math]::Abs($bounds.Height - 32 * $scale) -gt 1 -or [Math]::Abs($bounds.Top - $top) -gt 1 -or
+                [Math]::Abs($bounds.Height - 28 * $scale) -gt 1 -or [Math]::Abs($bounds.Top - $top) -gt 1 -or
                 !$text -or [Math]::Abs($text.Current.BoundingRectangle.Left - $header.Left - 24 * $scale) -gt 1) { return }
             $range = $text.GetCurrentPattern([TextPattern]::Pattern).DocumentRange
             $weight = if ($row.Current.Name -ceq 'Work') { 600 } else { 400 }
@@ -47,7 +47,9 @@ function CheckSpaceRows {
                 $range.GetAttributeValue([TextPattern]::FontWeightAttribute) -ne $weight) { throw "Wrong typography on $($row.Current.Name)" }
             $top = $bounds.Bottom + $scale
         }
-        $true
+        $next = (FindId MachineGroupHeader-core-extra).Current.BoundingRectangle
+        $capture.Last = "Expected 10 DIP group gap after $bounds before $next"
+        [Math]::Abs($next.Top - $bounds.Bottom - 10 * $scale) -le 1
     })
     Add-Type -AssemblyName PresentationFramework
     $baseline = $null

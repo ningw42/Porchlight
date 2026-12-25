@@ -16,15 +16,7 @@ public sealed partial class AgentRow : Button
         SessionId = sessionId;
         AutomationProperties.SetAutomationId(this, $"AgentRow-{sessionId.Value}");
         AutomationProperties.SetAutomationId(StackButton, $"AgentBackstage-{sessionId.Value}");
-        RegisterPropertyChangedCallback(IsPointerOverProperty, (_, _) => UpdateStackOpacity());
-        StackButton.RegisterPropertyChangedCallback(IsPointerOverProperty, (_, _) => UpdateStackOpacity());
-        GotFocus += (_, _) => UpdateStackOpacity();
-        LostFocus += (_, _) => UpdateStackOpacity();
-        UpdateStackOpacity();
     }
-
-    void UpdateStackOpacity() => StackButton.Opacity = IsPointerOver || StackButton.IsPointerOver ||
-        FocusState == FocusState.Keyboard || StackButton.FocusState == FocusState.Keyboard ? 1 : 0.62;
 
     internal void Display(AgentSnapshot agent, PanePlacement placement, int backstageCount, bool current)
     {

@@ -149,7 +149,8 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $icon.Current.BoundingRectangle.Right -ge $stack.Current.BoundingRectangle.Left) {
         throw 'Expected leading program icon beside the focused Backstage button'
     }
-    $stack.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    if ($CheckFocus) { SendFixtureKey $root Spacebar }
+    else { $stack.GetCurrentPattern([InvokePattern]::Pattern).Invoke() }
     [void](WaitFor 'agent picker opens without navigating or hiding the icon' {
         $search = FindId BackstageSearch
         $search -and (!$CheckFocus -or $search.Current.HasKeyboardFocus) -and (FindId Results) -and !$icon.Current.IsOffscreen -and !$state.roots.Count
@@ -209,10 +210,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $state.extraTargets = @{
         t75 = @{ address='t75'; state='live'; title='π - ScopeJobs'; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp2'} }
         t76 = @{ address='t76'; name='work sibling'; state='live'; status=@{app='pi'; state='working'}; labels=@{'porchlight.space'='sp1'} }
-        t77 = @{ address='t77'; name='build logs'; state='live'; status=@{app='codex'; state='blocked'; kind='permission'}; status_ms=1 }
+        t77 = @{ address='t77'; name='build logs for a very long integration run'; state='live'; status=@{app='codex'; state='blocked'; kind='permission'}; status_ms=1 }
         t78 = @{ address='t78'; name='test logs'; state='live'; parent='t99'; status=@{app='pi'; state='blocked'}; status_ms=2 }
         t80 = @{ address='t80'; state='live'; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp2'} }
         t81 = @{ address='t81'; state='live'; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp2'} }
+        t82 = @{ address='t82'; state='live'; parent='t77' }
+        t83 = @{ address='t83'; state='live'; parent='t76' }
+        t84 = @{ address='t84'; state='live'; parent='t75' }
         t90 = @{ address='t90'; state='live'; status=@{app='pi'; state='blocked'} }
         t91 = @{ address='t91'; state='live'; parent='t90'; status=@{app='pi'; state='working'} }
         'core-studio/t76' = @{ address='studio/t76'; name='remote sibling'; state='live'; turn=7; status=@{app='pi'; state='idle'}; labels=@{'porchlight.space'='sp1'; 'porchlight.seen'='6'} }
@@ -245,7 +249,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             $headers[2].Current.BoundingRectangle.Top -lt $headers[3].Current.BoundingRectangle.Top
     })
     if (($rows.Current.AutomationId -join ',') -cne ($order -join ',')) { throw "Wrong agent order: $($rows.Current.AutomationId)" }
-    if ($rows[0].Current.Name -cne "Needs input: Permission, build logs, Codex, $localHostName · Tools" -or
+    if ($rows[0].Current.Name -cne "Needs input: Permission, build logs for a very long integration run, Codex, $localHostName · Tools" -or
         $rows[1].Current.Name -cne 'Done, remote sibling, Pi, studio · Work' -or (FindId $childId)) { throw "Wrong agent descriptions: $($rows.Current.Name)" }
     # UIA exposes the clipped viewport while the newly visible sidebar is being arranged.
     [void](WaitFor 'settled agent rows with 16-DIP sidebar insets' {
@@ -287,6 +291,23 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     }
     if ($rows[4].Current.Name -cne "Idle, Pi, $localHostName · Personal" -or !(AgentText $rows[4] Pi) -or (FindId AgentBackstage-session/core-local/t80)) {
         throw 'A title matching the app must appear only once, with no empty Backstage button'
+    }
+    foreach ($row in $rows[0..3]) {
+        $id = $row.Current.AutomationId -replace '^AgentRow-', 'AgentBackstage-'
+        $deck = FindId $id $row
+        $b = $deck.Current.BoundingRectangle
+        $icon = (FindId ProgramIcon $row).Current.BoundingRectangle
+        if ($deck.Current.Name -cne 'Agent Backstage, 1' -or !$deck.Current.IsKeyboardFocusable -or
+            [Math]::Abs($b.Width - 32 * $scale) -gt 1 -or [Math]::Abs($b.Height - 36 * $scale) -gt 1 -or
+            [Math]::Abs($b.Top + $b.Bottom - $icon.Top - $icon.Bottom) -gt 2 -or
+            [Math]::Abs($row.Current.BoundingRectangle.Height - 48 * $scale) -gt 2 * $scale) {
+            throw "Expected full-row deck opposite $icon on $id, got $b in $($row.Current.BoundingRectangle)"
+        }
+        foreach ($line in 'TitleText','ContextText') {
+            $edge = (FindId $line $row).Current.BoundingRectangle.Right
+            $free = (FindId $line $rows[4]).Current.BoundingRectangle.Right
+            if ($edge -ge $b.Left -or $free -lt $b.Right - 1) { throw "$line did not yield to $b and recover at zero ($edge, $free)" }
+        }
     }
     CheckSwitcherLayout $rows[0] 2 $scale
     ResizeFixtureInDips 920 380
@@ -416,7 +437,9 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
                 HeaderCountBounds $headers[3] Idle $idle
             )
             if ($bounds.Count -ne 4) { return }
-            $capture.Last = "count right edges: $($bounds.Right) px"
+            # The name can update one frame before UIA publishes the new tabular text width.
+            $capture.Last = "count bounds: $bounds"
+            if ([Math]::Abs($bounds[3].Width - "$idle".Length * $bounds[0].Width) -gt 2) { return }
             $range = $bounds.Right | Measure-Object -Minimum -Maximum
             if ($range.Maximum - $range.Minimum -gt 1) { return }
             # A shared shift would still align the column. Preserve the original badge inset.

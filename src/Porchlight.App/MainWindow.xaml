@@ -78,7 +78,7 @@
           </TabView.TabStripFooter>
         </TabView>
       </Grid>
-      <local:BackstageStack x:Name="SpaceBackstage" Grid.Column="2" VerticalAlignment="Bottom" Height="30" Margin="4,0,8,2" Click="ShowSpaceBackstage" />
+      <local:BackstageStack x:Name="SpaceBackstage" Grid.Column="2" VerticalAlignment="Bottom" Margin="4,0,8,2" Click="ShowSpaceBackstage" />
       <StackPanel x:Name="CaptionButtons" Grid.Column="3" Orientation="Horizontal" Visibility="Collapsed">
         <StackPanel.Resources>
           <Style x:Key="CaptionButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">

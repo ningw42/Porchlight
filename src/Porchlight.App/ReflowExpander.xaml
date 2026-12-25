@@ -9,7 +9,7 @@
         <ControlTemplate TargetType="local:ReflowExpander">
           <Grid RowDefinitions="Auto,Auto">
             <!-- The reserved ExpanderHeader part redirects its automation peer to the group. Keep a distinct toggle peer. -->
-            <ToggleButton x:Name="HeaderToggle" Height="24" CornerRadius="5"
+            <ToggleButton x:Name="HeaderToggle" Height="{TemplateBinding HeaderHeight}" CornerRadius="5"
                           Padding="{TemplateBinding Padding}" BorderThickness="{TemplateBinding BorderThickness}"
                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Content="{TemplateBinding Header}"
                           AutomationProperties.AutomationId="{TemplateBinding Tag}" AutomationProperties.Name="{TemplateBinding AutomationProperties.Name}"

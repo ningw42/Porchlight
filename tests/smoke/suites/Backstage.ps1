@@ -1,5 +1,6 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/BackstageDeck.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
@@ -44,6 +45,95 @@ function CheckGroupHeader($name) {
         }
         $rows.Count -gt 0
     })
+}
+
+# Change one set of children in complete gateway snapshots while the space picker is filtered.
+$Startup = 'Browse'
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    ResizeFixtureInDips 920 680
+    $state.extraTargets = @{
+        t76 = @{address='t76'; name='work sibling'; state='live'; labels=@{'porchlight.space'='sp1'}; status=@{app='pi'; state='working'}}
+        t90 = @{address='t90'; state='finished'; labels=@{'porchlight.space'='gone'}}
+        t91 = @{address='t91'; state='live'; name='machine only'; parent='t90'}
+        t92 = @{address='t92'; state='live'; name='second'; parent='t90'}
+        t93 = @{address='t93'; state='finished'; name='other pane'; parent='t74'}
+    }
+    foreach ($i in 1..999) {
+        $id = "t$(1000 + $i)"
+        $state.extraTargets[$id] = @{address=$id; state='finished'; name="child $i"; parent='t76'}
+    }
+    ActivateFixtureWindow
+} -Test {
+    $agentId = 'AgentBackstage-session/core-local/t76'
+    if ((FindId SpaceBackstage) -or (FindId MachineBackstage-core-local).Current.Name -cne 'Machine Backstage, 2') {
+        throw 'An empty space must not include machine-only sessions'
+    }
+    (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
+    [void](WaitFor 'working agent without a deck' { (FindId AgentRow-session/core-local/t76) -and !(FindId $agentId) })
+    WithTopMostOnScreen $hwnd {
+        foreach ($count in 1,12,99,100,999,0) {
+            foreach ($i in 1..999) {
+                $state.extraTargets["t$(1000 + $i)"].state = if ($i -le $count) { 'live' } else { 'finished' }
+            }
+            # Reconnecting a fixture machine republishes the full terminal catalog.
+            SendMachineEdit reconnect core-studio
+            if (!$count) {
+                [void](WaitFor 'last child gone, both anchors and picker removed' { !(FindId SpaceBackstage) -and !(FindId $agentId) -and !(FindId BackstageSearch) })
+                break
+            }
+            $space = WaitFor "space and agent counts of $count" {
+                $button = FindId SpaceBackstage
+                if ($button.Current.Name -ceq "Space Backstage, $count" -and (FindId $agentId).Current.Name -ceq "Agent Backstage, $count") { $button }
+            }
+            $agent = FindId $agentId
+            CheckDeck $space Space $count
+            CheckDeck $agent Agent $count 36
+            if ($count -eq 1) {
+                $initialSpace = $space.Current.BoundingRectangle
+                $initialAgent = $agent.Current.BoundingRectangle
+                CheckDeckFan $space $false
+                InvokeButton SpaceBackstage
+                [void](WaitFor 'open picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+                (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('t1001')
+            }
+            if (!$initialSpace.Equals($space.Current.BoundingRectangle) -or !$initialAgent.Equals($agent.Current.BoundingRectangle)) {
+                throw "Deck moved at $count sessions"
+            }
+            CheckDeckFan $space $true
+            [void](WaitFor 'filtered picker retains search and focus' {
+                $rows = @(Results)
+                (FindId BackstageSearch).Current.HasKeyboardFocus -and $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'child 1, t1001'
+            })
+            if ($count -eq 999) {
+                SendFixtureKey $root Escape
+                [void](WaitFor 'space picker dismissed' { !(FindId BackstageSearch) })
+                # In browse mode Escape can return keyboard focus to the deck itself.
+                (FindId SettingsButton).SetFocus()
+                [void](WaitFor 'keyboard focus away from the deck' { (FindId SettingsButton).Current.HasKeyboardFocus })
+                CheckDeckFan $space $false
+                # One more child in a different pane: the agent count stays put, the space grows past three digits.
+                $state.extraTargets.t93.state = 'live'
+                SendMachineEdit reconnect core-studio
+                CheckDeck $space Space 1000
+                CheckDeck $agent Agent 999 36
+                InvokeButton $agentId
+                [void](WaitFor 'agent search' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+                (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('other pane')
+                [void](WaitFor 'agent excludes the sibling pane' { @(Results).Count -eq 0 })
+                CheckDeckFan $agent $true
+                $state.extraTargets.t93.state = 'finished'
+            }
+        }
+        (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
+        $machine = WaitFor 'machine deck survived' { FindId MachineBackstage-core-local }
+        CheckDeck $machine Machine 2
+        InvokeButton MachineBackstage-core-local
+        [void](WaitFor 'only machine-origin sessions' {
+            $names = @(Results).Current.Name
+            $names.Count -eq 2 -and 'machine only, t91' -in $names -and 'second, t92' -in $names
+        })
+        SendFixtureKey $root Escape
+    }
 }
 
 # When the last origin pane exits, keep its children in the open space picker as a flat list.

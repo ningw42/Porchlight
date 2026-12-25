@@ -88,9 +88,14 @@ $out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getPro
 - Open a shell with word movement inside the Backstage card (picker closed) and confirm `Alt+Left` moves by word in the shell rather than navigating, and `Escape` goes to the shell.
 - Type in a workspace pane, click **Settings** with a mouse, close it, and type again without clicking: the first key must reach that pane. Focus the sidebar toggle, click **Settings**, close it, and confirm `Space` toggles the sidebar rather than typing into the terminal (automated UIA `Invoke` does not exercise WinUI pointer focus).
 
-### Spaces header pointer interactions
+### Backstage decks and Spaces header pointer interactions
 
-For attended hover checks, run `-Suite Spaces -CheckMachineHover` with the console visible beside the fixture. Follow the prompts within 10 seconds each: hover the machine name, the far-right action, then the terminal area, without clicking. The harness checks the reveal and status swap, including High Contrast hover outlines when enabled. Repeat with a Windows contrast theme. The unattended `-CheckFocus` checks exercise keyboard reveal and focus outlines without moving the pointer.
+For attended hover checks, run `-Suite Spaces -CheckMachineHover` with the console visible beside the fixture. Follow the prompts within 10 seconds each: hover the machine name, its Backstage deck when prompted, the far-right action, then the terminal area, without clicking. The harness checks the reveal and status swap, including High Contrast hover outlines when enabled. Repeat with a Windows contrast theme. The unattended `-CheckFocus` checks exercise keyboard reveal and focus outlines without moving the pointer.
+
+On a disposable catalog with machine-only sessions and an agent with live children, check the machine, selected space and agent decks with one, two and three digits:
+
+1. Move rapidly between the row and deck, then open the picker, move into search and dismiss. Only the targeted deck should fan out. The front number, surrounding content and row highlight must not move, and no button rectangle should appear. Repeat with Tab, Space and Escape; check visible focus and a single scope/count announcement.
+2. Inspect the overlapping edges and numerals at 100%, 125%, 150% and 200% display scale, including the maximized tab strip. Check Light, Dark, High Contrast and increased Windows text size for clipping. With animations disabled, verify immediate color feedback without movement.
 
 ### Sidebar scrollbar clearance
 
