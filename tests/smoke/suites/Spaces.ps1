@@ -238,14 +238,6 @@ function WithMachineHeaders([scriptblock]$test) {
     }
 }
 
-function WaitForHover($bounds, $description) {
-    Write-Host "Hover $description without clicking."
-    [void](WaitFor "pointer over $description" {
-        $pt = [Drawing.Point]::Empty
-        [PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $bounds.Contains($pt.X, $pt.Y)
-    })
-}
-
 function CheckHeaderAction($machine, $previousTabStop) {
     $header = FindId "MachineGroupHeader-$machine"
     $name = (FindId MachineName $header).Current.BoundingRectangle
@@ -383,17 +375,18 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         if ($shortName.Width -gt 40 * $scale) { throw "Backstage does not hug the short studio name: $shortName" }
         $shortStack = (FindId MachineBackstage-core-studio $studio).Current.BoundingRectangle
         $reserved = (SpaceButton core-studio studio).Current.BoundingRectangle
-        SendMachineEdit rename core-studio -Name production-eu-west-long-machine
-        [void](WaitFor 'long remote name' { $studio.Current.Name -ceq 'production-eu-west-long-machine, connected' })
+        # End in narrow glyphs so at most one 'i' of slack remains after ellipsizing at any DPI.
+        $longMachine = 'production-us-' + 'i' * 18
+        SendMachineEdit rename core-studio -Name $longMachine
+        [void](WaitFor 'long remote name' { $studio.Current.Name -ceq "$longMachine, connected" })
         CheckHeaderAction core-studio RefreshMachine-core-offline
         $longStack = (FindId MachineBackstage-core-studio $studio).Current.BoundingRectangle
-        $button = (SpaceButton core-studio production-eu-west-long-machine).Current.BoundingRectangle
-        # At 14 DIP this fixture's ellipsized name occupies 127 DIP. Pin the text edge rather than
-        # treating the fractional glyph left over before the 6-DIP action gutter as extra padding.
+        $button = (SpaceButton core-studio $longMachine).Current.BoundingRectangle
+        $gutter = $button.Left - $longStack.Right
         $longName = (FindId MachineName $studio).Current.BoundingRectangle
         if (!$reserved.Equals($button) -or $longName.Left -ne $shortName.Left -or
-            [Math]::Abs($longName.Width - 127 * $scale) -gt 1 -or $longStack.Width -ne $shortStack.Width -or
-            $button.Left - $longStack.Right -lt 6 * $scale - 1) {
+            [Math]::Abs($longStack.Left - $longName.Right - 5 * $scale) -gt 1 -or $longStack.Width -ne $shortStack.Width -or
+            $gutter -lt 6 * $scale - 1 -or $gutter -gt 10 * $scale + 1) {
             throw "Expected trimmed name $longName beside Backstage $longStack before reserved action $button"
         }
         (Pattern MachineBackstage-core-studio ([InvokePattern]::Pattern)).Invoke()

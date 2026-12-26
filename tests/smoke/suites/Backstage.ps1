@@ -97,7 +97,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Select()
     [void](WaitFor 'working agent without a deck' { (FindId AgentRow-session/core-local/t76) -and !(FindId $agentId) })
     WithTopMostOnScreen $hwnd {
-        foreach ($count in 1,12,99,100,999,0) {
+        foreach ($count in 1,12,99,100,128,999,0) {
             foreach ($i in 1..999) {
                 $state.extraTargets["t$(1000 + $i)"].state = if ($i -le $count) { 'live' } else { 'finished' }
             }
@@ -114,18 +114,24 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             $agent = FindId $agentId
             CheckDeck $space Space $count
             CheckDeck $agent Agent $count 36
-            if ($count -eq 1) {
+            CheckDeckFan $agent $false
+            $numeral = (DeckNumeral $space).Current.BoundingRectangle
+            # Keep both targets fixed across count changes until larger text actually needs more width.
+            if ($count -eq 1 -or $space.Current.BoundingRectangle.Width -gt $initialSpace.Width) {
                 $initialSpace = $space.Current.BoundingRectangle
                 $initialAgent = $agent.Current.BoundingRectangle
+            }
+            if ($count -eq 1) {
                 CheckDeckFan $space $false
                 InvokeButton SpaceBackstage
                 [void](WaitFor 'open picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
                 (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('t1001')
             }
-            if (!$initialSpace.Equals($space.Current.BoundingRectangle) -or !$initialAgent.Equals($agent.Current.BoundingRectangle)) {
-                throw "Deck moved at $count sessions"
-            }
             CheckDeckFan $space $true
+            if (!$initialSpace.Equals($space.Current.BoundingRectangle) -or !$initialAgent.Equals($agent.Current.BoundingRectangle) -or
+                !$numeral.Equals((DeckNumeral $space).Current.BoundingRectangle)) {
+                throw "Deck or count moved at $count sessions"
+            }
             [void](WaitFor 'filtered picker retains search and focus' {
                 $rows = @(Results)
                 (FindId BackstageSearch).Current.HasKeyboardFocus -and $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'child 1, t1001'
@@ -163,11 +169,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         (Pattern SpacesMode ([SelectionItemPattern]::Pattern)).Select()
         $machine = WaitFor 'machine deck survived' { FindId MachineBackstage-core-local }
         CheckDeck $machine Machine 2
+        CheckDeckFan $machine $false
         InvokeButton MachineBackstage-core-local
         [void](WaitFor 'only machine-origin sessions' {
             $names = @(Results).Current.Name
             $names.Count -eq 2 -and 'machine only, t91' -in $names -and 'second, t92' -in $names
         })
+        CheckDeckFan $machine $true
         SendFixtureKey $root Escape
     }
 }

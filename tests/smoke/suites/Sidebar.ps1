@@ -151,6 +151,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
                 [PorchlightChrome]::Hit($hwnd, $b.Right - 1, $b.Top + $b.Height / 2) -eq 1
         })
         CheckDeck $deck Space 100
+        CheckDeckFan $deck $false
     }
     CheckDeckChrome 40 On
     $toggle.Toggle()

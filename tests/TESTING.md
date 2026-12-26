@@ -93,6 +93,8 @@ $out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getPro
 
 For attended hover checks, run `-Suite Spaces -CheckMachineHover` with the console visible beside the fixture. Follow the prompts within 10 seconds each: hover the machine name, its Backstage deck when prompted, the far-right action, then the terminal area, without clicking. The harness checks the reveal and status swap, including High Contrast hover outlines when enabled. Repeat with a Windows contrast theme. The unattended `-CheckFocus` checks exercise keyboard reveal and focus outlines without moving the pointer.
 
+Run `-Suite Agents -CheckAgentHover` for the selected agent. Hover the **remote sibling** title, its deck, then the terminal area as prompted. The deck should show the highlighted row through the face and the 2-DIP gap. Only hovering the deck should activate the accent and fan.
+
 On a disposable catalog with machine-only sessions and an agent with live children, check the machine, selected space and agent decks with one, two and three digits:
 
 1. Move rapidly between the row and deck, then open the picker, move into search and dismiss. Only the targeted deck should fan out. The front number, surrounding content and row highlight must not move, and no button rectangle should appear. Repeat with Tab, Space and Escape; check visible focus and a single scope/count announcement.

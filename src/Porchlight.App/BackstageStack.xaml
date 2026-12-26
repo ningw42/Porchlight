@@ -52,30 +52,29 @@
             <VisualState x:Name="Stacked" />
             <VisualState x:Name="Fanned">
               <Storyboard>
-                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateX" To="-1" Duration="0" />
-                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateY" To="-1" Duration="0" />
+                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateX" To="-4" Duration="0" />
+                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateY" To="-4" Duration="0" />
                 <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="Rotation" To="-12" Duration="0" />
               </Storyboard>
             </VisualState>
           </VisualStateGroup>
         </VisualStateManager.VisualStateGroups>
-        <!-- Opposite margins keep both windows the same size as the text grows. -->
-        <Grid HorizontalAlignment="Center" VerticalAlignment="Center" Margin="3,0">
-          <Border x:Name="Rear" Margin="0,0,2,2" CornerRadius="2" BorderThickness="1" RenderTransformOrigin="0.5,0.5"
-                  BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
-            <Border.RenderTransform><CompositeTransform x:Name="Fan" /></Border.RenderTransform>
-          </Border>
-          <Grid Margin="2,2,0,0">
-            <Border Margin="-1,-1,0,0" CornerRadius="3,2,2,2" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
-            <Border x:Name="Tint" CornerRadius="2" Background="{ThemeResource AccentButtonBackground}" Opacity="0" />
-            <Border x:Name="Face" CornerRadius="2" BorderThickness="1" BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" />
-            <ContentPresenter x:Name="Count" Content="{TemplateBinding Content}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center" MinHeight="14" />
+        <!-- Reserve the rear's 3-DIP overhang so the resting pair is centered as one. -->
+        <Grid HorizontalAlignment="Center" VerticalAlignment="Center" Margin="5.5,3,2.5,0">
+          <Grid SizeChanged="ClipRear" IsHitTestVisible="False">
+            <Border x:Name="Rear" CornerRadius="2" BorderThickness="1" RenderTransformOrigin="0.5,0.5"
+                    BorderBrush="{ThemeResource TextFillColorSecondaryBrush}">
+              <Border.RenderTransform><CompositeTransform x:Name="Fan" TranslateX="-3" TranslateY="-3" /></Border.RenderTransform>
+            </Border>
           </Grid>
+          <Border x:Name="Tint" CornerRadius="2" Background="{ThemeResource AccentButtonBackground}" Opacity="0" />
+          <Border x:Name="Face" CornerRadius="2" BorderThickness="1" BorderBrush="{ThemeResource TextFillColorPrimaryBrush}" />
+          <ContentPresenter x:Name="Count" Content="{TemplateBinding Content}" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center" MinHeight="14" />
         </Grid>
       </Grid>
     </ControlTemplate>
   </Button.Template>
-  <TextBlock x:Name="CountText" FontSize="10" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
+  <TextBlock x:Name="CountText" FontSize="11" FontWeight="Bold" Typography.NumeralAlignment="Tabular"
              TextLineBounds="Tight" TextAlignment="Center" Padding="2,2" AutomationProperties.AccessibilityView="Raw" />
 </Button>

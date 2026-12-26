@@ -1,6 +1,11 @@
+using System.Numerics;
+using Microsoft.Graphics.Canvas.Geometry;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
+using Windows.Foundation;
 using Windows.UI.ViewManagement;
 
 namespace Porchlight.App;
@@ -23,6 +28,19 @@ public sealed partial class BackstageStack : Button
         set { pickerOpen = value; UpdateDeck(); }
     }
 
+    // Clip the stationary parent, not the moving rear, so the face stays clear throughout the fan.
+    void ClipRear(object sender, SizeChangedEventArgs args)
+    {
+        var size = args.NewSize;
+        if (size.Width == 0 || size.Height == 0) return;
+        var visual = ElementCompositionPreview.GetElementVisual((UIElement)sender);
+        var compositor = visual.Compositor;
+        using var outside = CanvasGeometry.CreateRectangle(null, new Rect(-size.Width, -size.Height, 3 * size.Width, 3 * size.Height));
+        using var face = CanvasGeometry.CreateRoundedRectangle(null, new Rect(0, 0, size.Width, size.Height), 2, 2);
+        using var exposed = outside.CombineWith(face, Matrix3x2.Identity, CanvasGeometryCombine.Exclude);
+        visual.Clip = compositor.CreateGeometricClip(compositor.CreatePathGeometry(new CompositionPath(exposed)));
+    }
+
     void UpdateDeck()
     {
         bool active = pickerOpen || IsPointerOver || FocusState == FocusState.Keyboard;
@@ -34,7 +52,7 @@ public sealed partial class BackstageStack : Button
     internal void Display(string scope, int count)
     {
         var text = count.ToString();
-        CountText.MinWidth = 16 + 6 * Math.Max(0, text.Length - 2);
+        CountText.MinWidth = Math.Max(16, 6 * text.Length + 6);
         CountText.Text = text;
         AutomationProperties.SetName(this, $"{scope} Backstage, {text}");
         Visibility = count == 0 ? Visibility.Collapsed : Visibility.Visible;
