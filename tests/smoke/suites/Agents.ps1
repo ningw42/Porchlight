@@ -136,6 +136,11 @@ Invoke-SmokeFixture -Test {
         $agentsItem = FindId AgentsMode
         $agentsItem.SetFocus()
         [void](WaitFor 'explicit focus from the sidebar button' { $agentsItem.Current.HasKeyboardFocus })
+        $tab = FindId "TerminalTab-tab/core-local/$route"
+        $tab.SetFocus()
+        [void](WaitFor 'terminal tab focus' { $tab.Current.HasKeyboardFocus })
+        SelectMode SpacesMode
+        if (!$tab.Current.HasKeyboardFocus) { throw 'Selecting Spaces moved focus from the terminal tab' }
     }
 }
 

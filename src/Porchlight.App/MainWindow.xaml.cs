@@ -2,7 +2,6 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Porchlight.Core;
@@ -58,7 +57,7 @@ public sealed partial class MainWindow : Window, WindowUI
         SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = cardView != null && e.FocusState != FocusState.Keyboard ? FocusedTerminalView() : null;
         SidebarToggle.LostFocus += (_, _) => typingBeforeToggle = null;
         SidebarToggle.PreviewKeyDown += (_, _) => typingBeforeToggle = null;
-        SpacesMode.CaptureFocus = AgentsMode.CaptureFocus = CaptureSegmentFocus;
+        SpacesMode.CaptureFocus = AgentsMode.CaptureFocus = CaptureFocusBeforeSegmentSelection;
         SidebarMode.SelectionChanged += SidebarModeChanged;
         SettingsButton.AutomationFocusRequested += () => paneBeforeSettingsFocus = FocusedTerminalView();
         SettingsButton.LosingFocus += (_, _) => paneBeforeSettingsFocus = null;
@@ -256,13 +255,14 @@ public sealed partial class MainWindow : Window, WindowUI
 
     bool WindowUI.IsClosing => closing;
 
-    Action? CaptureSegmentFocus()
+    Action? CaptureFocusBeforeSegmentSelection()
     {
-        if (WindowFocusMarker() is not ButtonBase button) return ((WindowUI)this).CaptureTerminalFocus();
-        var state = button.FocusState;
+        if (WindowFocusMarker() is not Control control) return ((WindowUI)this).CaptureTerminalFocus();
+        if (control is SidebarSegment) return null;
+        var state = control.FocusState;
         return () =>
         {
-            if (!closing && button.IsLoaded && button.IsEnabled) button.Focus(state);
+            if (!closing && control.IsLoaded && control.IsEnabled) control.Focus(state);
         };
     }
 
