@@ -61,10 +61,11 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
         ApplyAndDismissCard(selection, selection.BeginCreateTab(space), alwaysApply: true);
     }
 
-    WindowSelection? CloseTarget(TabTarget target) =>
-        SelectionWithTab(target) is { } selection && selection.CanCloseTab(target.Tab) ? selection : null;
+    static bool CanCloseTab(WindowSelection selection, TabTarget target) =>
+        IsOnSelectedStrip(selection, target) && selection.CanCloseTab(target.Tab);
 
-    public bool CanCloseTab(TabTarget target) => CloseTarget(target) != null;
+    public bool CanCloseTab(TabTarget target) =>
+        ConnectedSelection is { } selection && CanCloseTab(selection, target);
 
     public void CloseCurrentTab()
     {
@@ -74,7 +75,7 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
 
     public void CloseTab(TabTarget target)
     {
-        if (rendering || CloseTarget(target) is not { } selection) return;
+        if (ActiveSelection is not { } selection || !CanCloseTab(selection, target)) return;
         rendering = true;
         try
         {
@@ -94,22 +95,22 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
 
     public void DeselectSpace(MachineId machine, SpaceId space)
     {
-        if (!rendering && SelectionIn(machine, space) is { } selection)
+        if (ActiveSelection is { } selection && IsSelectedSpace(selection, machine, space))
             ApplyAndDismissCard(selection, selection.EnterSpace(machine));
     }
 
     public void SelectTab(TabTarget target)
     {
-        if (rendering || SelectionWithTab(target) is not { } selection) return;
+        if (ActiveSelection is not { } selection || !IsOnSelectedStrip(selection, target)) return;
         ApplyAndDismissCard(selection, selection.ChooseTab(target.Tab));
     }
 
-    WindowSelection? SelectionWithTab(TabTarget target) =>
-        SelectionIn(target.Machine, target.Space) is { } selection &&
-        selection.Snapshot.FindTab(target.Tab)?.SpaceId == target.Space ? selection : null;
+    static bool IsOnSelectedStrip(WindowSelection selection, TabTarget target) =>
+        IsSelectedSpace(selection, target.Machine, target.Space) &&
+        selection.Snapshot.FindTab(target.Tab)?.SpaceId == target.Space;
 
-    WindowSelection? SelectionIn(MachineId machine, SpaceId space) =>
-        ConnectedSelection is { } selection && selection.Machine == machine && selection.Space == space ? selection : null;
+    static bool IsSelectedSpace(WindowSelection selection, MachineId machine, SpaceId space) =>
+        selection.Machine == machine && selection.Space == space;
 
     void Apply(WindowSelection selection, WindowTransition change)
     {

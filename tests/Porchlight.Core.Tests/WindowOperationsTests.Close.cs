@@ -5,6 +5,12 @@ namespace Porchlight.Core.Tests;
 
 public partial class WindowOperationsTests
 {
+    static void ExpectFocusBeforeClose(RecordingWindowUI ui, FakeMultiplexer mux, TabId tab)
+    {
+        ui.CapturingCloseFocus = () => Assert.IsEmpty(mux.Closes);
+        ui.Rendering = () => Assert.AreEqual(tab, mux.Closes.Keys.Single());
+    }
+
     [TestMethod, DataRow(false), DataRow(true)]
     public void ClosingTheSelectedTabCapturesFocusBeforeTheRequestAndKeepsTheCard(bool mapped)
     {
@@ -12,8 +18,7 @@ public partial class WindowOperationsTests
         using var selection = OpenSelection(mux);
         var (ui, operations) = CoveredWindow(selection);
         var card = ui.Card;
-        ui.CapturingCloseFocus = () => Assert.IsEmpty(mux.Closes);
-        ui.Rendering = () => Assert.AreEqual(Editor, mux.Closes.Keys.Single());
+        ExpectFocusBeforeClose(ui, mux, Editor);
 
         Invoke(operations, mapped, static window => window.CloseTab(new(Home, Work, Editor)));
 
@@ -75,6 +80,7 @@ public partial class WindowOperationsTests
         var mux = NavigationCatalog();
         using var selection = OpenSelection(mux, browse: true);
         var (ui, operations) = CoveredWindow(selection);
+        ExpectFocusBeforeClose(ui, mux, Build);
         var current = Map(operations, static window => window.CloseCurrentTab());
         void CloseCurrent()
         {
@@ -95,6 +101,30 @@ public partial class WindowOperationsTests
         Assert.AreEqual(Build, mux.Closes.Keys.Single());
         CollectionAssert.AreEqual(new[] { "close focus", "apply" }, ui.Events);
         Assert.AreEqual(Right, selection.Focus);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void ARefusedCurrentCloseReportsTheFailureAndAllowsRetryOnTheSameTab(bool mapped)
+    {
+        var mux = NavigationCatalog();
+        using var selection = OpenSelection(mux);
+        selection.FocusPane(Right);
+        var operations = new RecordingWindowUI().CreateOperations(selection);
+        var target = new TabTarget(Remote, Lab, Build);
+
+        Invoke(operations, mapped, static window => window.CloseCurrentTab());
+        var first = mux.Closes[Build];
+        Assert.IsFalse(operations.CanCloseTab(target));
+        first.SetResult(new CloseResult.Failed("Refused."));
+
+        Assert.AreEqual(new NoticeTransition.Show("Could not confirm closing this tab. Refused."), selection.Refresh().Notice);
+        Assert.IsTrue(operations.CanCloseTab(target));
+        Assert.AreEqual(Right, selection.Focus);
+        Invoke(operations, mapped, static window => window.CloseTab(new(Remote, Lab, Build)));
+
+        Assert.AreEqual(Build, mux.Closes.Keys.Single());
+        Assert.AreNotSame(first, mux.Closes[Build]);
+        Assert.IsFalse(operations.CanCloseTab(target));
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
@@ -221,14 +251,6 @@ public partial class WindowOperationsTests
         Assert.IsInstanceOfType<TerminalViewTransition.Release>(selection.Refresh().TerminalView);
         Assert.IsNull(selection.Tab);
         Assert.IsTrue(selection.AwaitingCreatedSelection);
-    }
-
-    static void RemoveShell(FakeMultiplexer mux)
-    {
-        var live = mux.CurrentSnapshot;
-        var lab = live.FindSpace(Lab)! with { Tabs = [live.FindTab(Build)!] };
-        mux.Publish(live.Next(live.Capabilities, [Local, Empty with { Spaces = [lab] }],
-            live.Sessions.Values.Where(session => session.Id != Prompt), [], []));
     }
 
     [TestMethod]
