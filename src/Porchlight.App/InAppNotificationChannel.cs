@@ -13,11 +13,11 @@ internal sealed class InAppNotificationChannel(Border host, UIElement shadowRece
     InAppNoticeView? latest;
     AgentNoticeCard? activationCard;
 
-    public void PreserveActivationClick()
+    public void PreserveNoticePress()
     {
         if (activationCard != null || host.Child is not AgentNoticeCard card) return;
         activationCard = card;
-        card.AfterActivationPress(() =>
+        card.AfterPointerRelease(() =>
         {
             if (activationCard != card) return;
             activationCard = null;
@@ -29,7 +29,7 @@ internal sealed class InAppNotificationChannel(Border host, UIElement shadowRece
     {
         latest = view;
         // An already-active window receives no PointerActivated event on press.
-        if (host.Child is AgentNoticeCard { HasPointerCapture: true }) PreserveActivationClick();
+        if (host.Child is AgentNoticeCard { HasPointerCapture: true }) PreserveNoticePress();
         if (activationCard == null) DisplayLatest();
         if (host.Child is AgentNoticeCard card)
             foreach (var arrival in announcements) card.Announce(arrival);

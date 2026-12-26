@@ -32,18 +32,22 @@ public sealed partial class MainWindow
         PInvoke.SetForegroundWindow((HWND)WinRT.Interop.WindowNative.GetWindowHandle(this));
     }
 
-    TerminalSessionId? WindowUI.ActiveReadyPane => mainActive ? ReadyPane : null;
+    bool WindowUI.IsActive => mainActive;
+    TerminalSessionId? WindowUI.ReadyPane => ReadyPane;
 
     void WindowUI.FocusPane(TerminalSessionId session)
     {
         if (closing || card != null || requested != session) return;
-        if (ReadyPane == session) RestorePaneFocus(terminalViewHost?.Mounted);
+        if (ReadyPane == session)
+        {
+            if (terminalViewHost?.HasKeyboardFocus() == false) RestorePaneFocus(terminalViewHost.Mounted);
+        }
         else focusOnReady = (activeToken, WindowFocusMarker());
     }
 
     void WindowUI.ShowSessionUnavailable(bool visible)
     {
-        const string message = NotificationCenter.StaleSessionNotice;
+        const string message = WindowOperations.StaleSessionNotice;
         if (visible)
         {
             windowNotice = (message, StatusScope.Sidebar);

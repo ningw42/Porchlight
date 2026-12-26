@@ -323,14 +323,28 @@ public sealed partial class WindowSelection : IDisposable
         return Finish();
     }
 
+    internal bool HasLiveConnection => Snapshot.Connection == ConnectionState.Connected &&
+        multiplexer?.CurrentSnapshot.Connection == ConnectionState.Connected;
+
     internal bool CanFocusPane(TerminalSessionId pane) => multiplexer?.CurrentSnapshot.FindPlacement(pane) != null;
 
     public WindowTransition FocusPane(TerminalSessionId pane)
     {
+        var previous = Focus == pane ? exit : null;
         // Activation may overtake a repaint. Fold the placement and the explicit
         // destination together, without rendering an intermediate pane.
         if (multiplexer != null && multiplexer.CurrentSnapshot != Snapshot) Fold();
-        if (Snapshot.FindPlacement(pane) is { } live) ChoosePane(live.Space, live.Tab, pane);
+        if (Snapshot.FindPlacement(pane) is { } live)
+        {
+            ChoosePane(live.Space, live.Tab, pane);
+            // The fold can select this pane automatically or briefly select a different
+            // one. Override automatic focus, but keep renewal tied to the mounted view.
+            if (terminalView is TerminalViewTransition.Select selected)
+                terminalView = selected with {
+                    Focus = HandoffFocus.FromSelection,
+                    Renew = selected.Renew || previous?.NeedsRenewal(Snapshot) == true
+                };
+        }
         return Finish();
     }
 

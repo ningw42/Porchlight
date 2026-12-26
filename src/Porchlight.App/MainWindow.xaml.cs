@@ -71,7 +71,7 @@ public sealed partial class MainWindow : Window, WindowUI
         appTheme.Attach(this, SyncTerminalOptions);
         Activated += (_, e) =>
         {
-            if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveActivationClick();
+            if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveNoticePress();
             mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
             terminalViewHost?.Activate(mainActive);
             cardView?.Activate(mainActive);
@@ -263,12 +263,14 @@ public sealed partial class MainWindow : Window, WindowUI
     // Finish dispatching Enter on the active space before a terminal can receive it.
     void WindowUI.AfterInput(Action action) => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, action.Invoke);
 
-    Action? WindowUI.CaptureCardDismissal()
+    Func<bool>? WindowUI.CaptureCardDismissal()
     {
         var coveredBy = cardView;
         return coveredBy == null ? null : () =>
         {
-            if (!closing && cardView == coveredBy) DismissCard();
+            if (closing || cardView != coveredBy) return false;
+            DismissCard();
+            return true;
         };
     }
 

@@ -9,7 +9,7 @@ public partial class WindowOperationsTests
     public void SelectingAnExactPaneExpandsItsOwnerAndRestoresReadyFocusOnce(bool mapped, bool covered)
     {
         using var selection = OpenSelection();
-        var ui = new RecordingWindowUI { Card = covered ? new() : null, ActiveReadyPane = Right, Machines = { [Remote] = false } };
+        var ui = new RecordingWindowUI { Card = covered ? new() : null, ReadyPane = Right, Machines = { [Remote] = false } };
         var operations = ui.CreateOperations(selection);
 
         Invoke(operations, mapped, static window => window.SelectPane(Right));
@@ -91,7 +91,7 @@ public partial class WindowOperationsTests
         var mux = NavigationCatalog();
         using var selection = OpenSelection(mux);
         var (center, card, system) = NoticeChannels(mux);
-        var ui = new RecordingWindowUI { Card = new(), Machines = { [Remote] = false } };
+        var ui = new RecordingWindowUI { Card = new(), IsActive = !background, Machines = { [Remote] = false } };
         var operations = ui.CreateOperations(selection, notifications: center);
         mux.Queue(new AttentionChange.Raised(Notice(Right)));
         center.Sync(Away);
@@ -181,7 +181,7 @@ public partial class WindowOperationsTests
         var mux = NavigationCatalog();
         using var selection = OpenSelection(mux);
         var center = new NotificationCenter(mux, new FakeInAppChannel());
-        var ui = new RecordingWindowUI { Card = new(), ActiveReadyPane = Right };
+        var ui = new RecordingWindowUI { Card = new(), ReadyPane = Right };
         var operations = ui.CreateOperations(selection, notifications: center);
         ui.Rendering = () => throw new InvalidOperationException("Render failed");
 
@@ -265,5 +265,241 @@ public partial class WindowOperationsTests
 
         Assert.AreEqual(new NoticeTransition.Show("Lost connection", NoticeScope.Pane), ui.Changes.Single().Notice);
         CollectionAssert.AreEqual(new[] { "apply", "foreground" }, ui.Events);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void ActivationDuringRenderKeepsItsPlaceAheadOfDismissalReplacementAndLaterClicks(bool mapped)
+    {
+        var mux = NavigationCatalog();
+        using var selection = OpenSelection(mux);
+        var (center, card, system) = NoticeChannels(mux);
+        var ui = new RecordingWindowUI();
+        var operations = ui.CreateOperations(selection, notifications: center);
+        var other = Notice(Left);
+        var original = Notice(Right);
+        mux.Queue(new AttentionChange.Raised(other));
+        mux.Queue(new AttentionChange.Raised(original));
+        center.Sync(Away);
+        ui.Rendering = () =>
+        {
+            ui.Rendering = null;
+            Invoke(operations, mapped, static window => window.ActivateNotice(Right));
+            Invoke(operations, mapped, window => window.DismissNotice(other));
+        };
+
+        operations.SelectPane(Prompt);
+        var replacement = original with { };
+        mux.Queue(new AttentionChange.Raised(replacement));
+        center.Sync(Away);
+        Invoke(operations, mapped, static window => window.ActivateNotice(WorkSession));
+        ui.Deferred!();
+
+        CollectionAssert.AreEqual(new[] { Right, Left }, system.Withdrawals);
+        Assert.AreSame(replacement, card.View?.Top);
+        CollectionAssert.AreEqual(new[] { Prompt, Right, WorkSession },
+            ui.Changes.Select(change => ((TerminalViewTransition.Select)change.TerminalView).Pane).ToArray());
+        Assert.AreEqual(WorkSession, selection.Focus);
+    }
+
+    [TestMethod]
+    [DataRow("exited", false)]
+    [DataRow("exited", true)]
+    [DataRow("backstage", false)]
+    [DataRow("backstage", true)]
+    [DataRow("offline", false)]
+    [DataRow("offline", true)]
+    [DataRow("ended", false)]
+    [DataRow("ended", true)]
+    [DataRow("foreign", false)]
+    [DataRow("foreign", true)]
+    public void StaleNoticeClicksCannotSelectASiblingOrAnUnplacedSession(string cause, bool mapped)
+    {
+        var mux = NavigationCatalog();
+        using var selection = OpenSelection(mux);
+        var (center, card, system) = NoticeChannels(mux);
+        var ui = new RecordingWindowUI { Card = new() };
+        var operations = ui.CreateOperations(selection, notifications: center);
+        var notice = Notice(Right);
+        mux.Queue(new AttentionChange.Raised(notice));
+        center.Sync(Away);
+        var live = mux.CurrentSnapshot;
+        var sibling = live.FindTab(Build)! with { Layout = new PaneNode(Left) };
+        var lab = live.FindSpace(Lab)! with { Tabs = [sibling] };
+        var owner = Empty with { Spaces = [lab] };
+        var sessions = live.Sessions;
+        mux.Publish(cause switch {
+            "ended" => MultiplexerSnapshot.Ended("Disconnected"),
+            "offline" => live.Next(default, [Local, Offline], [sessions[WorkSession]], [], []),
+            "backstage" => live.Next(default, [Local, owner], [sessions[WorkSession], sessions[Left], sessions[Right]],
+                [new(Right, Remote)], []),
+            _ => live.Next(default, [Local, owner], [sessions[WorkSession], sessions[Left]], [], [])
+        });
+        // Both clicks overtake the queued repaint. An ended connection owns its own diagnostic.
+        var target = cause == "foreign" ? new TerminalSessionId("another-window") : Right;
+        Invoke(operations, mapped, window => window.ActivateNotice(target));
+        Invoke(operations, mapped, window => window.ActivateNotice(target, fromBackground: true));
+
+        Assert.AreEqual(WorkSession, selection.Focus);
+        Assert.IsNotNull(ui.Card);
+        Assert.AreSame(cause == "foreign" ? notice : null, card.View?.Top);
+        CollectionAssert.AreEqual(cause == "foreign" ? Array.Empty<TerminalSessionId>() : new[] { Right }, system.Withdrawals);
+        CollectionAssert.AreEqual(cause == "ended" ? new[] { "foreground" }
+            : new[] { "That terminal is no longer available.", "foreground" }, ui.Events);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public async Task ShutdownClearsEvenADeferredNoticeQueueWithoutReplayingItsClick(bool mapped)
+    {
+        var mux = NavigationCatalog();
+        using var selection = OpenSelection(mux);
+        var (center, card, system) = NoticeChannels(mux);
+        var ui = new RecordingWindowUI();
+        var operations = ui.CreateOperations(selection, notifications: center);
+        mux.Queue(new AttentionChange.Raised(Notice(Right)));
+        center.Sync(Away);
+        ui.Rendering = () => Invoke(operations, mapped, static window => window.ActivateNotice(Right));
+        operations.SetSidebarOpen(false);
+
+        await center.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        ui.Deferred!();
+
+        Assert.AreEqual(WorkSession, selection.Focus);
+        Assert.IsNull(card.View);
+        Assert.AreEqual(1, system.Clears);
+        Assert.IsEmpty(system.Withdrawals);
+        Assert.IsEmpty(ui.Changes);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void PaneRequestsLeaveLaunchAndDisconnectDiagnosticsAlone(bool mapped)
+    {
+        var ui = new RecordingWindowUI { Card = new() };
+        Invoke(ui.CreateOperations(), mapped, static window => window.SelectPane(Right));
+        var mux = new FakeMultiplexer(MultiplexerSnapshot.Connecting(0, "Starting"));
+        using var selection = OpenSelection(mux);
+        var operations = ui.CreateOperations(selection, notifications: new(mux, new FakeInAppChannel()));
+        Invoke(operations, mapped, static window => window.SelectPane(Right));
+        Invoke(operations, mapped, static window => window.ActivateNotice(Right));
+
+        var live = NavigationCatalog().CurrentSnapshot;
+        mux.Publish(selection.Snapshot.Next(live.Capabilities, live.Machines, live.Sessions.Values, [], []));
+        Invoke(operations, mapped, static window => window.SelectPane(new("missing")));
+        selection.Refresh();
+        mux.Publish(MultiplexerSnapshot.Ended("Lost connection"));
+        Invoke(operations, mapped, static window => window.SelectPane(Right));
+        selection.Refresh();
+        selection.Dispose();
+        Invoke(operations, mapped, static window => window.SelectPane(Right));
+
+        Assert.IsNotNull(ui.Card);
+        Assert.IsEmpty(ui.Events);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void PaneAndNoticeActionsStayLocalDuringAnotherWindowsRender(bool mapped)
+    {
+        var first = NavigationCatalog();
+        var second = NavigationCatalog();
+        using var left = OpenSelection(first);
+        using var right = OpenSelection(second);
+        var (leftCenter, leftCard, leftToasts) = NoticeChannels(first);
+        var (rightCenter, rightCard, rightToasts) = NoticeChannels(second);
+        var leftUI = new RecordingWindowUI();
+        var rightUI = new RecordingWindowUI();
+        var a = leftUI.CreateOperations(left, notifications: leftCenter);
+        var b = rightUI.CreateOperations(right, notifications: rightCenter);
+        var shared = Notice(Left);
+        foreach (var mux in new[] { first, second })
+        {
+            mux.Queue(new AttentionChange.Raised(Notice(Right)));
+            mux.Queue(new AttentionChange.Raised(shared));
+        }
+        leftCenter.Sync(Away);
+        rightCenter.Sync(Away);
+        leftUI.Rendering = () =>
+        {
+            Invoke(b, mapped, static window => window.SelectPane(Prompt));
+            Invoke(b, mapped, window => window.DismissNotice(shared));
+            Invoke(b, mapped, static window => window.ActivateNotice(Right, fromBackground: true));
+        };
+
+        a.SelectPane(Left);
+
+        Assert.AreEqual(Left, left.Focus);
+        Assert.AreSame(shared, leftCard.View?.Top);
+        Assert.IsEmpty(leftToasts.Withdrawals);
+        CollectionAssert.AreEqual(new[] { "apply" }, leftUI.Events);
+        Assert.AreEqual(Right, right.Focus);
+        Assert.IsNull(rightCard.View);
+        CollectionAssert.AreEqual(new[] { Left, Right }, rightToasts.Withdrawals);
+        CollectionAssert.AreEqual(new[] { "apply", "apply", "foreground", "focus leaf" }, rightUI.Events);
+    }
+
+    [TestMethod, DataRow(false, false), DataRow(false, true), DataRow(true, false), DataRow(true, true)]
+    public void AutomaticCardDismissalDuringApplyStillHandsOffToTheExactReadyOrColdPane(bool mapped, bool ready)
+    {
+        using var selection = OpenSelection();
+        var (ui, operations) = CoveredWindow(selection);
+        // Applying the new snapshot loses the card's machine. Focus was outside the
+        // card, so automatic dismissal does not restore or schedule pane focus.
+        ui.Rendering = () =>
+        {
+            ui.Card = null;
+            ui.ReadyPane = ready ? Right : null;
+        };
+
+        Invoke(operations, mapped, static window => window.SelectPane(Right));
+
+        Assert.AreEqual(Right, selection.Focus);
+        CollectionAssert.AreEqual(new[] { "apply", "focus leaf" }, ui.Events);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void ExplicitPaneFocusSupersedesTheAutomaticSplitHandoffInTheSameFold(bool mapped)
+    {
+        var mux = NavigationCatalog();
+        using var selection = OpenSelection(mux);
+        selection.FocusPane(Left);
+        var live = selection.Snapshot;
+        var remaining = live.FindTab(Build)! with { Layout = new PaneNode(Right) };
+        var lab = live.FindSpace(Lab)! with { Tabs = [remaining] };
+        mux.Publish(live.Next(default, [Local, Empty with { Spaces = [lab] }],
+            [live.Sessions[WorkSession], live.Sessions[Right]], [], []));
+        var ui = new RecordingWindowUI();
+
+        Invoke(ui.CreateOperations(selection), mapped, static window => window.SelectPane(Right));
+
+        var change = Assert.IsInstanceOfType<TerminalViewTransition.Select>(ui.Changes.Single().TerminalView);
+        Assert.AreEqual(Right, change.Pane);
+        Assert.AreEqual(HandoffFocus.FromSelection, change.Focus);
+        Assert.IsFalse(change.Renew);
+    }
+
+    [TestMethod, DataRow(false, false), DataRow(false, true), DataRow(true, false), DataRow(true, true)]
+    public void RefocusingAMovedPaneAfterOwnerOrExecutorReconnectRenewsItsView(bool owner, bool removed)
+    {
+        var mux = NavigationCatalog();
+        using var selection = OpenSelection(mux);
+        selection.FocusPane(Right); // Remote owns the layout; Home executes Right.
+        var live = selection.Snapshot;
+        var interrupted = owner
+            ? live.Next(default, removed ? [Local] : [Local, Offline], [live.Sessions[WorkSession]], [], [])
+            : live.Next(default, removed ? [Empty] : [Empty, Local with { State = MachineState.Unavailable, Spaces = [] }], [], [], []);
+        mux.Publish(interrupted);
+        var shell = live.FindTab(Shell)! with { Layout = new PaneNode(Right) };
+        var build = live.FindTab(Build)! with { Layout = new PaneNode(Left) };
+        var lab = live.FindSpace(Lab)! with { Tabs = [shell, build] };
+        mux.Publish(interrupted.Next(default, [Local, Empty with { Spaces = [lab] }],
+            [live.Sessions[WorkSession], live.Sessions[Left], live.Sessions[Right]], [], []));
+        var ui = new RecordingWindowUI();
+
+        ui.CreateOperations(selection).SelectPane(Right);
+
+        Assert.AreEqual(Shell, selection.Tab);
+        var change = Assert.IsInstanceOfType<TerminalViewTransition.Select>(ui.Changes.Single().TerminalView);
+        Assert.AreEqual(Right, change.Pane);
+        Assert.AreEqual(HandoffFocus.FromSelection, change.Focus);
+        Assert.IsTrue(change.Renew);
+        Assert.IsInstanceOfType<TerminalViewTransition.Keep>(selection.Refresh().TerminalView);
     }
 }

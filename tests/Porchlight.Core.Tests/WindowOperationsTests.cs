@@ -268,10 +268,11 @@ sealed class RecordingWindowUI : WindowUI
     bool stale;
     public void ShowSessionUnavailable(bool visible)
     {
-        if (visible != stale) Events.Add(visible ? NotificationCenter.StaleSessionNotice : "clear stale");
+        if (visible != stale) Events.Add(visible ? WindowOperations.StaleSessionNotice : "clear stale");
         stale = visible;
     }
-    public TerminalSessionId? ActiveReadyPane { get; set; }
+    public bool IsActive { get; set; } = true;
+    public TerminalSessionId? ReadyPane { get; set; }
     public void BringToForeground() => Events.Add("foreground");
     public void FocusPane(TerminalSessionId session) => Events.Add($"focus {session.Value}");
 
@@ -291,15 +292,16 @@ sealed class RecordingWindowUI : WindowUI
         Events.Add("apply");
     }
 
-    public Action? CaptureCardDismissal()
+    public Func<bool>? CaptureCardDismissal()
     {
         var card = Card;
         return card == null ? null : () =>
         {
-            if (IsClosing || Card != card) return;
+            if (IsClosing || Card != card) return false;
             Card = null;
             Events.Add("dismiss");
-            if (ActiveReadyPane is { } pane) FocusPane(pane);
+            if (IsActive && ReadyPane is { } pane) FocusPane(pane);
+            return true;
         };
     }
 

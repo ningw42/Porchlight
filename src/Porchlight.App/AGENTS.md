@@ -59,7 +59,7 @@
 - Create the deferred [notification center](../Porchlight.Core/AGENTS.md#agents-and-notifications) before loading settings. Report raw window activation, minimization, Backstage card coverage (not picker visibility) and the ready, non-retiring pane. Suspend watching before hiding the displayed view, never for hidden evictions.
 - Install saved rules once. Bind Settings without writing or previewing on navigation; only deliberate sound changes and play buttons preview.
 - Register `AppNotificationManager` only on first background toast delivery. OS operations are best effort: serialize them off the UI thread and retry group cleanup on shutdown even after individual withdrawals. Play chimes and previews asynchronously on System Sounds outside the toast queue, independently of terminal bells.
-- Freeze the displayed card through pointer activation until release. Send the exact displayed notice on dismissal; route activations by opaque session ID. Restore the window after navigation, never select a substitute on failure.
+- Freeze the displayed notice on pointer activation and while either button holds pointer capture, even in an active window or during a drag outside. Finish release dispatch before replacing it. Dismiss by instance and activate by session ID; restore the window after exact navigation.
 - Use only title-free system notices for Windows and recorded notifications. Scope toast groups and activations to this instance.
 - Keep terminal titles, raw hyperlink targets, terminal I/O, and clipboard contents out of OS toasts, `--notification-log`, status messages, and logs.
 - Require user paste for clipboard reads; drop unfocused OSC 52 writes at arrival and re-check focus, active view eligibility, and default-off permission at UI delivery.

@@ -31,7 +31,7 @@ public sealed partial class AgentNoticeCard : Grid
     // IsPressed can turn false during a drag outside the button, before release.
     internal bool HasPointerCapture => ActivateNotice.PointerCaptures?.Count > 0 || DismissNotice.PointerCaptures?.Count > 0;
 
-    internal void AfterActivationPress(Action finished)
+    internal void AfterPointerRelease(Action finished)
     {
         // Pointer activation precedes the routed press. Let input reach the button first.
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, CheckCapture);

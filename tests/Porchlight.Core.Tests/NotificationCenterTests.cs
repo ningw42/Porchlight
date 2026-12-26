@@ -318,59 +318,16 @@ public class NotificationCenterTests
         var center = new NotificationCenter(mux, card, system);
         Raise(Done, Prompt);
         center.Sync(Away);
-        List<NotificationActivation> clicks = [];
-        void Activated(NotificationActivation click)
+        if (delayedToast) center.Sync(Main);
+        int clicks = 0;
+        center.Activate(Right, () =>
         {
             Assert.AreSame(Done, card.View!.Top);
-            clicks.Add(click);
-        }
-        if (delayedToast)
-        {
-            center.Sync(Main);
-            center.Activate(Right, true, Activated);
-            Assert.AreEqual(1, system.Clears);
-            Assert.IsEmpty(system.Withdrawals);
-        }
-        else
-        {
-            center.Activate(Right, false, Activated);
-            Assert.AreEqual(Right, system.Withdrawals.Single());
-        }
-        Assert.AreEqual(new NotificationActivation.Navigate(Right, delayedToast), clicks.Single());
-    }
-
-    [TestMethod]
-    [DataRow("exited")]
-    [DataRow("backstage")]
-    [DataRow("offline")]
-    [DataRow("ended")]
-    [DataRow("foreign")]
-    public void AStaleClickCannotTargetTheSurvivingSiblingOrAnUnplacedSession(string cause)
-    {
-        var center = new NotificationCenter(mux, card, system);
-        Raise(Prompt);
-        center.Sync(Away);
-        var current = mux.CurrentSnapshot;
-        var machine = current.Machines.Single();
-        var space = machine.Spaces.Single();
-        var sibling = space.Tabs.Single() with { Layout = new PaneNode(Left) };
-        var owner = machine with { Spaces = [space with { Tabs = [sibling] }] };
-        mux.Publish(cause switch {
-            "ended" => MultiplexerSnapshot.Ended("Disconnected"),
-            "offline" => current.Next(default, [machine with { State = MachineState.Unavailable, Spaces = [] }], [], [], []),
-            "backstage" => current.Next(default, [owner], current.Sessions.Values, [new(Right, machine.Id)], []),
-            _ => current.Next(default, [owner], [current.Sessions[Left]], [], [])
+            ++clicks;
         });
-        // The activation can overtake Sync. Neither channel may rely on the rendered snapshot.
-        List<NotificationActivation> clicks = [];
-        var target = cause == "foreign" ? new TerminalSessionId("another-window") : Right;
-        center.Activate(target, true, clicks.Add);
-        center.Activate(target, false, clicks.Add);
-        CollectionAssert.AreEqual(new[] {
-            new NotificationActivation.Unavailable(true),
-            new NotificationActivation.Unavailable(false)
-        }, clicks);
-        if (cause != "foreign") Assert.IsNull(card.View);
+        Assert.AreEqual(1, clicks);
+        Assert.AreEqual(delayedToast ? 1 : 0, system.Clears);
+        CollectionAssert.AreEqual(delayedToast ? Array.Empty<TerminalSessionId>() : new[] { Right }, system.Withdrawals);
     }
 
     [TestMethod]
@@ -494,10 +451,10 @@ public class NotificationCenterTests
         var center = new NotificationCenter(mux, card, system);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? fromShow = null, fromCleanup = null;
-        static void Unexpected(NotificationActivation _) => Assert.Fail("A closing center must not navigate.");
+        static void Unexpected() => Assert.Fail("A closing center must not navigate.");
         system.OnShow = () =>
         {
-            center.Activate(Left, false, Unexpected);
+            center.Activate(Left, Unexpected);
             fromShow = center.DisposeAsync().AsTask();
             throw new InvalidOperationException("toast");
         };
@@ -509,7 +466,7 @@ public class NotificationCenterTests
         Assert.AreSame(completion, fromShow);
         Assert.AreSame(completion, fromCleanup);
         Assert.IsFalse(completion.IsCompleted);
-        center.Activate(Left, true, Unexpected);
+        center.Activate(Left, Unexpected);
         release.SetResult();
         await completion;
         await center.DisposeAsync();
@@ -579,7 +536,6 @@ public class NotificationCenterTests
     public void NoticeValuesRejectInvalidTargetsKindsAndPresentations()
     {
         Assert.ThrowsExactly<ArgumentException>(() => new WindowPresence(true, false, false, false, default(TerminalSessionId)));
-        Assert.ThrowsExactly<ArgumentException>(() => new NotificationActivation.Navigate(default, true));
         Assert.ThrowsExactly<ArgumentNullException>(() => new InAppNoticeView(null!, 0));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new InAppNoticeView(Done, -1));
         Assert.ThrowsExactly<ArgumentException>(() => new SystemAgentNotice(default, AttentionKind.Done, null, "", "", ""));

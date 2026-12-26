@@ -7,7 +7,6 @@ namespace Porchlight.Core;
 /// <summary>Routes notifications synchronously on the owning UI thread.</summary>
 public sealed class NotificationCenter : IAsyncDisposable
 {
-    public const string StaleSessionNotice = "That terminal is no longer available.";
     readonly IMultiplexer multiplexer;
     readonly IInAppNotificationChannel inApp;
     readonly ISystemNotificationChannel? system;
@@ -23,7 +22,7 @@ public sealed class NotificationCenter : IAsyncDisposable
     readonly Dictionary<TerminalSessionId, AttentionKind> toasts = [];
     TerminalSessionId? viewed;
     readonly Queue<Action> deliveries = [];
-    bool draining, renderPending, ended;
+    bool draining, deferred, renderPending, ended;
     Task? disposal;
     List<Exception>? failures;
 
@@ -260,6 +259,18 @@ public sealed class NotificationCenter : IAsyncDisposable
         toasts.Clear();
     }
 
+    // Hold the entire FIFO, not just the click that interrupted a window render.
+    internal void DeferDelivery(Action<Action> afterInput)
+    {
+        if (deferred || disposal != null) return;
+        deferred = true;
+        afterInput(() =>
+        {
+            deferred = false;
+            Drain();
+        });
+    }
+
     internal void Dismiss(AgentAttention notice) => Enqueue(() =>
     {
         if (disposal != null || !newestFirst.Any(n => ReferenceEquals(n, notice))) return;
@@ -267,16 +278,12 @@ public sealed class NotificationCenter : IAsyncDisposable
         Render([]);
     });
 
-    internal void Activate(TerminalSessionId id, bool fromBackground, Action<NotificationActivation> deliver) => Enqueue(() =>
+    internal void Activate(TerminalSessionId id, Action deliver) => Enqueue(() =>
     {
         if (disposal != null) return;
         Withdraw(id);
         Attempt(() => Render([]));
-        if (disposal != null) return;
-        var snapshot = multiplexer.CurrentSnapshot;
-        deliver(snapshot.Connection == ConnectionState.Connected && snapshot.FindPlacement(id) != null
-            ? new NotificationActivation.Navigate(id, fromBackground)
-            : new NotificationActivation.Unavailable(fromBackground));
+        if (disposal == null) deliver();
     });
 
     void Attempt(Action action)
@@ -288,11 +295,16 @@ public sealed class NotificationCenter : IAsyncDisposable
     void Enqueue(Action action)
     {
         deliveries.Enqueue(action);
-        if (draining) return;
+        Drain();
+    }
+
+    void Drain()
+    {
+        if (draining || deferred) return;
         draining = true;
         try
         {
-            while (deliveries.TryDequeue(out var next)) Attempt(next);
+            while (!deferred && deliveries.TryDequeue(out var next)) Attempt(next);
             if (failures is [var failure]) ExceptionDispatchInfo.Throw(failure);
             if (failures != null) throw new AggregateException(failures);
         }
@@ -308,6 +320,7 @@ public sealed class NotificationCenter : IAsyncDisposable
             disposal = cleanup.Task.Unwrap();
             if (!ended) Seal();
             deliveries.Clear();
+            deferred = false; // Shutdown cannot depend on a later dispatcher turn.
             Enqueue(() => cleanup.SetResult(DisposeChannels()));
         }
         return new(disposal);
