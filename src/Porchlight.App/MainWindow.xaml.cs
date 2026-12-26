@@ -466,7 +466,8 @@ public sealed partial class MainWindow : Window, WindowUI
         SelectionStatus(); Controls();
         if (captureCloseFocus) focusOnReady = (activeToken, WindowFocusMarker());
         if (preserveCloseFocus && closeFocus != null) closeFocus = WindowFocusMarker();
-        if (change.Card is { } child) OpenCard(child);
+        if (!closing && change.Card is { } child && snapshot.FindBackstage(child) is { } entry)
+            ShowCard(BackstageCardState.From(snapshot, entry));
     }
 
     void ShowMachineGroups(MultiplexerSnapshot snapshot, SpaceId? selected)
@@ -496,7 +497,10 @@ public sealed partial class MainWindow : Window, WindowUI
                 group = new MachineSpaceGroup();
                 group.ExpansionRequested += operations.SetMachineGroupExpanded;
                 group.SpaceSelectionRequested += SpaceSelectionRequested;
-                group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
+                group.Stack.Click += (_, _) =>
+                {
+                    if (MachineGroup(group.Machine.Id) == group) operations.ShowMachineBackstage(group.Machine.Id);
+                };
                 group.CreateSpaceRequested += CreateSpaceRequested;
                 group.ReconnectRequested += ReconnectRequested;
             }

@@ -264,6 +264,24 @@ sealed class RecordingWindowUI : WindowUI
     public bool SettingsReady { get; set; } = true;
     public List<WindowTransition> Changes { get; } = [];
     public object? Card { get; set; }
+    public BackstagePickerRequest? OpenPicker { get; set; }
+    public BackstageCardState? CurrentCard { get; set; }
+
+    public void ShowBackstageCard(BackstageCardState card, bool reuseView)
+    {
+        if (!reuseView) Card = new();
+        CurrentCard = card;
+        Events.Add($"{(reuseView ? "refocus" : "cover")} {card.Session.Id.Value}");
+    }
+
+    public bool TryShowBackstagePicker(BackstagePickerRequest request)
+    {
+        Rendering?.Invoke();
+        OpenPicker = request;
+        Events.Add("picker");
+        return true;
+    }
+
     public Action? Deferred { get; private set; }
     bool stale;
     public void ShowSessionUnavailable(bool visible)
@@ -288,6 +306,7 @@ sealed class RecordingWindowUI : WindowUI
     public void Apply(WindowTransition change)
     {
         Rendering?.Invoke();
+        CurrentCard = CurrentCard?.Refresh(change.Snapshot);
         Changes.Add(change);
         Events.Add("apply");
     }
@@ -299,6 +318,7 @@ sealed class RecordingWindowUI : WindowUI
         {
             if (IsClosing || Card != card) return false;
             Card = null;
+            CurrentCard = null;
             Events.Add("dismiss");
             if (IsActive && ReadyPane is { } pane) FocusPane(pane);
             return true;

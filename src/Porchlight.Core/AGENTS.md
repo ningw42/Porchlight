@@ -20,6 +20,7 @@
 - Implement each user-invocable main-window operation once in `WindowOperations` ([ADR-0003](../../docs/adr/0003-window-operations.md)). Binding an existing operation takes one `ShortcutActions` entry and tests.
 - Keep gesture matching and repeat suppression in `WindowShortcuts`. Preserve modifier sides until AltGr filtering. Pass typing and IME keys through; consume matched repeats and unavailable actions.
 - Apply navigation before dismissing Backstage so the outgoing pane stays covered.
+- Step a card’s scope down in place (`Agent -> Space -> Machine`). An open switcher keeps its scope when its agent stops reporting; the next invocation uses the nearest surviving origin.
 
 # Window navigation
 

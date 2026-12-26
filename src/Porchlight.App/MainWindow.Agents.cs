@@ -2,7 +2,6 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
 using Windows.Win32;
@@ -122,14 +121,16 @@ public sealed partial class MainWindow
         }
     }
 
+    AgentRow? FindAgentRow(TerminalSessionId id) => AgentGroups.Children.Cast<AgentStateGroup>()
+        .SelectMany(g => g.Rows).FirstOrDefault(row => row.SessionId == id);
+
     AgentRow CreateAgentRow(TerminalSessionId id)
     {
         var row = new AgentRow(id);
         row.Click += (_, _) => operations.SelectPane(id);
         row.Stack.Click += (_, _) =>
         {
-            if (shown.FindPlacement(id) is { } live)
-                ShowPicker(row.Stack, new(live.Machine.Id, AgentTarget: id), FlyoutPlacementMode.RightEdgeAlignedTop);
+            if (FindAgentRow(id) == row) operations.ShowAgentBackstage(id);
         };
         return row;
     }

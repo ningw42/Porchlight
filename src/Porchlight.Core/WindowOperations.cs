@@ -17,6 +17,11 @@ public interface WindowUI
     void FocusPane(TerminalSessionId session);
     // Remember native focus so a delayed close handoff can detect intervening user focus changes.
     void CaptureCloseFocus();
+    // Keep the originating request available through the flyout’s committed choice.
+    BackstagePickerRequest? OpenPicker { get; }
+    bool TryShowBackstagePicker(BackstagePickerRequest request);
+    BackstageCardState? CurrentCard { get; }
+    void ShowBackstageCard(BackstageCardState card, bool reuseView);
     // Null when uncovered. Return true only if this card was dismissed, handing off focus when active.
     Func<bool>? CaptureCardDismissal();
     // Queue once on this window after the current input finishes dispatching; never run inline.
@@ -32,7 +37,7 @@ public interface WindowUI
     Action? CaptureTerminalFocus();
 }
 
-public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<WindowSelection?> getSelection,
+public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Func<WindowSelection?> getSelection,
     Func<NotificationCenter?> getNotifications)
 {
     public const string StaleSessionNotice = "That terminal is no longer available.";
