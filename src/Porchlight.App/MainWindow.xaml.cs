@@ -11,8 +11,9 @@ using Windows.Graphics;
 
 namespace Porchlight.App;
 
-public sealed partial class MainWindow : Window
+public sealed partial class MainWindow : Window, WindowUI
 {
+    readonly WindowOperations operations;
     readonly CancellationTokenSource lifetime = new();
     readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
@@ -48,6 +49,7 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new RectInt32(
             area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
 
+        operations = new(this);
         InitializeComponent();
         inApp = new(NoticeHost, PaneHost);
         TerminalArea.SizeChanged += (_, e) =>
@@ -55,16 +57,8 @@ public sealed partial class MainWindow : Window
         SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = cardView != null && e.FocusState != FocusState.Keyboard ? FocusedTerminalView() : null;
         SidebarToggle.LostFocus += (_, _) => typingBeforeToggle = null;
         SidebarToggle.PreviewKeyDown += (_, _) => typingBeforeToggle = null;
-        // UI Automation can focus a segment before selecting it even with pointer focus disabled.
-        PaneConnection? typingPane = null;
-        SidebarMode.GettingFocus += (_, e) => typingPane = e.FocusState == FocusState.Keyboard ? null : FocusedTerminalView();
-        SidebarMode.SelectionChanged += (_, e) =>
-        {
-            // Single-selection ListView permits Ctrl-click to deselect. A mode is always required.
-            if (SidebarMode.SelectedItem == null && e.RemovedItems.Count != 0) SidebarMode.SelectedItem = e.RemovedItems[0];
-            RestorePaneFocus(typingPane);
-        };
-        SidebarMode.LostFocus += (_, _) => typingPane = null;
+        SpacesMode.CaptureFocus = AgentsMode.CaptureFocus = CaptureFocusBeforeSegmentSelection;
+        SidebarMode.SelectionChanged += SidebarModeChanged;
         SettingsButton.AutomationFocusRequested += () => paneBeforeSettingsFocus = FocusedTerminalView();
         SettingsButton.LosingFocus += (_, _) => paneBeforeSettingsFocus = null;
         // A physical press on the already-focused button is a new interaction, not that Invoke.
@@ -139,18 +133,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueueHandler? handler = null;
         refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
         selection = new(multiplexer, TimeProvider.System, refreshes.Post, options.Browse);
-        var shortcuts = new WindowShortcuts(selection, roster, new WindowShortcutChrome {
-            ApplyTransition = Apply,
-            DismissBackstage = () => DismissCard(),
-            ExpandMachine = ExpandMachine,
-            SwitchSidebarMode = () => SidebarMode.SelectedItem = AgentsMode.IsSelected ? SpacesMode : AgentsMode,
-            RunPreservingFocus = update =>
-            {
-                var focused = FocusedTerminalView();
-                try { update(); }
-                finally { RestorePaneFocus(focused); }
-            }
-        });
+        var shortcuts = new WindowShortcuts(operations);
         shortcutHook = new(this, shortcuts);
         loadingSettings = LoadSettingsAsync(storageRoot, shortcuts);
         RefreshSnapshot();
@@ -268,6 +251,54 @@ public sealed partial class MainWindow : Window
         if (refreshes == null) return;
         selection.Dispose();
         refreshes = null;
+    }
+
+    bool WindowUI.IsClosing => closing;
+
+    Action? CaptureFocusBeforeSegmentSelection()
+    {
+        if (WindowFocusMarker() is not Control control) return ((WindowUI)this).CaptureTerminalFocus();
+        if (control is SidebarSegment) return null;
+        var state = control.FocusState;
+        return () =>
+        {
+            if (!closing && control.IsLoaded && control.IsEnabled) control.Focus(state);
+        };
+    }
+
+    Action? WindowUI.CaptureTerminalFocus()
+    {
+        var focused = FocusedTerminalView();
+        return focused == null ? null : () => RestorePaneFocus(focused);
+    }
+
+    // SelectionChanged already reflects the requested segment, not the list currently displayed.
+    Core.SidebarMode WindowUI.CurrentSidebarMode => AgentRoster.Visibility == Visibility.Visible
+        ? Core.SidebarMode.Agents : Core.SidebarMode.Spaces;
+
+    void WindowUI.ShowSidebarMode(Core.SidebarMode mode)
+    {
+        bool agents = mode == Core.SidebarMode.Agents;
+        SelectSegment(agents ? AgentsMode : SpacesMode);
+        MachineBrowser.Visibility = agents ? Visibility.Collapsed : Visibility.Visible;
+        AgentRoster.Visibility = agents ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void SelectSegment(object segment)
+    {
+        if (ReferenceEquals(SidebarMode.SelectedItem, segment)) return;
+        SidebarMode.SelectionChanged -= SidebarModeChanged;
+        try { SidebarMode.SelectedItem = segment; }
+        finally { SidebarMode.SelectionChanged += SidebarModeChanged; }
+    }
+
+    void SidebarModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var selected = SidebarMode.SelectedItem;
+        if (ReferenceEquals(selected, AgentsMode)) operations.SelectSidebarMode(Core.SidebarMode.Agents);
+        else if (ReferenceEquals(selected, SpacesMode)) operations.SelectSidebarMode(Core.SidebarMode.Spaces);
+        // Single-selection ListView permits Ctrl-click to deselect. A mode is always required.
+        else if (selected == null && e.RemovedItems.Count != 0) SelectSegment(e.RemovedItems[0]);
     }
 
     readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
@@ -526,7 +557,7 @@ public sealed partial class MainWindow : Window
     {
         if (TerminalTabs == null || SettingsButton == null) return;
         SettingsButton.IsEnabled = SettingsReady;
-        SidebarMode.IsEnabled = !closing;
+        SidebarMode.IsEnabled = operations.CanSelectSidebarMode;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())

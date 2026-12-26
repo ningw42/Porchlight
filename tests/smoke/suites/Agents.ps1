@@ -114,12 +114,34 @@ Invoke-SmokeFixture -Test {
     })
     if ((FindId AgentsMode).Current.Name -cne 'Agents' -or (VisibleBadge)) { throw 'Empty roster must not show a badge' }
     CheckTyping $route
+    SelectMode AgentsMode # An explicit choice, even when already selected.
+    CheckTyping $route
     SelectMode SpacesMode
     CheckScope core-local Work $localWork $route
     if ($state.roots[$route].resizeCount -ne $resizes -or !$frame.Equals((FindId TerminalArea).Current.BoundingRectangle)) {
         throw 'Changing sidebar mode resized the terminal'
     }
     CheckTyping $route
+    if ($CheckFocus) {
+        $spacesItem = FindId SpacesMode
+        $spacesItem.SetFocus()
+        [void](WaitFor 'explicit focus on the selected segment' { $spacesItem.Current.HasKeyboardFocus })
+        SelectMode SpacesMode
+        if (!$spacesItem.Current.HasKeyboardFocus) { throw 'Reselection restored focus from an earlier request' }
+        $button = FindId SidebarToggle
+        $button.SetFocus()
+        [void](WaitFor 'sidebar button focus' { $button.Current.HasKeyboardFocus })
+        SelectMode AgentsMode
+        if (!$button.Current.HasKeyboardFocus) { throw 'Selecting Agents moved focus from the sidebar button' }
+        $agentsItem = FindId AgentsMode
+        $agentsItem.SetFocus()
+        [void](WaitFor 'explicit focus from the sidebar button' { $agentsItem.Current.HasKeyboardFocus })
+        $tab = FindId "TerminalTab-tab/core-local/$route"
+        $tab.SetFocus()
+        [void](WaitFor 'terminal tab focus' { $tab.Current.HasKeyboardFocus })
+        SelectMode SpacesMode
+        if (!$tab.Current.HasKeyboardFocus) { throw 'Selecting Spaces moved focus from the terminal tab' }
+    }
 }
 
 # Browse has a selected space but no viewed terminal, even when --select names a reporting agent.

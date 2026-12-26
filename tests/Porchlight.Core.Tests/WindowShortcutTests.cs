@@ -1,42 +1,49 @@
-using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
-using Porchlight.Multiplexer;
 
 namespace Porchlight.Core.Tests;
 
 [TestClass]
 public class WindowShortcutTests
 {
+    static readonly KeyGesture Toggle = new('S', RawKeyModifiers.LeftControl | RawKeyModifiers.Shift, false);
+
     [TestMethod]
-    public void PreservingFocusBracketsNavigationAsWellAsChrome()
+    public void SharedBindingsMatchExplicitChoicesInTheInvokingWindowOnly()
     {
-        var catalog = new ShortcutAction.Catalog();
-        catalog.Define("preserve", KeyChord.Parse("F3"), RepeatPolicy.SuppressRepeat, BackstagePolicy.Dismiss,
-            FocusPolicy.Preserve, (selection, _, _) =>
-            {
-                events.Add("select");
-                return selection.Refresh();
-            });
-        using var window = OpenWindow();
-        var shortcuts = new WindowShortcuts(window, new(), Chrome, ShortcutMap.Resolve(new(catalog.All)));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(new(0x72, RawKeyModifiers.None, false)));
-        CollectionAssert.AreEqual(new[] { "capture", "select", "transition", "dismiss", "restore" }, events);
+        var first = new RecordingWindowUI();
+        var second = new RecordingWindowUI();
+        var left = new WindowOperations(first);
+        var right = new WindowOperations(second);
+        var bindings = ShortcutMap.Resolve(ShortcutSettings.Defaults);
+        var leftKeys = new WindowShortcuts(left, bindings);
+        var rightKeys = new WindowShortcuts(right, bindings);
+
+        left.SelectSidebarMode(SidebarMode.Agents);
+        Assert.AreEqual(KeyDisposition.Consumed, rightKeys.HandleKey(Toggle));
+        CollectionAssert.AreEqual(new[] { "capture", "Agents", "restore" }, first.Events);
+        CollectionAssert.AreEqual(first.Events, second.Events);
+
+        Assert.AreEqual(KeyDisposition.Consumed, leftKeys.HandleKey(Toggle));
+        Assert.AreEqual(SidebarMode.Agents, second.CurrentSidebarMode);
+        right.SelectSidebarMode(SidebarMode.Spaces);
+        CollectionAssert.AreEqual(new[] { "capture", "Agents", "restore", "capture", "Spaces", "restore" }, first.Events);
+        CollectionAssert.AreEqual(first.Events, second.Events);
+    }
+
+    static (RecordingWindowUI UI, WindowShortcuts Shortcuts) WithDefaultBindings()
+    {
+        var ui = new RecordingWindowUI();
+        return (ui, new WindowShortcuts(new(ui), ShortcutMap.Resolve(ShortcutSettings.Defaults)));
     }
 
     [TestMethod]
-    public void NavigationAppliesBeforeUncoveringThePaneAndUnavailableActionsStillConsume()
+    public void MatchedButUnavailableActionsStillConsumeWithoutMovingFocus()
     {
-        var catalog = new ShortcutAction.Catalog();
-        catalog.Define("navigate", KeyChord.Parse("F1"), RepeatPolicy.AllowRepeat, BackstagePolicy.Dismiss,
-            FocusPolicy.ActionControlled, (selection, _, _) => selection.Refresh());
-        catalog.Define("unavailable", KeyChord.Parse("F2"), RepeatPolicy.AllowRepeat, BackstagePolicy.Dismiss,
-            FocusPolicy.Preserve, (selection, _, _) => selection.Refresh(), canExecute: (selection, _) => selection.Space != null);
-        using var window = OpenWindow();
-        var shortcuts = new WindowShortcuts(window, new(), Chrome, ShortcutMap.Resolve(new(catalog.All)));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(new(0x70, RawKeyModifiers.None, true)));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(new(0x71, RawKeyModifiers.None, false)));
-        CollectionAssert.AreEqual(new[] { "transition", "dismiss" }, events);
+        var (ui, shortcuts) = WithDefaultBindings();
+        ui.IsClosing = true;
+        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(Toggle));
+        Assert.IsEmpty(ui.Events);
     }
 
     [TestMethod]
@@ -54,60 +61,47 @@ public class WindowShortcutTests
     public void AltGrIsNotAnApplicationShortcutButRealControlAltIs()
     {
         var catalog = new ShortcutAction.Catalog();
-        catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), RepeatPolicy.AllowRepeat, BackstagePolicy.Keep,
-            FocusPolicy.ActionControlled, (_, _, chrome) => { chrome.SwitchSidebarMode(); return null; });
-        using var window = OpenWindow();
-        var shortcuts = new WindowShortcuts(window, new(), Chrome, ShortcutMap.Resolve(new(catalog.All)));
+        catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), RepeatPolicy.AllowRepeat,
+            static operations => operations.ToggleSidebarMode());
+        var ui = new RecordingWindowUI { TerminalFocused = false };
+        var shortcuts = new WindowShortcuts(new(ui), ShortcutMap.Resolve(new(catalog.All)));
         var altGr = new KeyGesture('Q', RawKeyModifiers.LeftControl | RawKeyModifiers.RightAlt, false);
         Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(altGr));
         foreach (var raw in new[] { RawKeyModifiers.LeftControl | RawKeyModifiers.LeftAlt,
             altGr.Modifiers | RawKeyModifiers.RightControl, altGr.Modifiers | RawKeyModifiers.LeftAlt })
-            Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(altGr with { Modifiers = raw }));
-        CollectionAssert.AreEqual(new[] { "switch", "switch", "switch" }, events);
+            Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(altGr with { Modifiers = raw, IsRepeat = true }));
+        CollectionAssert.AreEqual(new[] { "Agents", "Spaces", "Agents" }, ui.Events);
     }
 
     [TestMethod]
     public void OnlyTheInitialPressFiresAndOnlyMatchedRepeatsAreSwallowed()
     {
-        using var window = OpenWindow();
-        var shortcuts = new WindowShortcuts(window, new(), Chrome, ShortcutMap.Resolve(ShortcutSettings.Defaults));
-        var toggle = new KeyGesture('S', RawKeyModifiers.RightControl | RawKeyModifiers.Shift, false);
+        var (ui, shortcuts) = WithDefaultBindings();
+        var toggle = Toggle with { Modifiers = RawKeyModifiers.RightControl | RawKeyModifiers.Shift };
         Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(toggle));
         Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(toggle with { IsRepeat = true }));
         Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(toggle with { VirtualKey = 'E', IsRepeat = true }));
-        CollectionAssert.AreEqual(new[] { "capture", "switch", "restore" }, events);
+        CollectionAssert.AreEqual(new[] { "capture", "Agents", "restore" }, ui.Events);
     }
 
     [TestMethod]
     public void TypingCopyPasteModifiersAndImeProcessingPassThrough()
     {
-        using var window = OpenWindow();
-        var shortcuts = new WindowShortcuts(window, new(), Chrome, ShortcutMap.Resolve(ShortcutSettings.Defaults));
+        var (ui, shortcuts) = WithDefaultBindings();
         Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(new('S', RawKeyModifiers.None, false)));
         foreach (ushort key in new ushort[] { 'C', 'V', 0x10, 0x11, 0x12, 0x5B, 0xA3, 0xE5, 0xFF })
             Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(new(key, RawKeyModifiers.LeftControl, false)));
-        Assert.IsEmpty(events);
+        Assert.IsEmpty(ui.Events);
     }
 
-    readonly List<string> events = [];
-    static WindowSelection OpenWindow() => new(new FakeMultiplexer(MultiplexerSnapshot.Connecting(1)), new FakeTimeProvider(), () => { });
-    WindowShortcutChrome Chrome => new() {
-        ApplyTransition = _ => events.Add("transition"),
-        DismissBackstage = () => events.Add("dismiss"),
-        ExpandMachine = _ => events.Add("expand"),
-        SwitchSidebarMode = () => events.Add("switch"),
-        RunPreservingFocus = run => { events.Add("capture"); run(); events.Add("restore"); }
-    };
-
     [TestMethod]
-    public void LoadingBindingsEnablesTheSidebarToggleWithoutDismissingBackstageOrMovingFocus()
+    public void LoadingBindingsEnablesTheSidebarToggle()
     {
-        using var window = OpenWindow();
-        var shortcuts = new WindowShortcuts(window, new(), Chrome);
-        var toggle = new KeyGesture('S', RawKeyModifiers.LeftControl | RawKeyModifiers.Shift, false);
-        Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(toggle));
+        var ui = new RecordingWindowUI();
+        var shortcuts = new WindowShortcuts(new(ui));
+        Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(Toggle));
         shortcuts.ApplyBindings(ShortcutMap.Resolve(ShortcutSettings.Defaults));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(toggle));
-        CollectionAssert.AreEqual(new[] { "capture", "switch", "restore" }, events);
+        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(Toggle));
+        CollectionAssert.AreEqual(new[] { "capture", "Agents", "restore" }, ui.Events);
     }
 }
