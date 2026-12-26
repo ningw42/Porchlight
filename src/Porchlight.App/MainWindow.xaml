@@ -157,7 +157,7 @@
             <TextBlock x:Name="SettingsStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="LayoutStatus" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-            <local:SettingsLaunchButton x:Name="SettingsButton" Style="{StaticResource SubtleButtonStyle}" Click="OpenSettings" AllowFocusOnInteraction="False"
+            <local:SettingsLaunchButton x:Name="SettingsButton" Style="{StaticResource SubtleButtonStyle}" Click="SettingsClicked" AllowFocusOnInteraction="False"
                     AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings">
               <FontIcon Glyph="&#xE713;" FontSize="16" />
             </local:SettingsLaunchButton>

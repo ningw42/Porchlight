@@ -262,6 +262,15 @@ sealed class RecordingWindowUI : WindowUI
     public List<string> Events { get; } = [];
     public bool IsClosing { get; set; }
     public bool SettingsReady { get; set; } = true;
+    public void ActivateSettings() => Events.Add("settings");
+    public PaneStatusNotice? VisiblePaneStatus { get; set; }
+
+    public void ClearPaneStatus(bool clearNotice)
+    {
+        VisiblePaneStatus = null;
+        Events.Add($"clear pane status {clearNotice}");
+    }
+
     public List<WindowTransition> Changes { get; } = [];
     public object? Card { get; set; }
     public BackstagePickerRequest? OpenPicker { get; set; }

@@ -5,10 +5,19 @@ namespace Porchlight.Core;
 public enum SidebarMode { Spaces, Agents }
 public readonly record struct TabTarget(MachineId Machine, SpaceId Space, TabId Tab);
 
+// Guidance and Backstage failures can cover a retained notice without coming from it.
+public readonly record struct PaneStatusNotice(NoticeTransition.Show? Source, NoticeTransition.Show? Retained)
+{
+    public bool ShowsRetainedNotice => Source != null && ReferenceEquals(Source, Retained);
+}
+
 public interface WindowUI
 {
     bool IsClosing { get; }
     bool SettingsReady { get; }
+    void ActivateSettings();
+    PaneStatusNotice? VisiblePaneStatus { get; }
+    void ClearPaneStatus(bool clearNotice);
     void Apply(WindowTransition change);
     void ShowSessionUnavailable(bool visible);
     void BringToForeground();
@@ -51,7 +60,21 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
 
     // Apply queries availability while rendering; only execution rejects render feedback.
     WindowSelection? ActiveSelection => rendering ? null : ConnectedSelection;
-    WindowSelection? LaunchSelection => !ui.IsClosing && ui.SettingsReady ? getSelection() : null;
+    bool SettingsAvailable => !ui.IsClosing && ui.SettingsReady;
+    WindowSelection? LaunchSelection => SettingsAvailable ? getSelection() : null;
+
+    public bool CanOpenSettings => SettingsAvailable;
+
+    public void OpenSettings()
+    {
+        if (CanOpenSettings) ui.ActivateSettings();
+    }
+
+    public void DismissPaneStatus()
+    {
+        if (ui.IsClosing || ui.VisiblePaneStatus is not { } status) return;
+        ui.ClearPaneStatus(clearNotice: status.ShowsRetainedNotice);
+    }
 
     public bool CanReconnectMachine(MachineId machine) =>
         ConnectedSelection is { } selection && selection.CanReconnectMachine(machine);
