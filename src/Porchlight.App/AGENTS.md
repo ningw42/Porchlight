@@ -6,6 +6,11 @@
 - Subscribe to `ControlCore.FontSizeChanged` before parenting the view. Send only physical width and height directly to that mount’s options session, and revoke with focus on failure or close.
 - Preserve per-view Ctrl+wheel zoom through unrelated settings reloads. A font-size edit replaces the view’s zoom; never infer physical cell pixels from points.
 
+# Window shortcuts
+
+- Share one UI-thread `WH_GETMESSAGE` hook across main windows. Only consume removed keydowns for the target HWND subtree, before character translation. Leave keyups and other windows alone; detach synchronously before shutdown.
+- Start with empty bindings until settings resolve. Suspend for open XAML popups except tooltips. Pass only scalar gestures to Core; use the native terminal focus marker, never routed key events or managed `TermControl` projections (#113).
+
 # Live catalog
 
 - Coalesce selection wakes on `CatalogRefreshQueue`. Apply each `WindowTransition` once, rendering the tree, tabs, Backstage, Agents, capabilities and warning from its snapshot.
@@ -24,7 +29,7 @@
 - Mount one `TerminalViewHost` per visited pane on first selection and switch warm views synchronously in one XAML turn. Forward display changes even while hidden. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
 - When the displayed pane disappears, keep its terminal view mounted for trailing output until attachment completion, a tab-close handoff, space removal or navigation. Evict hidden views silently when their panes disappear.
 - Keep the covered pane disabled behind the Backstage veil, even after exit. Step the card’s scope down (`Agent -> Space -> Machine`) in place, and finish retiring an outgoing card view before mounting the next.
-- Close only an open picker on `Escape`; pass `Escape` and `Alt+Left` straight to the Backstage terminal when the picker is closed. Allow nested synchronous VT replies on hidden and covered views while dropping user input.
+- Close only an open picker on `Escape`; pass `Escape` and unbound `Alt+Left` straight to the Backstage terminal when the picker is closed. Allow nested synchronous VT replies on hidden and covered views while dropping user input.
 - Trust `AttachmentEnd`: keep detach silent through space prune, report unavailable or disconnected streams without inferring exit, and retain an exited card until dismissed. Capture focus before close/prune/attach awaits so XAML fallback is not mistaken for navigation.
 - Route creation and close through `WindowSelection`. Expand a confirmed space after rendering machine groups. Leave keyboard focus with an open card or a control chosen during handoff.
 - Keep the active `TerminalViewToken` across `Release` until the retiring attachment reports its outcome. Yield before reporting it so the empty strip is published first.

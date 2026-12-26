@@ -69,6 +69,7 @@ public sealed class SettingsCoordinator
         _ = store.Read(AppearanceSettings.Section);
         var initialTerminal = store.Read(TerminalSettings.Section);
         _ = store.Read(NotificationSettings.Section);
+        _ = store.Read(ShortcutSettings.Section);
 
         baseFont = launch.ImportedFont ?? DefaultFont;
         var launchFeatures = new Dictionary<string, uint>(baseFont.Features, StringComparer.Ordinal);
@@ -91,6 +92,25 @@ public sealed class SettingsCoordinator
 
     public string[] LightSchemeNames { get; }
     public string[] DarkSchemeNames { get; }
+
+    public ShortcutMap Shortcuts => ShortcutMap.Resolve(store.Read(ShortcutSettings.Section));
+
+    public void SetShortcut(ShortcutAction action, KeyChord chord) =>
+        store.Edit(ShortcutSettings.Section, s =>
+        {
+            if (chord == default) throw new ArgumentException("Invalid shortcut chord.", nameof(chord));
+            if (ShortcutMap.Resolve(s)[chord] is { } owner && owner != action)
+                throw new InvalidOperationException($"{chord} is already bound to {owner.Id}.");
+            return s.Bind(action, chord);
+        });
+
+    public void UnbindShortcut(ShortcutAction action) =>
+        store.Edit(ShortcutSettings.Section, s => s.Bind(action, null));
+
+    public void ResetShortcut(ShortcutAction action) =>
+        store.Edit(ShortcutSettings.Section, s => s.Reset(action));
+
+    public void ResetAllShortcuts() => store.Edit(ShortcutSettings.Section, _ => ShortcutSettings.Defaults);
 
     public NotificationOptions NotificationOptions => store.Read(NotificationSettings.Section);
 

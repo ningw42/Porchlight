@@ -17,6 +17,7 @@ public sealed partial class MainWindow : Window
     readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
     WindowSelection selection = null!;
+    WindowShortcutHook? shortcutHook;
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
@@ -86,6 +87,7 @@ public sealed partial class MainWindow : Window
             e.Cancel = true;
             if (closing) return;
             closing = true;
+            shortcutHook?.Dispose();
             StopRefreshes();
             var stopNotifications = notifications?.DisposeAsync() ?? ValueTask.CompletedTask;
             var stop = multiplexer?.DisposeAsync() ?? ValueTask.CompletedTask;
@@ -134,10 +136,23 @@ public sealed partial class MainWindow : Window
         notifications = NotificationCenter.Deferred(multiplexer, inApp, system, action => dispatcher.TryEnqueue(action.Invoke));
         notifications.Activated += ActivateNotification;
         SyncNotifications();
-        loadingSettings = LoadSettingsAsync(storageRoot);
         DispatcherQueueHandler? handler = null;
         refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
         selection = new(multiplexer, TimeProvider.System, refreshes.Post, options.Browse);
+        var shortcuts = new WindowShortcuts(selection, roster, new WindowShortcutChrome {
+            ApplyTransition = Apply,
+            DismissBackstage = () => DismissCard(),
+            ExpandMachine = ExpandMachine,
+            SwitchSidebarMode = () => SidebarMode.SelectedItem = AgentsMode.IsSelected ? SpacesMode : AgentsMode,
+            RunPreservingFocus = update =>
+            {
+                var focused = FocusedTerminalView();
+                try { update(); }
+                finally { RestorePaneFocus(focused); }
+            }
+        });
+        shortcutHook = new(this, shortcuts);
+        loadingSettings = LoadSettingsAsync(storageRoot, shortcuts);
         RefreshSnapshot();
         StartHyperlinkFixture();
     }
@@ -145,7 +160,7 @@ public sealed partial class MainWindow : Window
     partial void StartHyperlinkFixture();
     partial void DeferFixtureSettings(ref Task<SettingsStore> load);
 
-    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
+    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot, WindowShortcuts shortcuts)
     {
         var warnings = new Progress<string>(AddSettingsWarning);
         var load = SettingsStore.OpenAsync(storageRoot, warnings);
@@ -158,6 +173,7 @@ public sealed partial class MainWindow : Window
         AppearancePreferences = new(coordinator, SyncTerminalOptions);
         SyncTerminalOptions(coordinator);
         settingsCoordinator = coordinator;
+        shortcuts.ApplyBindings(coordinator.Shortcuts);
         Controls();
         return store;
     }

@@ -65,6 +65,17 @@ Returning to a visited tab reuses its live terminal view without reconnecting. I
 
 Cold-attaching requests the program’s current screen and up to 2,000 history lines rather than a full transcript; warm tab switches keep the local viewport intact.
 
+## Window shortcuts
+
+Press `Ctrl+Shift+S` to switch between Spaces and Agents without leaving the terminal or expanding a collapsed sidebar. To change the shortcut, edit [settings.toml](#terminal-appearance-and-settings) and restart Porchlight:
+
+```toml
+[shortcuts]
+switch_sidebar_mode = "Ctrl+Shift+E"
+```
+
+Use `"none"` to send the default shortcut to the terminal instead. Remove the key or use `""` to restore the default. Chords use one key plus `Ctrl`, `Alt`, `Shift` or `Win`. Only `F1`–`F24` can be bound without `Ctrl`, `Alt` or `Win`.
+
 ## Clipboard and hyperlinks
 
 `Ctrl+C` copies selected text and clears the selection (or sends `Ctrl+C` to the program with no selection); `Ctrl+Shift+C` copies selected text without clearing the selection, and `Ctrl+V` / `Ctrl+Shift+V` paste. To copy plain text as soon as you release a mouse selection, turn on **Settings → Terminal → Copy on selection**. The text stays selected, and right-click pastes. With the switch off (the default), right-click copies an active selection instead.

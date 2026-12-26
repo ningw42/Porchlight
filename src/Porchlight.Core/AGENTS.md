@@ -15,6 +15,11 @@
 - Coalesce program clipboard writes per pane and let an explicit user copy supersede queued text.
 - Resolve hyperlinks without filesystem I/O: validate `http(s)://` with `Uri` on any machine, lexically normalize strict-UTF-8 `file://` paths within the original Local Windows drive (rejecting DOS devices) or named `wsl.localhost` / `wsl$` share root, and ignore missing paths or `Win32Exception` shell-launch failures.
 
+# Window shortcuts
+
+- Define single chords and action policies in `ShortcutActions`. Keep raw modifier sides until AltGr filtering. Pass typing and IME keys through; consume matched repeats and unavailable actions even when they do nothing.
+- Preserve focus around chrome updates when requested. Apply navigation before dismissing Backstage so the outgoing pane stays covered.
+
 # Window navigation
 
 - Drive each window’s `WindowSelection` only from multiplexer snapshots. Remember tabs by space and focused pane sessions by tab, scoped to the owning machine. A new machine incarnation forgets both.
@@ -43,7 +48,8 @@
 
 # Settings
 
-- Fail closed on invalid storage paths or unexpected zero-buffer `GetCurrentPackageFullName` results; create directories lazily on write, replace files atomically while preserving TOML formatting and comments, isolate per-section decode failures, and block writes on unreadable or syntax-invalid files unless broken notification table bodies can be isolated losslessly from a valid remainder.
+- Fail closed on invalid storage paths or unexpected zero-buffer `GetCurrentPackageFullName` results; create directories lazily on write, replace files atomically while preserving TOML formatting and comments, isolate per-section decode failures, and block writes on unreadable or syntax-invalid files unless broken notification or shortcut table bodies can be isolated losslessly from a valid remainder.
+- Keep `[shortcuts]` sparse: omitted or empty inherits, `"none"` unbinds, a chord overrides. File overrides shadow untouched defaults, never each other; interactive edits cannot take an effective chord.
 - Resolve fields in order—defaults -> `SettingsStore` -> CLI overrides -> in-window edits—keeping persisted scheme names ASCII-stable, keeping imported `--wt-scheme` colors distinct even when names match built-ins, and never reconstructing persisted state from resolved options.
 - Project only scheme foreground, background and cursor into multiplexer display colors. Keep measured physical cells per view. Coalesce synchronous measurements during reload and publish the final changed snapshot before blink, using the previous colors if reload fails.
 - Reapply an explicit cursor-blink preference on scheme change while leaving program-controlled blink untouched, and compare only rendered values in `RendersSamePreviewAs`.

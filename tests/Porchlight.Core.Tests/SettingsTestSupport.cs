@@ -26,6 +26,13 @@ internal sealed class TempSettingsDirectory : IDisposable
 
     public StorageRoot Root => StorageRoot.InDirectory(Path);
 
+    public async Task<SettingsStore> OpenSeededAsync(string toml, IProgress<string>? warnings = null)
+    {
+        Directory.CreateDirectory(Path);
+        await File.WriteAllTextAsync(Root.SettingsPath, toml);
+        return await SettingsStore.OpenAsync(Root, warnings);
+    }
+
     public void Dispose()
     {
         if (!Directory.Exists(Path)) return;
