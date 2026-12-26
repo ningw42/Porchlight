@@ -36,13 +36,14 @@ public sealed partial class BackstageStack : Button
 
         // Keep the raised corner inside the maximized tab bar for large text. Reserve
         // its rise at layout time so toggling the fan never moves the count.
-        const float radius = 2;
-        const double angle = 12 * Math.PI / 180;
-        double rise = 4 + radius + (size.Width / 2 - radius) * Math.Sin(angle)
-            + (size.Height / 2 - radius) * Math.Cos(angle);
-        double center = (Height + 3) / 2;
+        var artwork = (FrameworkElement)sender;
+        var radius = (float)((CornerRadius)Resources["DeckCornerRadius"]).TopLeft;
+        double angle = -(double)Resources["DeckFanAngle"] * Math.PI / 180;
+        double rise = -(double)Resources["DeckFanOffset"] + radius
+            + (size.Width / 2 - radius) * Math.Sin(angle) + (size.Height / 2 - radius) * Math.Cos(angle);
+        double center = (Height + artwork.Margin.Top - artwork.Margin.Bottom) / 2;
         double shift = Math.Clamp(Math.Ceiling(rise - center), 0, Math.Max(0, Height - center - size.Height / 2));
-        ((FrameworkElement)sender).RenderTransform = shift == 0 ? null : new TranslateTransform { Y = shift };
+        artwork.RenderTransform = shift == 0 ? null : new TranslateTransform { Y = shift };
 
         // Clip the stationary parent, not the moving rear, so the face stays clear throughout the fan.
         var visual = ElementCompositionPreview.GetElementVisual((UIElement)GetTemplateChild("RearLayer"));

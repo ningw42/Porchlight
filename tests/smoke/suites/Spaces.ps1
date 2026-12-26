@@ -212,10 +212,12 @@ function CheckMachineColors($mode) {
         if (!$badge.Owned -or $badge.Pixels -notcontains $colors[$machine]) { throw "Missing $mode health badge on $machine" }
     }
     $local = FindId MachineGroupHeader-core-local
+    $deck = FindId MachineBackstage-core-local
+    CheckDeckAppearance $deck $false $mode
     if ((HeaderContrast $local.Current.BoundingRectangle 5 12) -lt 35 -or
         (HeaderContrast $local.Current.BoundingRectangle 24 16) -lt 50 -or
         (HeaderContrast (FindId MachineGroupHeader-core-studio).Current.BoundingRectangle 24 16) -lt 50 -or
-        (HeaderContrast (FindId MachineBackstage-core-local).Current.BoundingRectangle 10 14) -lt 50) {
+        (HeaderContrast $deck.Current.BoundingRectangle 10 14) -lt 50) {
         throw "Missing disclosure or resting Backstage count in $mode"
     }
     CheckActiveMark (SpaceItem core-local Work) $true

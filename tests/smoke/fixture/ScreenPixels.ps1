@@ -97,15 +97,6 @@ function NewScreenRect([int]$x, [int]$y, [int]$w, [int]$h) {
     [Drawing.Rectangle]::new($x, $y, $w, $h)
 }
 
-function WaitForHover($bounds, $description) {
-    EnsureScreenPixelHelpers
-    Write-Host "Hover $description without clicking."
-    [void](WaitFor "pointer over $description" {
-        $pt = [Drawing.Point]::Empty
-        [PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $bounds.Contains($pt.X, $pt.Y)
-    })
-}
-
 function WithPerMonitorDpi([scriptblock]$Action) {
     EnsureScreenPixelHelpers
     $oldDpi = [PorchlightSmoke.ScreenPixels]::SetThreadDpiAwarenessContext([intptr](-4))

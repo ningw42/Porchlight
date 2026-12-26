@@ -96,8 +96,25 @@ function CheckDeckAppearance($button, [bool]$active, $theme) {
                 if ([Math]::Abs($inside.$channel - $tint) -gt 5) { return }
             }
         }
+        if ($fanned) {
+            $sin = [Math]::Sin(12 * [Math]::PI / 180)
+            $cos = [Math]::Cos(12 * [Math]::PI / 180)
+            # Bracket the exposed right edge above the face. A missing 1-DIP move paints the outer probe.
+            $y = -$halfHeight - 1.5
+            $edge = -4 + ($halfWidth + ($y + 4) * $sin) / $cos
+            $inner = DeckColorDelta (Pixel ($edge - 0.5) $y) $rear
+            $outer = DeckColorDelta (Pixel ($edge + 0.5) $y) $surface
+            $capture.Last += ", right edge deltas $inner/$outer"
+            if ([Math]::Max($inner, $outer) -gt (DeckColorDelta $rear $surface) / 2) { return }
+
+            # Rotate the center of the 2-DIP corner arc, then step up one radius to its highest point.
+            $tipX = -4 + ($halfWidth - 2) * $cos - ($halfHeight - 2) * $sin
+            $tipY = -4 - ($halfWidth - 2) * $sin - ($halfHeight - 2) * $cos - 2
+            $clearance = $cy + $tipY * $scale
+            $capture.Last += ", corner clearance $clearance px"
+            if ($clearance -lt 0 -or (DeckColorDelta (Pixel $tipX ($tipY + 0.75)) $surface) -lt 24) { return }
+        }
         # At (-4,-4) and -12 degrees the top edge crosses this scanline near x=-2.
-        if ($fanned -and $cy -lt ($halfHeight + 4.5) * $scale) { return }
         $left = DeckColorDelta (Pixel -7 (-$halfHeight - 4.5)) $surface
         $right = DeckColorDelta (Pixel 0 (-$halfHeight - 4.5)) $surface
         $capture.Last += ", raised edge deltas $left/$right"

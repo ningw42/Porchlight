@@ -161,9 +161,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $toggle.Toggle()
     CheckDeckChrome 32 On
     foreach ($mode in 'Dark','Light') {
-        $settings = OpenSettings
-        SelectColorMode $settings $mode
-        CloseSettings $settings
+        SetMainWindowColorModeInMemory $mode
         ActivateFixtureWindow
         CheckDeckAppearance $deck $false $mode
         $face = (DeckNumeral $deck).Current.BoundingRectangle

@@ -20,6 +20,9 @@
           <StaticResource x:Key="DeckActiveForeground" ResourceKey="SystemColorHighlightTextColorBrush" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
+      <CornerRadius x:Key="DeckCornerRadius">2</CornerRadius>
+      <x:Double x:Key="DeckFanOffset">-4</x:Double>
+      <x:Double x:Key="DeckFanAngle">-12</x:Double>
     </ResourceDictionary>
   </Button.Resources>
   <Button.Template>
@@ -49,9 +52,9 @@
             <VisualState x:Name="Stacked" />
             <VisualState x:Name="Fanned">
               <Storyboard>
-                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateX" To="-4" Duration="0" />
-                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateY" To="-4" Duration="0" />
-                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="Rotation" To="-12" Duration="0" />
+                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateX" To="{StaticResource DeckFanOffset}" Duration="0" />
+                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateY" To="{StaticResource DeckFanOffset}" Duration="0" />
+                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="Rotation" To="{StaticResource DeckFanAngle}" Duration="0" />
               </Storyboard>
             </VisualState>
           </VisualStateGroup>
@@ -59,13 +62,13 @@
         <!-- Reserve the rear's 3-DIP overhang so the resting pair is centered as one. -->
         <Grid HorizontalAlignment="Center" VerticalAlignment="Center" Margin="5.5,3,2.5,0" SizeChanged="SizeArtwork">
           <Grid x:Name="RearLayer" IsHitTestVisible="False">
-            <Border x:Name="Rear" CornerRadius="2" BorderThickness="1" RenderTransformOrigin="0.5,0.5"
+            <Border x:Name="Rear" CornerRadius="{StaticResource DeckCornerRadius}" BorderThickness="1" RenderTransformOrigin="0.5,0.5"
                     BorderBrush="{ThemeResource TextFillColorSecondaryBrush}">
               <Border.RenderTransform><CompositeTransform x:Name="Fan" TranslateX="-3" TranslateY="-3" /></Border.RenderTransform>
             </Border>
           </Grid>
-          <Border x:Name="Tint" CornerRadius="2" Background="{ThemeResource AccentButtonBackground}" Opacity="0" />
-          <Border x:Name="Face" CornerRadius="2" BorderThickness="1" BorderBrush="{ThemeResource TextFillColorPrimaryBrush}" />
+          <Border x:Name="Tint" CornerRadius="{StaticResource DeckCornerRadius}" Background="{ThemeResource AccentButtonBackground}" Opacity="0" />
+          <Border x:Name="Face" CornerRadius="{StaticResource DeckCornerRadius}" BorderThickness="1" BorderBrush="{ThemeResource TextFillColorPrimaryBrush}" />
           <ContentPresenter x:Name="Count" Content="{TemplateBinding Content}" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center" MinHeight="14" />
         </Grid>
