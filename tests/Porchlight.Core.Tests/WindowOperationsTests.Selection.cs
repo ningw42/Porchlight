@@ -20,6 +20,14 @@ public partial class WindowOperationsTests
             [new(WorkSession, Home, ""), new(Left, Remote, ""), new(Right, Home, ""), new(Prompt, Remote, "")], [], []));
     }
 
+    static void RemoveShell(FakeMultiplexer mux)
+    {
+        var live = mux.CurrentSnapshot;
+        var lab = live.FindSpace(Lab)! with { Tabs = [live.FindTab(Build)!] };
+        mux.Publish(live.Next(live.Capabilities, [Local, Empty with { Spaces = [lab] }],
+            live.Sessions.Values.Where(session => session.Id != Prompt), [], []));
+    }
+
     static WindowSelection OpenSelection(FakeMultiplexer? mux = null, FakeTimeProvider? clock = null, bool browse = false)
     {
         var selection = new WindowSelection(mux ?? NavigationCatalog(), clock ?? new FakeTimeProvider(), () => { }, browse);
@@ -360,10 +368,7 @@ public partial class WindowOperationsTests
         ui.Rendering = () => throw new InvalidOperationException("Render failed");
         Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(Remote, Lab));
 
-        var snapshot = selection.Snapshot;
-        var lab = snapshot.FindSpace(Lab)! with { Tabs = [snapshot.FindTab(Build)!] };
-        mux.Publish(snapshot.Next(snapshot.Capabilities, [Local, Empty with { Spaces = [lab] }],
-            snapshot.Sessions.Values.Where(s => s.Id != Prompt), [], []));
+        RemoveShell(mux);
 
         Assert.IsInstanceOfType<TerminalViewTransition.Clear>(selection.Refresh().TerminalView);
         Assert.IsNull(selection.Tab);

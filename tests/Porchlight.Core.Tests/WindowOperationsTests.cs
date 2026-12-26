@@ -314,6 +314,14 @@ sealed class RecordingWindowUI : WindowUI
     public bool TerminalFocused { get; init; } = true;
     public Action? Rendering { get; set; }
 
+    public Action? CapturingCloseFocus { get; set; }
+
+    public void CaptureCloseFocus()
+    {
+        CapturingCloseFocus?.Invoke();
+        Events.Add("close focus");
+    }
+
     public Action? CaptureTerminalFocus()
     {
         if (!TerminalFocused) return null;
