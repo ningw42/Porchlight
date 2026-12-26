@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
 
@@ -27,21 +28,25 @@ public sealed partial class AgentNoticeCard : Grid
         DismissNotice.Click += (_, _) => dismiss();
     }
 
+    // IsPressed can turn false during a drag outside the button, before release.
+    internal bool HasPointerCapture => ActivateNotice.PointerCaptures?.Count > 0 || DismissNotice.PointerCaptures?.Count > 0;
+
     internal void AfterActivationPress(Action finished)
     {
         // Pointer activation precedes the routed press. Let input reach the button first.
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, CheckCapture);
+
+        void CheckCapture()
         {
-            var button = ActivateNotice.IsPressed ? ActivateNotice : DismissNotice.IsPressed ? DismissNotice : null;
-            if (button == null) { finished(); return; }
-            long token = 0;
-            token = button.RegisterPropertyChangedCallback(Button.IsPressedProperty, (_, _) =>
+            if (!HasPointerCapture) { finished(); return; }
+            PointerEventHandler? lost = null;
+            lost = (_, _) =>
             {
-                if (button.IsPressed) return;
-                button.UnregisterPropertyChangedCallback(Button.IsPressedProperty, token);
-                DispatcherQueue.TryEnqueue(finished.Invoke); // Click completes in the release dispatch.
-            });
-        });
+                RemoveHandler(PointerCaptureLostEvent, lost);
+                DispatcherQueue.TryEnqueue(CheckCapture); // Click completes in the release dispatch.
+            };
+            AddHandler(PointerCaptureLostEvent, lost, handledEventsToo: true);
+        }
     }
 
     internal void SetOverflow(int count)

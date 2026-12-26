@@ -192,7 +192,7 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(button, $"Crumb-{id.Value}");
             button.Click += (_, _) =>
             {
-                if (isPane) JumpTo(id);
+                if (isPane) operations.SelectPane(id);
                 else if (cardScope != null) OpenCard(id, cardScope.AgentTarget);
             };
             Breadcrumbs.Children.Add(button);

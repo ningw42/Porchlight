@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Multiplexer;
 
@@ -320,21 +319,21 @@ public class NotificationCenterTests
         Raise(Done, Prompt);
         center.Sync(Away);
         List<NotificationActivation> clicks = [];
-        center.Activated += click =>
+        void Activated(NotificationActivation click)
         {
             Assert.AreSame(Done, card.View!.Top);
             clicks.Add(click);
-        };
+        }
         if (delayedToast)
         {
             center.Sync(Main);
-            system.Activate(Right);
+            center.Activate(Right, true, Activated);
             Assert.AreEqual(1, system.Clears);
             Assert.IsEmpty(system.Withdrawals);
         }
         else
         {
-            card.Activate(Right);
+            center.Activate(Right, false, Activated);
             Assert.AreEqual(Right, system.Withdrawals.Single());
         }
         Assert.AreEqual(new NotificationActivation.Navigate(Right, delayedToast), clicks.Single());
@@ -364,13 +363,12 @@ public class NotificationCenterTests
         });
         // The activation can overtake Sync. Neither channel may rely on the rendered snapshot.
         List<NotificationActivation> clicks = [];
-        center.Activated += clicks.Add;
         var target = cause == "foreign" ? new TerminalSessionId("another-window") : Right;
-        system.Activate(target);
-        card.Activate(target);
+        center.Activate(target, true, clicks.Add);
+        center.Activate(target, false, clicks.Add);
         CollectionAssert.AreEqual(new[] {
-            new NotificationActivation.Unavailable("That terminal is no longer available.", true),
-            new NotificationActivation.Unavailable("That terminal is no longer available.", false)
+            new NotificationActivation.Unavailable(true),
+            new NotificationActivation.Unavailable(false)
         }, clicks);
         if (cause != "foreign") Assert.IsNull(card.View);
     }
@@ -379,16 +377,15 @@ public class NotificationCenterTests
     public void StaleDismissalCannotWithdrawAnEqualReplacement()
     {
         var center = new NotificationCenter(mux, card, system);
-        center.Activated += _ => Assert.Fail("Dismissal must not navigate.");
         Raise(Done, Prompt);
         center.Sync(Away);
         var replacement = Prompt with { };
         Raise(replacement);
         center.Sync(Away);
-        card.Dismiss(Prompt);
+        center.Dismiss(Prompt);
         Assert.AreSame(replacement, card.View!.Top);
         Assert.IsEmpty(system.Withdrawals);
-        card.Dismiss(replacement);
+        center.Dismiss(replacement);
         Assert.AreSame(Done, card.View!.Top);
         Assert.AreEqual(Right, system.Withdrawals.Single());
     }
@@ -497,10 +494,10 @@ public class NotificationCenterTests
         var center = new NotificationCenter(mux, card, system);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? fromShow = null, fromCleanup = null;
-        center.Activated += _ => Assert.Fail("A closing center must not navigate.");
+        static void Unexpected(NotificationActivation _) => Assert.Fail("A closing center must not navigate.");
         system.OnShow = () =>
         {
-            card.Activate(Left);
+            center.Activate(Left, false, Unexpected);
             fromShow = center.DisposeAsync().AsTask();
             throw new InvalidOperationException("toast");
         };
@@ -512,7 +509,7 @@ public class NotificationCenterTests
         Assert.AreSame(completion, fromShow);
         Assert.AreSame(completion, fromCleanup);
         Assert.IsFalse(completion.IsCompleted);
-        system.Activate(Left);
+        center.Activate(Left, true, Unexpected);
         release.SetResult();
         await completion;
         await center.DisposeAsync();
@@ -533,7 +530,7 @@ public class NotificationCenterTests
         center.Sync(Away);
         var error = new InvalidOperationException("withdraw");
         system.OnWithdraw = () => throw error;
-        Assert.AreSame(error, Assert.ThrowsExactly<InvalidOperationException>(() => card.Dismiss(Done)));
+        Assert.AreSame(error, Assert.ThrowsExactly<InvalidOperationException>(() => center.Dismiss(Done)));
         Assert.IsNull(card.View);
         Assert.AreSame(error, Assert.ThrowsExactly<InvalidOperationException>(() => center.Sync(Main)));
         system.OnWithdraw = null;
@@ -583,7 +580,6 @@ public class NotificationCenterTests
     {
         Assert.ThrowsExactly<ArgumentException>(() => new WindowPresence(true, false, false, false, default(TerminalSessionId)));
         Assert.ThrowsExactly<ArgumentException>(() => new NotificationActivation.Navigate(default, true));
-        Assert.ThrowsExactly<ArgumentException>(() => new NotificationActivation.Unavailable(" ", false));
         Assert.ThrowsExactly<ArgumentNullException>(() => new InAppNoticeView(null!, 0));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new InAppNoticeView(Done, -1));
         Assert.ThrowsExactly<ArgumentException>(() => new SystemAgentNotice(default, AttentionKind.Done, null, "", "", ""));
@@ -688,46 +684,5 @@ public class NotificationCenterTests
         CollectionAssert.AreEqual(new[] { renderError, toastError }, errors.InnerExceptions);
         Assert.AreEqual(1, card.Disposals);
         Assert.AreEqual(1, system.Disposals);
-    }
-
-    abstract class Channel : IAsyncDisposable
-    {
-        public event Action<TerminalSessionId>? Activated;
-        public void Activate(TerminalSessionId id) => Activated?.Invoke(id);
-        public int Disposals { get; private set; }
-        public Action? OnDispose { get; set; }
-        public Task Cleanup { get; set; } = Task.CompletedTask;
-        public ValueTask DisposeAsync() { Disposals++; OnDispose?.Invoke(); return new(Cleanup); }
-    }
-
-    sealed class FakeInAppChannel : Channel, IInAppNotificationChannel
-    {
-        public event Action<AgentAttention>? Dismissed;
-        public void Dismiss(AgentAttention notice) => Dismissed?.Invoke(notice);
-        public List<InAppNoticeView?> Views { get; } = [];
-        public InAppNoticeView? View => Views.LastOrDefault();
-        public List<AgentAttention> Announcements { get; } = [];
-        public Action? OnRender { get; set; }
-        public void Render(InAppNoticeView? view, ImmutableArray<AgentAttention> announcements)
-        {
-            OnRender?.Invoke();
-            Views.Add(view);
-            Announcements.AddRange(announcements);
-        }
-    }
-
-    sealed class FakeSystemChannel : Channel, ISystemNotificationChannel
-    {
-        public List<(SystemAgentNotice Notice, NotificationSound Sound)> Shown { get; } = [];
-        public List<NotificationSound> Chimes { get; } = [];
-        public List<TerminalSessionId> Withdrawals { get; } = [];
-        public int Clears { get; private set; }
-        public Action? OnShow { get; set; }
-        public void Show(SystemAgentNotice notice, NotificationSound sound) { Shown.Add((notice, sound)); OnShow?.Invoke(); }
-        public Action? OnChime { get; set; }
-        public void Chime(NotificationSound sound) { Chimes.Add(sound); OnChime?.Invoke(); }
-        public Action? OnWithdraw { get; set; }
-        public void Withdraw(TerminalSessionId sessionId) { OnWithdraw?.Invoke(); Withdrawals.Add(sessionId); }
-        public void WithdrawAll() { OnWithdraw?.Invoke(); Clears++; }
     }
 }

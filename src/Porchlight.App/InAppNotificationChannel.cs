@@ -7,14 +7,11 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
 
-internal sealed class InAppNotificationChannel(Border host, UIElement shadowReceiver) : IInAppNotificationChannel
+internal sealed class InAppNotificationChannel(Border host, UIElement shadowReceiver, WindowOperations operations) : IInAppNotificationChannel
 {
     readonly ThemeShadow shadow = new() { Receivers = { shadowReceiver } };
     InAppNoticeView? latest;
     AgentNoticeCard? activationCard;
-
-    public event Action<TerminalSessionId>? Activated;
-    public event Action<AgentAttention>? Dismissed;
 
     public void PreserveActivationClick()
     {
@@ -31,6 +28,8 @@ internal sealed class InAppNotificationChannel(Border host, UIElement shadowRece
     public void Render(InAppNoticeView? view, ImmutableArray<AgentAttention> announcements)
     {
         latest = view;
+        // An already-active window receives no PointerActivated event on press.
+        if (host.Child is AgentNoticeCard { HasPointerCapture: true }) PreserveActivationClick();
         if (activationCard == null) DisplayLatest();
         if (host.Child is AgentNoticeCard card)
             foreach (var arrival in announcements) card.Announce(arrival);
@@ -41,7 +40,8 @@ internal sealed class InAppNotificationChannel(Border host, UIElement shadowRece
         if (latest == null) { host.Child = null; return; }
         var top = latest.Top;
         if (host.Child is not AgentNoticeCard card || !ReferenceEquals(card.Notice, top))
-            host.Child = card = new AgentNoticeCard(top, () => Activated?.Invoke(top.SessionId), () => Dismissed?.Invoke(top)) { Shadow = shadow };
+            host.Child = card = new AgentNoticeCard(top, () => operations.ActivateNotice(top.SessionId),
+                () => operations.DismissNotice(top)) { Shadow = shadow };
         card.SetOverflow(latest.OverflowCount);
     }
 

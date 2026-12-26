@@ -25,50 +25,34 @@ public sealed partial class MainWindow
         BadgeSlot.Margin = new(gap, 0, -Math.Max(gap, trailingSpace - gap), 0);
     }
 
-    void ActivateNotification(NotificationActivation activation)
+    void WindowUI.BringToForeground()
     {
-        if (closing) return;
-        // Select before restoring: a synchronous activation must not watch the outgoing pane.
-        switch (activation)
-        {
-            case NotificationActivation.Navigate(var id, _):
-                if (shown.FindPlacement(id) == null) RefreshSnapshot();
-                JumpTo(id);
-                break;
-            case NotificationActivation.Unavailable(var message, _):
-                ShowUnavailable(message);
-                break;
-        }
-        if (!activation.FromBackground) return;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
             presenter.Restore();
         PInvoke.SetForegroundWindow((HWND)WinRT.Interop.WindowNative.GetWindowHandle(this));
-        if (activation is not NotificationActivation.Navigate target || requested != target.SessionId) return;
-        if (ReadyPane == target.SessionId) RestorePaneFocus(terminalViewHost?.Mounted);
+    }
+
+    TerminalSessionId? WindowUI.ActiveReadyPane => mainActive ? ReadyPane : null;
+
+    void WindowUI.FocusPane(TerminalSessionId session)
+    {
+        if (closing || card != null || requested != session) return;
+        if (ReadyPane == session) RestorePaneFocus(terminalViewHost?.Mounted);
         else focusOnReady = (activeToken, WindowFocusMarker());
     }
 
-    void ShowUnavailable(string message)
+    void WindowUI.ShowSessionUnavailable(bool visible)
     {
-        windowNotice = (message, StatusScope.Sidebar);
-        ShowStatus(message);
-        UpdatePaneStatus(oneShot: true);
-    }
-
-    void JumpTo(TerminalSessionId id)
-    {
-        if (closing) return;
-        if (!Connected || shown.FindPlacement(id) == null)
+        const string message = NotificationCenter.StaleSessionNotice;
+        if (visible)
         {
-            ShowUnavailable(NotificationCenter.StaleSessionNotice);
+            windowNotice = (message, StatusScope.Sidebar);
+            ShowStatus(message);
+            UpdatePaneStatus(oneShot: true);
             return;
         }
-        Apply(selection.FocusPane(id));
-        DismissCard();
-        if (Status.Text == NotificationCenter.StaleSessionNotice) ShowStatus();
-        if (windowNotice.Text == NotificationCenter.StaleSessionNotice) windowNotice = default;
-        ExpandMachine(selection.Machine!.Value);
-        if (viewed == id && mainActive) RestorePaneFocus(terminalViewHost?.Mounted);
+        if (Status.Text == message) ShowStatus();
+        if (windowNotice.Text == message) windowNotice = default;
     }
 
     void SyncNotifications()
@@ -137,7 +121,7 @@ public sealed partial class MainWindow
     AgentRow CreateAgentRow(TerminalSessionId id)
     {
         var row = new AgentRow(id);
-        row.Click += (_, _) => JumpTo(id);
+        row.Click += (_, _) => operations.SelectPane(id);
         row.Stack.Click += (_, _) =>
         {
             if (shown.FindPlacement(id) is { } live)

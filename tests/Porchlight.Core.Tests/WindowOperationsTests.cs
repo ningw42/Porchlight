@@ -265,9 +265,18 @@ sealed class RecordingWindowUI : WindowUI
     public List<WindowTransition> Changes { get; } = [];
     public object? Card { get; set; }
     public Action? Deferred { get; private set; }
+    bool stale;
+    public void ShowSessionUnavailable(bool visible)
+    {
+        if (visible != stale) Events.Add(visible ? NotificationCenter.StaleSessionNotice : "clear stale");
+        stale = visible;
+    }
+    public TerminalSessionId? ActiveReadyPane { get; set; }
+    public void BringToForeground() => Events.Add("foreground");
+    public void FocusPane(TerminalSessionId session) => Events.Add($"focus {session.Value}");
 
-    public WindowOperations CreateOperations(WindowSelection? selection = null, AgentRoster? roster = null) =>
-        new(this, roster ?? new(), () => selection);
+    public WindowOperations CreateOperations(WindowSelection? selection = null, AgentRoster? roster = null,
+        NotificationCenter? notifications = null) => new(this, roster ?? new(), () => selection, () => notifications);
 
     public void AfterInput(Action action)
     {
@@ -290,6 +299,7 @@ sealed class RecordingWindowUI : WindowUI
             if (IsClosing || Card != card) return;
             Card = null;
             Events.Add("dismiss");
+            if (ActiveReadyPane is { } pane) FocusPane(pane);
         };
     }
 

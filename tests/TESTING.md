@@ -78,6 +78,10 @@ $out = dotnet msbuild $project -nologo -p:Configuration=HyperlinkFixture -getPro
 1. Launch with `--no-settings` and open two terminal tabs. In a shell without mouse reporting, hold `Ctrl` and scroll up one notch. Change **Settings → Terminal → Cursor shape**, then switch tabs and back. Only the original view should stay enlarged. `Ctrl`+scroll down one notch should restore its original size.
 2. With two displays at different Windows scales, move the window to the other display and back. Check that the physical cell size reported by `CSI 16 t` follows the display scale and returns to its original value. Repeat with a Backstage card open and check the warm tab after revealing it.
 
+### Notice pointer release
+
+On a disposable fixture with `--no-settings` and `--no-notifications`, hold down **×** on a notice. Drag outside the button without releasing, let a new notice for the same terminal session arrive, then drag back and release. The original card should stay in place until release and the replacement should remain visible afterward. Repeat with the main window initially inactive. UI Automation Invoke does not exercise pointer capture.
+
 ### Windows notification activation and sounds
 
 1. Launch Porchlight normally with notifications enabled and a non-sensitive test agent. Maximize, then minimize the window, let an unwatched agent request input, and click the Windows toast: the window should restore maximized with terminal focus. Repeat with the maximized window behind another app. Dismiss a third toast in Windows and confirm its workspace card remains; with the main window visible but unfocused, click the card directly and confirm it opens that card’s terminal. With a screen reader, confirm only new foreground cards are announced and returning from background does not repeat alerts.

@@ -323,8 +323,13 @@ public sealed partial class WindowSelection : IDisposable
         return Finish();
     }
 
+    internal bool CanFocusPane(TerminalSessionId pane) => multiplexer?.CurrentSnapshot.FindPlacement(pane) != null;
+
     public WindowTransition FocusPane(TerminalSessionId pane)
     {
+        // Activation may overtake a repaint. Fold the placement and the explicit
+        // destination together, without rendering an intermediate pane.
+        if (multiplexer != null && multiplexer.CurrentSnapshot != Snapshot) Fold();
         if (Snapshot.FindPlacement(pane) is { } live) ChoosePane(live.Space, live.Tab, pane);
         return Finish();
     }

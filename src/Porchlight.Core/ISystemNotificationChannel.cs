@@ -24,7 +24,6 @@ public sealed record SystemAgentNotice(TerminalSessionId SessionId, AttentionKin
 /// <summary>Delivers foreground chimes and manages background toasts for agent notifications.</summary>
 public interface ISystemNotificationChannel : IAsyncDisposable
 {
-    event Action<TerminalSessionId>? Activated;
     void Show(SystemAgentNotice notice, NotificationSound sound);
     void Chime(NotificationSound sound);
     void Withdraw(TerminalSessionId sessionId);

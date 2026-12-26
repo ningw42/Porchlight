@@ -27,8 +27,6 @@ public sealed class NotificationCenter : IAsyncDisposable
     Task? disposal;
     List<Exception>? failures;
 
-    public event Action<NotificationActivation>? Activated;
-
     public NotificationCenter(IMultiplexer multiplexer, IInAppNotificationChannel inApp,
         ISystemNotificationChannel? system = null, NotificationOptions? options = null, Action<Action>? postTurn = null)
     {
@@ -37,9 +35,6 @@ public sealed class NotificationCenter : IAsyncDisposable
         this.system = system;
         this.postTurn = postTurn;
         rules = options ?? NotificationOptions.Default;
-        inApp.Activated += ActivateInApp;
-        inApp.Dismissed += Dismiss;
-        if (system != null) system.Activated += ActivateBackground;
     }
 
     public static NotificationCenter Deferred(IMultiplexer multiplexer, IInAppNotificationChannel inApp,
@@ -265,25 +260,23 @@ public sealed class NotificationCenter : IAsyncDisposable
         toasts.Clear();
     }
 
-    void Dismiss(AgentAttention notice) => Enqueue(() =>
+    internal void Dismiss(AgentAttention notice) => Enqueue(() =>
     {
-        if (!newestFirst.Any(n => ReferenceEquals(n, notice))) return;
+        if (disposal != null || !newestFirst.Any(n => ReferenceEquals(n, notice))) return;
         Withdraw(notice.SessionId);
         Render([]);
     });
 
-    void ActivateInApp(TerminalSessionId id) => Activate(id, false);
-    void ActivateBackground(TerminalSessionId id) => Activate(id, true);
-
-    void Activate(TerminalSessionId id, bool fromBackground) => Enqueue(() =>
+    internal void Activate(TerminalSessionId id, bool fromBackground, Action<NotificationActivation> deliver) => Enqueue(() =>
     {
+        if (disposal != null) return;
         Withdraw(id);
         Attempt(() => Render([]));
         if (disposal != null) return;
         var snapshot = multiplexer.CurrentSnapshot;
-        Activated?.Invoke(snapshot.Connection == ConnectionState.Connected && snapshot.FindPlacement(id) != null
+        deliver(snapshot.Connection == ConnectionState.Connected && snapshot.FindPlacement(id) != null
             ? new NotificationActivation.Navigate(id, fromBackground)
-            : new NotificationActivation.Unavailable(StaleSessionNotice, fromBackground));
+            : new NotificationActivation.Unavailable(fromBackground));
     });
 
     void Attempt(Action action)
@@ -313,9 +306,6 @@ public sealed class NotificationCenter : IAsyncDisposable
             // Publish one completion before any callback can reenter during cleanup.
             var cleanup = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
             disposal = cleanup.Task.Unwrap();
-            inApp.Activated -= ActivateInApp;
-            inApp.Dismissed -= Dismiss;
-            if (system != null) system.Activated -= ActivateBackground;
             if (!ended) Seal();
             deliveries.Clear();
             Enqueue(() => cleanup.SetResult(DisposeChannels()));

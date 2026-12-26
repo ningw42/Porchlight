@@ -14,8 +14,6 @@ internal sealed class RecordedNotificationChannel : ISystemNotificationChannel
         log = new(path, append: true) { AutoFlush = true };
     }
 
-    public event Action<TerminalSessionId>? Activated { add { } remove { } }
-
     void Append(string line)
     {
         try { log.WriteLine(line); }

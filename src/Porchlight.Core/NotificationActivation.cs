@@ -2,7 +2,7 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-public abstract record NotificationActivation
+internal abstract record NotificationActivation
 {
     private protected NotificationActivation() { }
     protected NotificationActivation(NotificationActivation original)
@@ -18,9 +18,8 @@ public abstract record NotificationActivation
         public override bool FromBackground { get; } = FromBackground;
     }
 
-    public sealed record Unavailable(string Message, bool FromBackground) : NotificationActivation
+    public sealed record Unavailable(bool FromBackground) : NotificationActivation
     {
-        public string Message { get; } = !string.IsNullOrWhiteSpace(Message) ? Message : throw new ArgumentException(nameof(Message));
         public override bool FromBackground { get; } = FromBackground;
     }
 }
