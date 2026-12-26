@@ -100,8 +100,48 @@ public partial class WindowOperationsTests
         CheckRemoteSpaceAndCurrentTabBlocked(operations, ui, mapped);
         mux.Publish(MultiplexerSnapshot.Ended("Disconnected"));
         selection.Refresh();
+        selection.Dispose();
         CheckRemoteSpaceAndCurrentTabBlocked(operations, ui, mapped);
         Assert.IsEmpty(mux.Requests);
+    }
+
+    [TestMethod]
+    public void CreationReadinessAndPendingRequestsAreLocalToEachWindowEvenDuringRender()
+    {
+        var mux = NavigationCatalog();
+        using var first = OpenSelection(mux);
+        using var second = OpenSelection(mux);
+        second.FocusPane(Right);
+        var (left, leftOperations) = CoveredWindow(first);
+        var (right, rightOperations) = CoveredWindow(second);
+        var leftCard = left.Card;
+        var rightCard = right.Card;
+        var createSpace = Map(leftOperations, static window => window.CreateSpace(Remote));
+
+        left.SettingsReady = false;
+        Assert.IsFalse(leftOperations.CanCreateTab);
+        Assert.IsTrue(rightOperations.CanCreateTab);
+        right.Rendering = () =>
+        {
+            Assert.AreSame(leftCard, left.Card);
+            Assert.IsFalse(rightOperations.CanCreateSpace(Remote));
+            left.SettingsReady = true;
+            Assert.IsTrue(leftOperations.CanCreateSpace(Remote));
+            Press(createSpace);
+            Assert.AreSame(rightCard, right.Card);
+        };
+
+        rightOperations.CreateTab();
+
+        Assert.HasCount(2, mux.Requests);
+        Assert.AreEqual(Lab, mux.Requests[0].Space);
+        Assert.AreEqual(Right, mux.Requests[0].Hint);
+        Assert.AreEqual(Remote, mux.Requests[1].Machine);
+        Assert.AreEqual(WorkSession, mux.Requests[1].Hint);
+        Assert.AreEqual(WorkSession, first.Focus);
+        Assert.AreEqual(Right, second.Focus);
+        AssertLaunchRenderedBeforeDismissal(left);
+        AssertLaunchRenderedBeforeDismissal(right);
     }
 
     [TestMethod, DataRow(false), DataRow(true)]

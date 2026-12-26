@@ -91,8 +91,7 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
         {
             var dismiss = ui.CaptureCardDismissal();
             // Creation occupies the launch slot even when the pane and notice stay unchanged.
-            if (alwaysApply || change is not
-                { TerminalView: TerminalViewTransition.Keep, Notice: NoticeTransition.Keep, Card: null })
+            if (alwaysApply || change is not { TerminalView: TerminalViewTransition.Keep, Notice: NoticeTransition.Keep })
             {
                 try { ui.Apply(change); }
                 catch

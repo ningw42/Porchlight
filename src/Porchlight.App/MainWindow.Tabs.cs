@@ -78,15 +78,10 @@ public sealed partial class MainWindow
 
     void CreateSpaceRequested(MachineSpaceGroup group)
     {
-        if (updatingSelection || MachineGroup(group.Machine.Id) != group) return;
-        operations.CreateSpace(group.Machine.Id);
+        if (MachineGroup(group.Machine.Id) == group) operations.CreateSpace(group.Machine.Id);
     }
 
-    void AddTabClicked(TabView sender, object args)
-    {
-        if (updatingSelection || !ReferenceEquals(sender, TerminalTabs)) return;
-        operations.CreateTab();
-    }
+    void AddTabClicked(TabView sender, object args) => operations.CreateTab();
 
     void TerminalCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs e)
     {
