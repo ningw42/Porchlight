@@ -39,6 +39,17 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
     WindowSelection? ActiveSelection => rendering ? null : ConnectedSelection;
     WindowSelection? LaunchSelection => !ui.IsClosing && ui.SettingsReady ? getSelection() : null;
 
+    public bool CanReconnectMachine(MachineId machine) =>
+        ConnectedSelection is { } selection && selection.CanReconnectMachine(machine);
+
+    public void ReconnectMachine(MachineId machine)
+    {
+        if (ActiveSelection is not { } selection || !selection.CanReconnectMachine(machine)) return;
+        rendering = true;
+        try { Apply(selection, selection.BeginReconnectMachine(machine)); }
+        finally { rendering = false; }
+    }
+
     WindowSelection? SpaceCreationTarget(MachineId machine) =>
         LaunchSelection is { } selection && selection.CanCreateSpace(machine) ? selection : null;
 

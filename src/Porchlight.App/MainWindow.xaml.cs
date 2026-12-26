@@ -517,8 +517,7 @@ public sealed partial class MainWindow : Window, WindowUI
 
     void ReconnectRequested(MachineSpaceGroup group)
     {
-        if (closing || !Connected) return;
-        Apply(selection.BeginReconnectMachine(group.Machine.Id));
+        if (MachineGroup(group.Machine.Id) == group) operations.ReconnectMachine(group.Machine.Id);
     }
 
     void SpaceSelectionRequested(MachineSpaceGroup group, SpaceId space, bool selected)
@@ -586,7 +585,7 @@ public sealed partial class MainWindow : Window, WindowUI
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
         {
             group.CanCreateSpace = operations.CanCreateSpace(group.Machine.Id);
-            group.CanReconnect = !closing && selection.CanReconnectMachine(group.Machine.Id);
+            group.CanReconnect = operations.CanReconnectMachine(group.Machine.Id);
         }
         TerminalTabs.IsAddTabButtonVisible = operations.CanCreateTab;
     }
