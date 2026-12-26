@@ -76,21 +76,16 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
 
-    bool CanCreateSpace(MachineId machine) => SettingsReady && selection.CanCreateSpace(machine);
-    SpaceId? NewTabTarget => SettingsReady && SelectedSpace is { } space && selection.CanCreateTab(space.Id) ? space.Id : null;
-
     void CreateSpaceRequested(MachineSpaceGroup group)
     {
-        if (!CanCreateSpace(group.Machine.Id)) return;
-        Apply(selection.BeginCreateSpace(group.Machine.Id));
-        DismissCard();
+        if (updatingSelection || MachineGroup(group.Machine.Id) != group) return;
+        operations.CreateSpace(group.Machine.Id);
     }
 
     void AddTabClicked(TabView sender, object args)
     {
-        if (NewTabTarget is not { } space) return;
-        Apply(selection.BeginCreateTab(space));
-        DismissCard();
+        if (updatingSelection || !ReferenceEquals(sender, TerminalTabs)) return;
+        operations.CreateTab();
     }
 
     void TerminalCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs e)

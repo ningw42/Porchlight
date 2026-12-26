@@ -261,6 +261,7 @@ sealed class RecordingWindowUI : WindowUI
 {
     public List<string> Events { get; } = [];
     public bool IsClosing { get; set; }
+    public bool SettingsReady { get; set; } = true;
     public List<WindowTransition> Changes { get; } = [];
     public object? Card { get; set; }
     public Action? Deferred { get; private set; }
