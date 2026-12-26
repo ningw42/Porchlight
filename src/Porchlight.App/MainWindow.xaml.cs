@@ -49,9 +49,9 @@ public sealed partial class MainWindow : Window, WindowUI
         AppWindow.MoveAndResize(new RectInt32(
             area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
 
-        operations = new(this, roster, () => selection);
+        operations = new(this, roster, () => selection, () => notifications);
         InitializeComponent();
-        inApp = new(NoticeHost, PaneHost);
+        inApp = new(NoticeHost, PaneHost, operations);
         TerminalArea.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
         sidebarOpen = SidebarToggle.IsChecked == true;
@@ -71,7 +71,7 @@ public sealed partial class MainWindow : Window, WindowUI
         appTheme.Attach(this, SyncTerminalOptions);
         Activated += (_, e) =>
         {
-            if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveActivationClick();
+            if (e.WindowActivationState == WindowActivationState.PointerActivated) inApp.PreserveNoticePress();
             mainActive = e.WindowActivationState != WindowActivationState.Deactivated;
             terminalViewHost?.Activate(mainActive);
             cardView?.Activate(mainActive);
@@ -116,7 +116,8 @@ public sealed partial class MainWindow : Window, WindowUI
             openMultiplexer = DesktopApp.ParseMultiplexer(parsed, parsed.BackendArguments);
             storageRoot = SettingsHost.Resolve(parsed);
             system = parsed.NoNotifications ? null : parsed.NotificationLog is { } path
-                ? new RecordedNotificationChannel(path) : new WindowsNotificationChannel(DispatcherQueue);
+                ? new RecordedNotificationChannel(path)
+                : new WindowsNotificationChannel(DispatcherQueue, id => operations.ActivateNotice(id, fromBackground: true));
             options = parsed;
         }
         catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or ArgumentException)
@@ -131,7 +132,6 @@ public sealed partial class MainWindow : Window, WindowUI
         var dispatcher = DispatcherQueue;
         multiplexer = openMultiplexer();
         notifications = NotificationCenter.Deferred(multiplexer, inApp, system, action => dispatcher.TryEnqueue(action.Invoke));
-        notifications.Activated += ActivateNotification;
         SyncNotifications();
         DispatcherQueueHandler? handler = null;
         refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
@@ -263,12 +263,14 @@ public sealed partial class MainWindow : Window, WindowUI
     // Finish dispatching Enter on the active space before a terminal can receive it.
     void WindowUI.AfterInput(Action action) => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, action.Invoke);
 
-    Action? WindowUI.CaptureCardDismissal()
+    Func<bool>? WindowUI.CaptureCardDismissal()
     {
         var coveredBy = cardView;
         return coveredBy == null ? null : () =>
         {
-            if (!closing && cardView == coveredBy) DismissCard();
+            if (closing || cardView != coveredBy) return false;
+            DismissCard();
+            return true;
         };
     }
 

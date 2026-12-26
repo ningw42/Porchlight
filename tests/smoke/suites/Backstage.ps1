@@ -47,6 +47,26 @@ function CheckGroupHeader($name) {
     })
 }
 
+# The pane breadcrumb leads to the child's origin, not the pane covered by the card.
+$Startup = 'Default'
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t76'} }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t85'; resizeCount=0})
+    ActivateFixtureWindow
+} -Test {
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'sibling picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    SendFixtureKey $root Enter
+    CheckCard t85
+    $state.auxiliary.expectDetach = $true
+    AuthorizeAttach t76
+    InvokeButton Crumb-session/core-local/t76
+    CheckScope core-local Work $localWork t76
+    CheckTerminalFocus t76
+    [void](WaitFor 'pane breadcrumb dismissed the card' { !(FindId BackstageCard) -and !$state.auxiliary.activeAddress })
+}
+
 # A selected terminal follows a layout edit. Both spaces still have live children, but only the new one owns the deck.
 $Startup = 'Select'
 Invoke-SmokeFixture -Instant -BeforeConnect {

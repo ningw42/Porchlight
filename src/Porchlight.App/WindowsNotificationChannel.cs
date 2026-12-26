@@ -10,7 +10,7 @@ using Windows.Win32.Media.Audio;
 
 namespace Porchlight.App;
 
-internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : ISystemNotificationChannel
+internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher, Action<TerminalSessionId> activate) : ISystemNotificationChannel
 {
     static readonly TimeSpan removalTimeout = TimeSpan.FromSeconds(2);
     readonly string instance = Guid.NewGuid().ToString("N");
@@ -19,7 +19,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     AppNotificationManager? manager;
     volatile bool closing;
 
-    public event Action<TerminalSessionId>? Activated;
+    Action<TerminalSessionId>? onActivated = activate;
 
     Task Queue(Func<Task> command)
     {
@@ -91,7 +91,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
                 !string.IsNullOrWhiteSpace(raw))
             {
                 var target = new TerminalSessionId(raw);
-                dispatcher.TryEnqueue(() => { if (!closing) Activated?.Invoke(target); });
+                dispatcher.TryEnqueue(() => onActivated?.Invoke(target));
             }
         }
         catch (Exception) { /* Ignore an unreadable activation or a dispatcher already shutting down. */ }
@@ -115,6 +115,7 @@ internal sealed class WindowsNotificationChannel(DispatcherQueue dispatcher) : I
     public async ValueTask DisposeAsync()
     {
         closing = true;
+        onActivated = null;
         if (pending == null) return;
         // Supersede queued per-toast removals with one group cleanup before unregistering.
         var cleanup = Queue(async () =>

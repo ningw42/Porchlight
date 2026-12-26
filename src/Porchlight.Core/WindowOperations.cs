@@ -10,10 +10,15 @@ public interface WindowUI
     bool IsClosing { get; }
     bool SettingsReady { get; }
     void Apply(WindowTransition change);
+    void ShowSessionUnavailable(bool visible);
+    void BringToForeground();
+    bool IsActive { get; }
+    TerminalSessionId? ReadyPane { get; }
+    void FocusPane(TerminalSessionId session);
     // Remember native focus so a delayed close handoff can detect intervening user focus changes.
     void CaptureCloseFocus();
-    // Return a dismissal for this card instance only, or null if nothing covers the pane.
-    Action? CaptureCardDismissal();
+    // Null when uncovered. Return true only if this card was dismissed, handing off focus when active.
+    Func<bool>? CaptureCardDismissal();
     // Queue once on this window after the current input finishes dispatching; never run inline.
     void AfterInput(Action action);
     bool? MachineGroupExpanded(MachineId id);
@@ -27,8 +32,11 @@ public interface WindowUI
     Action? CaptureTerminalFocus();
 }
 
-public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<WindowSelection?> getSelection)
+public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<WindowSelection?> getSelection,
+    Func<NotificationCenter?> getNotifications)
 {
+    public const string StaleSessionNotice = "That terminal is no longer available.";
+
     bool rendering;
     long navigationVersion;
 
@@ -116,6 +124,61 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
         ApplyAndDismissCard(selection, selection.ChooseTab(target.Tab));
     }
 
+    public void DismissNotice(AgentAttention notice)
+    {
+        if (!ui.IsClosing) getNotifications()?.Dismiss(notice);
+    }
+
+    public void ActivateNotice(TerminalSessionId session, bool fromBackground = false)
+    {
+        if (ui.IsClosing || getNotifications() is not { } center) return;
+        if (rendering) center.DeferDelivery(ui.AfterInput);
+        center.Activate(session, () => SelectPane(session, fromBackground));
+    }
+
+    void ShowUnavailable(bool fromBackground)
+    {
+        if (ui.IsClosing) return;
+        if (getSelection()?.HasLiveConnection == true) ui.ShowSessionUnavailable(true);
+        if (fromBackground) ui.BringToForeground();
+    }
+
+    public void SelectPane(TerminalSessionId session) => SelectPane(session, fromBackground: false);
+
+    void SelectPane(TerminalSessionId session, bool fromBackground)
+    {
+        if (rendering || ui.IsClosing) return;
+        if (getSelection() is not { } selection || !selection.CanFocusPane(session))
+        {
+            ShowUnavailable(fromBackground);
+            return;
+        }
+        var change = selection.FocusPane(session);
+        if (change.Snapshot.FindPlacement(session) is not { } placement)
+        {
+            // The target vanished during the fold. Render only the automatic change.
+            rendering = true;
+            try { Apply(selection, change); }
+            finally { rendering = false; }
+            ShowUnavailable(fromBackground);
+            return;
+        }
+        var handoff = ApplyAndDismissCard(selection, change, alwaysApply: true);
+        if (ui.IsClosing) return;
+        ui.ShowSessionUnavailable(false);
+        SetMachineGroupExpanded(placement.Machine.Id, true);
+        // A covered mount suppresses normal focus. If Apply already retired the card,
+        // the explicit dismissal couldn't hand focus to the ready or still-attaching pane.
+        bool focus = !ui.IsActive ? fromBackground : handoff switch {
+            CardHandoff.Dismissed => false,
+            CardHandoff.Missed => true,
+            _ => fromBackground || ui.ReadyPane == session
+        };
+        // A synchronous activation must never start watching the outgoing pane.
+        if (fromBackground) ui.BringToForeground();
+        if (focus && !ui.IsClosing) ui.FocusPane(session);
+    }
+
     static bool IsOnSelectedStrip(WindowSelection selection, TabTarget target) =>
         IsSelectedSpace(selection, target.Machine, target.Space) &&
         selection.Snapshot.FindTab(target.Tab)?.SpaceId == target.Space;
@@ -133,7 +196,9 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
         }
     }
 
-    void ApplyAndDismissCard(WindowSelection selection, WindowTransition change,
+    enum CardHandoff { None, Dismissed, Missed }
+
+    CardHandoff ApplyAndDismissCard(WindowSelection selection, WindowTransition change,
         bool afterInput = false, bool alwaysApply = false)
     {
         // A newer request supersedes even a queued dismissal if its own render fails.
@@ -142,15 +207,16 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
         try
         {
             var dismiss = ui.CaptureCardDismissal();
-            // Creation occupies the launch slot even when the pane and notice stay unchanged.
+            // Creation changes availability; exact pane jumps also repaint on reselection.
             if (alwaysApply || change is not { TerminalView: TerminalViewTransition.Keep, Notice: NoticeTransition.Keep })
                 Apply(selection, change);
-            if (dismiss == null) return;
-            if (!afterInput) dismiss();
-            else ui.AfterInput(() =>
+            if (dismiss == null) return CardHandoff.None;
+            if (!afterInput) return dismiss() ? CardHandoff.Dismissed : CardHandoff.Missed;
+            ui.AfterInput(() =>
             {
                 if (version == navigationVersion && ActiveSelection != null) dismiss();
             });
+            return CardHandoff.None;
         }
         finally { rendering = false; }
     }

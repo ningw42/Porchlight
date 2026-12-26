@@ -66,8 +66,11 @@ public sealed partial class WindowSelection
                 snapshot.FindPlacement(Pane)?.Tab.Id == Tab) Follow = true;
         }
 
-        public bool NeedsRenewal(MachineSnapshot? executor) =>
-            executor?.DroppedRevision > revision || executor?.AddedRevision > revision;
+        public bool NeedsRenewal(MultiplexerSnapshot snapshot) =>
+            NeedsRenewal(snapshot.FindMachine(Machine)) || NeedsRenewal(snapshot.FindMachine(Executor));
+
+        public bool NeedsRenewal(MachineSnapshot? route) =>
+            route?.DroppedRevision > revision || route?.AddedRevision > revision;
 
         public bool Disowned(MultiplexerSnapshot snapshot) => layout.Panes().Any(id =>
             snapshot.IsDisowned(id) || snapshot.FindBackstage(id) != null ||

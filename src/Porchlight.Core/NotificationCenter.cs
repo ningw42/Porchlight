@@ -7,7 +7,6 @@ namespace Porchlight.Core;
 /// <summary>Routes notifications synchronously on the owning UI thread.</summary>
 public sealed class NotificationCenter : IAsyncDisposable
 {
-    public const string StaleSessionNotice = "That terminal is no longer available.";
     readonly IMultiplexer multiplexer;
     readonly IInAppNotificationChannel inApp;
     readonly ISystemNotificationChannel? system;
@@ -23,11 +22,9 @@ public sealed class NotificationCenter : IAsyncDisposable
     readonly Dictionary<TerminalSessionId, AttentionKind> toasts = [];
     TerminalSessionId? viewed;
     readonly Queue<Action> deliveries = [];
-    bool draining, renderPending, ended;
+    bool draining, deferred, renderPending, ended;
     Task? disposal;
     List<Exception>? failures;
-
-    public event Action<NotificationActivation>? Activated;
 
     public NotificationCenter(IMultiplexer multiplexer, IInAppNotificationChannel inApp,
         ISystemNotificationChannel? system = null, NotificationOptions? options = null, Action<Action>? postTurn = null)
@@ -37,9 +34,6 @@ public sealed class NotificationCenter : IAsyncDisposable
         this.system = system;
         this.postTurn = postTurn;
         rules = options ?? NotificationOptions.Default;
-        inApp.Activated += ActivateInApp;
-        inApp.Dismissed += Dismiss;
-        if (system != null) system.Activated += ActivateBackground;
     }
 
     public static NotificationCenter Deferred(IMultiplexer multiplexer, IInAppNotificationChannel inApp,
@@ -265,25 +259,31 @@ public sealed class NotificationCenter : IAsyncDisposable
         toasts.Clear();
     }
 
-    void Dismiss(AgentAttention notice) => Enqueue(() =>
+    // Hold the entire FIFO, not just the click that interrupted a window render.
+    internal void DeferDelivery(Action<Action> afterInput)
     {
-        if (!newestFirst.Any(n => ReferenceEquals(n, notice))) return;
+        if (deferred || disposal != null) return;
+        deferred = true;
+        afterInput(() =>
+        {
+            deferred = false;
+            Drain();
+        });
+    }
+
+    internal void Dismiss(AgentAttention notice) => Enqueue(() =>
+    {
+        if (disposal != null || !newestFirst.Any(n => ReferenceEquals(n, notice))) return;
         Withdraw(notice.SessionId);
         Render([]);
     });
 
-    void ActivateInApp(TerminalSessionId id) => Activate(id, false);
-    void ActivateBackground(TerminalSessionId id) => Activate(id, true);
-
-    void Activate(TerminalSessionId id, bool fromBackground) => Enqueue(() =>
+    internal void Activate(TerminalSessionId id, Action deliver) => Enqueue(() =>
     {
+        if (disposal != null) return;
         Withdraw(id);
         Attempt(() => Render([]));
-        if (disposal != null) return;
-        var snapshot = multiplexer.CurrentSnapshot;
-        Activated?.Invoke(snapshot.Connection == ConnectionState.Connected && snapshot.FindPlacement(id) != null
-            ? new NotificationActivation.Navigate(id, fromBackground)
-            : new NotificationActivation.Unavailable(StaleSessionNotice, fromBackground));
+        if (disposal == null) deliver();
     });
 
     void Attempt(Action action)
@@ -295,11 +295,16 @@ public sealed class NotificationCenter : IAsyncDisposable
     void Enqueue(Action action)
     {
         deliveries.Enqueue(action);
-        if (draining) return;
+        Drain();
+    }
+
+    void Drain()
+    {
+        if (draining || deferred) return;
         draining = true;
         try
         {
-            while (deliveries.TryDequeue(out var next)) Attempt(next);
+            while (!deferred && deliveries.TryDequeue(out var next)) Attempt(next);
             if (failures is [var failure]) ExceptionDispatchInfo.Throw(failure);
             if (failures != null) throw new AggregateException(failures);
         }
@@ -313,11 +318,9 @@ public sealed class NotificationCenter : IAsyncDisposable
             // Publish one completion before any callback can reenter during cleanup.
             var cleanup = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
             disposal = cleanup.Task.Unwrap();
-            inApp.Activated -= ActivateInApp;
-            inApp.Dismissed -= Dismiss;
-            if (system != null) system.Activated -= ActivateBackground;
             if (!ended) Seal();
             deliveries.Clear();
+            deferred = false; // Shutdown cannot depend on a later dispatcher turn.
             Enqueue(() => cleanup.SetResult(DisposeChannels()));
         }
         return new(disposal);
