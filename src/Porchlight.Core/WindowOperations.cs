@@ -10,6 +10,8 @@ public interface WindowUI
     bool IsClosing { get; }
     bool SettingsReady { get; }
     void Apply(WindowTransition change);
+    // Remember native focus so a delayed close handoff can detect intervening user focus changes.
+    void CaptureCloseFocus();
     // Return a dismissal for this card instance only, or null if nothing covers the pane.
     Action? CaptureCardDismissal();
     // Queue once on this window after the current input finishes dispatching; never run inline.
@@ -30,10 +32,11 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
     bool rendering;
     long navigationVersion;
 
-    WindowSelection? ActiveSelection => !ui.IsClosing && !rendering &&
+    WindowSelection? ConnectedSelection => !ui.IsClosing &&
         getSelection() is { Snapshot.Connection: ConnectionState.Connected } selection ? selection : null;
 
     // Apply queries availability while rendering; only execution rejects render feedback.
+    WindowSelection? ActiveSelection => rendering ? null : ConnectedSelection;
     WindowSelection? LaunchSelection => !ui.IsClosing && ui.SettingsReady ? getSelection() : null;
 
     WindowSelection? SpaceCreationTarget(MachineId machine) =>
@@ -58,6 +61,29 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
         ApplyAndDismissCard(selection, selection.BeginCreateTab(space), alwaysApply: true);
     }
 
+    WindowSelection? CloseTarget(TabTarget target) =>
+        SelectionWithTab(target) is { } selection && selection.CanCloseTab(target.Tab) ? selection : null;
+
+    public bool CanCloseTab(TabTarget target) => CloseTarget(target) != null;
+
+    public void CloseCurrentTab()
+    {
+        if (ActiveSelection is { Machine: { } machine, Space: { } space, Tab: { } tab })
+            CloseTab(new(machine, space, tab));
+    }
+
+    public void CloseTab(TabTarget target)
+    {
+        if (rendering || CloseTarget(target) is not { } selection) return;
+        rendering = true;
+        try
+        {
+            if (selection.Tab == target.Tab) ui.CaptureCloseFocus();
+            Apply(selection, selection.BeginCloseTab(target.Tab));
+        }
+        finally { rendering = false; }
+    }
+
     public void SelectSpace(MachineId machine, SpaceId space)
     {
         if (ActiveSelection is not { } selection || selection.Snapshot.FindSpace(space)?.MachineId != machine) return;
@@ -68,18 +94,32 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
 
     public void DeselectSpace(MachineId machine, SpaceId space)
     {
-        if (SelectionIn(machine, space) is { } selection) ApplyAndDismissCard(selection, selection.EnterSpace(machine));
+        if (!rendering && SelectionIn(machine, space) is { } selection)
+            ApplyAndDismissCard(selection, selection.EnterSpace(machine));
     }
 
     public void SelectTab(TabTarget target)
     {
-        var (machine, space, tab) = target;
-        if (SelectionIn(machine, space) is not { } selection || selection.Snapshot.FindTab(tab)?.SpaceId != space) return;
-        ApplyAndDismissCard(selection, selection.ChooseTab(tab));
+        if (rendering || SelectionWithTab(target) is not { } selection) return;
+        ApplyAndDismissCard(selection, selection.ChooseTab(target.Tab));
     }
 
+    WindowSelection? SelectionWithTab(TabTarget target) =>
+        SelectionIn(target.Machine, target.Space) is { } selection &&
+        selection.Snapshot.FindTab(target.Tab)?.SpaceId == target.Space ? selection : null;
+
     WindowSelection? SelectionIn(MachineId machine, SpaceId space) =>
-        ActiveSelection is { } selection && selection.Machine == machine && selection.Space == space ? selection : null;
+        ConnectedSelection is { } selection && selection.Machine == machine && selection.Space == space ? selection : null;
+
+    void Apply(WindowSelection selection, WindowTransition change)
+    {
+        try { ui.Apply(change); }
+        catch
+        {
+            selection.RestoreUnappliedNavigation(change);
+            throw;
+        }
+    }
 
     void ApplyAndDismissCard(WindowSelection selection, WindowTransition change,
         bool afterInput = false, bool alwaysApply = false)
@@ -92,14 +132,7 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
             var dismiss = ui.CaptureCardDismissal();
             // Creation occupies the launch slot even when the pane and notice stay unchanged.
             if (alwaysApply || change is not { TerminalView: TerminalViewTransition.Keep, Notice: NoticeTransition.Keep })
-            {
-                try { ui.Apply(change); }
-                catch
-                {
-                    selection.RestoreUnappliedNavigation(change);
-                    throw;
-                }
-            }
+                Apply(selection, change);
             if (dismiss == null) return;
             if (!afterInput) dismiss();
             else ui.AfterInput(() =>

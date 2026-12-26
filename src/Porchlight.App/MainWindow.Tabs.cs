@@ -11,6 +11,8 @@ public sealed partial class MainWindow
     TabViewItem[] shownTabs = [], previousStrip = [];
     object? closeFocus;
 
+    void WindowUI.CaptureCloseFocus() => closeFocus = WindowFocusMarker();
+
     // A title change must not replace the native tab or steal keyboard focus.
     void ShowTerminalTabs(MultiplexerSnapshot snapshot, SpaceSnapshot? space)
     {
@@ -36,7 +38,7 @@ public sealed partial class MainWindow
             next[i] = tab;
             var session = snapshot.Sessions[item.Layout.FirstPane()];
             ProgramIcon.SetTab(tab, session, agents.Contains(session.Id));
-            tab.IsClosable = selection.CanCloseTab(item.Id);
+            tab.IsClosable = operations.CanCloseTab(target);
             if (!Equals(tab.Header, item.Title)) tab.Header = item.Title;
             if (AutomationProperties.GetName(tab) != item.AccessibleLabel)
             {
@@ -85,9 +87,8 @@ public sealed partial class MainWindow
 
     void TerminalCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs e)
     {
-        if (updatingSelection || closing || !shownTabs.Contains(e.Tab) ||
-            e.Tab.Tag is not TabTarget { Tab: var id } || !selection.CanCloseTab(id)) return;
-        if (selection.Tab == id) closeFocus = WindowFocusMarker();
-        Apply(selection.BeginCloseTab(id));
+        if (updatingSelection || !ReferenceEquals(sender, TerminalTabs) || !shownTabs.Contains(e.Tab) ||
+            e.Tab.Tag is not TabTarget target) return;
+        operations.CloseTab(target);
     }
 }
