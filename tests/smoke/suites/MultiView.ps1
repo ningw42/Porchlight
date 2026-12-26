@@ -86,6 +86,11 @@ foreach ($instant in $false,$true) {
             CommitTerminal $localWork t76
             CommitTerminal $localWork t74
             FocusFixturePane t74
+            # Toggling the sidebar while typing must preserve the uncovered pane, just like a card.
+            ToggleSidebarWithPane
+            CheckTerminalFocus t74
+            ToggleSidebarWithPane
+            CheckTerminalFocus t74
             $paneText = WaitForTerminalText PaneHost $root 'Fixture t74'
             $original = $paneText.DocumentRange.GetEnclosingElement()
             CheckZoom $paneText $state.roots.t74 $state.roots.t76 -WhileZoomed {

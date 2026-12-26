@@ -49,12 +49,15 @@ public sealed partial class MainWindow : Window, WindowUI
         AppWindow.MoveAndResize(new RectInt32(
             area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
 
-        operations = new(this);
+        operations = new(this, roster);
         InitializeComponent();
         inApp = new(NoticeHost, PaneHost);
         TerminalArea.SizeChanged += (_, e) =>
             NoticeHost.Width = Math.Clamp(e.NewSize.Width - NoticeHost.Margin.Left - NoticeHost.Margin.Right, 0, 344);
-        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = cardView != null && e.FocusState != FocusState.Keyboard ? FocusedTerminalView() : null;
+        sidebarOpen = SidebarToggle.IsChecked == true;
+        SidebarToggle.Checked += SidebarToggled;
+        SidebarToggle.Unchecked += SidebarToggled;
+        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = e.FocusState != FocusState.Keyboard ? FocusedTerminalView() : null;
         SidebarToggle.LostFocus += (_, _) => typingBeforeToggle = null;
         SidebarToggle.PreviewKeyDown += (_, _) => typingBeforeToggle = null;
         SpacesMode.CaptureFocus = AgentsMode.CaptureFocus = CaptureFocusBeforeSegmentSelection;
@@ -237,7 +240,7 @@ public sealed partial class MainWindow : Window, WindowUI
     }
 
     void UpdatePaneStatus(bool oneShot = false) => PaneStatusHost.Visibility =
-        (oneShot || (card == null && statusScope != StatusScope.Sidebar)) && SidebarToggle.IsChecked != true
+        (oneShot || (card == null && statusScope != StatusScope.Sidebar)) && !sidebarOpen
             ? Visibility.Visible : Visibility.Collapsed;
 
     void ShowLayoutWarning(string? warning)
@@ -254,6 +257,7 @@ public sealed partial class MainWindow : Window, WindowUI
     }
 
     bool WindowUI.IsClosing => closing;
+    MultiplexerSnapshot WindowUI.Snapshot => shown;
 
     Action? CaptureFocusBeforeSegmentSelection()
     {
@@ -268,7 +272,7 @@ public sealed partial class MainWindow : Window, WindowUI
 
     Action? WindowUI.CaptureTerminalFocus()
     {
-        var focused = FocusedTerminalView();
+        var focused = activationFocus ?? FocusedTerminalView();
         return focused == null ? null : () => RestorePaneFocus(focused);
     }
 
@@ -302,7 +306,9 @@ public sealed partial class MainWindow : Window, WindowUI
     }
 
     readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
-    PaneConnection? typingBeforeToggle;
+    // The layout target, even while the toggle is reporting a new choice or the slot is still sliding.
+    bool sidebarOpen;
+    PaneConnection? typingBeforeToggle, activationFocus;
     Storyboard? sidebarAnimation;
     enum InstantCollapse { None, SubmitResize, Reveal }
     InstantCollapse instantCollapse;
@@ -310,18 +316,39 @@ public sealed partial class MainWindow : Window, WindowUI
     void LayoutSizeChanged(object sender, SizeChangedEventArgs e)
     {
         Sidebar.Width = Math.Min(280, e.NewSize.Width / 2);
-        if (e.NewSize.Width < 800 && (e.PreviousSize.Width == 0 || e.PreviousSize.Width >= 800))
-            SidebarToggle.IsChecked = false;
+        if (sidebarOpen && e.NewSize.Width < 800 && (e.PreviousSize.Width == 0 || e.PreviousSize.Width >= 800))
+            ReflectSidebar(false);
         UpdateSidebar();
     }
 
     void SidebarToggled(object sender, RoutedEventArgs e)
     {
-        if (SidebarSlot?.IsLoaded != true) return;
-        UpdatePaneStatus();
-        UpdateSidebar(toggled: true);
-        RestorePaneFocus(typingBeforeToggle);
+        if (SidebarToggle.IsChecked == sidebarOpen) return;
+        // Only the activation that moved focus to this button may use its pre-activation marker.
+        activationFocus = typingBeforeToggle;
         typingBeforeToggle = null;
+        try { operations.SetSidebarOpen(SidebarToggle.IsChecked == true); }
+        finally
+        {
+            activationFocus = null;
+            // WinUI toggles before raising the event. Undo a rejected request, including the tab-strip bindings.
+            if (SidebarToggle.IsChecked != sidebarOpen) SidebarToggle.IsChecked = sidebarOpen;
+        }
+    }
+
+    bool WindowUI.IsSidebarOpen => sidebarOpen;
+
+    void WindowUI.ShowSidebar(bool open)
+    {
+        ReflectSidebar(open);
+        UpdateSidebar(toggled: true);
+    }
+
+    void ReflectSidebar(bool open)
+    {
+        sidebarOpen = open;
+        SidebarToggle.IsChecked = open;
+        UpdatePaneStatus();
     }
 
     void UpdateSidebar(bool toggled = false)
@@ -331,7 +358,7 @@ public sealed partial class MainWindow : Window, WindowUI
             CompositionTarget.Rendering -= FinishInstantCollapse;
             instantCollapse = InstantCollapse.None;
         }
-        bool open = SidebarToggle.IsChecked == true;
+        bool open = sidebarOpen;
         double from = SidebarSlot.ActualWidth, to = open ? Sidebar.Width : 0;
         if (sidebarAnimation is { } previous)
         {
@@ -452,6 +479,7 @@ public sealed partial class MainWindow : Window, WindowUI
             if (!existing.TryGetValue(machine.Id, out var group))
             {
                 group = new MachineSpaceGroup();
+                group.ExpansionRequested += operations.SetMachineGroupExpanded;
                 group.SpaceChanged += SpaceChanged;
                 group.SpaceInvoked += () =>
                 {
@@ -477,8 +505,12 @@ public sealed partial class MainWindow : Window, WindowUI
         }
     }
 
-    void ExpandMachine(MachineId id) =>
-        MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == id)?.Expand();
+    MachineSpaceGroup? MachineGroup(MachineId id) =>
+        MachineGroups.Children.Cast<MachineSpaceGroup>().FirstOrDefault(g => g.Machine.Id == id);
+
+    bool? WindowUI.MachineGroupExpanded(MachineId id) => MachineGroup(id)?.IsExpanded;
+    void WindowUI.ShowMachineGroup(MachineId id, bool expanded) => MachineGroup(id)?.ShowExpansion(expanded);
+    void ExpandMachine(MachineId id) => MachineGroup(id)?.ShowExpansion(true);
 
     void ReconnectRequested(MachineSpaceGroup group)
     {
@@ -557,6 +589,7 @@ public sealed partial class MainWindow : Window, WindowUI
     {
         if (TerminalTabs == null || SettingsButton == null) return;
         SettingsButton.IsEnabled = SettingsReady;
+        SidebarToggle.IsEnabled = operations.CanSetSidebarOpen;
         SidebarMode.IsEnabled = operations.CanSelectSidebarMode;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;

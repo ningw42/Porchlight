@@ -4,7 +4,7 @@
   <Grid SizeChanged="LayoutSizeChanged" RowDefinitions="Auto,*">
     <Grid x:Name="AppTitleBar" ColumnDefinitions="Auto,*,Auto,Auto" AutomationProperties.Name="Window title bar">
       <Grid MinWidth="{x:Bind SidebarSlot.Width, Mode=OneWay}" ColumnDefinitions="Auto,*">
-        <ToggleButton x:Name="SidebarToggle" IsChecked="True" Checked="SidebarToggled" Unchecked="SidebarToggled" Width="28" Height="28" Margin="4,8,4,0" Padding="0" HorizontalAlignment="Left" VerticalAlignment="Top"
+        <ToggleButton x:Name="SidebarToggle" IsChecked="True" Width="28" Height="28" Margin="4,8,4,0" Padding="0" HorizontalAlignment="Left" VerticalAlignment="Top"
                       HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="{ThemeResource TabViewButtonBackground}"
                       BorderThickness="{ThemeResource TabViewButtonBorderThickness}" BorderBrush="{ThemeResource TabViewButtonBorderBrush}"
                       AutomationProperties.Name="Spaces and agents sidebar" ToolTipService.ToolTip="Show or hide the sidebar">
