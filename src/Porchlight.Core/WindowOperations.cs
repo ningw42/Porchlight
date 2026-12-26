@@ -8,6 +8,7 @@ public readonly record struct TabTarget(MachineId Machine, SpaceId Space, TabId 
 public interface WindowUI
 {
     bool IsClosing { get; }
+    bool SettingsReady { get; }
     void Apply(WindowTransition change);
     // Return a dismissal for this card instance only, or null if nothing covers the pane.
     Action? CaptureCardDismissal();
@@ -32,30 +33,56 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
     WindowSelection? ActiveSelection => !ui.IsClosing && !rendering &&
         getSelection() is { Snapshot.Connection: ConnectionState.Connected } selection ? selection : null;
 
+    // Apply queries availability while rendering; only execution rejects render feedback.
+    WindowSelection? LaunchSelection => !ui.IsClosing && ui.SettingsReady ? getSelection() : null;
+
+    WindowSelection? SpaceCreationTarget(MachineId machine) =>
+        LaunchSelection is { } selection && selection.CanCreateSpace(machine) ? selection : null;
+
+    public bool CanCreateSpace(MachineId machine) => SpaceCreationTarget(machine) != null;
+
+    public void CreateSpace(MachineId machine)
+    {
+        if (rendering || SpaceCreationTarget(machine) is not { } selection) return;
+        ApplyAndDismissCard(selection, selection.BeginCreateSpace(machine), alwaysApply: true);
+    }
+
+    (WindowSelection Selection, SpaceId Space)? TabCreationTarget =>
+        LaunchSelection is { Space: { } space } selection && selection.CanCreateTab(space) ? (selection, space) : null;
+
+    public bool CanCreateTab => TabCreationTarget != null;
+
+    public void CreateTab()
+    {
+        if (rendering || TabCreationTarget is not (var selection, var space)) return;
+        ApplyAndDismissCard(selection, selection.BeginCreateTab(space), alwaysApply: true);
+    }
+
     public void SelectSpace(MachineId machine, SpaceId space)
     {
         if (ActiveSelection is not { } selection || selection.Snapshot.FindSpace(space)?.MachineId != machine) return;
         bool reselect = selection.Space == space;
         var change = reselect ? selection.ReselectSpace() : selection.EnterSpace(machine, space);
-        Navigate(selection, change, afterInput: reselect);
+        ApplyAndDismissCard(selection, change, afterInput: reselect);
     }
 
     public void DeselectSpace(MachineId machine, SpaceId space)
     {
-        if (SelectionIn(machine, space) is { } selection) Navigate(selection, selection.EnterSpace(machine));
+        if (SelectionIn(machine, space) is { } selection) ApplyAndDismissCard(selection, selection.EnterSpace(machine));
     }
 
     public void SelectTab(TabTarget target)
     {
         var (machine, space, tab) = target;
         if (SelectionIn(machine, space) is not { } selection || selection.Snapshot.FindTab(tab)?.SpaceId != space) return;
-        Navigate(selection, selection.ChooseTab(tab));
+        ApplyAndDismissCard(selection, selection.ChooseTab(tab));
     }
 
     WindowSelection? SelectionIn(MachineId machine, SpaceId space) =>
         ActiveSelection is { } selection && selection.Machine == machine && selection.Space == space ? selection : null;
 
-    void Navigate(WindowSelection selection, WindowTransition change, bool afterInput = false)
+    void ApplyAndDismissCard(WindowSelection selection, WindowTransition change,
+        bool afterInput = false, bool alwaysApply = false)
     {
         // A newer request supersedes even a queued dismissal if its own render fails.
         long version = ++navigationVersion;
@@ -63,7 +90,8 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
         try
         {
             var dismiss = ui.CaptureCardDismissal();
-            if (change is not { TerminalView: TerminalViewTransition.Keep, Notice: NoticeTransition.Keep, Card: null })
+            // Creation occupies the launch slot even when the pane and notice stay unchanged.
+            if (alwaysApply || change is not { TerminalView: TerminalViewTransition.Keep, Notice: NoticeTransition.Keep })
             {
                 try { ui.Apply(change); }
                 catch

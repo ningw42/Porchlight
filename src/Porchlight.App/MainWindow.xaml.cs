@@ -257,6 +257,7 @@ public sealed partial class MainWindow : Window, WindowUI
     }
 
     bool WindowUI.IsClosing => closing;
+    bool WindowUI.SettingsReady => SettingsReady;
     void WindowUI.Apply(WindowTransition change) => Apply(change);
 
     // Finish dispatching Enter on the active space before a terminal can receive it.
@@ -584,9 +585,9 @@ public sealed partial class MainWindow : Window, WindowUI
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
         foreach (var group in MachineGroups.Children.Cast<MachineSpaceGroup>())
         {
-            group.CanCreateSpace = CanCreateSpace(group.Machine.Id);
+            group.CanCreateSpace = operations.CanCreateSpace(group.Machine.Id);
             group.CanReconnect = !closing && selection.CanReconnectMachine(group.Machine.Id);
         }
-        TerminalTabs.IsAddTabButtonVisible = NewTabTarget != null;
+        TerminalTabs.IsAddTabButtonVisible = operations.CanCreateTab;
     }
 }
