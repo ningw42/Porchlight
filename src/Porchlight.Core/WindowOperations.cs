@@ -6,7 +6,7 @@ public enum SidebarMode { Spaces, Agents }
 public readonly record struct TabTarget(MachineId Machine, SpaceId Space, TabId Tab);
 
 // Guidance and Backstage failures can cover a retained notice without coming from it.
-public readonly record struct PaneStatus(NoticeTransition.Show? Source, NoticeTransition.Show? Retained)
+public readonly record struct PaneStatusNotice(NoticeTransition.Show? Source, NoticeTransition.Show? Retained)
 {
     public bool ShowsRetainedNotice => Source != null && ReferenceEquals(Source, Retained);
 }
@@ -16,7 +16,7 @@ public interface WindowUI
     bool IsClosing { get; }
     bool SettingsReady { get; }
     void ActivateSettings();
-    PaneStatus? VisiblePaneStatus { get; }
+    PaneStatusNotice? VisiblePaneStatus { get; }
     void ClearPaneStatus(bool clearNotice);
     void Apply(WindowTransition change);
     void ShowSessionUnavailable(bool visible);

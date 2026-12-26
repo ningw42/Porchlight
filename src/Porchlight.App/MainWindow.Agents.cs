@@ -44,20 +44,18 @@ public sealed partial class MainWindow
         else focusOnReady = (activeToken, WindowFocusMarker());
     }
 
-    NoticeTransition.Show? staleSessionNotice;
+    readonly NoticeTransition.Show staleSessionNotice = new(WindowOperations.StaleSessionNotice);
 
     void WindowUI.ShowSessionUnavailable(bool visible)
     {
         if (visible)
         {
-            windowNotice = staleSessionNotice = new(WindowOperations.StaleSessionNotice);
+            windowNotice = staleSessionNotice;
             ShowWindowNotice();
             UpdatePaneStatus(oneShot: true);
             return;
         }
-        if (staleSessionNotice is not { } stale) return;
-        staleSessionNotice = null;
-        ClearNotice(stale);
+        ClearNotice(staleSessionNotice);
     }
 
     void SyncNotifications()

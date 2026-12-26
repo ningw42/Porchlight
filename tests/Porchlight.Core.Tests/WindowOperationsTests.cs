@@ -263,23 +263,12 @@ sealed class RecordingWindowUI : WindowUI
     public bool IsClosing { get; set; }
     public bool SettingsReady { get; set; } = true;
     public void ActivateSettings() => Events.Add("settings");
-    public NoticeTransition.Show? WindowNotice { get; set; }
-    NoticeTransition.Show? displayedNotice;
-    public bool PaneStatusVisible { get; private set; }
-    public PaneStatus? VisiblePaneStatus => PaneStatusVisible ? new(displayedNotice, WindowNotice) : null;
-
-    public void ShowStatus(NoticeTransition.Show? source, bool inPane = true)
-    {
-        displayedNotice = WindowNotice = source;
-        PaneStatusVisible = inPane;
-    }
+    public PaneStatusNotice? VisiblePaneStatus { get; set; }
 
     public void ClearPaneStatus(bool clearNotice)
     {
-        if (clearNotice) WindowNotice = null;
-        displayedNotice = null;
-        PaneStatusVisible = false;
-        Events.Add("clear pane status");
+        VisiblePaneStatus = null;
+        Events.Add($"clear pane status {clearNotice}");
     }
 
     public List<WindowTransition> Changes { get; } = [];

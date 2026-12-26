@@ -45,16 +45,15 @@ public partial class WindowOperationsTests
         // Local guidance, a different notice and an earlier instance with identical copy.
         foreach (var source in new NoticeTransition.Show?[] { null, new("Program exited."), newer with { } })
         {
-            ui.ShowStatus(source);
-            ui.WindowNotice = newer;
+            ui.VisiblePaneStatus = new(source, newer);
             Invoke(operations, mapped, static window => window.DismissPaneStatus());
-            Assert.IsNull(ui.VisiblePaneStatus);
-            Assert.AreSame(newer, ui.WindowNotice);
+            Assert.AreEqual("clear pane status False", ui.Events.Single());
+            ui.Events.Clear();
         }
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
-    public void OneShotPaneStatusDismissalLeavesBackstageAndAgentAttentionAlone(bool mapped)
+    public void VisiblePaneStatusDismissalLeavesBackstageAndQueuedAgentAttentionAlone(bool mapped)
     {
         var mux = NavigationCatalog();
         using var selection = OpenSelection(mux);
@@ -65,18 +64,17 @@ public partial class WindowOperationsTests
         var ui = new RecordingWindowUI { Card = new() };
         var operations = ui.CreateOperations(selection, notifications: center);
         operations.SetSidebarOpen(false);
-        ui.ShowStatus(new(WindowOperations.StaleSessionNotice));
+        var stale = new NoticeTransition.Show(WindowOperations.StaleSessionNotice);
+        ui.VisiblePaneStatus = new(stale, stale);
         ui.Events.Clear();
 
         Invoke(operations, mapped, static window => window.DismissPaneStatus());
 
-        Assert.IsNull(ui.WindowNotice);
-        Assert.IsFalse(ui.PaneStatusVisible);
+        Assert.AreEqual("clear pane status True", ui.Events.Single());
         Assert.IsFalse(ui.IsSidebarOpen);
         Assert.IsNotNull(ui.Card);
         Assert.AreSame(queued, notices.View!.Top);
         Assert.IsEmpty(system.Withdrawals);
-        CollectionAssert.AreEqual(new[] { "clear pane status" }, ui.Events);
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
@@ -88,27 +86,22 @@ public partial class WindowOperationsTests
         var operations = ui.CreateOperations(selection);
         void Dismiss() => Invoke(operations, mapped, static window => window.DismissPaneStatus());
 
-        var hidden = new NoticeTransition.Show(WindowOperations.StaleSessionNotice);
-        ui.ShowStatus(hidden, inPane: false);
-        Dismiss();
-        Assert.AreSame(hidden, ui.WindowNotice);
+        Dismiss(); // No status is visible in the pane.
         Assert.IsEmpty(ui.Events);
 
         mux.Publish(MultiplexerSnapshot.Ended("Disconnected"));
         var disconnected = (NoticeTransition.Show)selection.Refresh().Notice;
         selection.Dispose();
-        ui.ShowStatus(disconnected);
+        ui.VisiblePaneStatus = new(disconnected, disconnected);
         Dismiss();
         Dismiss();
-        Assert.IsNull(ui.VisiblePaneStatus);
-        Assert.IsNull(ui.WindowNotice);
+        Assert.AreEqual("clear pane status True", ui.Events.Single());
 
-        ui.ShowStatus(disconnected);
+        ui.Events.Clear();
+        ui.VisiblePaneStatus = new(disconnected, disconnected);
         ui.IsClosing = true;
         Dismiss();
-        Assert.IsNotNull(ui.VisiblePaneStatus);
-        Assert.AreSame(disconnected, ui.WindowNotice);
-        CollectionAssert.AreEqual(new[] { "clear pane status" }, ui.Events);
+        Assert.IsEmpty(ui.Events);
         Assert.IsEmpty(mux.Requests);
     }
 }

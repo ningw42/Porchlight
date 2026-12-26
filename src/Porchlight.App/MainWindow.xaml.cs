@@ -243,8 +243,8 @@ public sealed partial class MainWindow : Window, WindowUI
 
     void DismissPaneStatusClicked(object sender, RoutedEventArgs e) => operations.DismissPaneStatus();
 
-    PaneStatus? WindowUI.VisiblePaneStatus =>
-        PaneStatusHost.Visibility == Visibility.Visible && PaneStatus.Text.Length != 0 && PaneStatus.Text == Status.Text
+    PaneStatusNotice? WindowUI.VisiblePaneStatus =>
+        PaneStatusHost.Visibility == Visibility.Visible && PaneStatus.Text.Length != 0
             ? new(displayedNotice, windowNotice) : null;
 
     void WindowUI.ClearPaneStatus(bool clearNotice)
