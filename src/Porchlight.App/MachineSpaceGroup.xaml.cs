@@ -12,11 +12,10 @@ public sealed partial class MachineSpaceGroup : UserControl
     internal MachineSnapshot Machine { get; private set; } = null!;
     internal bool IsExpanded { get; private set; }
     internal event Action<MachineId, bool>? ExpansionRequested;
-    internal event Action<MachineSpaceGroup>? SpaceChanged;
-    internal event Action? SpaceInvoked;
+    internal delegate void SpaceSelectionHandler(MachineSpaceGroup group, SpaceId space, bool selected);
+    internal event SpaceSelectionHandler? SpaceSelectionRequested;
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
     internal event Action<MachineSpaceGroup>? ReconnectRequested;
-    internal SpaceId? SelectedSpaceId => (Spaces.SelectedItem as ListViewItem)?.Tag as SpaceId?;
 
     internal bool CanReconnect { set => RefreshMachineButton.IsEnabled = value; }
 
@@ -48,7 +47,8 @@ public sealed partial class MachineSpaceGroup : UserControl
         // For an explicit ListViewItem, ItemClick reports its content, not the container.
         Spaces.ItemClick += (_, e) =>
         {
-            if (Spaces.SelectedItem is ListViewItem row && e.ClickedItem == row.Content) SpaceInvoked?.Invoke();
+            if (Spaces.SelectedItem is ListViewItem { Tag: SpaceId id } row && e.ClickedItem == row.Content && Spaces.Items.Contains(row))
+                SpaceSelectionRequested?.Invoke(this, id, selected: true);
         };
     }
 
@@ -139,12 +139,16 @@ public sealed partial class MachineSpaceGroup : UserControl
     void UpdateDisclosure()
     {
         Chevron.Angle = IsExpanded ? 90 : 0;
-        CurrentMark.Visibility = !IsExpanded && SelectedSpaceId != null ? Visibility.Visible : Visibility.Collapsed;
+        CurrentMark.Visibility = !IsExpanded && Spaces.SelectedItem != null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void SpaceSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         UpdateDisclosure();
-        SpaceChanged?.Invoke(this);
+        if (e.AddedItems is [ListViewItem { Tag: SpaceId id } row] && ReferenceEquals(Spaces.SelectedItem, row) && Spaces.Items.Contains(row))
+            SpaceSelectionRequested?.Invoke(this, id, selected: true);
+        else if (Spaces.SelectedItem == null && e.AddedItems.Count == 0 &&
+            e.RemovedItems is [ListViewItem { Tag: SpaceId removed } prior] && Spaces.Items.Contains(prior))
+            SpaceSelectionRequested?.Invoke(this, removed, selected: false);
     }
 }

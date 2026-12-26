@@ -292,6 +292,23 @@ public sealed partial class WindowSelection : IDisposable
         return Finish();
     }
 
+    // Re-enter only for a pending handoff. Otherwise preserve browsing and the mounted pane.
+    internal WindowTransition? ReselectSpace() =>
+        AwaitingCreatedSelection ? EnterSpace(Machine, Space) : ReselectInPlace();
+
+    internal WindowTransition? ReselectInPlace()
+    {
+        if (!AwaitingCreatedSelection && creationNotice == null) return null;
+        DisarmLaunchFeedback();
+        return Finish();
+    }
+
+    void DisarmLaunchFeedback()
+    {
+        if (creationNotice != null) ClearNotice(creationNotice);
+        DisarmCreation();
+    }
+
     public WindowTransition ChooseTab(TabId tab)
     {
         if (Snapshot.FindTab(tab) is { } page) ChoosePane(Snapshot.FindSpace(page.SpaceId)!, page);
@@ -307,10 +324,8 @@ public sealed partial class WindowSelection : IDisposable
     void ChoosePane(SpaceSnapshot space, TabSnapshot tab, TerminalSessionId? pane = null)
     {
         CancelStartup();
-        var feedback = creationNotice;
-        DisarmCreation();
+        DisarmLaunchFeedback();
         if (Tab != tab.Id || pane != null && Focus != pane) Enter(space.MachineId, space, tab, pane);
-        else if (feedback != null) ClearNotice(feedback);
     }
 
     void ClearSelection()

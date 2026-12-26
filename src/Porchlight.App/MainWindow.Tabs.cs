@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Porchlight.Core;
 using Porchlight.Multiplexer;
 
 namespace Porchlight.App;
@@ -11,27 +12,25 @@ public sealed partial class MainWindow
     object? closeFocus;
 
     // A title change must not replace the native tab or steal keyboard focus.
-    void ShowTerminalTabs(MultiplexerSnapshot snapshot, IReadOnlyList<TabSnapshot> tabs)
+    void ShowTerminalTabs(MultiplexerSnapshot snapshot, SpaceSnapshot? space)
     {
+        var tabs = space?.Tabs ?? [];
         bool connected = snapshot.Connection == ConnectionState.Connected;
         if (!connected) previousStrip = [];
-        var existing = shownTabs.ToDictionary(tab => (TabId)tab.Tag);
-        foreach (var tab in previousStrip) existing.TryAdd((TabId)tab.Tag, tab);
+        var existing = shownTabs.ToDictionary(tab => (TabTarget)tab.Tag);
+        foreach (var tab in previousStrip) existing.TryAdd((TabTarget)tab.Tag, tab);
         var agents = snapshot.Agents.Select(a => a.SessionId).ToHashSet();
-        var next = new TabViewItem[tabs.Count];
+        var next = new TabViewItem[tabs.Length];
         TabViewItem? selected = null;
-        for (int i = 0; i < tabs.Count; ++i)
+        for (int i = 0; i < tabs.Length; ++i)
         {
             var item = tabs[i];
-            if (!existing.TryGetValue(item.Id, out var tab))
+            // A moved tab gets a new header so a late tap retains its original strip identity.
+            var target = new TabTarget(space!.MachineId, item.SpaceId, item.Id);
+            if (!existing.TryGetValue(target, out var tab))
             {
-                tab = new TabViewItem { Tag = item.Id, MaxWidth = 240 };
-                tab.Tapped += (_, _) =>
-                {
-                    if (selection.AwaitingCreatedSelection && ReferenceEquals(TerminalTabs.SelectedItem, tab) && tab.Tag is TabId tapped)
-                        ChooseTab(tapped);
-                    else DismissCard();
-                };
+                tab = new TabViewItem { Tag = target, MaxWidth = 240 };
+                tab.Tapped += (_, _) => SelectHeader(tab);
                 AutomationProperties.SetAutomationId(tab, $"TerminalTab-{item.Id.Value}");
             }
             next[i] = tab;
@@ -57,10 +56,22 @@ public sealed partial class MainWindow
         UpdatePaneName(snapshot);
     }
 
+    void TerminalSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(sender, TerminalTabs) && e.AddedItems is [TabViewItem tab]) SelectHeader(tab);
+    }
+
+    void SelectHeader(TabViewItem tab)
+    {
+        if (updatingSelection || !ReferenceEquals(TerminalTabs.SelectedItem, tab) || !shownTabs.Contains(tab) ||
+            tab.Tag is not TabTarget target) return;
+        operations.SelectTab(target);
+    }
+
     // A warm view can be ready before the new strip; a cold grant arrives after it.
     void UpdatePaneName(MultiplexerSnapshot snapshot)
     {
-        if (viewed is { } pane && TerminalTabs.SelectedItem is TabViewItem { Tag: TabId id } tab &&
+        if (viewed is { } pane && TerminalTabs.SelectedItem is TabViewItem { Tag: TabTarget { Tab: var id } } tab &&
             snapshot.FindPlacement(pane)?.Tab.Id == id)
             AutomationProperties.SetName(PaneHost, AutomationProperties.GetName(tab));
     }
@@ -84,7 +95,8 @@ public sealed partial class MainWindow
 
     void TerminalCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs e)
     {
-        if (updatingSelection || closing || !shownTabs.Contains(e.Tab) || e.Tab.Tag is not TabId id || !selection.CanCloseTab(id)) return;
+        if (updatingSelection || closing || !shownTabs.Contains(e.Tab) ||
+            e.Tab.Tag is not TabTarget { Tab: var id } || !selection.CanCloseTab(id)) return;
         if (selection.Tab == id) closeFocus = WindowFocusMarker();
         Apply(selection.BeginCloseTab(id));
     }

@@ -49,7 +49,7 @@ public sealed partial class MainWindow : Window, WindowUI
         AppWindow.MoveAndResize(new RectInt32(
             area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
 
-        operations = new(this, roster);
+        operations = new(this, roster, () => selection);
         InitializeComponent();
         inApp = new(NoticeHost, PaneHost);
         TerminalArea.SizeChanged += (_, e) =>
@@ -257,7 +257,19 @@ public sealed partial class MainWindow : Window, WindowUI
     }
 
     bool WindowUI.IsClosing => closing;
-    MultiplexerSnapshot WindowUI.Snapshot => shown;
+    void WindowUI.Apply(WindowTransition change) => Apply(change);
+
+    // Finish dispatching Enter on the active space before a terminal can receive it.
+    void WindowUI.AfterInput(Action action) => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, action.Invoke);
+
+    Action? WindowUI.CaptureCardDismissal()
+    {
+        var coveredBy = cardView;
+        return coveredBy == null ? null : () =>
+        {
+            if (!closing && cardView == coveredBy) DismissCard();
+        };
+    }
 
     Action? CaptureFocusBeforeSegmentSelection()
     {
@@ -438,7 +450,7 @@ public sealed partial class MainWindow : Window, WindowUI
             ApplyNotice(change.Notice);
             EvictPaneViews(snapshot);
             var selected = SelectedSpaceIn(snapshot);
-            ShowTerminalTabs(snapshot, selected?.Tabs ?? []);
+            ShowTerminalTabs(snapshot, selected);
             SpaceBackstage.Display("Space", selected == null ? 0 :
                 snapshot.Backstage.Count(new BackstageScope(selected.MachineId, selected.Id).Contains));
             SyncNotifications();
@@ -480,17 +492,7 @@ public sealed partial class MainWindow : Window, WindowUI
             {
                 group = new MachineSpaceGroup();
                 group.ExpansionRequested += operations.SetMachineGroupExpanded;
-                group.SpaceChanged += SpaceChanged;
-                group.SpaceInvoked += () =>
-                {
-                    if (selection.AwaitingCreatedSelection) SpaceChanged(group);
-                    if (cardView is not { } coveredBy) return;
-                    // Finish dispatching Enter before restoring focus to a terminal that could consume it.
-                    DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
-                    {
-                        if (!closing && cardView == coveredBy) DismissCard();
-                    });
-                };
+                group.SpaceSelectionRequested += SpaceSelectionRequested;
                 group.Stack.Click += (_, _) => ShowPicker(group.Stack, new(group.Machine.Id));
                 group.CreateSpaceRequested += CreateSpaceRequested;
                 group.ReconnectRequested += ReconnectRequested;
@@ -518,11 +520,11 @@ public sealed partial class MainWindow : Window, WindowUI
         Apply(selection.BeginReconnectMachine(group.Machine.Id));
     }
 
-    void SpaceChanged(MachineSpaceGroup group)
+    void SpaceSelectionRequested(MachineSpaceGroup group, SpaceId space, bool selected)
     {
-        if (updatingSelection || !Connected || closing) return;
-        Apply(selection.EnterSpace(group.Machine.Id, group.SelectedSpaceId));
-        DismissCard();
+        if (updatingSelection || MachineGroup(group.Machine.Id) != group) return;
+        if (selected) operations.SelectSpace(group.Machine.Id, space);
+        else operations.DeselectSpace(group.Machine.Id, space);
     }
 
     void SyncTerminalOptions()
@@ -564,19 +566,6 @@ public sealed partial class MainWindow : Window, WindowUI
             };
         }
         settingsWindow.Activate();
-    }
-
-    void TerminalSelected(object sender, SelectionChangedEventArgs e)
-    {
-        if (updatingSelection || closing || !Connected || SelectedSpace is not { } space ||
-            TerminalTabs.SelectedItem is not TabViewItem { Tag: TabId id } || shown.FindTab(id)?.SpaceId != space.Id) return;
-        ChooseTab(id);
-    }
-
-    void ChooseTab(TabId id)
-    {
-        Apply(selection.ChooseTab(id));
-        DismissCard();
     }
 
     void SelectionStatus()

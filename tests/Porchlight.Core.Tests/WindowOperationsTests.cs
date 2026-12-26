@@ -6,7 +6,7 @@ using Porchlight.Multiplexer;
 namespace Porchlight.Core.Tests;
 
 [TestClass]
-public class WindowOperationsTests
+public partial class WindowOperationsTests
 {
     static WindowShortcuts Map(WindowOperations operations, Action<WindowOperations> invoke)
     {
@@ -22,7 +22,7 @@ public class WindowOperationsTests
     public void SidebarVisibilityChangesOncePerStateWithoutChangingModeOrLosingFocus()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new());
+        var operations = new WindowOperations(ui, new(), static () => null);
         var hide = Map(operations, static window => window.SetSidebarOpen(false));
         var show = Map(operations, static window => window.SetSidebarOpen(true));
 
@@ -49,7 +49,7 @@ public class WindowOperationsTests
     public void SidebarRenderCannotReplayAnEarlyToggleAndRestoresFocusEvenOnFailure()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new());
+        var operations = new WindowOperations(ui, new(), static () => null);
         ui.Rendering = () =>
         {
             ui.Rendering = null;
@@ -78,8 +78,9 @@ public class WindowOperationsTests
     {
         var mux = Catalog();
         using var selection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
-        var ui = new RecordingWindowUI { Snapshot = selection.Refresh().Snapshot, Machines = { [Home] = true, [Remote] = true } };
-        var operations = new WindowOperations(ui, new());
+        selection.Refresh();
+        var ui = new RecordingWindowUI { Machines = { [Home] = true, [Remote] = true } };
+        var operations = new WindowOperations(ui, new(), () => selection);
         var collapse = Map(operations, static window => window.SetMachineGroupExpanded(Remote, false));
         operations.SetSidebarOpen(false);
         ui.Events.Clear();
@@ -101,8 +102,8 @@ public class WindowOperationsTests
         Assert.IsEmpty(mux.Requests);
 
         // A late request for the vanished machine must not affect the selected one, even during repaint.
-        mux.Publish(ui.Snapshot.Next(default, [Local], [new(WorkSession, Home, "")], [], []));
-        ui.Snapshot = selection.Refresh().Snapshot;
+        mux.Publish(selection.Snapshot.Next(default, [Local], [new(WorkSession, Home, "")], [], []));
+        selection.Refresh();
         operations.SetMachineGroupExpanded(Remote, true);
         ui.IsClosing = true;
         operations.SetMachineGroupExpanded(Home, true);
@@ -113,13 +114,16 @@ public class WindowOperationsTests
     public void AgentDisclosureIgnoresRenderFeedbackOnlyInTheInvokingWindow()
     {
         var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
-        var snapshot = Catalog(agent).CurrentSnapshot;
-        var left = new RecordingWindowUI { Snapshot = snapshot };
-        var right = new RecordingWindowUI { Snapshot = snapshot };
+        var mux = Catalog(agent);
+        var snapshot = mux.CurrentSnapshot;
+        using var leftSelection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
+        using var rightSelection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
+        var left = new RecordingWindowUI();
+        var right = new RecordingWindowUI();
         var leftRoster = new AgentRoster();
         var rightRoster = new AgentRoster();
-        var first = new WindowOperations(left, leftRoster);
-        var second = new WindowOperations(right, rightRoster);
+        var first = new WindowOperations(left, leftRoster, () => leftSelection);
+        var second = new WindowOperations(right, rightRoster, () => rightSelection);
         var collapse = Map(second, static window => window.SetAgentGroupExpanded(AgentStatus.Working, false));
         first.SetSidebarOpen(false);
         second.SetSidebarOpen(false);
@@ -150,13 +154,14 @@ public class WindowOperationsTests
         var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
         var mux = Catalog(agent);
         using var selection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
-        var ui = new RecordingWindowUI { Snapshot = selection.Refresh().Snapshot };
+        selection.Refresh();
+        var ui = new RecordingWindowUI();
         var roster = new AgentRoster();
-        var operations = new WindowOperations(ui, roster);
+        var operations = new WindowOperations(ui, roster, () => selection);
         var collapse = Map(operations, static window => window.SetAgentGroupExpanded(AgentStatus.Working, false));
         var expand = Map(operations, static window => window.SetAgentGroupExpanded(AgentStatus.Working, true));
 
-        bool IsExpanded() => roster.Project(ui.Snapshot.Agents).Single().IsExpanded;
+        bool IsExpanded() => roster.Project(selection.Snapshot.Agents).Single().IsExpanded;
 
         operations.SetAgentGroupExpanded(AgentStatus.Working, false);
         Press(collapse);
@@ -178,8 +183,8 @@ public class WindowOperationsTests
 
         void MoveTo(AgentStatus status)
         {
-            mux.Publish(ui.Snapshot.Next(default, [Local], [new(WorkSession, Home, "")], [], [agent with { Status = status }]));
-            ui.Snapshot = selection.Refresh().Snapshot;
+            mux.Publish(selection.Snapshot.Next(default, [Local], [new(WorkSession, Home, "")], [], [agent with { Status = status }]));
+            selection.Refresh();
         }
     }
 
@@ -189,13 +194,14 @@ public class WindowOperationsTests
         var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
         var mux = Catalog(agent);
         using var selection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
-        var ui = new RecordingWindowUI { Snapshot = selection.Refresh().Snapshot, Machines = { [Home] = true }, TerminalFocused = false };
+        selection.Refresh();
+        var ui = new RecordingWindowUI { Machines = { [Home] = true }, TerminalFocused = false };
         var roster = new AgentRoster();
-        var operations = new WindowOperations(ui, roster);
+        var operations = new WindowOperations(ui, roster, () => selection);
         var collapse = Map(operations, static window => window.SetAgentGroupExpanded(AgentStatus.Working, false));
 
         mux.Publish(MultiplexerSnapshot.Ended("Disconnected"));
-        ui.Snapshot = selection.Refresh().Snapshot;
+        selection.Refresh();
         selection.Dispose();
         Press(collapse);
         operations.SetMachineGroupExpanded(Home, false);
@@ -209,7 +215,7 @@ public class WindowOperationsTests
     public void ClosingAfterCheckingAvailabilityPreventsSidebarChanges()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new());
+        var operations = new WindowOperations(ui, new(), static () => null);
         Assert.IsTrue(operations.CanSelectSidebarMode);
         Assert.IsTrue(operations.CanSetSidebarOpen);
         ui.IsClosing = true;
@@ -226,7 +232,7 @@ public class WindowOperationsTests
     public void SelectionDuringRenderDoesNotReplayAndFailedRenderStillRestoresFocus()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new());
+        var operations = new WindowOperations(ui, new(), static () => null);
         ui.Rendering = () =>
         {
             ui.Rendering = null;
@@ -244,7 +250,7 @@ public class WindowOperationsTests
     public void SelectingTheSameModeAgainLeavesTheTerminalAlone()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new());
+        var operations = new WindowOperations(ui, new(), static () => null);
 
         operations.SelectSidebarMode(SidebarMode.Agents);
         operations.SelectSidebarMode(SidebarMode.Agents);
@@ -258,7 +264,34 @@ sealed class RecordingWindowUI : WindowUI
 {
     public List<string> Events { get; } = [];
     public bool IsClosing { get; set; }
-    public MultiplexerSnapshot Snapshot { get; set; } = MultiplexerSnapshot.Connecting(0);
+    public List<WindowTransition> Changes { get; } = [];
+    public object? Card { get; set; }
+    public Action? Deferred { get; private set; }
+
+    public void AfterInput(Action action)
+    {
+        Deferred = action;
+        Events.Add("defer");
+    }
+
+    public void Apply(WindowTransition change)
+    {
+        Rendering?.Invoke();
+        Changes.Add(change);
+        Events.Add("apply");
+    }
+
+    public Action? CaptureCardDismissal()
+    {
+        var card = Card;
+        return card == null ? null : () =>
+        {
+            if (IsClosing || Card != card) return;
+            Card = null;
+            Events.Add("dismiss");
+        };
+    }
+
     public Dictionary<MachineId, bool> Machines { get; } = [];
     public bool? MachineGroupExpanded(MachineId id) => Machines.TryGetValue(id, out var expanded) ? expanded : null;
 
