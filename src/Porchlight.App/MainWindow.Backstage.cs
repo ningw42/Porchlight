@@ -11,63 +11,82 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
-    (BackstagePicker View, BackstageScope? DeckScope)? picker;
-    // Retain the last header through trailing output and the exit banner, not the entire catalog.
-    sealed record CardState(BackstageEntry Entry, TerminalSessionSnapshot Session, TerminalSessionId[] Ancestors)
-    {
-        public static CardState From(MultiplexerSnapshot snapshot, BackstageEntry entry) =>
-            new(entry, snapshot.Sessions[entry.SessionId], [.. BackstagePicker.Ancestors(snapshot, entry)]);
-    }
-    CardState? card;
-    BackstageScope? cardScope;
+    (BackstagePicker View, BackstagePickerRequest Request, BackstageStack? Deck)? picker;
+    BackstagePickerRequest? WindowUI.OpenPicker => picker?.Request;
+    BackstageCardState? card;
+    BackstageCardState? WindowUI.CurrentCard => card;
     TerminalViewHost? cardView;
     Task releasingCard = Task.CompletedTask;
 
-    void ShowSpaceBackstage(object sender, RoutedEventArgs args)
-    {
-        if (SelectedSpace is { } space)
-            ShowPicker(SpaceBackstage, new(space.MachineId, space.Id), FlyoutPlacementMode.BottomEdgeAlignedRight);
-    }
+    void ShowSpaceBackstage(object sender, RoutedEventArgs args) => operations.ShowSpaceBackstage();
 
-    void SwitchBackstage(object sender, RoutedEventArgs args)
-    {
-        if (cardScope != null) ShowPicker(CardSwitcher, cardScope);
-    }
+    void SwitchBackstage(object sender, RoutedEventArgs args) => operations.ShowBackstageSwitcher();
 
-    void ShowPicker(FrameworkElement anchor, BackstageScope scope, FlyoutPlacementMode placement = FlyoutPlacementMode.BottomEdgeAlignedLeft)
+    (FrameworkElement Anchor, FlyoutPlacementMode Placement) PickerAnchor(BackstagePickerRequest request) => request switch
     {
-        var snapshot = shown;
-        if (closing || picker != null || !snapshot.Backstage.Any(scope.Contains)) return;
-        selection.CancelStartup();
+        { SwitchFrom: not null } => (CardSwitcher, FlyoutPlacementMode.BottomEdgeAlignedLeft),
+        { Scope.AgentTarget: { } agent } => (FindAgentRow(agent)!.Stack, FlyoutPlacementMode.RightEdgeAlignedTop),
+        { Scope.SpaceId: not null } => (SpaceBackstage, FlyoutPlacementMode.BottomEdgeAlignedRight),
+        _ => (MachineGroup(request.Scope.MachineId)!.Stack, FlyoutPlacementMode.BottomEdgeAlignedLeft)
+    };
+
+    void WindowUI.ShowBackstagePicker(BackstagePickerRequest request)
+    {
+        var (anchor, placement) = PickerAnchor(request);
         var deck = anchor as BackstageStack;
-        var view = new BackstagePicker(scope, card?.Session.Id, target =>
+        var view = new BackstagePicker(request.Scope, card?.Session.Id, target =>
         {
-            picker = null;
-            if (deck != null) deck.PickerOpen = false;
-            if (closing) return;
-            if (target is { } id) OpenCard(id, scope.AgentTarget);
-            else RestorePaneFocus((cardView ?? terminalViewHost)?.Mounted);
+            if (!ReferenceEquals(picker?.Request, request)) return;
+            try
+            {
+                if (target is { } id) operations.ChooseBackstage(id);
+            }
+            finally
+            {
+                // An accepted choice already retired its picker before opening or refocusing the card.
+                if (ReferenceEquals(picker?.Request, request))
+                {
+                    ClosePicker();
+                    RestorePaneFocus((cardView ?? terminalViewHost)?.Mounted);
+                }
+            }
         });
-        picker = (view, deck == null ? null : scope);
+        picker = (view, request, deck);
         if (deck != null) deck.PickerOpen = true;
-        view.Update(snapshot, requested);
-        view.Show(anchor, placement);
+        try
+        {
+            view.Update(shown, requested);
+            view.Show(anchor, placement);
+        }
+        catch
+        {
+            ClosePicker();
+            throw;
+        }
     }
 
-    async void OpenCard(TerminalSessionId id, TerminalSessionId? agent = null)
+    void WindowUI.CloseBackstagePicker() => ClosePicker();
+
+    void ClosePicker()
     {
-        if (closing || !Connected) return;
-        var snapshot = shown;
-        if (snapshot.FindBackstage(id) is not { } item) return;
-        Apply(selection.EnterBackstage());
-        bool same = card?.Session.Id == id && ExitBanner.Visibility != Visibility.Visible;
-        card = CardState.From(snapshot, item);
-        cardScope = new(item.OriginMachineId, item.OriginSpaceId, agent);
+        if (picker is not { } open) return;
+        // Retire the request before Hide can synchronously raise Closed or queue a late callback.
+        picker = null;
+        if (open.Deck != null) open.Deck.PickerOpen = false;
+        if (open.View.IsOpen) open.View.Hide();
+    }
+
+    void WindowUI.ShowBackstageCard(BackstageCardState next, bool reuseView) => ShowCard(next, reuseView);
+
+    async void ShowCard(BackstageCardState next, bool reuseView = false)
+    {
+        var id = next.Session.Id;
+        card = next;
         ExitBanner.Visibility = Visibility.Collapsed;
         BackstageLayer.Visibility = Visibility.Visible;
         UpdatePaneStatus();
-        RefreshBackstage(snapshot);
-        if (same)
+        RenderCard(shown);
+        if (reuseView)
         {
             RestorePaneFocus(cardView?.Mounted);
             return;
@@ -90,10 +109,10 @@ public sealed partial class MainWindow
             await previous;
             if (loadingSettings != null) await loadingSettings;
             if (!Current()) return;
-            snapshot = shown;
+            var snapshot = shown;
             if (snapshot.FindBackstage(id) == null)
             {
-                DismissCard(automatic: true);
+                DismissCardAutomatically();
                 ShowStatus("That terminal or machine is no longer available.", StatusScope.Backstage);
                 return;
             }
@@ -108,6 +127,7 @@ public sealed partial class MainWindow
             if (!Current()) return;
             if (end.Kind == AttachmentEndKind.Exited)
             {
+                card = card! with { Exited = true };
                 ExitMessage.Text = end.Message;
                 ExitBanner.Visibility = Visibility.Visible;
                 return;
@@ -119,40 +139,37 @@ public sealed partial class MainWindow
             if (!Current()) return;
             failure = "Could not host the Backstage terminal.";
         }
-        DismissCard(automatic: true);
+        DismissCardAutomatically();
         // Dismissal restores the pane status, which can be empty while browsing.
         if (failure != null) ShowStatus(failure, StatusScope.Backstage);
     }
 
     void RefreshBackstage(MultiplexerSnapshot snapshot)
     {
-        if (picker is { } open)
+        if (picker is { View.IsOpen: true } open)
         {
-            // The space deck is reused across selections. Card switchers follow the card, not the sidebar.
-            bool lostDeck = open.DeckScope switch
-            {
-                { AgentTarget: { } agent } => !snapshot.Agents.Any(a => a.SessionId == agent),
-                { SpaceId: { } spaceId } => spaceId != selection.Space,
-                _ => false
-            };
-            if (lostDeck) open.View.Hide();
+            if (!open.Request.HasSource(snapshot, selection, card)) open.View.Hide();
             else open.View.Update(snapshot, requested);
         }
-        if (card == null || cardScope == null) return;
-        if (snapshot.FindBackstage(card.Session.Id) is { } live) card = CardState.From(snapshot, live);
-        var (entry, terminal, ancestors) = card;
-        if (snapshot.FindMachine(entry.OriginMachineId) is not { State: MachineState.Connected } origin ||
-            snapshot.FindMachine(terminal.ExecutionMachineId) is not { State: MachineState.Connected } execution)
+        if (card == null) return;
+        card = card.Refresh(snapshot);
+        RenderCard(snapshot);
+    }
+
+    void RenderCard(MultiplexerSnapshot snapshot)
+    {
+        var (entry, terminal, ancestors, scope, _) = card!;
+        if (!card.IsAvailable(snapshot))
         {
-            DismissCard(automatic: true);
+            DismissCardAutomatically();
             return;
         }
-        var pane = entry.OriginPaneSessionId is { } paneId ? snapshot.FindPlacement(paneId) : null;
-        var space = pane?.Space ?? (entry.OriginSpaceId is { } id ? snapshot.FindSpace(id) : null);
+        var origin = snapshot.FindMachine(entry.OriginMachineId)!;
+        var execution = snapshot.FindMachine(terminal.ExecutionMachineId)!;
+        var pane = BackstageCardState.OriginPane(snapshot, entry);
+        var space = scope.SpaceId is { } id ? snapshot.FindSpace(id) : null;
         bool paneIsAgent = pane != null && snapshot.Agents.Any(a => a.SessionId == pane.Session.Id);
-        if (!paneIsAgent || pane?.Session.Id != cardScope.AgentTarget)
-            cardScope = new(origin.Id, space?.Id);
-        CardSwitcher.IsEnabled = snapshot.Backstage.Any(cardScope.Contains);
+        CardSwitcher.IsEnabled = operations.CanShowBackstageSwitcher;
         ProgramIcon.SetSession(CardIcon, terminal);
         CardTitle.Text = terminal.Title;
         bool remote = execution.Id != origin.Id;
@@ -193,7 +210,7 @@ public sealed partial class MainWindow
             button.Click += (_, _) =>
             {
                 if (isPane) operations.SelectPane(id);
-                else if (cardScope != null) OpenCard(id, cardScope.AgentTarget);
+                else operations.OpenBackstageAncestor(id);
             };
             Breadcrumbs.Children.Add(button);
         }
@@ -216,15 +233,16 @@ public sealed partial class MainWindow
         return false;
     }
 
-    void BackdropTapped(object sender, TappedRoutedEventArgs args) => DismissCard();
-    void DismissClicked(object sender, RoutedEventArgs args) => DismissCard();
+    void BackdropTapped(object sender, TappedRoutedEventArgs args) => operations.DismissBackstageCard();
+    void DismissClicked(object sender, RoutedEventArgs args) => operations.DismissBackstageCard();
 
-    void DismissCard(bool automatic = false)
+    void DismissCardAutomatically() => DismissCard(mainActive && CardHasFocus());
+
+    void DismissCard(bool restoreFocus)
     {
         if (card == null) return;
-        bool restore = mainActive && (!automatic || CardHasFocus());
+        if (picker?.Request.SwitchFrom != null) ClosePicker();
         card = null;
-        cardScope = null;
         BackstageLayer.Visibility = Visibility.Collapsed;
         UpdatePaneStatus();
         CardLoading.IsActive = false;
@@ -232,7 +250,7 @@ public sealed partial class MainWindow
         terminalViewHost?.SetInteractive(true);
         SyncNotifications();
         SelectionStatus();
-        if (!restore) return;
+        if (!restoreFocus) return;
         if (ReadyPane != null) RestorePaneFocus(terminalViewHost?.Mounted);
         else if (requested != null) focusOnReady = (activeToken, WindowFocusMarker());
     }

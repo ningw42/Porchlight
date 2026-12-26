@@ -264,6 +264,25 @@ sealed class RecordingWindowUI : WindowUI
     public bool SettingsReady { get; set; } = true;
     public List<WindowTransition> Changes { get; } = [];
     public object? Card { get; set; }
+    public BackstagePickerRequest? OpenPicker { get; set; }
+    public BackstageCardState? CurrentCard { get; set; }
+
+    public void ShowBackstageCard(BackstageCardState card, bool reuseView)
+    {
+        if (!reuseView) Card = new();
+        CurrentCard = card;
+        Events.Add($"{(reuseView ? "refocus" : "cover")} {card.Session.Id.Value}");
+    }
+
+    public void CloseBackstagePicker() => OpenPicker = null;
+
+    public void ShowBackstagePicker(BackstagePickerRequest request)
+    {
+        Rendering?.Invoke();
+        OpenPicker = request;
+        Events.Add("picker");
+    }
+
     public Action? Deferred { get; private set; }
     bool stale;
     public void ShowSessionUnavailable(bool visible)
@@ -288,19 +307,22 @@ sealed class RecordingWindowUI : WindowUI
     public void Apply(WindowTransition change)
     {
         Rendering?.Invoke();
+        CurrentCard = CurrentCard?.Refresh(change.Snapshot);
         Changes.Add(change);
         Events.Add("apply");
     }
 
-    public Func<bool>? CaptureCardDismissal()
+    public Func<bool, bool>? CaptureCardDismissal()
     {
         var card = Card;
-        return card == null ? null : () =>
+        return card == null ? null : restoreFocus =>
         {
             if (IsClosing || Card != card) return false;
+            if (OpenPicker?.SwitchFrom != null) CloseBackstagePicker();
             Card = null;
+            CurrentCard = null;
             Events.Add("dismiss");
-            if (IsActive && ReadyPane is { } pane) FocusPane(pane);
+            if (restoreFocus && ReadyPane is { } pane) FocusPane(pane);
             return true;
         };
     }

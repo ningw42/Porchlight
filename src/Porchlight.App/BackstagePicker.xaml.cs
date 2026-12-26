@@ -9,12 +9,6 @@ using Windows.System;
 
 namespace Porchlight.App;
 
-internal sealed record BackstageScope(MachineId MachineId, SpaceId? SpaceId = null, TerminalSessionId? AgentTarget = null)
-{
-    public bool Contains(BackstageEntry item) => item.OriginMachineId == MachineId &&
-        (AgentTarget != null ? item.OriginPaneSessionId == AgentTarget : item.OriginSpaceId == SpaceId);
-}
-
 internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<BackstageChoice>(rows)
 {
     public string Header => this[0].PaneTitle ?? "Closed Terminals";
@@ -66,6 +60,7 @@ public sealed partial class BackstagePicker : Grid
         flyout.ShowAt(anchor);
     }
 
+    internal bool IsOpen => flyout.IsOpen;
     internal void Hide() => flyout.Hide();
 
     internal void Update(MultiplexerSnapshot snapshot, TerminalSessionId? selected)
@@ -84,23 +79,12 @@ public sealed partial class BackstagePicker : Grid
         items = entries.Select(entry =>
         {
             var paneTitle = entry.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Title : null;
-            var path = string.Join(" › ", Ancestors(snapshot, entry).Select(parent => snapshot.Sessions[parent].Title));
+            var path = string.Join(" › ", BackstageCardState.Lineage(snapshot, entry).Select(parent => snapshot.Sessions[parent].Title));
             var session = snapshot.Sessions[entry.SessionId];
             var machine = session.ExecutionMachineId == entry.OriginMachineId ? null : snapshot.FindMachine(session.ExecutionMachineId);
             return new BackstageChoice(session, entry.OriginPaneSessionId, paneTitle, path, machine, entry.SessionId == current);
         }).ToArray();
         Filter();
-    }
-
-    internal static IEnumerable<TerminalSessionId> Ancestors(MultiplexerSnapshot snapshot, BackstageEntry entry)
-    {
-        var path = new Stack<TerminalSessionId>();
-        while (entry.ParentSessionId is { } parent)
-        {
-            path.Push(parent);
-            entry = snapshot.FindBackstage(parent)!;
-        }
-        return path;
     }
 
     void SearchChanged(object sender, TextChangedEventArgs args) => Filter();

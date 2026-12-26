@@ -323,10 +323,17 @@ public sealed partial class WindowSelection : IDisposable
         return Finish();
     }
 
-    internal bool HasLiveConnection => Snapshot.Connection == ConnectionState.Connected &&
-        multiplexer?.CurrentSnapshot.Connection == ConnectionState.Connected;
+    // Reconciliation follows the displayed tab across spaces, even during an exit handoff.
+    internal bool StillInSpace(SpaceId space, MultiplexerSnapshot snapshot) => Space == space &&
+        Machine is { } owner && snapshot.FindSpace(space)?.MachineId == owner &&
+        snapshot.FindMachine(owner) is { State: MachineState.Connected } machine && machine.AddedRevision <= Snapshot.Revision &&
+        (exit == null || snapshot.FindTab(exit.Tab) is not { } tab || tab.SpaceId == space);
 
-    internal bool CanFocusPane(TerminalSessionId pane) => multiplexer?.CurrentSnapshot.FindPlacement(pane) != null;
+    internal MultiplexerSnapshot? PublishedSnapshot => multiplexer?.CurrentSnapshot;
+    internal bool HasLiveConnection => Snapshot.Connection == ConnectionState.Connected &&
+        PublishedSnapshot?.Connection == ConnectionState.Connected;
+
+    internal bool CanFocusPane(TerminalSessionId pane) => PublishedSnapshot?.FindPlacement(pane) != null;
 
     public WindowTransition FocusPane(TerminalSessionId pane)
     {
