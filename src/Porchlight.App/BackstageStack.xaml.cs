@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.UI.ViewManagement;
 
@@ -28,15 +29,27 @@ public sealed partial class BackstageStack : Button
         set { pickerOpen = value; UpdateDeck(); }
     }
 
-    // Clip the stationary parent, not the moving rear, so the face stays clear throughout the fan.
-    void ClipRear(object sender, SizeChangedEventArgs args)
+    void SizeArtwork(object sender, SizeChangedEventArgs args)
     {
         var size = args.NewSize;
         if (size.Width == 0 || size.Height == 0) return;
-        var visual = ElementCompositionPreview.GetElementVisual((UIElement)sender);
+
+        // Keep the raised corner inside the maximized tab bar for large text. Reserve
+        // its rise at layout time so toggling the fan never moves the count.
+        const float radius = 2;
+        const double angle = 12 * Math.PI / 180;
+        double rise = 4 + radius + (size.Width / 2 - radius) * Math.Sin(angle)
+            + (size.Height / 2 - radius) * Math.Cos(angle);
+        double center = (Height + 3) / 2;
+        double shift = Math.Clamp(Math.Ceiling(rise - center), 0, Math.Max(0, Height - center - size.Height / 2));
+        ((FrameworkElement)sender).RenderTransform = shift == 0 ? null : new TranslateTransform { Y = shift };
+
+        // Clip the stationary parent, not the moving rear, so the face stays clear throughout the fan.
+        var visual = ElementCompositionPreview.GetElementVisual((UIElement)GetTemplateChild("RearLayer"));
         var compositor = visual.Compositor;
-        using var outside = CanvasGeometry.CreateRectangle(null, new Rect(-size.Width, -size.Height, 3 * size.Width, 3 * size.Height));
-        using var face = CanvasGeometry.CreateRoundedRectangle(null, new Rect(0, 0, size.Width, size.Height), 2, 2);
+        using var outside = CanvasGeometry.CreateRectangle(null,
+            new Rect(-size.Width, -size.Height, 3 * size.Width, 3 * size.Height));
+        using var face = CanvasGeometry.CreateRoundedRectangle(null, new Rect(0, 0, size.Width, size.Height), radius, radius);
         using var exposed = outside.CombineWith(face, Matrix3x2.Identity, CanvasGeometryCombine.Exclude);
         visual.Clip = compositor.CreateGeometricClip(compositor.CreatePathGeometry(new CompositionPath(exposed)));
     }

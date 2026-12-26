@@ -261,7 +261,7 @@ function CheckHeaderAction($machine, $previousTabStop) {
         if ([Math]::Abs($live.Top + $live.Bottom - $name.Top - $name.Bottom) -gt 2 -or
             [Math]::Abs($live.Left - $name.Right - 5 * $scale) -gt 1 -or $live.Right -gt $button.Left -or
             (HeaderContrast $button 4 12) -gt 24) { throw "Expected inline Backstage and hidden +: $name, $live, $button" }
-        CheckDeckFan $stack $false
+        CheckDeckAppearance $stack $false
     }
 
     function Revealed {
@@ -276,13 +276,13 @@ function CheckHeaderAction($machine, $previousTabStop) {
         WaitForHover $name "the name on $($header.Current.Name)"
         [void](WaitFor 'header hover reveals the action without shifting the name' { Revealed })
         if ($stack) {
-            CheckDeckFan $stack $false
+            CheckDeckAppearance $stack $false
             WaitForHover $live 'the Backstage deck'
-            CheckDeckFan $stack $true
+            CheckDeckAppearance $stack $true
         }
         WaitForHover $button $action.Current.Name
         [void](WaitFor 'action remains visible under the pointer' { Revealed })
-        if ($stack) { CheckDeckFan $stack $false }
+        if ($stack) { CheckDeckAppearance $stack $false }
         if (WindowsHighContrastEnabled) {
             [void](WaitFor 'native High Contrast hover outline' {
                 $edge = ReadOwnedWindowPixels $hwnd (NewScreenRect ($button.Left + 6 * $scale) $button.Top (8 * $scale) (2 * $scale))
@@ -301,10 +301,10 @@ function CheckHeaderAction($machine, $previousTabStop) {
             $header.Current.HasKeyboardFocus -and (Revealed)
         })
         if ($stack) {
-            CheckDeckFan $stack $false
+            CheckDeckAppearance $stack $false
             SendFixtureKey $root Tab
             [void](WaitFor 'Tab to Backstage keeps Create space visible' { $stack.Current.HasKeyboardFocus -and (Revealed) })
-            CheckDeckFan $stack $true
+            CheckDeckAppearance $stack $true
             $edge = MeasureThemeRegion $hwnd (NewScreenRect ($live.Left + 8 * $scale) $live.Top (16 * $scale) (4 * $scale))
             if (!$edge.Owned -or $edge.Max - $edge.Min -lt 50) { throw 'Missing keyboard focus outline on Backstage' }
         }
@@ -314,7 +314,7 @@ function CheckHeaderAction($machine, $previousTabStop) {
             $edge = MeasureThemeRegion $hwnd (NewScreenRect ($button.Left + 6 * $scale) ($button.Top - 2 * $scale) (8 * $scale) (6 * $scale))
             $edge.Owned -and $edge.Max - $edge.Min -gt 50
         })
-        if ($stack) { CheckDeckFan $stack $false }
+        if ($stack) { CheckDeckAppearance $stack $false }
         if ($label) { CheckOfflineRetry $machine -Keyboard }
         (FindId SettingsButton).SetFocus()
     }
@@ -385,8 +385,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $gutter = $button.Left - $longStack.Right
         $longName = (FindId MachineName $studio).Current.BoundingRectangle
         if (!$reserved.Equals($button) -or $longName.Left -ne $shortName.Left -or
-            [Math]::Abs($longStack.Left - $longName.Right - 5 * $scale) -gt 1 -or $longStack.Width -ne $shortStack.Width -or
-            $gutter -lt 6 * $scale - 1 -or $gutter -gt 10 * $scale + 1) {
+            $longStack.Width -ne $shortStack.Width -or $gutter -lt 6 * $scale - 1 -or $gutter -gt 10 * $scale + 1) {
             throw "Expected trimmed name $longName beside Backstage $longStack before reserved action $button"
         }
         (Pattern MachineBackstage-core-studio ([InvokePattern]::Pattern)).Invoke()

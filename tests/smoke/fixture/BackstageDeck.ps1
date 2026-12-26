@@ -22,7 +22,7 @@ function CheckDeck($button, $scope, $count, $height = 30) {
             $bounds.Width -lt $width * $scale - 1 -or $bounds.Height -gt ($height - 3) * $scale -or
             ($textScale -eq 1 -and ($bounds.Width -gt $width * $scale + 1 -or $bounds.Height -gt 14 * $scale + 1)) -or
             [Math]::Abs(($bounds.Left + $bounds.Right - $b.Left - $b.Right) / 2 - 1.5 * $scale) -gt 1 -or
-            [Math]::Abs(($bounds.Top + $bounds.Bottom - $b.Top - $b.Bottom) / 2 - 1.5 * $scale) -gt 1) { return }
+            ($textScale -eq 1 -and [Math]::Abs(($bounds.Top + $bounds.Bottom - $b.Top - $b.Bottom) / 2 - 1.5 * $scale) -gt 1)) { return }
         $range = $text.GetCurrentPattern([TextPattern]::Pattern).DocumentRange
         if ($range.GetAttributeValue([TextPattern]::FontSizeAttribute) -ne 11 -or
             $range.GetAttributeValue([TextPattern]::FontWeightAttribute) -ne 700) { throw 'Expected 11 DIP bold numerals' }
@@ -37,19 +37,11 @@ function CheckDeck($button, $scope, $count, $height = 30) {
     })
 }
 
-function WaitForHover($bounds, $description) {
-    Write-Host "Hover $description without clicking."
-    [void](WaitFor "pointer over $description" {
-        $pt = [Drawing.Point]::Empty
-        [PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $bounds.Contains($pt.X, $pt.Y)
-    })
-}
-
 function DeckColorDelta([Drawing.Color]$a, [Drawing.Color]$b) {
     [Math]::Max([Math]::Abs($a.R - $b.R), [Math]::Max([Math]::Abs($a.G - $b.G), [Math]::Abs($a.B - $b.B)))
 }
 
-function CheckDeckFan($button, [bool]$active, $theme) {
+function CheckDeckAppearance($button, [bool]$active, $theme) {
     Add-Type -AssemblyName PresentationFramework
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $fanned = $active -and [Windows.SystemParameters]::ClientAreaAnimation
@@ -58,7 +50,8 @@ function CheckDeckFan($button, [bool]$active, $theme) {
         param($capture)
         $b = $button.Current.BoundingRectangle
         $face = (DeckNumeral $button).Current.BoundingRectangle
-        $rect = NewScreenRect $b.Left $b.Top $b.Width $b.Height
+        # Include the clear gutter just outside the target to catch a full-button patch too.
+        $rect = NewScreenRect $b.Left $b.Top ($b.Width + 3 * $scale) $b.Height
         $sample = ReadOwnedWindowPixels $hwnd $rect
         if (!$sample.Owned) { $capture.Last = $sample.Reason; return }
         $cx = ($face.Left + $face.Right) / 2 - $rect.Left
@@ -72,13 +65,16 @@ function CheckDeckFan($button, [bool]$active, $theme) {
         }
 
         # Compare with the actual surface, including selection and hover, not a theme swatch.
-        $surface = Pixel 0 ($halfHeight + 1.5)
+        $surface = [Drawing.Color]::FromArgb($sample.Pixels[[int]($rect.Height / 2) * $rect.Width + $rect.Width - 1])
         $front = Pixel 0 (0.5 - $halfHeight)
         $rear = Pixel -4 (-$halfHeight - 2.5)
         $gap = Pixel 0 (-$halfHeight - 1)
         $inside = Pixel (1.75 - $halfWidth) 0
         $capture.Last = "surface $surface, front $front, rear $rear, inside $inside at $face"
-        if ((DeckColorDelta $rear $surface) -lt 24 -or (DeckColorDelta $front $surface) -lt 50) { return }
+        if ($active -and $contrast) {
+            if ($rear.ToArgb() -ne [Drawing.SystemColors]::Highlight.ToArgb() -or
+                $front.ToArgb() -ne [Drawing.SystemColors]::HighlightText.ToArgb()) { return }
+        } elseif ((DeckColorDelta $rear $surface) -lt 24 -or (DeckColorDelta $front $surface) -lt 50) { return }
         if ((DeckColorDelta (Pixel 0 ($halfHeight - 0.5)) $front) -gt 12) { return }
         if ($theme -and !$contrast -and (($surface.GetBrightness() -gt 0.5) -ne ($theme -eq 'Light'))) { return }
         if (!$active) {
@@ -101,6 +97,7 @@ function CheckDeckFan($button, [bool]$active, $theme) {
             }
         }
         # At (-4,-4) and -12 degrees the top edge crosses this scanline near x=-2.
+        if ($fanned -and $cy -lt ($halfHeight + 4.5) * $scale) { return }
         $left = DeckColorDelta (Pixel -7 (-$halfHeight - 4.5)) $surface
         $right = DeckColorDelta (Pixel 0 (-$halfHeight - 4.5)) $surface
         $capture.Last += ", raised edge deltas $left/$right"
