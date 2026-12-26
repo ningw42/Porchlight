@@ -13,8 +13,8 @@ public class WindowShortcutTests
     {
         var first = new RecordingWindowUI();
         var second = new RecordingWindowUI();
-        var left = new WindowOperations(first, new());
-        var right = new WindowOperations(second, new());
+        var left = first.CreateOperations();
+        var right = second.CreateOperations();
         var bindings = ShortcutMap.Resolve(ShortcutSettings.Defaults);
         var leftKeys = new WindowShortcuts(left, bindings);
         var rightKeys = new WindowShortcuts(right, bindings);
@@ -34,7 +34,7 @@ public class WindowShortcutTests
     static (RecordingWindowUI UI, WindowShortcuts Shortcuts) WithDefaultBindings()
     {
         var ui = new RecordingWindowUI();
-        return (ui, new WindowShortcuts(new(ui, new()), ShortcutMap.Resolve(ShortcutSettings.Defaults)));
+        return (ui, new WindowShortcuts(ui.CreateOperations(), ShortcutMap.Resolve(ShortcutSettings.Defaults)));
     }
 
     [TestMethod]
@@ -64,7 +64,7 @@ public class WindowShortcutTests
         catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), RepeatPolicy.AllowRepeat,
             static operations => operations.ToggleSidebarMode());
         var ui = new RecordingWindowUI { TerminalFocused = false };
-        var shortcuts = new WindowShortcuts(new(ui, new()), ShortcutMap.Resolve(new(catalog.All)));
+        var shortcuts = new WindowShortcuts(ui.CreateOperations(), ShortcutMap.Resolve(new(catalog.All)));
         var altGr = new KeyGesture('Q', RawKeyModifiers.LeftControl | RawKeyModifiers.RightAlt, false);
         Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(altGr));
         foreach (var raw in new[] { RawKeyModifiers.LeftControl | RawKeyModifiers.LeftAlt,
@@ -98,7 +98,7 @@ public class WindowShortcutTests
     public void LoadingBindingsEnablesTheSidebarToggle()
     {
         var ui = new RecordingWindowUI();
-        var shortcuts = new WindowShortcuts(new(ui, new()));
+        var shortcuts = new WindowShortcuts(ui.CreateOperations());
         Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(Toggle));
         shortcuts.ApplyBindings(ShortcutMap.Resolve(ShortcutSettings.Defaults));
         Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(Toggle));

@@ -105,8 +105,19 @@ public sealed partial class WindowSelection : IDisposable
         notice = clear;
     }
 
+    // Put the unrendered effects back into the fold. A new destination supersedes
+    // them; a retry of the same destination must not look like a no-op.
+    internal void RestoreUnappliedNavigation(WindowTransition change)
+    {
+        terminalView = change.TerminalView;
+        notice = change.Notice;
+    }
+
     WindowTransition Finish()
     {
+        // A tab can disappear before its pending selection ever reaches the window.
+        if (terminalView is TerminalViewTransition.Select target && target.Pane != Focus)
+            terminalView = new TerminalViewTransition.Clear();
         var change = new WindowTransition(Snapshot, terminalView, notice, card);
         terminalView = new TerminalViewTransition.Keep();
         notice = new NoticeTransition.Keep();
@@ -292,6 +303,20 @@ public sealed partial class WindowSelection : IDisposable
         return Finish();
     }
 
+    // Re-enter only for a pending handoff. Otherwise preserve browsing and the mounted pane.
+    internal WindowTransition ReselectSpace()
+    {
+        if (AwaitingCreatedSelection) return EnterSpace(Machine, Space);
+        DisarmLaunchFeedback();
+        return Finish();
+    }
+
+    void DisarmLaunchFeedback()
+    {
+        if (creationNotice != null) ClearNotice(creationNotice);
+        DisarmCreation();
+    }
+
     public WindowTransition ChooseTab(TabId tab)
     {
         if (Snapshot.FindTab(tab) is { } page) ChoosePane(Snapshot.FindSpace(page.SpaceId)!, page);
@@ -307,10 +332,8 @@ public sealed partial class WindowSelection : IDisposable
     void ChoosePane(SpaceSnapshot space, TabSnapshot tab, TerminalSessionId? pane = null)
     {
         CancelStartup();
-        var feedback = creationNotice;
-        DisarmCreation();
+        DisarmLaunchFeedback();
         if (Tab != tab.Id || pane != null && Focus != pane) Enter(space.MachineId, space, tab, pane);
-        else if (feedback != null) ClearNotice(feedback);
     }
 
     void ClearSelection()
