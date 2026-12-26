@@ -61,7 +61,7 @@ public class ShortcutSettingsTests
     }
 
     static readonly ShortcutAction Other = new ShortcutAction.Catalog().Define("other", KeyChord.Parse("Ctrl+E"),
-        RepeatPolicy.SuppressRepeat, BackstagePolicy.Keep, FocusPolicy.Preserve, (_, _, _) => null);
+        RepeatPolicy.SuppressRepeat, static operations => operations.SelectSidebarMode(SidebarMode.Agents));
 
     [TestMethod]
     public async Task AnExplicitOverrideCanShadowAnUntouchedDefaultButNotAnotherOverride()

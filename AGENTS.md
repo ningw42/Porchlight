@@ -24,6 +24,7 @@
 - For multiplexer, terminal session, attachment, surface, view, and Backstage terminology, see [GLOSSARY.md](GLOSSARY.md).
 - For replacement terminal boundaries, module responsibilities, or Ghostty and renderer work, see [ADR-0001](docs/adr/0001-terminal-surface.md).
 - For GUI-shell to multiplexer-backend seams, backend adapters (`herdr-core`, `rex`), or multiplexer domain invariants, see [ADR-0002](docs/adr/0002-multiplexer.md).
+- For main-window user operations, shortcut bindings and UI capabilities, see [ADR-0003](docs/adr/0003-window-operations.md).
 - For terminal migration stages, the standalone development host, or `TermControl` retirement, see the [Terminal Surface roadmap](docs/roadmaps/terminal-surface.md).
 - For multiplexer migration stages and `herdr-core` parity checks, see the [Multiplexer roadmap](docs/roadmaps/multiplexer.md).
 

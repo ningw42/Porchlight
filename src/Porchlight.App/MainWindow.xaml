@@ -132,8 +132,8 @@
               Padding="0,12" RowDefinitions="Auto,*,Auto" RowSpacing="8">
           <controls:Segmented x:Name="SidebarMode" AutomationProperties.Name="Sidebar view" Margin="16,0" HorizontalAlignment="Stretch"
                               SelectionMode="Single" SelectedIndex="0" AllowFocusOnInteraction="False">
-            <controls:SegmentedItem x:Name="SpacesMode" Content="Spaces" AllowFocusOnInteraction="False" />
-            <controls:SegmentedItem x:Name="AgentsMode" AutomationProperties.Name="Agents" AllowFocusOnInteraction="False" SizeChanged="SizeAttentionBadge">
+            <local:SidebarSegment x:Name="SpacesMode" Content="Spaces" AllowFocusOnInteraction="False" />
+            <local:SidebarSegment x:Name="AgentsMode" AutomationProperties.Name="Agents" AllowFocusOnInteraction="False" SizeChanged="SizeAttentionBadge">
               <!-- Only the label contributes to the centered content width. -->
               <Grid ColumnDefinitions="Auto,0">
                 <TextBlock x:Name="AgentsLabel" Text="Agents" OpticalMarginAlignment="TrimSideBearings" SizeChanged="SizeAttentionBadge" />
@@ -141,12 +141,12 @@
                   <InfoBadge x:Name="AttentionBadge" Visibility="Collapsed" />
                 </Viewbox>
               </Grid>
-            </controls:SegmentedItem>
+            </local:SidebarSegment>
           </controls:Segmented>
-          <ScrollViewer x:Name="MachineBrowser" Grid.Row="1" Visibility="{x:Bind SpacesMode.IsSelected, Mode=OneWay}" AutomationProperties.Name="Machines" Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <ScrollViewer x:Name="MachineBrowser" Grid.Row="1" AutomationProperties.Name="Machines" Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="MachineGroups" Padding="0,2,0,0" Spacing="10" />
           </ScrollViewer>
-          <ScrollViewer x:Name="AgentRoster" Grid.Row="1" AutomationProperties.Name="Active agents" Visibility="{x:Bind AgentsMode.IsSelected, Mode=OneWay}"
+          <ScrollViewer x:Name="AgentRoster" Grid.Row="1" AutomationProperties.Name="Active agents" Visibility="Collapsed"
                         Padding="16,0" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <Grid>
               <TextBlock x:Name="AgentEmpty" Text="No active agents" />

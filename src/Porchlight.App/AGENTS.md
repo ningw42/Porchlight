@@ -6,8 +6,9 @@
 - Subscribe to `ControlCore.FontSizeChanged` before parenting the view. Send only physical width and height directly to that mount’s options session, and revoke with focus on failure or close.
 - Preserve per-view Ctrl+wheel zoom through unrelated settings reloads. A font-size edit replaces the view’s zoom; never infer physical cell pixels from points.
 
-# Window shortcuts
+# Window operations and shortcuts
 
+- Translate mouse, keyboard, automation, menu and future palette input into the same `WindowOperations` calls ([ADR-0003](../../docs/adr/0003-window-operations.md)). Keep control validation and rendering local; never duplicate operation guards, transitions or effect ordering in handlers.
 - Share one UI-thread `WH_GETMESSAGE` hook across main windows. Only consume removed keydowns for the target HWND subtree, before character translation. Leave keyups and other windows alone; detach synchronously before shutdown.
 - Start with empty bindings until settings resolve. Suspend for open XAML popups except tooltips. Pass only scalar gestures to Core; use the native terminal focus marker, never routed key events or managed `TermControl` projections (#113).
 

@@ -1,6 +1,5 @@
 using System.Collections.Frozen;
 using Porchlight.Core.Configuration;
-using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
@@ -8,15 +7,6 @@ namespace Porchlight.Core;
 public enum RawKeyModifiers { None = 0, LeftControl = 1, RightControl = 2, LeftAlt = 4, RightAlt = 8, Shift = 16, Win = 32 }
 public readonly record struct KeyGesture(ushort VirtualKey, RawKeyModifiers Modifiers, bool IsRepeat);
 public enum KeyDisposition { PassThrough, Consumed }
-
-public sealed class WindowShortcutChrome
-{
-    public required Action<WindowTransition> ApplyTransition { get; init; }
-    public required Action DismissBackstage { get; init; }
-    public required Action<MachineId> ExpandMachine { get; init; }
-    public required Action SwitchSidebarMode { get; init; }
-    public required Action<Action> RunPreservingFocus { get; init; }
-}
 
 public sealed class ShortcutMap
 {
@@ -36,8 +26,7 @@ public sealed class ShortcutMap
     public ShortcutAction? this[KeyChord chord] => bindings.GetValueOrDefault(chord);
 }
 
-public sealed class WindowShortcuts(WindowSelection selection, AgentRoster roster, WindowShortcutChrome chrome,
-    ShortcutMap? bindings = null)
+public sealed class WindowShortcuts(WindowOperations operations, ShortcutMap? bindings = null)
 {
     public ShortcutMap Bindings { get; private set; } = bindings ?? ShortcutMap.Empty;
     public void ApplyBindings(ShortcutMap bindings) => Bindings = bindings;
@@ -59,20 +48,7 @@ public sealed class WindowShortcuts(WindowSelection selection, AgentRoster roste
             return KeyDisposition.PassThrough;
 
         if (gesture.IsRepeat && action.Repeat == RepeatPolicy.SuppressRepeat) return KeyDisposition.Consumed;
-        if (action.CanExecute?.Invoke(selection, roster) != false) Execute(action);
+        action.Invoke(operations);
         return KeyDisposition.Consumed;
-    }
-
-    void Execute(ShortcutAction action)
-    {
-        if (action.Focus == FocusPolicy.Preserve) chrome.RunPreservingFocus(Update);
-        else Update();
-
-        void Update()
-        {
-            // Never uncover the outgoing pane on the way to a new selection.
-            if (action.Execute(selection, roster, chrome) is { } transition) chrome.ApplyTransition(transition);
-            if (action.Backstage == BackstagePolicy.Dismiss) chrome.DismissBackstage();
-        }
     }
 }

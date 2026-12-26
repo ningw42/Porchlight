@@ -15,10 +15,11 @@
 - Coalesce program clipboard writes per pane and let an explicit user copy supersede queued text.
 - Resolve hyperlinks without filesystem I/O: validate `http(s)://` with `Uri` on any machine, lexically normalize strict-UTF-8 `file://` paths within the original Local Windows drive (rejecting DOS devices) or named `wsl.localhost` / `wsl$` share root, and ignore missing paths or `Win32Exception` shell-launch failures.
 
-# Window shortcuts
+# Window operations and shortcuts
 
-- Define single chords and action policies in `ShortcutActions`. Keep raw modifier sides until AltGr filtering. Pass typing and IME keys through; consume matched repeats and unavailable actions even when they do nothing.
-- Preserve focus around chrome updates when requested. Apply navigation before dismissing Backstage so the outgoing pane stays covered.
+- Implement each user-invocable main-window operation once in `WindowOperations` ([ADR-0003](../../docs/adr/0003-window-operations.md)). Binding an existing operation takes one `ShortcutActions` entry and tests.
+- Keep gesture matching and repeat suppression in `WindowShortcuts`. Preserve modifier sides until AltGr filtering. Pass typing and IME keys through; consume matched repeats and unavailable actions.
+- Apply navigation before dismissing Backstage so the outgoing pane stays covered.
 
 # Window navigation
 
