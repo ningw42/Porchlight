@@ -144,6 +144,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $agent.SetFocus()
         SendFixtureKey $root Tab
         [void](WaitFor 'Tab from the agent to its Backstage button' { $stack.Current.HasKeyboardFocus })
+        CheckDeckAppearance $stack $true
     }
     $icon = FindId ProgramIcon $agent
     if (!$icon -or $icon.Current.IsOffscreen -or $stack.Current.IsOffscreen -or
@@ -363,7 +364,23 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckSwitcherLayout (FindId $parentId) 0 $scale
     SendCatalogEdit release-seen -NoWait
     if ($CheckFocus) { CheckTerminalFocus core-studio/t76 }
+    $deck = FindId AgentBackstage-session/core-studio/t76
+    if ($CheckAgentHover) {
+        $title = (FindId TitleText (FindId $parentId)).Current.BoundingRectangle
+        $target = $deck.Current.BoundingRectangle
+        WaitForHover $title 'the selected remote sibling title'
+        CheckDeckAppearance $deck $false
+        WaitForHover $target 'its Backstage deck'
+        CheckDeckAppearance $deck $true
+        WaitForHover (FindId TerminalArea).Current.BoundingRectangle 'the terminal area'
+        CheckDeckAppearance $deck $false
+        if (!$target.Equals($deck.Current.BoundingRectangle)) { throw 'Agent deck moved on hover' }
+    }
     $settings = OpenSettings -WaitForActivation
+    foreach ($mode in 'Dark','Light') {
+        SelectColorMode $settings $mode
+        WithTopMostOnScreen $hwnd { CheckDeckAppearance $deck $false $mode }
+    }
     SendCatalogEdit background-turn -NoWait
     [void](WaitFor 'rendered completion stays unread under Settings without a card' {
         (FindId $parentId).Current.Name -clike 'Done,*' -and (FindId AgentsMode).Current.Name -ceq 'Agents, 1 needs attention' -and !(FindId ActivateNotice)

@@ -151,6 +151,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
                 [PorchlightChrome]::Hit($hwnd, $b.Right - 1, $b.Top + $b.Height / 2) -eq 1
         })
         CheckDeck $deck Space 100
+        CheckDeckAppearance $deck $false
     }
     CheckDeckChrome 40 On
     $toggle.Toggle()
@@ -159,6 +160,18 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckDeckChrome 32 Off
     $toggle.Toggle()
     CheckDeckChrome 32 On
+    foreach ($mode in 'Dark','Light') {
+        SetMainWindowColorModeInMemory $mode
+        ActivateFixtureWindow
+        CheckDeckAppearance $deck $false $mode
+        $face = (DeckNumeral $deck).Current.BoundingRectangle
+        $deck.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+        [void](WaitFor 'maximized space picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+        CheckDeckAppearance $deck $true $mode
+        if (!$face.Equals((DeckNumeral $deck).Current.BoundingRectangle)) { throw 'Maximized count moved during fan' }
+        SendFixtureKey $root Escape
+        [void](WaitFor 'maximized picker dismissed' { !(FindId BackstageSearch) })
+    }
     (Pattern Maximize ([InvokePattern]::Pattern)).Invoke()
     CheckDeckChrome 40 On
 }

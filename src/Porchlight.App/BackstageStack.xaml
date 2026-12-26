@@ -8,21 +8,21 @@
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Default">
           <x:Double x:Key="DeckActiveFillOpacity">0.1</x:Double>
-          <StaticResource x:Key="DeckActiveStroke" ResourceKey="TextFillColorPrimaryBrush" />
-          <StaticResource x:Key="DeckActiveCount" ResourceKey="TextFillColorPrimaryBrush" />
+          <StaticResource x:Key="DeckActiveForeground" ResourceKey="TextFillColorPrimaryBrush" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
           <x:Double x:Key="DeckActiveFillOpacity">0.1</x:Double>
-          <StaticResource x:Key="DeckActiveStroke" ResourceKey="TextFillColorPrimaryBrush" />
-          <StaticResource x:Key="DeckActiveCount" ResourceKey="TextFillColorPrimaryBrush" />
+          <StaticResource x:Key="DeckActiveForeground" ResourceKey="TextFillColorPrimaryBrush" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="HighContrast">
           <!-- AccentButtonBackground is the system highlight. Use its opaque text pair even without motion. -->
           <x:Double x:Key="DeckActiveFillOpacity">1</x:Double>
-          <StaticResource x:Key="DeckActiveStroke" ResourceKey="SystemColorHighlightColorBrush" />
-          <StaticResource x:Key="DeckActiveCount" ResourceKey="SystemColorHighlightTextColorBrush" />
+          <StaticResource x:Key="DeckActiveForeground" ResourceKey="SystemColorHighlightTextColorBrush" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
+      <CornerRadius x:Key="DeckCornerRadius">2</CornerRadius>
+      <x:Double x:Key="DeckFanOffset">-4</x:Double>
+      <x:Double x:Key="DeckFanAngle">-12</x:Double>
     </ResourceDictionary>
   </Button.Resources>
   <Button.Template>
@@ -36,8 +36,8 @@
                 <Setter Target="Rear.Background" Value="{ThemeResource AccentButtonBackground}" />
                 <Setter Target="Rear.BorderBrush" Value="{ThemeResource AccentButtonBackground}" />
                 <Setter Target="Tint.Opacity" Value="{ThemeResource DeckActiveFillOpacity}" />
-                <Setter Target="Face.BorderBrush" Value="{ThemeResource DeckActiveStroke}" />
-                <Setter Target="Count.Foreground" Value="{ThemeResource DeckActiveCount}" />
+                <Setter Target="Face.BorderBrush" Value="{ThemeResource DeckActiveForeground}" />
+                <Setter Target="Count.Foreground" Value="{ThemeResource DeckActiveForeground}" />
               </VisualState.Setters>
             </VisualState>
           </VisualStateGroup>
@@ -52,30 +52,29 @@
             <VisualState x:Name="Stacked" />
             <VisualState x:Name="Fanned">
               <Storyboard>
-                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateX" To="-1" Duration="0" />
-                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateY" To="-1" Duration="0" />
-                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="Rotation" To="-12" Duration="0" />
+                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateX" To="{StaticResource DeckFanOffset}" Duration="0" />
+                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="TranslateY" To="{StaticResource DeckFanOffset}" Duration="0" />
+                <DoubleAnimation Storyboard.TargetName="Fan" Storyboard.TargetProperty="Rotation" To="{StaticResource DeckFanAngle}" Duration="0" />
               </Storyboard>
             </VisualState>
           </VisualStateGroup>
         </VisualStateManager.VisualStateGroups>
-        <!-- Opposite margins keep both windows the same size as the text grows. -->
-        <Grid HorizontalAlignment="Center" VerticalAlignment="Center" Margin="3,0">
-          <Border x:Name="Rear" Margin="0,0,2,2" CornerRadius="2" BorderThickness="1" RenderTransformOrigin="0.5,0.5"
-                  BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
-            <Border.RenderTransform><CompositeTransform x:Name="Fan" /></Border.RenderTransform>
-          </Border>
-          <Grid Margin="2,2,0,0">
-            <Border Margin="-1,-1,0,0" CornerRadius="3,2,2,2" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
-            <Border x:Name="Tint" CornerRadius="2" Background="{ThemeResource AccentButtonBackground}" Opacity="0" />
-            <Border x:Name="Face" CornerRadius="2" BorderThickness="1" BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" />
-            <ContentPresenter x:Name="Count" Content="{TemplateBinding Content}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center" MinHeight="14" />
+        <!-- Reserve the rear's 3-DIP overhang so the resting pair is centered as one. -->
+        <Grid HorizontalAlignment="Center" VerticalAlignment="Center" Margin="5.5,3,2.5,0" SizeChanged="SizeArtwork">
+          <Grid x:Name="RearLayer" IsHitTestVisible="False">
+            <Border x:Name="Rear" CornerRadius="{StaticResource DeckCornerRadius}" BorderThickness="1" RenderTransformOrigin="0.5,0.5"
+                    BorderBrush="{ThemeResource TextFillColorSecondaryBrush}">
+              <Border.RenderTransform><CompositeTransform x:Name="Fan" TranslateX="-3" TranslateY="-3" /></Border.RenderTransform>
+            </Border>
           </Grid>
+          <Border x:Name="Tint" CornerRadius="{StaticResource DeckCornerRadius}" Background="{ThemeResource AccentButtonBackground}" Opacity="0" />
+          <Border x:Name="Face" CornerRadius="{StaticResource DeckCornerRadius}" BorderThickness="1" BorderBrush="{ThemeResource TextFillColorPrimaryBrush}" />
+          <ContentPresenter x:Name="Count" Content="{TemplateBinding Content}" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center" MinHeight="14" />
         </Grid>
       </Grid>
     </ControlTemplate>
   </Button.Template>
-  <TextBlock x:Name="CountText" FontSize="10" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"
-             TextLineBounds="Tight" TextAlignment="Center" Padding="2,2" AutomationProperties.AccessibilityView="Raw" />
+  <TextBlock x:Name="CountText" FontSize="11" FontWeight="Bold" Typography.NumeralAlignment="Tabular"
+             TextLineBounds="Tight" TextAlignment="Center" Padding="2,1" AutomationProperties.AccessibilityView="Raw" />
 </Button>

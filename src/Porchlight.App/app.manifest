@@ -4,6 +4,7 @@
 
   <!-- App-local WinRT classes for the unpackaged process (no registry edits). -->
   <file name="Microsoft.Graphics.Canvas.dll">
+    <activatableClass xmlns="urn:schemas-microsoft-com:winrt.v1" name="Microsoft.Graphics.Canvas.Geometry.CanvasGeometry" threadingModel="both" />
     <activatableClass xmlns="urn:schemas-microsoft-com:winrt.v1" name="Microsoft.Graphics.Canvas.Text.CanvasTextFormat" threadingModel="both" />
   </file>
   <file name="Microsoft.Terminal.Control.dll">

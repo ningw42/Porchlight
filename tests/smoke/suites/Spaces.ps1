@@ -212,10 +212,12 @@ function CheckMachineColors($mode) {
         if (!$badge.Owned -or $badge.Pixels -notcontains $colors[$machine]) { throw "Missing $mode health badge on $machine" }
     }
     $local = FindId MachineGroupHeader-core-local
+    $deck = FindId MachineBackstage-core-local
+    CheckDeckAppearance $deck $false $mode
     if ((HeaderContrast $local.Current.BoundingRectangle 5 12) -lt 35 -or
         (HeaderContrast $local.Current.BoundingRectangle 24 16) -lt 50 -or
         (HeaderContrast (FindId MachineGroupHeader-core-studio).Current.BoundingRectangle 24 16) -lt 50 -or
-        (HeaderContrast (FindId MachineBackstage-core-local).Current.BoundingRectangle 10 14) -lt 50) {
+        (HeaderContrast $deck.Current.BoundingRectangle 10 14) -lt 50) {
         throw "Missing disclosure or resting Backstage count in $mode"
     }
     CheckActiveMark (SpaceItem core-local Work) $true
@@ -236,14 +238,6 @@ function WithMachineHeaders([scriptblock]$test) {
         }
         & $test
     }
-}
-
-function WaitForHover($bounds, $description) {
-    Write-Host "Hover $description without clicking."
-    [void](WaitFor "pointer over $description" {
-        $pt = [Drawing.Point]::Empty
-        [PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $bounds.Contains($pt.X, $pt.Y)
-    })
 }
 
 function CheckHeaderAction($machine, $previousTabStop) {
@@ -269,7 +263,7 @@ function CheckHeaderAction($machine, $previousTabStop) {
         if ([Math]::Abs($live.Top + $live.Bottom - $name.Top - $name.Bottom) -gt 2 -or
             [Math]::Abs($live.Left - $name.Right - 5 * $scale) -gt 1 -or $live.Right -gt $button.Left -or
             (HeaderContrast $button 4 12) -gt 24) { throw "Expected inline Backstage and hidden +: $name, $live, $button" }
-        CheckDeckFan $stack $false
+        CheckDeckAppearance $stack $false
     }
 
     function Revealed {
@@ -284,13 +278,13 @@ function CheckHeaderAction($machine, $previousTabStop) {
         WaitForHover $name "the name on $($header.Current.Name)"
         [void](WaitFor 'header hover reveals the action without shifting the name' { Revealed })
         if ($stack) {
-            CheckDeckFan $stack $false
+            CheckDeckAppearance $stack $false
             WaitForHover $live 'the Backstage deck'
-            CheckDeckFan $stack $true
+            CheckDeckAppearance $stack $true
         }
         WaitForHover $button $action.Current.Name
         [void](WaitFor 'action remains visible under the pointer' { Revealed })
-        if ($stack) { CheckDeckFan $stack $false }
+        if ($stack) { CheckDeckAppearance $stack $false }
         if (WindowsHighContrastEnabled) {
             [void](WaitFor 'native High Contrast hover outline' {
                 $edge = ReadOwnedWindowPixels $hwnd (NewScreenRect ($button.Left + 6 * $scale) $button.Top (8 * $scale) (2 * $scale))
@@ -309,10 +303,10 @@ function CheckHeaderAction($machine, $previousTabStop) {
             $header.Current.HasKeyboardFocus -and (Revealed)
         })
         if ($stack) {
-            CheckDeckFan $stack $false
+            CheckDeckAppearance $stack $false
             SendFixtureKey $root Tab
             [void](WaitFor 'Tab to Backstage keeps Create space visible' { $stack.Current.HasKeyboardFocus -and (Revealed) })
-            CheckDeckFan $stack $true
+            CheckDeckAppearance $stack $true
             $edge = MeasureThemeRegion $hwnd (NewScreenRect ($live.Left + 8 * $scale) $live.Top (16 * $scale) (4 * $scale))
             if (!$edge.Owned -or $edge.Max - $edge.Min -lt 50) { throw 'Missing keyboard focus outline on Backstage' }
         }
@@ -322,7 +316,7 @@ function CheckHeaderAction($machine, $previousTabStop) {
             $edge = MeasureThemeRegion $hwnd (NewScreenRect ($button.Left + 6 * $scale) ($button.Top - 2 * $scale) (8 * $scale) (6 * $scale))
             $edge.Owned -and $edge.Max - $edge.Min -gt 50
         })
-        if ($stack) { CheckDeckFan $stack $false }
+        if ($stack) { CheckDeckAppearance $stack $false }
         if ($label) { CheckOfflineRetry $machine -Keyboard }
         (FindId SettingsButton).SetFocus()
     }
@@ -383,17 +377,17 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         if ($shortName.Width -gt 40 * $scale) { throw "Backstage does not hug the short studio name: $shortName" }
         $shortStack = (FindId MachineBackstage-core-studio $studio).Current.BoundingRectangle
         $reserved = (SpaceButton core-studio studio).Current.BoundingRectangle
-        SendMachineEdit rename core-studio -Name production-eu-west-long-machine
-        [void](WaitFor 'long remote name' { $studio.Current.Name -ceq 'production-eu-west-long-machine, connected' })
+        # End in narrow glyphs so at most one 'i' of slack remains after ellipsizing at any DPI.
+        $longMachine = 'production-us-' + 'i' * 18
+        SendMachineEdit rename core-studio -Name $longMachine
+        [void](WaitFor 'long remote name' { $studio.Current.Name -ceq "$longMachine, connected" })
         CheckHeaderAction core-studio RefreshMachine-core-offline
         $longStack = (FindId MachineBackstage-core-studio $studio).Current.BoundingRectangle
-        $button = (SpaceButton core-studio production-eu-west-long-machine).Current.BoundingRectangle
-        # At 14 DIP this fixture's ellipsized name occupies 127 DIP. Pin the text edge rather than
-        # treating the fractional glyph left over before the 6-DIP action gutter as extra padding.
+        $button = (SpaceButton core-studio $longMachine).Current.BoundingRectangle
+        $gutter = $button.Left - $longStack.Right
         $longName = (FindId MachineName $studio).Current.BoundingRectangle
         if (!$reserved.Equals($button) -or $longName.Left -ne $shortName.Left -or
-            [Math]::Abs($longName.Width - 127 * $scale) -gt 1 -or $longStack.Width -ne $shortStack.Width -or
-            $button.Left - $longStack.Right -lt 6 * $scale - 1) {
+            $longStack.Width -ne $shortStack.Width -or $gutter -lt 6 * $scale - 1 -or $gutter -gt 10 * $scale + 1) {
             throw "Expected trimmed name $longName beside Backstage $longStack before reserved action $button"
         }
         (Pattern MachineBackstage-core-studio ([InvokePattern]::Pattern)).Invoke()

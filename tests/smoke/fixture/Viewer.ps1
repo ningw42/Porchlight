@@ -85,6 +85,14 @@ function WaitFor($description, [scriptblock]$condition, [switch]$FastPoll) {
     $status = if ($root) { (FindId Status).Current.Name }
     throw "Timed out waiting for $description (Status: $status)"
 }
+function WaitForHover($bounds, $description) {
+    EnsureScreenPixelHelpers
+    Write-Host "Hover $description without clicking."
+    [void](WaitFor "pointer over $description" {
+        $pt = [Drawing.Point]::Empty
+        [PorchlightSmoke.ScreenPixels]::GetCursorPos([ref]$pt) -and $bounds.Contains($pt.X, $pt.Y)
+    })
+}
 # Release held fixture work in order. A routed edit carries its terminal and optional stream CLOSE.
 function SendCatalogEdit([string[]]$edits, [string]$route, [hashtable]$end, [switch]$NoWait) {
     if ($NoWait -and $edits.Count -ne 1) { throw 'Only one catalog edit can be sent without waiting' }
