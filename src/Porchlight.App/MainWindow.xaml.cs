@@ -23,7 +23,6 @@ public sealed partial class MainWindow : Window, WindowUI
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
-    bool SettingsReady => !closing && settingsCoordinator != null;
     internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
@@ -39,7 +38,7 @@ public sealed partial class MainWindow : Window, WindowUI
     bool closing, mayClose, updatingSelection;
     enum StatusScope { Sidebar, Pane, Backstage }
     StatusScope statusScope;
-    (string? Text, StatusScope Scope) windowNotice;
+    NoticeTransition.Show? windowNotice, displayedNotice;
 
     public MainWindow()
     {
@@ -215,27 +214,42 @@ public sealed partial class MainWindow : Window, WindowUI
         switch (notice)
         {
             case NoticeTransition.Show show:
-                windowNotice = (show.Message, show.Scope == NoticeScope.Pane ? StatusScope.Pane : StatusScope.Sidebar);
-                if (requested != null || card != null || !Connected) ShowStatus(show.Message, windowNotice.Scope);
+                windowNotice = show;
+                if (requested != null || card != null || !Connected) ShowWindowNotice();
                 break;
-            case NoticeTransition.Clear clear when clear.Matches(windowNotice.Text):
-                if (windowNotice.Text == Status.Text) ShowStatus();
-                windowNotice = default;
+            case NoticeTransition.Clear clear when windowNotice is { } current && clear.Matches(current.Message):
+                ClearNotice(current);
                 break;
         }
     }
 
-    void ShowStatus(string message = "", StatusScope scope = StatusScope.Sidebar)
+    void ClearNotice(NoticeTransition.Show notice)
     {
+        if (ReferenceEquals(windowNotice, notice)) windowNotice = null;
+        if (ReferenceEquals(displayedNotice, notice)) ShowStatus();
+    }
+
+    void ShowWindowNotice() => ShowStatus(windowNotice?.Message ?? "",
+        windowNotice?.Scope == NoticeScope.Pane ? StatusScope.Pane : StatusScope.Sidebar, windowNotice);
+
+    void ShowStatus(string message = "", StatusScope scope = StatusScope.Sidebar, NoticeTransition.Show? source = null)
+    {
+        displayedNotice = source;
         Status.Text = message;
         Status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         statusScope = scope;
         UpdatePaneStatus();
     }
 
-    void DismissPaneStatusClicked(object sender, RoutedEventArgs e)
+    void DismissPaneStatusClicked(object sender, RoutedEventArgs e) => operations.DismissPaneStatus();
+
+    PaneStatus? WindowUI.VisiblePaneStatus =>
+        PaneStatusHost.Visibility == Visibility.Visible && PaneStatus.Text.Length != 0 && PaneStatus.Text == Status.Text
+            ? new(displayedNotice, windowNotice) : null;
+
+    void WindowUI.ClearPaneStatus(bool clearNotice)
     {
-        if (windowNotice.Text == Status.Text) windowNotice = default;
+        if (clearNotice) windowNotice = null;
         ShowStatus();
     }
 
@@ -257,7 +271,7 @@ public sealed partial class MainWindow : Window, WindowUI
     }
 
     bool WindowUI.IsClosing => closing;
-    bool WindowUI.SettingsReady => SettingsReady;
+    bool WindowUI.SettingsReady => settingsCoordinator != null;
     void WindowUI.Apply(WindowTransition change) => Apply(change);
 
     // Finish dispatching Enter on the active space before a terminal can receive it.
@@ -439,7 +453,7 @@ public sealed partial class MainWindow : Window, WindowUI
         var snapshot = change.Snapshot;
         if (shown.Connection == ConnectionState.Connecting && snapshot.Connection == ConnectionState.Connected)
         {
-            windowNotice = default;
+            windowNotice = null;
             ShowStatus();
         }
         shown = snapshot;
@@ -549,13 +563,17 @@ public sealed partial class MainWindow : Window, WindowUI
     internal SettingsWindow.EditorContext CreateTerminalEditorContext(ulong settingsHwnd) =>
         new(settingsCoordinator!, terminalOptions, SyncTerminalOptions, settingsHwnd);
 
-    void OpenSettings(object sender, RoutedEventArgs e)
+    void SettingsClicked(object sender, RoutedEventArgs e)
     {
-        if (!SettingsReady) return;
-        // Leave focus in the current pane before switching windows. Windows can then restore
-        // it on normal activation, even if another application is in front when Settings closes.
-        RestorePaneFocus(paneBeforeSettingsFocus);
+        // Undo only this button's UIA focus move before activation. Windows handles the return.
+        var captured = paneBeforeSettingsFocus;
         paneBeforeSettingsFocus = null;
+        RestorePaneFocus(captured);
+        operations.OpenSettings();
+    }
+
+    void WindowUI.ActivateSettings()
+    {
         if (settingsWindow == null)
         {
             settingsWindow = new SettingsWindow(this, appTheme);
@@ -578,12 +596,12 @@ public sealed partial class MainWindow : Window, WindowUI
     {
         if (requested != null || card != null || !Connected || closing) return;
         if (selection.OfflineGuidance is { } offline) ShowStatus(offline, StatusScope.Pane);
-        else ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
+        else ShowWindowNotice();
     }
     void Controls()
     {
         if (TerminalTabs == null || SettingsButton == null) return;
-        SettingsButton.IsEnabled = SettingsReady;
+        SettingsButton.IsEnabled = operations.CanOpenSettings;
         SidebarToggle.IsEnabled = operations.CanSetSidebarOpen;
         SidebarMode.IsEnabled = operations.CanSelectSidebarMode;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;

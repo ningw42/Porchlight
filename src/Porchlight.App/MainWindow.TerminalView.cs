@@ -91,7 +91,7 @@ public sealed partial class MainWindow
         }
         // A drop and reconnect can share a repaint. The same pane then needs a fresh attachment.
         if (renew) EvictPaneView(id);
-        ShowStatus(windowNotice.Text ?? "", windowNotice.Scope);
+        ShowWindowNotice();
         // Both visibility changes for a warm switch belong to this XAML turn.
         _ = ShowPane(id, activeToken, focus);
         if (viewed == null) SyncNotifications();

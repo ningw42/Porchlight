@@ -44,6 +44,11 @@ function CheckCatalogOrder {
     CheckOrder TerminalTabs 'TerminalTab-' 'TerminalTab-z@nine,TerminalTab-a@two'
 }
 
+function ShowMirroredStatus($message) {
+    $toggle.Toggle()
+    [void](WaitFor 'pane status with sidebar hidden' { (FindId PaneStatus).Current.Name -ceq $message })
+}
+
 function CheckAttachmentFailure($message) {
     [void](WaitFor "terminal area cleared without handoff: $message" {
         (FindId Status).Current.Name -ceq $message -and !(StatusHidden) -and
@@ -51,10 +56,17 @@ function CheckAttachmentFailure($message) {
             (TabsMatch @('Zulu','Atlas') '') -and !(FindId PaneHost).Current.Name
     })
     CheckCatalogOrder
-    $toggle.Toggle()
-    [void](WaitFor 'pane status with sidebar hidden' { (FindId PaneStatus).Current.Name -ceq $message })
+    ShowMirroredStatus $message
     $toggle.Toggle()
     [void](WaitFor 'status returns to sidebar' { (FindId Status).Current.Name -ceq $message -and !(FindId PaneStatus) })
+}
+
+function DismissMirroredStatus($message) {
+    ShowMirroredStatus $message
+    InvokeButton DismissPaneStatus
+    [void](WaitFor 'dismissal leaves the sidebar collapsed' { !(FindId PaneStatus) -and $toggle.Current.ToggleState -eq 'Off' })
+    $toggle.Toggle()
+    [void](WaitFor 'sidebar returns without the dismissed status' { (SettingsButton) -and (StatusHidden) })
 }
 
 function CloseGlyph($tab) {
@@ -155,7 +167,7 @@ function CheckNotificationLog($path, [hashtable[]]$expected) {
 }
 
 function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments = @(), [switch]$ExpectLaunchError,
-    [hashtable[]]$ExpectedNotifications = @()) {
+    [hashtable[]]$ExpectedNotifications = @(), [string[]]$SettingsLines = @('[appearance]', 'mode = "Dark"')) {
     $name = 'porchlight-mux-' + [guid]::NewGuid().ToString('N')
     $pipe = [NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous,CurrentUserOnly')
     $log = Join-Path $env:TEMP "$name.jsonl"
@@ -165,7 +177,7 @@ function Invoke-MultiplexerFixture([scriptblock]$test, [string[]]$ExtraArguments
         $start = [Diagnostics.ProcessStartInfo]::new($exePath)
         $start.UseShellExecute = $false
         $start.Environment['PORCHLIGHT_MUX_FIXTURE'] = $name
-        Set-Content -LiteralPath $config -Value '[appearance]','mode = "Dark"'
+        Set-Content -LiteralPath $config -Value $SettingsLines
         $launchArgs = "--settings=$config","--notification-log=$log",'--no-sidebar-animation'
         foreach ($arg in $launchArgs + $ExtraArguments) { $start.ArgumentList.Add($arg) }
         $connected = $pipe.WaitForConnectionAsync()
@@ -292,16 +304,23 @@ Invoke-MultiplexerFixture {
     Step recovered
 }
 
-Invoke-MultiplexerFixture {
+# Invalid backdrop produces a sticky settings warning alongside the catalog warning.
+Invoke-MultiplexerFixture -SettingsLines @('[appearance]', 'backdrop = "Mica Alt"') -Test {
     Step stream-loss
     CheckPane 'z@nine' 'olive:7'
     SelectItem 'TerminalTab-a@two'
     CheckPane 'a@two' 'amber:4'
     Step lose-stream
     CheckAttachmentFailure 'Pane stream interrupted.'
+    [void](WaitFor 'settings warning before dismissal' { (FindId SettingsStatus).Current.Name -clike '*appearance.backdrop*' })
+    DismissMirroredStatus 'Pane stream interrupted.'
+    [void](WaitFor 'dismissal preserves both warnings before the next snapshot' {
+        (FindId SettingsStatus).Current.Name -clike '*appearance.backdrop*' -and
+            (FindId LayoutStatus).Current.Name -ceq 'Test catalog warning.'
+    })
     Step remove-lost-tab
-    [void](WaitFor 'no exit handoff even after layout removal' {
-        (TabsMatch @('Zulu') '') -and !(FindId PaneHost).Current.Name
+    [void](WaitFor 'no exit handoff or status replay after layout removal' {
+        (TabsMatch @('Zulu') '') -and !(FindId PaneHost).Current.Name -and (StatusHidden)
     })
     SelectItem 'TerminalTab-z@nine'
     CheckPane 'z@nine' 'olive:7'
@@ -546,4 +565,6 @@ Invoke-MultiplexerFixture -ExtraArguments '--machine=Mesa' -ExpectedNotification
             !(FindId TerminalTabs).Current.IsEnabled -and !(FindId 'TerminalTab-z@nine') -and
             !(FindId PaneHost).Current.Name -and !(FindId BackstageCard) -and !(FindId ActivateNotice)
     })
+    DismissMirroredStatus 'Test multiplexer offline.'
+    CloseSettings (OpenSettings)
 }
