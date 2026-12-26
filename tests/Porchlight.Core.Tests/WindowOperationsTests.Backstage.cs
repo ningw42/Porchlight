@@ -19,7 +19,7 @@ public partial class WindowOperationsTests
         if (fromAgent) operations.ShowAgentBackstage(WorkSession);
         else operations.ShowSpaceBackstage();
         operations.ChooseBackstage(Child);
-        ui.OpenPicker = null;
+        Assert.IsNull(ui.OpenPicker);
         Assert.AreEqual(Child, ui.CurrentCard?.Session.Id);
         return operations;
     }
@@ -62,7 +62,8 @@ public partial class WindowOperationsTests
         operations.ShowSpaceBackstage();
         var live = selection.Snapshot;
         var work = live.FindSpace(Work)! with { Tabs = [] };
-        var tools = new SpaceSnapshot(new("tools"), Home, "Tools", [live.FindTab(Editor)! with { SpaceId = new("tools") }]);
+        var destination = new SpaceId("pine:81");
+        var tools = new SpaceSnapshot(destination, Home, "Tools", [live.FindTab(Editor)! with { SpaceId = destination }]);
         mux.Publish(live.Next(live.Capabilities, [Local with { Spaces = [work, tools] }, Empty], live.Sessions.Values,
             [new(Helper, Home, Work), new(Child, Home, tools.Id, WorkSession), new(Orphan, Remote)], live.Agents));
         Invoke(operations, mapped, static window => window.ChooseBackstage(Helper));
@@ -109,6 +110,137 @@ public partial class WindowOperationsTests
         CollectionAssert.AreEqual(new[] { "apply", "picker" }, ui.Events);
         Invoke(operations, mapped, static window => window.ChooseBackstage(Helper));
         Assert.AreEqual(Helper, ui.CurrentCard?.Session.Id);
+    }
+
+    [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(false, true), DataRow(true, true)]
+    public void BackstageRetainedCardNeverFollowsItsOriginToAnotherMachine(bool mapped, bool moveSpace)
+    {
+        var mux = BackstageCatalog();
+        using var selection = OpenSelection(mux);
+        var ui = new RecordingWindowUI();
+        var operations = OpenChildCard(selection, ui, fromAgent: true);
+        var live = selection.Snapshot;
+        var work = live.FindSpace(Work)!;
+        var destination = moveSpace ? Work : Lab;
+        var moved = new SpaceSnapshot(destination, Remote, "Lab", [live.FindTab(Editor)! with { SpaceId = destination }]);
+        var home = Local with { Spaces = moveSpace ? [] : [work with { Tabs = [] }] };
+        mux.Publish(live.Next(live.Capabilities, [home, Empty with { Spaces = [moved] }],
+            live.Sessions.Values.Where(s => s.Id != Child),
+            [new(Helper, Home, moveSpace ? null : Work), new(Orphan, Remote, destination, WorkSession)], live.Agents));
+        ui.Apply(selection.Refresh());
+
+        Invoke(operations, mapped, static window => window.ShowBackstageSwitcher());
+        Assert.AreEqual(new BackstageScope(Home, moveSpace ? null : Work), ui.OpenPicker?.Scope);
+        Invoke(operations, mapped, static window => window.ChooseBackstage(Orphan));
+        Assert.AreEqual(Child, ui.CurrentCard?.Session.Id);
+        Invoke(operations, mapped, static window => window.ChooseBackstage(Helper));
+        Assert.AreEqual(Helper, ui.CurrentCard?.Session.Id);
+    }
+
+    [TestMethod, DataRow(false, false), DataRow(true, false), DataRow(false, true), DataRow(true, true)]
+    public void BackstageRejectsSwitchesAndAncestorsFromPlacedOrDisownedCards(bool mapped, bool disowned)
+    {
+        var mux = BackstageCatalog();
+        using var selection = OpenSelection(mux);
+        var (ui, operations) = OpenChildSwitcher(selection);
+        var live = selection.Snapshot;
+        var work = live.FindSpace(Work)!;
+        var placed = work with { Tabs = [.. work.Tabs, new(Build, Work, "Review", "Review", new PaneNode(Child))] };
+        mux.Publish(live.Next(live.Capabilities, [Local with { Spaces = [disowned ? work : placed] }, Empty],
+            live.Sessions.Values.Where(s => !disowned || s.Id != Child), live.Backstage.Where(b => b.SessionId != Child),
+            live.Agents, disownedSessions: disowned ? [Child] : []));
+
+        Invoke(operations, mapped, static window => window.ChooseBackstage(Helper));
+        Invoke(operations, mapped, static window => window.OpenBackstageAncestor(Helper));
+        Assert.IsEmpty(ui.Events);
+        ui.Apply(selection.Refresh());
+        Assert.IsFalse(operations.CanShowBackstageSwitcher);
+        Invoke(operations, mapped, static window => window.OpenBackstageAncestor(Helper));
+        Assert.AreEqual(Child, ui.CurrentCard?.Session.Id);
+        CollectionAssert.AreEqual(new[] { "apply" }, ui.Events);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void BackstageSpaceDeckCannotCrossACoalescedMachineReplacement(bool mapped)
+    {
+        var mux = BackstageCatalog();
+        using var selection = OpenSelection(mux);
+        var ui = new RecordingWindowUI();
+        var operations = ui.CreateOperations(selection);
+        operations.ShowSpaceBackstage();
+        var live = selection.Snapshot;
+        var removed = live.Next(live.Capabilities, [], [], [], []);
+        mux.Publish(removed);
+        mux.Publish(removed.Next(live.Capabilities, live.Machines, live.Sessions.Values, live.Backstage, live.Agents));
+
+        Invoke(operations, mapped, static window => window.ChooseBackstage(Child));
+        ui.OpenPicker = null;
+        Invoke(operations, mapped, static window => window.ShowSpaceBackstage());
+        CollectionAssert.AreEqual(new[] { "picker" }, ui.Events);
+        ui.Apply(selection.Refresh());
+        Assert.IsNull(selection.Space);
+        operations.SelectSpace(Home, Work);
+        Invoke(operations, mapped, static window => window.ShowSpaceBackstage());
+        Assert.AreEqual(new BackstageScope(Home, Work), ui.OpenPicker?.Scope);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void BackstageAcceptedChoicesAndAncestorsCloseOnlyTheInvokingPicker(bool mapped)
+    {
+        using var selection = OpenSelection(BackstageCatalog());
+        var ui = new RecordingWindowUI();
+        var operations = ui.CreateOperations(selection);
+        operations.ShowSpaceBackstage();
+        var picker = ui.OpenPicker;
+        Assert.IsNotNull(picker);
+        Invoke(operations, mapped, static window => window.ChooseBackstage(Orphan));
+        Assert.AreSame(picker, ui.OpenPicker);
+        Invoke(operations, mapped, static window => window.ChooseBackstage(Child));
+        Assert.IsNull(ui.OpenPicker);
+        Assert.AreEqual(Child, ui.CurrentCard?.Session.Id);
+
+        operations.ShowBackstageSwitcher();
+        Assert.IsNotNull(ui.OpenPicker);
+        Invoke(operations, mapped, static window => window.OpenBackstageAncestor(Helper));
+        Assert.IsNull(ui.OpenPicker);
+        Assert.AreEqual(Helper, ui.CurrentCard?.Session.Id);
+        CollectionAssert.AreEqual(new[] { "picker", "apply", "cover finch", "picker", "apply", "cover juniper" }, ui.Events);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void BackstageDismissalClosesTheSwitcherButLeavesIndependentDecksAlone(bool mapped)
+    {
+        using var selection = OpenSelection(BackstageCatalog());
+        var (ui, operations) = OpenChildSwitcher(selection);
+        Assert.IsNotNull(ui.OpenPicker);
+        Invoke(operations, mapped, static window => window.DismissBackstageCard());
+        Assert.IsNull(ui.OpenPicker);
+        Assert.IsNull(ui.Card);
+
+        operations.ShowSpaceBackstage();
+        operations.ChooseBackstage(Child);
+        operations.ShowMachineBackstage(Remote);
+        var deck = ui.OpenPicker;
+        Assert.IsNotNull(deck);
+        Invoke(operations, mapped, static window => window.DismissBackstageCard());
+        Assert.AreSame(deck, ui.OpenPicker);
+        Assert.IsNull(ui.Card);
+    }
+
+    [TestMethod, DataRow(false, true), DataRow(true, true), DataRow(false, false), DataRow(true, false)]
+    public void BackstageReselectionClosesTheSwitcherAndChecksActivityAtHandoff(bool mapped, bool activeAtHandoff)
+    {
+        using var selection = OpenSelection(BackstageCatalog());
+        var (ui, operations) = OpenChildSwitcher(selection);
+        ui.ReadyPane = WorkSession;
+        ui.IsActive = !activeAtHandoff;
+        Invoke(operations, mapped, static window => window.SelectSpace(Home, Work));
+        Assert.IsNotNull(ui.OpenPicker);
+        ui.IsActive = activeAtHandoff;
+        ui.Deferred!();
+        Assert.IsNull(ui.OpenPicker);
+        Assert.IsNull(ui.Card);
+        CollectionAssert.AreEqual(activeAtHandoff ? new[] { "defer", "dismiss", "focus river" } : new[] { "defer", "dismiss" }, ui.Events);
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
@@ -272,7 +404,7 @@ public partial class WindowOperationsTests
         operations.SelectSpace(Home, Work);
         Invoke(operations, mapped, static window => window.ShowBackstageSwitcher());
         Invoke(operations, mapped, static window => window.ChooseBackstage(Child));
-        ui.OpenPicker = null;
+        Assert.IsNull(ui.OpenPicker);
         ui.Deferred!();
         Assert.AreSame(original, ui.Card);
         ui.CurrentCard = ui.CurrentCard! with { Exited = true };

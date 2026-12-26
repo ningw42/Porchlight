@@ -19,11 +19,12 @@ public interface WindowUI
     void CaptureCloseFocus();
     // Keep the originating request available through the flyout’s committed choice.
     BackstagePickerRequest? OpenPicker { get; }
-    bool TryShowBackstagePicker(BackstagePickerRequest request);
+    void ShowBackstagePicker(BackstagePickerRequest request);
+    void CloseBackstagePicker();
     BackstageCardState? CurrentCard { get; }
     void ShowBackstageCard(BackstageCardState card, bool reuseView);
-    // Null when uncovered. Return true only if this card was dismissed, handing off focus when active.
-    Func<bool>? CaptureCardDismissal();
+    // Null when uncovered. Given whether to restore focus, dismiss only the captured card and its switcher.
+    Func<bool, bool>? CaptureCardDismissal();
     // Queue once on this window after the current input finishes dispatching; never run inline.
     void AfterInput(Action action);
     bool? MachineGroupExpanded(MachineId id);
@@ -216,10 +217,10 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
             if (alwaysApply || change is not { TerminalView: TerminalViewTransition.Keep, Notice: NoticeTransition.Keep })
                 Apply(selection, change);
             if (dismiss == null) return CardHandoff.None;
-            if (!afterInput) return dismiss() ? CardHandoff.Dismissed : CardHandoff.Missed;
+            if (!afterInput) return dismiss(ui.IsActive) ? CardHandoff.Dismissed : CardHandoff.Missed;
             ui.AfterInput(() =>
             {
-                if (version == navigationVersion && ActiveSelection != null) dismiss();
+                if (version == navigationVersion && ActiveSelection != null) dismiss(ui.IsActive);
             });
             return CardHandoff.None;
         }

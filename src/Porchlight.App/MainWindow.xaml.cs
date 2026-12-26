@@ -263,13 +263,13 @@ public sealed partial class MainWindow : Window, WindowUI
     // Finish dispatching Enter on the active space before a terminal can receive it.
     void WindowUI.AfterInput(Action action) => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, action.Invoke);
 
-    Func<bool>? WindowUI.CaptureCardDismissal()
+    Func<bool, bool>? WindowUI.CaptureCardDismissal()
     {
         var coveredBy = cardView;
-        return coveredBy == null ? null : () =>
+        return coveredBy == null ? null : restoreFocus =>
         {
             if (closing || cardView != coveredBy) return false;
-            DismissCard();
+            DismissCard(restoreFocus);
             return true;
         };
     }

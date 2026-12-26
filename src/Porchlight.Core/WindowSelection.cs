@@ -325,6 +325,8 @@ public sealed partial class WindowSelection : IDisposable
 
     // Reconciliation follows the displayed tab across spaces, even during an exit handoff.
     internal bool StillInSpace(SpaceId space, MultiplexerSnapshot snapshot) => Space == space &&
+        Machine is { } owner && snapshot.FindSpace(space)?.MachineId == owner &&
+        snapshot.FindMachine(owner) is { State: MachineState.Connected } machine && machine.AddedRevision <= Snapshot.Revision &&
         (exit == null || snapshot.FindTab(exit.Tab) is not { } tab || tab.SpaceId == space);
 
     internal MultiplexerSnapshot? PublishedSnapshot => multiplexer?.CurrentSnapshot;

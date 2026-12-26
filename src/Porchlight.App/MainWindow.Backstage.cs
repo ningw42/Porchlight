@@ -11,7 +11,7 @@ namespace Porchlight.App;
 
 public sealed partial class MainWindow
 {
-    (BackstagePicker View, BackstagePickerRequest Request)? picker;
+    (BackstagePicker View, BackstagePickerRequest Request, BackstageStack? Deck)? picker;
     BackstagePickerRequest? WindowUI.OpenPicker => picker?.Request;
     BackstageCardState? card;
     BackstageCardState? WindowUI.CurrentCard => card;
@@ -22,18 +22,17 @@ public sealed partial class MainWindow
 
     void SwitchBackstage(object sender, RoutedEventArgs args) => operations.ShowBackstageSwitcher();
 
-    (FrameworkElement? Anchor, FlyoutPlacementMode Placement) PickerAnchor(BackstagePickerRequest request) => request switch
+    (FrameworkElement Anchor, FlyoutPlacementMode Placement) PickerAnchor(BackstagePickerRequest request) => request switch
     {
         { SwitchFrom: not null } => (CardSwitcher, FlyoutPlacementMode.BottomEdgeAlignedLeft),
-        { Scope.AgentTarget: { } agent } => (FindAgentRow(agent)?.Stack, FlyoutPlacementMode.RightEdgeAlignedTop),
+        { Scope.AgentTarget: { } agent } => (FindAgentRow(agent)!.Stack, FlyoutPlacementMode.RightEdgeAlignedTop),
         { Scope.SpaceId: not null } => (SpaceBackstage, FlyoutPlacementMode.BottomEdgeAlignedRight),
-        _ => (MachineGroup(request.Scope.MachineId)?.Stack, FlyoutPlacementMode.BottomEdgeAlignedLeft)
+        _ => (MachineGroup(request.Scope.MachineId)!.Stack, FlyoutPlacementMode.BottomEdgeAlignedLeft)
     };
 
-    bool WindowUI.TryShowBackstagePicker(BackstagePickerRequest request)
+    void WindowUI.ShowBackstagePicker(BackstagePickerRequest request)
     {
         var (anchor, placement) = PickerAnchor(request);
-        if (anchor == null) return false;
         var deck = anchor as BackstageStack;
         var view = new BackstagePicker(request.Scope, card?.Session.Id, target =>
         {
@@ -41,19 +40,40 @@ public sealed partial class MainWindow
             try
             {
                 if (target is { } id) operations.ChooseBackstage(id);
-                else RestorePaneFocus((cardView ?? terminalViewHost)?.Mounted);
             }
             finally
             {
-                picker = null;
-                if (deck != null) deck.PickerOpen = false;
+                // An accepted choice already retired its picker before opening or refocusing the card.
+                if (ReferenceEquals(picker?.Request, request))
+                {
+                    ClosePicker();
+                    RestorePaneFocus((cardView ?? terminalViewHost)?.Mounted);
+                }
             }
         });
-        picker = (view, request);
+        picker = (view, request, deck);
         if (deck != null) deck.PickerOpen = true;
-        view.Update(shown, requested);
-        view.Show(anchor, placement);
-        return true;
+        try
+        {
+            view.Update(shown, requested);
+            view.Show(anchor, placement);
+        }
+        catch
+        {
+            ClosePicker();
+            throw;
+        }
+    }
+
+    void WindowUI.CloseBackstagePicker() => ClosePicker();
+
+    void ClosePicker()
+    {
+        if (picker is not { } open) return;
+        // Retire the request before Hide can synchronously raise Closed or queue a late callback.
+        picker = null;
+        if (open.Deck != null) open.Deck.PickerOpen = false;
+        if (open.View.IsOpen) open.View.Hide();
     }
 
     void WindowUI.ShowBackstageCard(BackstageCardState next, bool reuseView) => ShowCard(next, reuseView);
@@ -92,7 +112,7 @@ public sealed partial class MainWindow
             var snapshot = shown;
             if (snapshot.FindBackstage(id) == null)
             {
-                DismissCard(automatic: true);
+                DismissCardAutomatically();
                 ShowStatus("That terminal or machine is no longer available.", StatusScope.Backstage);
                 return;
             }
@@ -119,7 +139,7 @@ public sealed partial class MainWindow
             if (!Current()) return;
             failure = "Could not host the Backstage terminal.";
         }
-        DismissCard(automatic: true);
+        DismissCardAutomatically();
         // Dismissal restores the pane status, which can be empty while browsing.
         if (failure != null) ShowStatus(failure, StatusScope.Backstage);
     }
@@ -141,12 +161,12 @@ public sealed partial class MainWindow
         var (entry, terminal, ancestors, scope, _) = card!;
         if (!card.IsAvailable(snapshot))
         {
-            DismissCard(automatic: true);
+            DismissCardAutomatically();
             return;
         }
         var origin = snapshot.FindMachine(entry.OriginMachineId)!;
         var execution = snapshot.FindMachine(terminal.ExecutionMachineId)!;
-        var pane = entry.OriginPaneSessionId is { } paneId ? snapshot.FindPlacement(paneId) : null;
+        var pane = BackstageCardState.OriginPane(snapshot, entry);
         var space = scope.SpaceId is { } id ? snapshot.FindSpace(id) : null;
         bool paneIsAgent = pane != null && snapshot.Agents.Any(a => a.SessionId == pane.Session.Id);
         CardSwitcher.IsEnabled = operations.CanShowBackstageSwitcher;
@@ -216,10 +236,12 @@ public sealed partial class MainWindow
     void BackdropTapped(object sender, TappedRoutedEventArgs args) => operations.DismissBackstageCard();
     void DismissClicked(object sender, RoutedEventArgs args) => operations.DismissBackstageCard();
 
-    void DismissCard(bool automatic = false)
+    void DismissCardAutomatically() => DismissCard(mainActive && CardHasFocus());
+
+    void DismissCard(bool restoreFocus)
     {
         if (card == null) return;
-        bool restore = mainActive && (!automatic || CardHasFocus());
+        if (picker?.Request.SwitchFrom != null) ClosePicker();
         card = null;
         BackstageLayer.Visibility = Visibility.Collapsed;
         UpdatePaneStatus();
@@ -228,7 +250,7 @@ public sealed partial class MainWindow
         terminalViewHost?.SetInteractive(true);
         SyncNotifications();
         SelectionStatus();
-        if (!restore) return;
+        if (!restoreFocus) return;
         if (ReadyPane != null) RestorePaneFocus(terminalViewHost?.Mounted);
         else if (requested != null) focusOnReady = (activeToken, WindowFocusMarker());
     }

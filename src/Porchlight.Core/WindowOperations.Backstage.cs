@@ -14,7 +14,7 @@ public sealed record BackstagePickerRequest(BackstageScope Scope, TerminalSessio
     public bool HasSource(MultiplexerSnapshot snapshot, WindowSelection selection, BackstageCardState? card)
     {
         if (SwitchFrom is { } source)
-            return card?.Session.Id == source && card.IsAvailable(snapshot) &&
+            return card?.Session.Id == source && card.CanNavigateFrom(snapshot) &&
                 (snapshot.FindBackstage(source) is not { } live || Scope.Contains(live));
         return Scope switch
         {
@@ -67,40 +67,42 @@ public sealed partial class WindowOperations
         if (ActiveSelection is not { } selection || ui.OpenPicker is not { } picker) return;
         var agent = picker.Scope.AgentTarget;
         if (picker.SwitchFrom != null && ui.CurrentCard?.Scope.AgentTarget != agent) agent = null;
-        OpenBackstageCard(selection, target, agent, snapshot =>
+        OpenBackstageCard(selection, agent, snapshot =>
             picker.HasSource(snapshot, selection, ui.CurrentCard) &&
-            snapshot.FindBackstage(target) is { } entry && picker.Scope.Contains(entry));
+            snapshot.FindBackstage(target) is { } entry && picker.Scope.Contains(entry) ? entry : null);
     }
 
     public void DismissBackstageCard()
     {
         if (ui.IsClosing || rendering) return;
         rendering = true;
-        try { ui.CaptureCardDismissal()?.Invoke(); }
+        try { ui.CaptureCardDismissal()?.Invoke(ui.IsActive); }
         finally { rendering = false; }
     }
 
     public void OpenBackstageAncestor(TerminalSessionId target)
     {
         if (ActiveSelection is not { } selection || ui.CurrentCard is not { } card) return;
-        OpenBackstageCard(selection, target, card.Scope.AgentTarget, snapshot => card.CanOpenAncestor(snapshot, target));
+        OpenBackstageCard(selection, card.Scope.AgentTarget, snapshot => card.ResolveAncestor(snapshot, target));
     }
 
-    void OpenBackstageCard(WindowSelection selection, TerminalSessionId target, TerminalSessionId? agent,
-        Func<MultiplexerSnapshot, bool> eligible)
+    void OpenBackstageCard(WindowSelection selection, TerminalSessionId? agent,
+        Func<MultiplexerSnapshot, BackstageEntry?> resolve)
     {
         // A click may overtake the next repaint. Check the displayed choice and its live origin
         // without folding a pending launch ahead of this explicit navigation.
         var snapshot = selection.Snapshot;
-        if (!eligible(snapshot) || selection.PublishedSnapshot is not { } latest || latest != snapshot && !eligible(latest)) return;
+        if (resolve(snapshot) is not { } entry || selection.PublishedSnapshot is not { } latest ||
+            latest != snapshot && resolve(latest) == null) return;
         ++navigationVersion;
         rendering = true;
         try
         {
             Apply(selection, selection.EnterBackstage());
-            if (ui.IsClosing || selection.PublishedSnapshot is not { } now || now != latest && !eligible(now)) return;
-            var card = BackstageCardState.From(snapshot, snapshot.FindBackstage(target)!, agent);
-            ui.ShowBackstageCard(card, ui.CurrentCard is { Exited: false } current && current.Session.Id == target);
+            if (ui.IsClosing || selection.PublishedSnapshot is not { } now || now != latest && resolve(now) == null) return;
+            var card = BackstageCardState.From(snapshot, entry, agent);
+            if (ui.OpenPicker != null) ui.CloseBackstagePicker();
+            ui.ShowBackstageCard(card, ui.CurrentCard is { Exited: false } current && current.Session.Id == entry.SessionId);
         }
         finally { rendering = false; }
     }
@@ -116,7 +118,8 @@ public sealed partial class WindowOperations
         rendering = true;
         try
         {
-            if (ui.TryShowBackstagePicker(request)) selection.CancelStartup();
+            ui.ShowBackstagePicker(request);
+            selection.CancelStartup();
         }
         finally { rendering = false; }
     }
