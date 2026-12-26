@@ -13,7 +13,10 @@ public sealed partial class AgentStateGroup : UserControl
     internal AgentStatus Status { get; }
     internal IEnumerable<AgentRow> Rows => Members.Children.Cast<AgentRow>();
 
-    internal AgentStateGroup(AgentGroup group, AgentRoster roster)
+    bool reflectingExpansion;
+    internal event Action<AgentStatus, bool>? ExpansionRequested;
+
+    internal AgentStateGroup(AgentGroup group)
     {
         InitializeComponent();
         Status = group.Status;
@@ -21,12 +24,19 @@ public sealed partial class AgentStateGroup : UserControl
         Group.Tag = $"AgentGroupHeader-{Status}";
         Label.Text = group.Label;
         VisualStateManager.GoToState(this, Status.ToString(), false);
+        ShowExpansion(group.IsExpanded);
         Group.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
         {
-            Chevron.Angle = Group.IsExpanded ? 90 : 0;
-            roster.SetExpanded(Status, Group.IsExpanded);
+            if (!reflectingExpansion) ExpansionRequested?.Invoke(Status, Group.IsExpanded);
         });
-        Group.IsExpanded = group.IsExpanded;
+    }
+
+    internal void ShowExpansion(bool expanded)
+    {
+        Chevron.Angle = expanded ? 90 : 0;
+        reflectingExpansion = true;
+        try { Group.IsExpanded = expanded; }
+        finally { reflectingExpansion = false; }
     }
 
     internal void Display(int count)

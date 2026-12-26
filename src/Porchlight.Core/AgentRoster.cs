@@ -20,11 +20,8 @@ public sealed class AgentRoster
 
     public void Toggle(AgentStatus status) => SetExpanded(status, collapsed.Contains(status));
 
-    public void SetExpanded(AgentStatus status, bool expanded)
-    {
-        if (expanded) collapsed.Remove(status);
-        else collapsed.Add(status);
-    }
+    public bool SetExpanded(AgentStatus status, bool expanded) =>
+        expanded ? collapsed.Remove(status) : collapsed.Add(status);
 
     public IReadOnlyList<AgentGroup> Project(IReadOnlyList<AgentSnapshot> agents)
     {

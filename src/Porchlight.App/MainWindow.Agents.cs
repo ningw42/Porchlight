@@ -82,6 +82,9 @@ public sealed partial class MainWindow
 
     readonly AgentRoster roster = new();
 
+    void WindowUI.ShowAgentGroup(AgentStatus status, bool expanded) =>
+        AgentGroups.Children.Cast<AgentStateGroup>().FirstOrDefault(g => g.Status == status)?.ShowExpansion(expanded);
+
     void ShowAgents(MultiplexerSnapshot snapshot)
     {
         shownViewed = viewed;
@@ -112,7 +115,8 @@ public sealed partial class MainWindow
             var group = groups[i];
             if (!existing.TryGetValue(group.Status, out var panel))
             {
-                panel = new AgentStateGroup(group, roster);
+                panel = new AgentStateGroup(group);
+                panel.ExpansionRequested += operations.SetAgentGroupExpanded;
                 if (group.Status == AgentStatus.Working) panel.TrackWorkingRing(uiSettings, Sidebar, AgentRoster);
                 panels.Insert(i, panel);
             }

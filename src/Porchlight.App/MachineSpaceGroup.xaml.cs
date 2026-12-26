@@ -10,6 +10,8 @@ public sealed partial class MachineSpaceGroup : UserControl
     readonly Thickness rowPadding;
     internal BackstageStack Stack => StackButton;
     internal MachineSnapshot Machine { get; private set; } = null!;
+    internal bool IsExpanded { get; private set; }
+    internal event Action<MachineId, bool>? ExpansionRequested;
     internal event Action<MachineSpaceGroup>? SpaceChanged;
     internal event Action? SpaceInvoked;
     internal event Action<MachineSpaceGroup>? CreateSpaceRequested;
@@ -38,7 +40,11 @@ public sealed partial class MachineSpaceGroup : UserControl
         rowPadding = new Thickness(left + Disclosure.Width + HeaderLayout.ColumnSpacing, 0, right, 0);
 
         Group.Loaded += (_, _) => Bindings.Update(); // The header toggle is a template child.
-        Group.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) => UpdateDisclosure());
+        IsExpanded = Group.IsExpanded;
+        Group.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
+        {
+            if (Group.IsExpanded != IsExpanded) ExpansionRequested?.Invoke(Machine.Id, Group.IsExpanded);
+        });
         // For an explicit ListViewItem, ItemClick reports its content, not the container.
         Spaces.ItemClick += (_, e) =>
         {
@@ -53,7 +59,12 @@ public sealed partial class MachineSpaceGroup : UserControl
     void ReconnectClicked(object sender, RoutedEventArgs e) => ReconnectRequested?.Invoke(this);
     void CreateSpaceClicked(object sender, RoutedEventArgs e) => CreateSpaceRequested?.Invoke(this);
 
-    internal void Expand() => Group.IsExpanded = true;
+    internal void ShowExpansion(bool expanded)
+    {
+        IsExpanded = expanded;
+        Group.IsExpanded = expanded;
+        UpdateDisclosure();
+    }
 
     internal void Display(MachineSnapshot machine, SpaceId? selected)
     {
@@ -127,8 +138,8 @@ public sealed partial class MachineSpaceGroup : UserControl
 
     void UpdateDisclosure()
     {
-        Chevron.Angle = Group.IsExpanded ? 90 : 0;
-        CurrentMark.Visibility = !Group.IsExpanded && SelectedSpaceId != null ? Visibility.Visible : Visibility.Collapsed;
+        Chevron.Angle = IsExpanded ? 90 : 0;
+        CurrentMark.Visibility = !IsExpanded && SelectedSpaceId != null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void SpaceSelectionChanged(object sender, SelectionChangedEventArgs e)
