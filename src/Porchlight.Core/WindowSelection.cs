@@ -105,8 +105,19 @@ public sealed partial class WindowSelection : IDisposable
         notice = clear;
     }
 
+    // Put the unrendered effects back into the fold. A new destination supersedes
+    // them; a retry of the same destination must not look like a no-op.
+    internal void RestoreUnappliedNavigation(WindowTransition change)
+    {
+        terminalView = change.TerminalView;
+        notice = change.Notice;
+    }
+
     WindowTransition Finish()
     {
+        // A tab can disappear before its pending selection ever reaches the window.
+        if (terminalView is TerminalViewTransition.Select target && target.Pane != Focus)
+            terminalView = new TerminalViewTransition.Clear();
         var change = new WindowTransition(Snapshot, terminalView, notice, card);
         terminalView = new TerminalViewTransition.Keep();
         notice = new NoticeTransition.Keep();
@@ -293,12 +304,9 @@ public sealed partial class WindowSelection : IDisposable
     }
 
     // Re-enter only for a pending handoff. Otherwise preserve browsing and the mounted pane.
-    internal WindowTransition? ReselectSpace() =>
-        AwaitingCreatedSelection ? EnterSpace(Machine, Space) : ReselectInPlace();
-
-    internal WindowTransition? ReselectInPlace()
+    internal WindowTransition ReselectSpace()
     {
-        if (!AwaitingCreatedSelection && creationNotice == null) return null;
+        if (AwaitingCreatedSelection) return EnterSpace(Machine, Space);
         DisarmLaunchFeedback();
         return Finish();
     }

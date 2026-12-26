@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
 using Porchlight.Multiplexer;
@@ -22,7 +21,7 @@ public partial class WindowOperationsTests
     public void SidebarVisibilityChangesOncePerStateWithoutChangingModeOrLosingFocus()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new(), static () => null);
+        var operations = ui.CreateOperations();
         var hide = Map(operations, static window => window.SetSidebarOpen(false));
         var show = Map(operations, static window => window.SetSidebarOpen(true));
 
@@ -49,7 +48,7 @@ public partial class WindowOperationsTests
     public void SidebarRenderCannotReplayAnEarlyToggleAndRestoresFocusEvenOnFailure()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new(), static () => null);
+        var operations = ui.CreateOperations();
         ui.Rendering = () =>
         {
             ui.Rendering = null;
@@ -65,9 +64,10 @@ public partial class WindowOperationsTests
 
     static readonly MachineId Home = new("local/7"), Remote = new("other:9");
     static readonly SpaceId Work = new("forest");
+    static readonly TabId Editor = new("cedar:17");
     static readonly TerminalSessionId WorkSession = new("river");
     static readonly MachineSnapshot Local = new(Home, "Desk", true, MachineState.Connected, "", null,
-        [new(Work, Home, "Work", [new(new("edit"), Work, "Edit", "Edit", new PaneNode(WorkSession))])]);
+        [new(Work, Home, "Work", [new(Editor, Work, "Edit", "Edit", new PaneNode(WorkSession))])]);
     static readonly MachineSnapshot Empty = new(Remote, "Lab", false, MachineState.Connected, "", null, []);
 
     static FakeMultiplexer Catalog(params AgentSnapshot[] agents) => new(MultiplexerSnapshot.Connecting(0)
@@ -77,10 +77,9 @@ public partial class WindowOperationsTests
     public void MachineDisclosureTargetsOnlyTheRequestedGroupEvenWithTheSidebarHidden()
     {
         var mux = Catalog();
-        using var selection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
-        selection.Refresh();
+        using var selection = OpenSelection(mux);
         var ui = new RecordingWindowUI { Machines = { [Home] = true, [Remote] = true } };
-        var operations = new WindowOperations(ui, new(), () => selection);
+        var operations = ui.CreateOperations(selection);
         var collapse = Map(operations, static window => window.SetMachineGroupExpanded(Remote, false));
         operations.SetSidebarOpen(false);
         ui.Events.Clear();
@@ -116,14 +115,14 @@ public partial class WindowOperationsTests
         var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
         var mux = Catalog(agent);
         var snapshot = mux.CurrentSnapshot;
-        using var leftSelection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
-        using var rightSelection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
+        using var leftSelection = OpenSelection(mux);
+        using var rightSelection = OpenSelection(mux);
         var left = new RecordingWindowUI();
         var right = new RecordingWindowUI();
         var leftRoster = new AgentRoster();
         var rightRoster = new AgentRoster();
-        var first = new WindowOperations(left, leftRoster, () => leftSelection);
-        var second = new WindowOperations(right, rightRoster, () => rightSelection);
+        var first = left.CreateOperations(leftSelection, leftRoster);
+        var second = right.CreateOperations(rightSelection, rightRoster);
         var collapse = Map(second, static window => window.SetAgentGroupExpanded(AgentStatus.Working, false));
         first.SetSidebarOpen(false);
         second.SetSidebarOpen(false);
@@ -153,11 +152,10 @@ public partial class WindowOperationsTests
     {
         var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
         var mux = Catalog(agent);
-        using var selection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
-        selection.Refresh();
+        using var selection = OpenSelection(mux);
         var ui = new RecordingWindowUI();
         var roster = new AgentRoster();
-        var operations = new WindowOperations(ui, roster, () => selection);
+        var operations = ui.CreateOperations(selection, roster);
         var collapse = Map(operations, static window => window.SetAgentGroupExpanded(AgentStatus.Working, false));
         var expand = Map(operations, static window => window.SetAgentGroupExpanded(AgentStatus.Working, true));
 
@@ -193,11 +191,10 @@ public partial class WindowOperationsTests
     {
         var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
         var mux = Catalog(agent);
-        using var selection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
-        selection.Refresh();
+        using var selection = OpenSelection(mux);
         var ui = new RecordingWindowUI { Machines = { [Home] = true }, TerminalFocused = false };
         var roster = new AgentRoster();
-        var operations = new WindowOperations(ui, roster, () => selection);
+        var operations = ui.CreateOperations(selection, roster);
         var collapse = Map(operations, static window => window.SetAgentGroupExpanded(AgentStatus.Working, false));
 
         mux.Publish(MultiplexerSnapshot.Ended("Disconnected"));
@@ -215,7 +212,7 @@ public partial class WindowOperationsTests
     public void ClosingAfterCheckingAvailabilityPreventsSidebarChanges()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new(), static () => null);
+        var operations = ui.CreateOperations();
         Assert.IsTrue(operations.CanSelectSidebarMode);
         Assert.IsTrue(operations.CanSetSidebarOpen);
         ui.IsClosing = true;
@@ -232,7 +229,7 @@ public partial class WindowOperationsTests
     public void SelectionDuringRenderDoesNotReplayAndFailedRenderStillRestoresFocus()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new(), static () => null);
+        var operations = ui.CreateOperations();
         ui.Rendering = () =>
         {
             ui.Rendering = null;
@@ -250,7 +247,7 @@ public partial class WindowOperationsTests
     public void SelectingTheSameModeAgainLeavesTheTerminalAlone()
     {
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new(), static () => null);
+        var operations = ui.CreateOperations();
 
         operations.SelectSidebarMode(SidebarMode.Agents);
         operations.SelectSidebarMode(SidebarMode.Agents);
@@ -267,6 +264,9 @@ sealed class RecordingWindowUI : WindowUI
     public List<WindowTransition> Changes { get; } = [];
     public object? Card { get; set; }
     public Action? Deferred { get; private set; }
+
+    public WindowOperations CreateOperations(WindowSelection? selection = null, AgentRoster? roster = null) =>
+        new(this, roster ?? new(), () => selection);
 
     public void AfterInput(Action action)
     {

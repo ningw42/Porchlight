@@ -30,7 +30,7 @@ public partial class WindowOperationsTests
     static (RecordingWindowUI, WindowOperations) CoveredWindow(WindowSelection selection)
     {
         var ui = new RecordingWindowUI { Card = new() };
-        return (ui, new WindowOperations(ui, new(), () => selection));
+        return (ui, ui.CreateOperations(selection));
     }
 
     static void Invoke(WindowOperations operations, bool mapped, Action<WindowOperations> action)
@@ -189,7 +189,7 @@ public partial class WindowOperationsTests
         clock.Advance(TimeSpan.FromSeconds(10));
         selection.Refresh();
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new(), () => selection);
+        var operations = ui.CreateOperations(selection);
 
         Invoke(operations, mapped, static window => window.SelectTab(new(Remote, Lab, Build)));
         Assert.IsTrue(selection.IsCreating);
@@ -237,10 +237,10 @@ public partial class WindowOperationsTests
         mux.Launch.SetResult(new CreateResult.Failed("Launch refused."));
         Assert.AreEqual(new NoticeTransition.Show("Launch refused."), selection.Refresh().Notice);
         var ui = new RecordingWindowUI();
-        var operations = new WindowOperations(ui, new(), () => selection);
+        var operations = ui.CreateOperations(selection);
 
         if (browse) Invoke(operations, mapped, static window => window.SelectSpace(Home, Work));
-        else Invoke(operations, mapped, static window => window.SelectTab(new(Home, Work, new("edit"))));
+        else Invoke(operations, mapped, static window => window.SelectTab(new(Home, Work, Editor)));
 
         var change = ui.Changes.Single();
         Assert.AreEqual(new NoticeTransition.Clear("Launch refused."), change.Notice);
@@ -264,7 +264,7 @@ public partial class WindowOperationsTests
         }
 
         ui.Deferred!();
-        operations.SelectTab(new(Home, Work, new("edit")));
+        operations.SelectTab(new(Home, Work, Editor));
         operations.DeselectSpace(Home, Work);
         Press(Map(operations, static window => window.SelectSpace(Remote, Lab)));
 
@@ -291,5 +291,111 @@ public partial class WindowOperationsTests
         Assert.IsInstanceOfType<TerminalViewTransition.Select>(right.Changes.Single().TerminalView);
         CollectionAssert.AreEqual(new[] { "apply", "dismiss" }, left.Events);
         CollectionAssert.AreEqual(left.Events, right.Events);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void ReselectingATabBeforeLaunchFeedbackDisarmsTheHandoffWithoutRendering(bool mapped)
+    {
+        using var selection = OpenSelection();
+        selection.FocusPane(Right);
+        selection.BeginCreateTab(Lab);
+        var (ui, operations) = CoveredWindow(selection);
+
+        Invoke(operations, mapped, static window => window.SelectTab(new(Remote, Lab, Build)));
+
+        Assert.IsTrue(selection.IsCreating);
+        Assert.IsFalse(selection.AwaitingCreatedSelection);
+        Assert.AreEqual(Right, selection.Focus);
+        Assert.IsEmpty(ui.Changes);
+        CollectionAssert.AreEqual(new[] { "dismiss" }, ui.Events);
+    }
+
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void RetryingTheSameDestinationAfterAFailedRenderAppliesBeforeUncoveringIt(bool tab)
+    {
+        using var selection = OpenSelection();
+        if (tab) selection.EnterSpace(Remote, Lab);
+        var (ui, operations) = CoveredWindow(selection);
+        ui.Rendering = () => throw new InvalidOperationException("Render failed");
+        void Navigate()
+        {
+            if (tab) operations.SelectTab(new(Remote, Lab, Build));
+            else operations.SelectSpace(Remote, Lab);
+        }
+
+        Assert.ThrowsExactly<InvalidOperationException>(Navigate);
+        Assert.IsEmpty(ui.Events);
+        Assert.IsNotNull(ui.Card);
+        ui.Rendering = null;
+        Navigate();
+
+        var selected = Assert.IsInstanceOfType<TerminalViewTransition.Select>(ui.Changes.Single().TerminalView);
+        Assert.AreEqual(tab ? Left : Prompt, selected.Pane);
+        if (!tab) ui.Deferred!();
+        CollectionAssert.AreEqual(tab ? new[] { "apply", "dismiss" } : new[] { "apply", "defer", "dismiss" }, ui.Events);
+        Assert.IsInstanceOfType<TerminalViewTransition.Keep>(selection.Refresh().TerminalView);
+    }
+
+    [TestMethod]
+    public void AnEarlierDeferredDismissalCannotUncoverAFailedNavigation()
+    {
+        using var selection = OpenSelection();
+        var (ui, operations) = CoveredWindow(selection);
+        operations.SelectSpace(Home, Work);
+        ui.Rendering = () => throw new InvalidOperationException("Render failed");
+
+        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(Remote, Lab));
+        ui.Deferred!();
+
+        Assert.IsNotNull(ui.Card);
+        CollectionAssert.AreEqual(new[] { "defer" }, ui.Events);
+    }
+
+    [TestMethod]
+    public void AnUnrenderedDestinationCannotMountAfterItsTabDisappears()
+    {
+        var mux = NavigationCatalog();
+        using var selection = OpenSelection(mux);
+        var (ui, operations) = CoveredWindow(selection);
+        ui.Rendering = () => throw new InvalidOperationException("Render failed");
+        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(Remote, Lab));
+
+        var snapshot = selection.Snapshot;
+        var lab = snapshot.FindSpace(Lab)! with { Tabs = [snapshot.FindTab(Build)!] };
+        mux.Publish(snapshot.Next(snapshot.Capabilities, [Local, Empty with { Spaces = [lab] }],
+            snapshot.Sessions.Values.Where(s => s.Id != Prompt), [], []));
+
+        Assert.IsInstanceOfType<TerminalViewTransition.Clear>(selection.Refresh().TerminalView);
+        Assert.IsNull(selection.Tab);
+        Assert.IsNotNull(ui.Card);
+    }
+
+    [TestMethod]
+    public void NavigationAndSidebarRenderingRejectEachOthersFeedbackWithoutDisablingControls()
+    {
+        var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
+        using var selection = OpenSelection(Catalog(agent));
+        var ui = new RecordingWindowUI { Machines = { [Home] = true } };
+        var roster = new AgentRoster();
+        var operations = ui.CreateOperations(selection, roster);
+        ui.Rendering = () =>
+        {
+            ui.Rendering = null;
+            Assert.IsTrue(operations.CanSetSidebarOpen);
+            Assert.IsTrue(operations.CanSelectSidebarMode);
+            operations.SetSidebarOpen(false);
+            operations.SelectSidebarMode(SidebarMode.Agents);
+            operations.SetMachineGroupExpanded(Home, false);
+            operations.SetAgentGroupExpanded(AgentStatus.Working, false);
+        };
+
+        operations.DeselectSpace(Home, Work);
+        CollectionAssert.AreEqual(new[] { "apply" }, ui.Events);
+        Assert.IsTrue(roster.Project([agent]).Single().IsExpanded);
+
+        ui.Rendering = () => operations.SelectSpace(Home, Work);
+        operations.SetMachineGroupExpanded(Home, false);
+        Assert.IsNull(selection.Space);
+        CollectionAssert.AreEqual(new[] { "apply", "local/7 False" }, ui.Events);
     }
 }
