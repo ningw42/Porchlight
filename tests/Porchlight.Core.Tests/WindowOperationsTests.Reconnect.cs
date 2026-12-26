@@ -62,6 +62,38 @@ public partial class WindowOperationsTests
         Assert.AreEqual(MachineState.NeedsAttention, selection.Snapshot.FindMachine(Paused.Id)!.State);
     }
 
+    [TestMethod]
+    public void ReconnectingTheSameMachineInAnotherWindowIsIndependentEvenDuringRender()
+    {
+        var leftMux = ReconnectCatalog();
+        var rightMux = ReconnectCatalog();
+        using var first = OpenSelection(leftMux);
+        using var second = OpenSelection(rightMux, browse: true);
+        var (left, leftOperations) = CoveredWindow(first);
+        var (right, rightOperations) = CoveredWindow(second);
+        var leftCard = left.Card;
+        var rightCard = right.Card;
+        var reconnectRight = Map(rightOperations, static window => window.ReconnectMachine(Remote));
+        left.Rendering = () =>
+        {
+            Assert.IsFalse(leftOperations.CanReconnectMachine(Remote));
+            Assert.IsTrue(rightOperations.CanReconnectMachine(Remote));
+            Press(reconnectRight);
+        };
+
+        leftOperations.ReconnectMachine(Remote);
+
+        Assert.AreEqual(Remote, leftMux.Reconnects.Keys.Single());
+        Assert.AreEqual(Remote, rightMux.Reconnects.Keys.Single());
+        Assert.AreSame(leftMux.CurrentSnapshot, left.Changes.Single().Snapshot);
+        Assert.AreSame(rightMux.CurrentSnapshot, right.Changes.Single().Snapshot);
+        Assert.AreSame(leftCard, left.Card);
+        Assert.AreSame(rightCard, right.Card);
+        Assert.AreEqual(WorkSession, first.Focus);
+        Assert.AreEqual(Work, second.Space);
+        Assert.IsNull(second.Tab);
+    }
+
     [TestMethod, DataRow(false), DataRow(true)]
     public void ReconnectRetryClearsTheRefusalAndRestoresOfflineGuidance(bool mapped)
     {
@@ -97,6 +129,8 @@ public partial class WindowOperationsTests
         Reject();
         Show(Local, Empty, Paused);
         Reject();
+        Show(Local, Empty with { State = MachineState.Connecting }, Paused);
+        Reject();
         Show(Local, Offline, Paused);
         Assert.IsTrue(operations.CanReconnectMachine(Remote));
         if (closing) ui.IsClosing = true;
@@ -104,6 +138,8 @@ public partial class WindowOperationsTests
         {
             mux.Publish(MultiplexerSnapshot.Ended("Disconnected"));
             selection.Refresh();
+            Reject();
+            selection.Dispose();
         }
         Reject();
 

@@ -39,14 +39,12 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster, Func<Windo
     WindowSelection? ActiveSelection => rendering ? null : ConnectedSelection;
     WindowSelection? LaunchSelection => !ui.IsClosing && ui.SettingsReady ? getSelection() : null;
 
-    WindowSelection? ReconnectTarget(MachineId machine) =>
-        ConnectedSelection is { } selection && selection.CanReconnectMachine(machine) ? selection : null;
-
-    public bool CanReconnectMachine(MachineId machine) => ReconnectTarget(machine) != null;
+    public bool CanReconnectMachine(MachineId machine) =>
+        ConnectedSelection is { } selection && selection.CanReconnectMachine(machine);
 
     public void ReconnectMachine(MachineId machine)
     {
-        if (rendering || ReconnectTarget(machine) is not { } selection) return;
+        if (ActiveSelection is not { } selection || !selection.CanReconnectMachine(machine)) return;
         rendering = true;
         try { Apply(selection, selection.BeginReconnectMachine(machine)); }
         finally { rendering = false; }
