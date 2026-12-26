@@ -28,9 +28,8 @@ public sealed class ShortcutMap
     {
         var actions = new Dictionary<KeyChord, ShortcutAction>();
         foreach (var action in settings.Actions)
-            if (!settings.Overrides.ContainsKey(action)) actions.Add(action.DefaultChord, action);
-        foreach (var (action, chord) in settings.Overrides)
-            if (chord is { } key) actions[key] = action;
+            if (!settings.Overrides(action)) actions.Add(action.DefaultChord, action);
+        foreach (var (action, chord) in settings.Bindings) actions[chord] = action;
         return new(actions);
     }
 
@@ -60,11 +59,11 @@ public sealed class WindowShortcuts(WindowSelection selection, AgentRoster roste
             return KeyDisposition.PassThrough;
 
         if (gesture.IsRepeat && action.Repeat == RepeatPolicy.SuppressRepeat) return KeyDisposition.Consumed;
-        if (action.Execute(selection, roster) is { } effect) Apply(action, effect);
+        if (action.CanExecute?.Invoke(selection, roster) != false) Execute(action);
         return KeyDisposition.Consumed;
     }
 
-    void Apply(ShortcutAction action, ShortcutEffect effect)
+    void Execute(ShortcutAction action)
     {
         if (action.Focus == FocusPolicy.Preserve) chrome.RunPreservingFocus(Update);
         else Update();
@@ -72,8 +71,7 @@ public sealed class WindowShortcuts(WindowSelection selection, AgentRoster roste
         void Update()
         {
             // Never uncover the outgoing pane on the way to a new selection.
-            if (effect.Transition is { } transition) chrome.ApplyTransition(transition);
-            effect.Update?.Invoke(chrome);
+            if (action.Execute(selection, roster, chrome) is { } transition) chrome.ApplyTransition(transition);
             if (action.Backstage == BackstagePolicy.Dismiss) chrome.DismissBackstage();
         }
     }

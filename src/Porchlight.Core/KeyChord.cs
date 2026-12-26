@@ -42,7 +42,7 @@ public readonly record struct KeyChord
     public static bool TryParse(string? text, out KeyChord chord)
     {
         chord = default;
-        if (string.IsNullOrEmpty(text) || text.Contains(',')) return false;
+        if (string.IsNullOrEmpty(text) || text.Any(c => c != '+' && !char.IsAsciiLetterOrDigit(c))) return false;
         var parts = text.Split('+');
         var modifiers = KeyModifiers.None;
         foreach (var part in parts[..^1])

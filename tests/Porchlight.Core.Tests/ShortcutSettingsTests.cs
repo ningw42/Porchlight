@@ -6,8 +6,41 @@ namespace Porchlight.Core.Tests;
 [TestClass]
 public class ShortcutSettingsTests
 {
+    [TestMethod]
+    [DataRow("[shortcuts]\n'switch_sidebar_mode' = 'none'")]
+    [DataRow("shortcuts.switch_sidebar_mode = 'none'")]
+    [DataRow("shortcuts = {switch_sidebar_mode = 'none'}")]
+    public async Task ActionKeysMustBeBareAndDirectlyInsideTheShortcutsTable(string entry)
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, entry);
+        var warnings = new WarningCollector();
+        var settings = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root, warnings), LaunchAppearanceOverrides.None);
+        StringAssert.Contains(warnings.Snapshot().Single(), "shortcuts.switch_sidebar_mode");
+        Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ResetRemovesAnExplicitEmptyEntryWithoutWritingTheDefault(bool all)
+    {
+        using var temp = new TempSettingsDirectory();
+        Directory.CreateDirectory(temp.Path);
+        const string prefix = "[shortcuts]\nfuture = 'later' # keep\n";
+        await File.WriteAllTextAsync(temp.Root.SettingsPath, prefix + "switch_sidebar_mode = ''\n");
+        var store = await SettingsStore.OpenAsync(temp.Root);
+        var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
+        if (all) settings.ResetAllShortcuts();
+        else settings.ResetShortcut(Toggle);
+        await store.FlushAsync();
+        Assert.AreEqual(prefix, await File.ReadAllTextAsync(temp.Root.SettingsPath));
+    }
+
     static readonly ShortcutAction Other = new ShortcutAction.Catalog().Define("other", KeyChord.Parse("Ctrl+E"),
-        RepeatPolicy.SuppressRepeat, BackstagePolicy.Keep, FocusPolicy.Preserve, (_, _) => null);
+        RepeatPolicy.SuppressRepeat, BackstagePolicy.Keep, FocusPolicy.Preserve, (_, _, _) => null);
 
     [TestMethod]
     public async Task AnExplicitOverrideCanShadowAnUntouchedDefaultButNotAnotherOverride()
@@ -44,6 +77,8 @@ public class ShortcutSettingsTests
         settings.SetShortcut(Toggle, KeyChord.Parse("Alt+1"));
         Assert.ThrowsExactly<InvalidOperationException>(() => settings.SetShortcut(Other, KeyChord.Parse("Alt+1")));
         Assert.AreSame(Toggle, settings.Shortcuts[KeyChord.Parse("Alt+1")]);
+        Assert.ThrowsExactly<ArgumentException>(() => settings.SetShortcut(Other, KeyChord.Parse("Alt+2")));
+        Assert.IsNull(settings.Shortcuts[KeyChord.Parse("Alt+2")]);
     }
 
     [TestMethod]

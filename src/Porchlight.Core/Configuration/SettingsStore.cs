@@ -217,6 +217,7 @@ public sealed class SettingsStore
         {
             try
             {
+                section.ValidateSyntax?.Invoke(syntax, sectionTable);
                 var decoded = section.Decode(sectionTable);
                 state = new SectionState(decoded, blocked: false);
             }
@@ -370,8 +371,9 @@ public sealed class SettingsStore
                 foreach (var section in new[] { NotificationSettings.Section.Name, ShortcutSettings.Section.Name })
                 {
                     if (TomlDocumentPatcher.IsolateSection(text, parsed, section) is not { } isolated) continue;
+                    if (section == ShortcutSettings.Section.Name && isolated.Key is { } key) detail = $"{section}.{key}: {detail}";
                     return new(isolated.Syntax, isolated.Model, null,
-                        $"Invalid syntax in [{section}] in '{root.SettingsPath}': {isolated.Key}{detail} Using defaults for [{section}].", section);
+                        $"Invalid syntax in [{section}] in '{root.SettingsPath}': {detail} Using defaults for [{section}].", section);
                 }
                 return LoadResult.Blocked(root, "parse", detail);
             }

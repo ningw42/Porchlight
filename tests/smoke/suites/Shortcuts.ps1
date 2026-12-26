@@ -66,12 +66,14 @@ function Press([ushort[]]$keys, $downs = 1, $window = $root) {
 function CheckMode($mode) {
     [void](WaitFor "sidebar in $mode (line $($MyInvocation.ScriptLineNumber), binding: $binding)" { (Pattern $mode ([SelectionItemPattern]::Pattern)).Current.IsSelected })
 }
+function ExpectInput([ushort[]]$keys, [byte[]]$bytes, $view = $state.roots.t74) {
+    $view.expectInputByte = $bytes
+    Press $keys
+    [void](WaitFor "expected input on $($view.activeAddress) ($binding)" { $null -eq $view.expectInputByte })
+}
 function CheckTyping {
     CheckTerminalFocus t74
-    $view = $state.roots.t74
-    $view.expectInputByte = [byte][char]'k'
-    Press 0x4B
-    [void](WaitFor 'typed k on t74' { $null -eq $view.expectInputByte })
+    ExpectInput 0x4B ([byte][char]'k')
 }
 
 $Startup = 'Default'
@@ -149,9 +151,7 @@ Invoke-SmokeFixture -BeforeConnect {
     Press $defaultChord
     CheckMode SpacesMode
     if (!$card.Current.HasKeyboardFocus) { throw 'Shortcut stole focus from Backstage' }
-    $state.auxiliary.expectInputByte = [byte][char]'k'
-    Press 0x4B
-    [void](WaitFor 'typed k on card' { $null -eq $state.auxiliary.expectInputByte })
+    ExpectInput 0x4B ([byte][char]'k') $state.auxiliary
 }
 
 $Startup = 'Browse'
@@ -171,6 +171,7 @@ try {
         'Ctrl+Tab' = 0xA2,0x09
         'Ctrl+A' = 0xA2,0x41
         'Alt+1' = 0xA4,0x31
+        'Ctrl+Q' = 0xA2,0x51
         'Ctrl+Alt+Q' = 0xA2,0xA4,0x51
         'none' = $null
     }
@@ -178,14 +179,10 @@ try {
         [IO.File]::WriteAllText($path, "[shortcuts]`nswitch_sidebar_mode = '$binding'`n")
         Invoke-SmokeFixture -SettingsPath $path -Test {
             # The old default now reaches the terminal as Ctrl+S (DC3).
-            $state.roots.t74.expectInputByte = 19
-            Press $defaultChord
-            [void](WaitFor "unbound Ctrl+Shift+S ($binding)" { $null -eq $state.roots.t74.expectInputByte })
+            ExpectInput $defaultChord 19
             CheckMode SpacesMode
-            if ($binding -eq 'Ctrl+Alt+Q') {
-                $state.roots.t74.expectInputBytes = [byte[]](27,113) # ESC q on the US keyboard layout
-                Press 0xA2,0xA5,0x51
-                [void](WaitFor 'AltGr+Q passed through' { $null -eq $state.roots.t74.expectInputBytes })
+            if ($binding -in 'Ctrl+Q','Ctrl+Alt+Q') {
+                ExpectInput 0xA2,0xA5,0x51 27,113 # AltGr+Q -> ESC q on the US keyboard layout
                 CheckMode SpacesMode
             }
             if ($bindings[$binding]) {

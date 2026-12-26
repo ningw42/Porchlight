@@ -6,7 +6,7 @@ public enum RepeatPolicy { SuppressRepeat, AllowRepeat }
 public enum BackstagePolicy { Keep, Dismiss }
 public enum FocusPolicy { Preserve, ActionControlled }
 
-internal sealed record ShortcutEffect(WindowTransition? Transition = null, Action<WindowShortcutChrome>? Update = null);
+internal delegate WindowTransition? ShortcutExecution(WindowSelection selection, AgentRoster roster, WindowShortcutChrome chrome);
 
 public sealed class ShortcutAction
 {
@@ -15,10 +15,11 @@ public sealed class ShortcutAction
     public RepeatPolicy Repeat { get; }
     public BackstagePolicy Backstage { get; }
     public FocusPolicy Focus { get; }
-    internal Func<WindowSelection, AgentRoster, ShortcutEffect?> Execute { get; }
+    internal ShortcutExecution Execute { get; }
+    internal Func<WindowSelection, AgentRoster, bool>? CanExecute { get; }
 
     ShortcutAction(string id, KeyChord chord, RepeatPolicy repeat, BackstagePolicy backstage, FocusPolicy focus,
-        Func<WindowSelection, AgentRoster, ShortcutEffect?> execute)
+        ShortcutExecution execute, Func<WindowSelection, AgentRoster, bool>? canExecute)
     {
         Id = id;
         DefaultChord = chord;
@@ -26,6 +27,7 @@ public sealed class ShortcutAction
         Backstage = backstage;
         Focus = focus;
         Execute = execute;
+        CanExecute = canExecute;
     }
 
     internal sealed class Catalog
@@ -33,11 +35,11 @@ public sealed class ShortcutAction
         public ImmutableArray<ShortcutAction> All { get; private set; } = [];
 
         public ShortcutAction Define(string id, KeyChord chord, RepeatPolicy repeat, BackstagePolicy backstage, FocusPolicy focus,
-            Func<WindowSelection, AgentRoster, ShortcutEffect?> execute)
+            ShortcutExecution execute, Func<WindowSelection, AgentRoster, bool>? canExecute = null)
         {
             if (All.Any(action => action.Id == id || action.DefaultChord == chord))
                 throw new InvalidOperationException($"Duplicate shortcut ID or default chord: {id} ({chord}).");
-            var action = new ShortcutAction(id, chord, repeat, backstage, focus, execute);
+            var action = new ShortcutAction(id, chord, repeat, backstage, focus, execute, canExecute);
             All = All.Add(action);
             return action;
         }
@@ -51,5 +53,5 @@ public static class ShortcutActions
 
     public static ShortcutAction SwitchSidebarMode { get; } = catalog.Define(
         "switch_sidebar_mode", KeyChord.Parse("Ctrl+Shift+S"), RepeatPolicy.SuppressRepeat, BackstagePolicy.Keep,
-        FocusPolicy.Preserve, (_, _) => new(Update: chrome => chrome.SwitchSidebarMode()));
+        FocusPolicy.Preserve, (_, _, chrome) => { chrome.SwitchSidebarMode(); return null; });
 }

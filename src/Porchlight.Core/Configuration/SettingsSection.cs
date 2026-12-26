@@ -11,6 +11,8 @@ public sealed class SettingsSection<T> where T : notnull
     readonly Func<TomlTable, T> decode;
     readonly Func<T, TomlTable> encode;
 
+    // Some schemas distinguish source spellings that deserialize to the same model.
+    internal Action<Tomlyn.Syntax.DocumentSyntax, TomlTable>? ValidateSyntax { get; init; }
     public string Name { get; }
     public T Defaults { get; }
 

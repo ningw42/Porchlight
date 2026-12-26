@@ -50,7 +50,7 @@ internal static class TomlDocumentPatcher
             end = FindSectionBoundary(text, parsed, table, end, section);
             blocks.Push(text[start..end]);
             if (error != null && table.Items.LastOrDefault(item => item.Span.Start.Offset <= error.Span.Start.Offset)?.Key is { } name)
-                key = $"{name.ToString().Trim()}: ";
+                key = ExtractKeySegment(name.Key);
             // Array headers reserve independent table slots even for duplicate declarations.
             clean.Remove(start, end - start).Insert(start, $"[[{section}]]\n");
         }

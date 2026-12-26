@@ -387,9 +387,7 @@ $header = [byte[]]::new(9); $channels = @{}; $subscribed = $false
                         break
                     }
                 }
-                if ($view.expectInputBytes -and [Linq.Enumerable]::SequenceEqual[byte]($body, $view.expectInputBytes)) {
-                    $view.expectInputBytes = $null
-                } elseif ($null -ne $view.expectInputByte -and $n -eq 1 -and $body.Length -eq 1 -and $body[0] -eq [byte]$view.expectInputByte) {
+                if ($null -ne $view.expectInputByte -and [Linq.Enumerable]::SequenceEqual[byte]($body, [byte[]]$view.expectInputByte)) {
                     $view.expectInputByte = $null
                 } else {
                     throw "Unexpected terminal DATA on channel $channel ($n bytes)"

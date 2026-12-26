@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Core.Configuration;
 using Porchlight.Multiplexer;
@@ -8,13 +9,29 @@ namespace Porchlight.Core.Tests;
 public class WindowShortcutTests
 {
     [TestMethod]
+    public void PreservingFocusBracketsNavigationAsWellAsChrome()
+    {
+        var catalog = new ShortcutAction.Catalog();
+        catalog.Define("preserve", KeyChord.Parse("F3"), RepeatPolicy.SuppressRepeat, BackstagePolicy.Dismiss,
+            FocusPolicy.Preserve, (selection, _, _) =>
+            {
+                events.Add("select");
+                return selection.Refresh();
+            });
+        using var window = OpenWindow();
+        var shortcuts = new WindowShortcuts(window, new(), Chrome, ShortcutMap.Resolve(new(catalog.All)));
+        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(new(0x72, RawKeyModifiers.None, false)));
+        CollectionAssert.AreEqual(new[] { "capture", "select", "transition", "dismiss", "restore" }, events);
+    }
+
+    [TestMethod]
     public void NavigationAppliesBeforeUncoveringThePaneAndUnavailableActionsStillConsume()
     {
         var catalog = new ShortcutAction.Catalog();
         catalog.Define("navigate", KeyChord.Parse("F1"), RepeatPolicy.AllowRepeat, BackstagePolicy.Dismiss,
-            FocusPolicy.ActionControlled, (selection, _) => new(selection.Refresh()));
+            FocusPolicy.ActionControlled, (selection, _, _) => selection.Refresh());
         catalog.Define("unavailable", KeyChord.Parse("F2"), RepeatPolicy.AllowRepeat, BackstagePolicy.Dismiss,
-            FocusPolicy.Preserve, (_, _) => null);
+            FocusPolicy.Preserve, (selection, _, _) => selection.Refresh(), canExecute: (selection, _) => selection.Space != null);
         using var window = OpenWindow();
         var shortcuts = new WindowShortcuts(window, new(), Chrome, ShortcutMap.Resolve(new(catalog.All)));
         Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(new(0x70, RawKeyModifiers.None, true)));
@@ -26,7 +43,9 @@ public class WindowShortcutTests
     public void CatalogRegistersEveryActionWithUniqueDefaultsAndIds()
     {
         var all = ShortcutActions.All;
-        Assert.Contains(ShortcutActions.SwitchSidebarMode, all);
+        var declared = typeof(ShortcutActions).GetProperties().Where(p => p.PropertyType == typeof(ShortcutAction));
+        CollectionAssert.AreEquivalent(declared.Select(p => (ShortcutAction)p.GetValue(null)!).ToArray(), all.ToArray());
+        foreach (var action in all) StringAssert.Matches(action.Id, new("^[a-z][a-z0-9]*(_[a-z0-9]+)*$"));
         CollectionAssert.AllItemsAreUnique(all.Select(action => action.Id).ToArray());
         CollectionAssert.AllItemsAreUnique(all.Select(action => action.DefaultChord).ToArray());
     }
@@ -36,7 +55,7 @@ public class WindowShortcutTests
     {
         var catalog = new ShortcutAction.Catalog();
         catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), RepeatPolicy.AllowRepeat, BackstagePolicy.Keep,
-            FocusPolicy.ActionControlled, (_, _) => new(Update: chrome => chrome.SwitchSidebarMode()));
+            FocusPolicy.ActionControlled, (_, _, chrome) => { chrome.SwitchSidebarMode(); return null; });
         using var window = OpenWindow();
         var shortcuts = new WindowShortcuts(window, new(), Chrome, ShortcutMap.Resolve(new(catalog.All)));
         var altGr = new KeyGesture('Q', RawKeyModifiers.LeftControl | RawKeyModifiers.RightAlt, false);
@@ -71,7 +90,7 @@ public class WindowShortcutTests
     }
 
     readonly List<string> events = [];
-    static WindowSelection OpenWindow() => new(new FakeMultiplexer(MultiplexerSnapshot.Connecting(1)), TimeProvider.System, () => { });
+    static WindowSelection OpenWindow() => new(new FakeMultiplexer(MultiplexerSnapshot.Connecting(1)), new FakeTimeProvider(), () => { });
     WindowShortcutChrome Chrome => new() {
         ApplyTransition = _ => events.Add("transition"),
         DismissBackstage = () => events.Add("dismiss"),
