@@ -7,16 +7,39 @@ namespace Porchlight.Core.Tests;
 public class ShortcutSettingsTests
 {
     [TestMethod]
+    [DataRow("shortcuts = {}")]
+    [DataRow("shortcuts = { future = 42 }")]
+    [DataRow("shortcuts.future = 42")]
+    [DataRow("['shortcuts']\nfuture = 42")]
+    public async Task UnsupportedContainersBlockTheFirstShortcutEditButNotOtherSections(string container)
+    {
+        using var temp = new TempSettingsDirectory();
+        string original = $"{container}\n[appearance]\nmode = 'Light'\n";
+        var warnings = new WarningCollector();
+        var store = await temp.OpenSeededAsync(original, warnings);
+        var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        StringAssert.Contains(warnings.Snapshot().Single(), "[shortcuts]");
+        Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
+        Assert.AreEqual(ColorMode.Light, settings.Mode);
+
+        settings.UnbindShortcut(Toggle);
+        await Assert.ThrowsExactlyAsync<IOException>(store.FlushAsync);
+        CollectionAssert.AreEqual(System.Text.Encoding.UTF8.GetBytes(original), await File.ReadAllBytesAsync(temp.Root.SettingsPath));
+
+        settings.SetColorMode(ColorMode.Dark);
+        await Assert.ThrowsExactlyAsync<IOException>(store.FlushAsync);
+        Assert.AreEqual(original.Replace("'Light'", "\"Dark\""), await File.ReadAllTextAsync(temp.Root.SettingsPath));
+    }
+
+    [TestMethod]
     [DataRow("[shortcuts]\n'switch_sidebar_mode' = 'none'")]
     [DataRow("shortcuts.switch_sidebar_mode = 'none'")]
     [DataRow("shortcuts = {switch_sidebar_mode = 'none'}")]
     public async Task ActionKeysMustBeBareAndDirectlyInsideTheShortcutsTable(string entry)
     {
         using var temp = new TempSettingsDirectory();
-        Directory.CreateDirectory(temp.Path);
-        await File.WriteAllTextAsync(temp.Root.SettingsPath, entry);
         var warnings = new WarningCollector();
-        var settings = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root, warnings), LaunchAppearanceOverrides.None);
+        var settings = new SettingsCoordinator(await temp.OpenSeededAsync(entry, warnings), LaunchAppearanceOverrides.None);
         StringAssert.Contains(warnings.Snapshot().Single(), "shortcuts.switch_sidebar_mode");
         Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
     }
@@ -27,10 +50,8 @@ public class ShortcutSettingsTests
     public async Task ResetRemovesAnExplicitEmptyEntryWithoutWritingTheDefault(bool all)
     {
         using var temp = new TempSettingsDirectory();
-        Directory.CreateDirectory(temp.Path);
         const string prefix = "[shortcuts]\nfuture = 'later' # keep\n";
-        await File.WriteAllTextAsync(temp.Root.SettingsPath, prefix + "switch_sidebar_mode = ''\n");
-        var store = await SettingsStore.OpenAsync(temp.Root);
+        var store = await temp.OpenSeededAsync(prefix + "switch_sidebar_mode = ''\n");
         var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
         Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
         if (all) settings.ResetAllShortcuts();
@@ -46,11 +67,9 @@ public class ShortcutSettingsTests
     public async Task AnExplicitOverrideCanShadowAnUntouchedDefaultButNotAnotherOverride()
     {
         using var temp = new TempSettingsDirectory();
-        Directory.CreateDirectory(temp.Path);
         const string original = "[shortcuts]\nswitch_sidebar_mode = 'Ctrl+E'\n";
         var section = ShortcutSettings.CreateSection([Toggle, Other]);
-        await File.WriteAllTextAsync(temp.Root.SettingsPath, original);
-        var store = await SettingsStore.OpenAsync(temp.Root);
+        var store = await temp.OpenSeededAsync(original);
         var shadowed = ShortcutMap.Resolve(store.Read(section));
         Assert.AreSame(Toggle, shadowed[Other.DefaultChord]);
         Assert.IsNull(shadowed[DefaultChord]);
@@ -58,9 +77,8 @@ public class ShortcutSettingsTests
         Assert.AreEqual(original, await File.ReadAllTextAsync(temp.Root.SettingsPath));
 
         string duplicate = original + "other = 'ctrl+e'\n";
-        await File.WriteAllTextAsync(temp.Root.SettingsPath, duplicate);
         var warnings = new WarningCollector();
-        store = await SettingsStore.OpenAsync(temp.Root, warnings);
+        store = await temp.OpenSeededAsync(duplicate, warnings);
         var fallback = ShortcutMap.Resolve(store.Read(section));
         StringAssert.Contains(warnings.Snapshot().Single(), "shortcuts.other");
         Assert.AreSame(Other, fallback[Other.DefaultChord]);
@@ -91,12 +109,10 @@ public class ShortcutSettingsTests
     public async Task BadShortcutsWarnOnStartupAndOnlyBlockShortcutWrites(string bad, string key)
     {
         using var temp = new TempSettingsDirectory();
-        Directory.CreateDirectory(temp.Path);
         string broken = $"[shortcuts]\n{bad}\n";
         string original = $"[appearance]\nmode='Light'\n{broken}[terminal]\nfont_size=18\n[notifications]\nenabled=false\n";
-        await File.WriteAllTextAsync(temp.Root.SettingsPath, original);
         var warnings = new WarningCollector();
-        var store = await SettingsStore.OpenAsync(temp.Root, warnings);
+        var store = await temp.OpenSeededAsync(original, warnings);
         var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
         string warning = warnings.Snapshot().Single();
         StringAssert.Contains(warning, "[shortcuts]");
@@ -123,10 +139,8 @@ public class ShortcutSettingsTests
     public async Task OverridesUnbindsAndResetsOnlyPatchTheSelectedKey()
     {
         using var temp = new TempSettingsDirectory();
-        Directory.CreateDirectory(temp.Path);
         const string original = "# choices\n[appearance]\nmode='Light'\n[shortcuts]\nfuture  =  42 # unknown\nswitch_sidebar_mode  =  '' # mine\n";
-        await File.WriteAllTextAsync(temp.Root.SettingsPath, original);
-        var store = await SettingsStore.OpenAsync(temp.Root);
+        var store = await temp.OpenSeededAsync(original);
         var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
         Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
         var replacement = KeyChord.Parse("shift+ctrl+e");

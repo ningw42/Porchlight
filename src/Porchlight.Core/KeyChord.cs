@@ -19,21 +19,20 @@ public enum ShortcutKey : ushort
 
 public readonly record struct KeyChord
 {
-    public KeyModifiers Modifiers { get; }
-    public ShortcutKey Key { get; }
+    public KeyModifiers Modifiers { get; private init; }
+    public ShortcutKey Key { get; private init; }
 
-    public KeyChord(KeyModifiers modifiers, ShortcutKey key)
-    {
-        if (!CanBind(modifiers, key)) throw new ArgumentException("Invalid shortcut chord.");
-        Modifiers = modifiers;
-        Key = key;
-    }
+    public KeyChord(KeyModifiers modifiers, ShortcutKey key) =>
+        this = TryCreate(modifiers, key, out var chord) ? chord : throw new ArgumentException("Invalid shortcut chord.");
 
-    internal static bool CanBind(KeyModifiers modifiers, ShortcutKey key)
+    internal static bool TryCreate(KeyModifiers modifiers, ShortcutKey key, out KeyChord chord)
     {
         const KeyModifiers required = KeyModifiers.Ctrl | KeyModifiers.Alt | KeyModifiers.Win;
-        return (modifiers & ~(required | KeyModifiers.Shift)) == 0 && Enum.IsDefined(key) &&
-            ((modifiers & required) != 0 || key is >= ShortcutKey.F1 and <= ShortcutKey.F24);
+        chord = default;
+        if ((modifiers & ~(required | KeyModifiers.Shift)) != 0 || !Enum.IsDefined(key) ||
+            ((modifiers & required) == 0 && key is not (>= ShortcutKey.F1 and <= ShortcutKey.F24))) return false;
+        chord = new() { Modifiers = modifiers, Key = key };
+        return true;
     }
 
     public static KeyChord Parse(string text) => TryParse(text, out var chord) ? chord :
@@ -53,10 +52,8 @@ public readonly record struct KeyChord
         }
         var name = parts[^1];
         if (name.Length == 1 && char.IsAsciiDigit(name[0])) name = "D" + name;
-        if (name.Length == 0 || !char.IsAsciiLetter(name[0]) || !Enum.TryParse<ShortcutKey>(name, true, out var key) ||
-            !CanBind(modifiers, key)) return false;
-        chord = new(modifiers, key);
-        return true;
+        return name.Length > 0 && char.IsAsciiLetter(name[0]) && Enum.TryParse<ShortcutKey>(name, true, out var key) &&
+            TryCreate(modifiers, key, out chord);
     }
 
     public override string ToString()

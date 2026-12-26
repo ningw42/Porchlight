@@ -45,6 +45,8 @@ public sealed record ShortcutSettings
                         item.Key?.Key is BareKeySyntax bare && bare.Key?.Text == action.Id && item.Key.DotKeys.ChildrenCount == 0) != true)
                         throw new FormatException($"shortcuts.{action.Id} must be an unquoted key directly under [shortcuts].");
                 }
+                // The first edit would otherwise reuse the unsupported container.
+                if (section == null) throw new FormatException("Use a bare [shortcuts] table header.");
             }
         };
 

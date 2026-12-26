@@ -17,7 +17,6 @@ public sealed partial class MainWindow : Window
     readonly InAppNotificationChannel inApp;
     NotificationCenter? notifications;
     WindowSelection selection = null!;
-    WindowShortcuts shortcuts = null!;
     WindowShortcutHook? shortcutHook;
     readonly List<string> settingsWarnings = [];
     readonly AppTheme appTheme = new();
@@ -140,7 +139,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueueHandler? handler = null;
         refreshes = new(drain => dispatcher.TryEnqueue(handler ??= drain.Invoke), RefreshSnapshot);
         selection = new(multiplexer, TimeProvider.System, refreshes.Post, options.Browse);
-        shortcuts = new(selection, roster, new WindowShortcutChrome {
+        var shortcuts = new WindowShortcuts(selection, roster, new WindowShortcutChrome {
             ApplyTransition = Apply,
             DismissBackstage = () => DismissCard(),
             ExpandMachine = ExpandMachine,
@@ -153,7 +152,7 @@ public sealed partial class MainWindow : Window
             }
         });
         shortcutHook = new(this, shortcuts);
-        loadingSettings = LoadSettingsAsync(storageRoot);
+        loadingSettings = LoadSettingsAsync(storageRoot, shortcuts);
         RefreshSnapshot();
         StartHyperlinkFixture();
     }
@@ -161,7 +160,7 @@ public sealed partial class MainWindow : Window
     partial void StartHyperlinkFixture();
     partial void DeferFixtureSettings(ref Task<SettingsStore> load);
 
-    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot)
+    async Task<SettingsStore> LoadSettingsAsync(StorageRoot? storageRoot, WindowShortcuts shortcuts)
     {
         var warnings = new Progress<string>(AddSettingsWarning);
         var load = SettingsStore.OpenAsync(storageRoot, warnings);

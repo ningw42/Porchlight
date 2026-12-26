@@ -55,7 +55,7 @@ public sealed class WindowShortcuts(WindowSelection selection, AgentRoster roste
         if ((raw & RawKeyModifiers.Shift) != 0) modifiers |= KeyModifiers.Shift;
         if ((raw & RawKeyModifiers.Win) != 0) modifiers |= KeyModifiers.Win;
         var key = (ShortcutKey)gesture.VirtualKey;
-        if (!KeyChord.CanBind(modifiers, key) || Bindings[new(modifiers, key)] is not { } action)
+        if (!KeyChord.TryCreate(modifiers, key, out var chord) || Bindings[chord] is not { } action)
             return KeyDisposition.PassThrough;
 
         if (gesture.IsRepeat && action.Repeat == RepeatPolicy.SuppressRepeat) return KeyDisposition.Consumed;
