@@ -24,10 +24,11 @@ public sealed class WindowOperations(WindowUI ui, AgentRoster roster)
     bool renderingSidebar;
 
     public bool CanSelectSidebarMode => !ui.IsClosing;
+    public bool CanSetSidebarOpen => !ui.IsClosing;
 
     public void SetSidebarOpen(bool open)
     {
-        if (ui.IsClosing || ui.IsSidebarOpen == open) return;
+        if (!CanSetSidebarOpen || ui.IsSidebarOpen == open) return;
         ChangeSidebar(() => ui.ShowSidebar(open), preserveFocus: true);
     }
 

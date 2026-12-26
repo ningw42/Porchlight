@@ -65,13 +65,13 @@ public class WindowOperationsTests
 
     static readonly MachineId Home = new("local/7"), Remote = new("other:9");
     static readonly SpaceId Work = new("forest");
-    static readonly TerminalSessionId Pane = new("river");
+    static readonly TerminalSessionId WorkSession = new("river");
     static readonly MachineSnapshot Local = new(Home, "Desk", true, MachineState.Connected, "", null,
-        [new(Work, Home, "Work", [new(new("edit"), Work, "Edit", "Edit", new PaneNode(Pane))])]);
+        [new(Work, Home, "Work", [new(new("edit"), Work, "Edit", "Edit", new PaneNode(WorkSession))])]);
     static readonly MachineSnapshot Empty = new(Remote, "Lab", false, MachineState.Connected, "", null, []);
 
     static FakeMultiplexer Catalog(params AgentSnapshot[] agents) => new(MultiplexerSnapshot.Connecting(0)
-        .Next(default, [Local, Empty], [new(Pane, Home, "")], [], agents));
+        .Next(default, [Local, Empty], [new(WorkSession, Home, "")], [], agents));
 
     [TestMethod]
     public void MachineDisclosureTargetsOnlyTheRequestedGroupEvenWithTheSidebarHidden()
@@ -101,7 +101,7 @@ public class WindowOperationsTests
         Assert.IsEmpty(mux.Requests);
 
         // A late request for the vanished machine must not affect the selected one, even during repaint.
-        mux.Publish(ui.Snapshot.Next(default, [Local], [new(Pane, Home, "")], [], []));
+        mux.Publish(ui.Snapshot.Next(default, [Local], [new(WorkSession, Home, "")], [], []));
         ui.Snapshot = selection.Refresh().Snapshot;
         operations.SetMachineGroupExpanded(Remote, true);
         ui.IsClosing = true;
@@ -110,9 +110,44 @@ public class WindowOperationsTests
     }
 
     [TestMethod]
-    public void AgentDisclosureFollowsStatusAcrossEmptyGroupsOnlyInTheInvokingWindow()
+    public void AgentDisclosureIgnoresRenderFeedbackOnlyInTheInvokingWindow()
     {
-        var agent = new AgentSnapshot(Pane, new("Pi", "pi"), AgentStatus.Working);
+        var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
+        var snapshot = Catalog(agent).CurrentSnapshot;
+        var left = new RecordingWindowUI { Snapshot = snapshot };
+        var right = new RecordingWindowUI { Snapshot = snapshot };
+        var leftRoster = new AgentRoster();
+        var rightRoster = new AgentRoster();
+        var first = new WindowOperations(left, leftRoster);
+        var second = new WindowOperations(right, rightRoster);
+        var collapse = Map(second, static window => window.SetAgentGroupExpanded(AgentStatus.Working, false));
+        first.SetSidebarOpen(false);
+        second.SetSidebarOpen(false);
+        left.Events.Clear();
+        right.Events.Clear();
+
+        left.Rendering = () =>
+        {
+            left.Rendering = null;
+            // A conflicting callback tests re-entry, not just same-state idempotence.
+            first.SetAgentGroupExpanded(AgentStatus.Working, true);
+            Press(collapse);
+        };
+        first.SetAgentGroupExpanded(AgentStatus.Working, false);
+        CollectionAssert.AreEqual(new[] { "Working False" }, left.Events);
+        CollectionAssert.AreEqual(left.Events, right.Events);
+
+        first.SetAgentGroupExpanded(AgentStatus.Working, true);
+        Assert.IsTrue(leftRoster.Project(snapshot.Agents).Single().IsExpanded);
+        Assert.IsFalse(rightRoster.Project(snapshot.Agents).Single().IsExpanded);
+        Assert.IsFalse(left.IsSidebarOpen);
+        Assert.IsFalse(right.IsSidebarOpen);
+    }
+
+    [TestMethod]
+    public void AgentDisclosureFollowsStatusAcrossEmptyGroups()
+    {
+        var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
         var mux = Catalog(agent);
         using var selection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
         var ui = new RecordingWindowUI { Snapshot = selection.Refresh().Snapshot };
@@ -126,7 +161,6 @@ public class WindowOperationsTests
         operations.SetAgentGroupExpanded(AgentStatus.Working, false);
         Press(collapse);
         Assert.IsFalse(IsExpanded());
-        Assert.IsTrue(new AgentRoster().Project(ui.Snapshot.Agents).Single().IsExpanded);
 
         MoveTo(AgentStatus.Idle);
         Press(expand);
@@ -144,7 +178,7 @@ public class WindowOperationsTests
 
         void MoveTo(AgentStatus status)
         {
-            mux.Publish(ui.Snapshot.Next(default, [Local], [new(Pane, Home, "")], [], [agent with { Status = status }]));
+            mux.Publish(ui.Snapshot.Next(default, [Local], [new(WorkSession, Home, "")], [], [agent with { Status = status }]));
             ui.Snapshot = selection.Refresh().Snapshot;
         }
     }
@@ -152,7 +186,7 @@ public class WindowOperationsTests
     [TestMethod]
     public void DisconnectDropsDisclosureTargetsButLeavesSidebarVisibilityAvailable()
     {
-        var agent = new AgentSnapshot(Pane, new("Pi", "pi"), AgentStatus.Working);
+        var agent = new AgentSnapshot(WorkSession, new("Pi", "pi"), AgentStatus.Working);
         var mux = Catalog(agent);
         using var selection = new WindowSelection(mux, new FakeTimeProvider(), () => { });
         var ui = new RecordingWindowUI { Snapshot = selection.Refresh().Snapshot, Machines = { [Home] = true }, TerminalFocused = false };
@@ -172,15 +206,19 @@ public class WindowOperationsTests
     }
 
     [TestMethod]
-    public void ClosingAfterCheckingAvailabilityPreventsSelection()
+    public void ClosingAfterCheckingAvailabilityPreventsSidebarChanges()
     {
         var ui = new RecordingWindowUI();
         var operations = new WindowOperations(ui, new());
         Assert.IsTrue(operations.CanSelectSidebarMode);
+        Assert.IsTrue(operations.CanSetSidebarOpen);
         ui.IsClosing = true;
         operations.SelectSidebarMode(SidebarMode.Agents);
+        operations.SetSidebarOpen(false);
 
         Assert.IsFalse(operations.CanSelectSidebarMode);
+        Assert.IsFalse(operations.CanSetSidebarOpen);
+        Assert.IsTrue(ui.IsSidebarOpen);
         Assert.IsEmpty(ui.Events);
     }
 
@@ -231,7 +269,11 @@ sealed class RecordingWindowUI : WindowUI
         Events.Add($"{id.Value} {expanded}");
     }
 
-    public void ShowAgentGroup(AgentStatus status, bool expanded) => Events.Add($"{status} {expanded}");
+    public void ShowAgentGroup(AgentStatus status, bool expanded)
+    {
+        Rendering?.Invoke();
+        Events.Add($"{status} {expanded}");
+    }
 
     public SidebarMode CurrentSidebarMode { get; private set; } = SidebarMode.Spaces;
     public bool IsSidebarOpen { get; private set; } = true;

@@ -57,7 +57,7 @@ public sealed partial class MainWindow : Window, WindowUI
         sidebarOpen = SidebarToggle.IsChecked == true;
         SidebarToggle.Checked += SidebarToggled;
         SidebarToggle.Unchecked += SidebarToggled;
-        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = cardView != null && e.FocusState != FocusState.Keyboard ? FocusedTerminalView() : null;
+        SidebarToggle.GettingFocus += (_, e) => typingBeforeToggle = e.FocusState != FocusState.Keyboard ? FocusedTerminalView() : null;
         SidebarToggle.LostFocus += (_, _) => typingBeforeToggle = null;
         SidebarToggle.PreviewKeyDown += (_, _) => typingBeforeToggle = null;
         SpacesMode.CaptureFocus = AgentsMode.CaptureFocus = CaptureFocusBeforeSegmentSelection;
@@ -328,7 +328,12 @@ public sealed partial class MainWindow : Window, WindowUI
         activationFocus = typingBeforeToggle;
         typingBeforeToggle = null;
         try { operations.SetSidebarOpen(SidebarToggle.IsChecked == true); }
-        finally { activationFocus = null; }
+        finally
+        {
+            activationFocus = null;
+            // WinUI toggles before raising the event. Undo a rejected request, including the tab-strip bindings.
+            if (SidebarToggle.IsChecked != sidebarOpen) SidebarToggle.IsChecked = sidebarOpen;
+        }
     }
 
     bool WindowUI.IsSidebarOpen => sidebarOpen;
@@ -584,6 +589,7 @@ public sealed partial class MainWindow : Window, WindowUI
     {
         if (TerminalTabs == null || SettingsButton == null) return;
         SettingsButton.IsEnabled = SettingsReady;
+        SidebarToggle.IsEnabled = operations.CanSetSidebarOpen;
         SidebarMode.IsEnabled = operations.CanSelectSidebarMode;
         MachineBrowser.IsEnabled = AgentRoster.IsEnabled = !closing && Connected;
         TerminalTabs.IsEnabled = MachineBrowser.IsEnabled && SelectedMachine?.State == MachineState.Connected;
