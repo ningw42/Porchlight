@@ -12,14 +12,13 @@ namespace Porchlight.App;
 
 internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<BackstageChoice>(rows)
 {
-    public PickerLabel Header => new(this[0].Row.Header!, this[0].Search);
+    public PickerLabel Header => new(this[0].Row.Header!, this[0].Row.OriginPane == null ? "" : this[0].Search);
 }
 
-internal sealed record BackstageChoice(BackstageRow Row, string Search, bool Current, bool StartsBranch, bool OuterRail, bool InnerRail)
+internal sealed record BackstageChoice(BackstageRow Row, string Search, bool Current)
 {
     public PickerLabel Title => new(Row.Session.Title, Search);
-    public PickerLabel Caption => new(Row.Caption, Search, Row.Detail,
-        !string.IsNullOrWhiteSpace(Row.Detail) && Row.Detail == Row.Session.Folder);
+    public PickerLabel Caption => new(Row.Caption, Search, Row.Detail);
     public ProgramIconSpec Icon => ProgramIcon.ForSession(Row.Session);
     public string ProgramName => ProgramIcon.ProgramName(Row.Session);
     public bool HasCaption => Row.Caption.Length > 0;
@@ -33,28 +32,10 @@ internal sealed record BackstageChoice(BackstageRow Row, string Search, bool Cur
     {
         var session = Row.Session;
         return string.Join(", ", new[] { session.Title, session.DisplayLocator, session.Folder, session.Program?.DisplayName,
-            string.IsNullOrWhiteSpace(Row.ParentTitle) ? null : $"From {Row.ParentTitle}",
-            $"On {Row.ExecutionMachine.DisplayName}", Current ? "Open in card" : null }
+            new BackstageDetail(BackstageDetailKind.Parent, Row.ParentTitle).ToString(), Row.MatchContext,
+            string.IsNullOrWhiteSpace(Row.ExecutionMachine.DisplayName) ? null : $"On {Row.ExecutionMachine.DisplayName}",
+            Current ? "Open in card" : null }
             .Where(s => !string.IsNullOrWhiteSpace(s)));
-    }
-
-    public static BackstageChoice[] Create(IReadOnlyList<BackstageRow> rows, string search, TerminalSessionId? current)
-    {
-        // Carry a rail back from the next visible elbow to its parent. Every recycled
-        // item draws its own slice, even if the rest of the family is off screen.
-        var choices = new BackstageChoice[rows.Count];
-        bool outer = false, inner = false;
-        for (int i = rows.Count - 1; i >= 0; --i)
-        {
-            var row = rows[i];
-            bool starts = row.Depth == 0 ? outer : row.Depth == 1 && inner;
-            if (row.Depth < 2) inner = false;
-            if (row.Depth == 0) outer = false;
-            choices[i] = new(row, search, row.Session.Id == current, starts, outer, inner);
-            if (row.Depth == 1) outer = true;
-            if (row.Depth == 2 && row.HasBranch) inner = true;
-        }
-        return choices;
     }
 }
 
@@ -87,9 +68,9 @@ public sealed partial class BackstagePicker : Grid
     internal bool IsOpen => flyout.IsOpen;
     internal void Hide() => flyout.Hide();
 
-    internal void Update(MultiplexerSnapshot snapshot, TerminalSessionId? selected)
+    internal void Update(BackstageCatalog catalog, TerminalSessionId? selected)
     {
-        projection = new(snapshot, scope, selected);
+        projection = catalog.Project(scope, selected);
         if (projection.IsEmpty) { flyout.Hide(); return; }
         Filter();
     }
@@ -101,7 +82,7 @@ public sealed partial class BackstagePicker : Grid
         if (projection == null) return;
         var previous = Results.SelectedItem as BackstageChoice;
         var result = projection.Filter(BackstageSearch.Text, previous?.Row.Session.Id);
-        var rows = BackstageChoice.Create(result.Rows, BackstageSearch.Text.Trim(), current);
+        var rows = result.Rows.Select(row => new BackstageChoice(row, result.Search, row.Session.Id == current)).ToArray();
         if (rows.FirstOrDefault()?.Row.Header != null)
         {
             groups.Source = rows.GroupBy(r => r.Row.OriginPane).Select(g => new BackstageGroup(g)).ToArray();
@@ -117,7 +98,7 @@ public sealed partial class BackstagePicker : Grid
         Results.SelectedIndex = index;
         if (Results.SelectedItem != null) Results.ScrollIntoView(Results.SelectedItem);
         if (BackstageSearch.FocusState != FocusState.Unfocused)
-            FrameworkElementAutomationPeer.FromElement(BackstageSearch)?.RaiseNotificationEvent(
+            FrameworkElementAutomationPeer.CreatePeerForElement(BackstageSearch)?.RaiseNotificationEvent(
                 AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent,
                 Results.SelectedItem?.ToString() ?? Empty.Text, "BackstageSelection");
     }

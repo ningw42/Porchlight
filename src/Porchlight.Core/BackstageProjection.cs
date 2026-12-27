@@ -2,44 +2,54 @@ using Porchlight.Multiplexer;
 
 namespace Porchlight.Core;
 
-public sealed record BackstageRow(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane,
-    string? Header, MachineSnapshot ExecutionMachine, bool ShowExecution, string? ParentTitle, int Depth,
-    bool HasBranch, string? Detail)
+public enum BackstageDetailKind { Folder, Program, Origin, Parent, Ancestor }
+
+public readonly record struct BackstageDetail(BackstageDetailKind Kind, string? Value)
 {
-    public string Caption => string.Join(" · ", new[] { Session.DisplayLocator, Detail }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    public string Cue => Kind switch
+    {
+        BackstageDetailKind.Parent => "From ",
+        BackstageDetailKind.Ancestor => "Under ",
+        _ => ""
+    };
+
+    public override string ToString() => string.IsNullOrWhiteSpace(Value) ? "" : Cue + Value;
 }
 
-public sealed record BackstageResults(IReadOnlyList<BackstageRow> Rows, int SelectedIndex);
+public sealed record BackstageRow(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane,
+    string? Header, MachineSnapshot ExecutionMachine, bool ShowExecution, string? ParentTitle, int Depth,
+    bool HasElbow, BackstageDetail Detail)
+{
+    public bool StartsBranch { get; internal set; }
+    public bool OuterRail { get; internal set; }
+    public bool InnerRail { get; internal set; }
+    public string Caption => string.Join(" · ", new[] { Session.DisplayLocator, Detail.ToString() }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    public string? MatchContext => Detail.Kind is BackstageDetailKind.Origin or BackstageDetailKind.Ancestor ? Detail.ToString() : null;
+}
+
+public sealed record BackstageResults(IReadOnlyList<BackstageRow> Rows, int SelectedIndex, string Search);
 
 public sealed class BackstageProjection
 {
     readonly record struct Node(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane,
-        string? PaneTitle, MachineSnapshot ExecutionMachine, int Parent);
+        string? PaneTitle, MachineSnapshot ExecutionMachine, bool ShowExecution, int Parent);
 
     readonly List<Node> ordered = [];
     readonly bool grouped;
-    readonly MachineId origin;
 
-    public BackstageProjection(MultiplexerSnapshot snapshot, BackstageScope scope, TerminalSessionId? selected = null)
+    internal BackstageProjection(MultiplexerSnapshot snapshot, IEnumerable<BackstageEntry> entries,
+        TerminalSessionId[]? origins, TerminalSessionId? selected)
     {
         // Snapshot validation guarantees acyclic links within a single origin. Index all
         // siblings before walking any roots: a child can precede its parent.
-        origin = scope.MachineId;
-        var children = snapshot.Backstage.Where(scope.Contains).ToLookup(entry => entry.ParentSessionId);
-        var roots = children[null].ToLookup(entry => entry.OriginPaneSessionId);
-        grouped = scope.SpaceId != null && scope.AgentTarget == null && roots.Any(g => g.Key != null);
+        var children = entries.ToLookup(entry => entry.ParentSessionId);
+        grouped = origins != null;
         IEnumerable<BackstageEntry> Roots()
         {
-            if (grouped)
-            {
-                if (selected != null)
-                    foreach (var entry in roots[selected]) yield return entry;
-                foreach (var tab in snapshot.FindSpace(scope.SpaceId!.Value)!.Tabs)
-                    foreach (var pane in tab.Layout.Panes())
-                        if (pane != selected)
-                            foreach (var entry in roots[pane]) yield return entry;
-            }
-            foreach (var entry in roots[scope.AgentTarget]) yield return entry;
+            if (origins == null) return children[null];
+            var roots = children[null].ToLookup(entry => entry.OriginPaneSessionId);
+            var rest = origins.Where(id => id != selected).SelectMany(id => roots[id]);
+            return (selected == null ? rest : roots[selected].Concat(rest)).Concat(roots[null]);
         }
 
         var pending = new Stack<(BackstageEntry Entry, int Parent)>();
@@ -53,7 +63,7 @@ public sealed class BackstageProjection
                 var session = snapshot.Sessions[entry.SessionId];
                 var machine = snapshot.FindMachine(session.ExecutionMachineId)!;
                 int index = ordered.Count;
-                ordered.Add(new(session, entry.OriginPaneSessionId, paneTitle, machine, parent));
+                ordered.Add(new(session, entry.OriginPaneSessionId, paneTitle, machine, machine.Id != entry.OriginMachineId, parent));
                 foreach (var child in children[entry.SessionId].Reverse()) pending.Push((child, index));
             }
         }
@@ -69,20 +79,32 @@ public sealed class BackstageProjection
         var rows = new List<BackstageRow>();
         int selectedIndex = 0;
         var visible = new Stack<int>();
-        var nearestMatch = new int[ordered.Count];
+        var nearestMatch = new string?[ordered.Count];
+        // A query can cross a separator in the searchable trail. Only that case
+        // needs text from earlier nodes, and only a query-sized suffix can overlap.
+        var tails = search.Contains('›') ? new string[ordered.Count] : null;
         for (int i = 0; i < ordered.Count; ++i)
         {
-            var (session, pane, tab, machine, parent) = ordered[i];
-            int ancestor = parent < 0 ? -1 : nearestMatch[parent];
+            var (session, pane, tab, machine, showExecution, parent) = ordered[i];
+            var ancestor = parent < 0 ? null : nearestMatch[parent];
             bool titleMatch = Matches(session.Title);
-            nearestMatch[i] = titleMatch ? i : ancestor;
-            string? matchDetail = null;
+            nearestMatch[i] = titleMatch ? session.Title : ancestor;
+            if (tails != null)
+            {
+                var trail = parent < 0 ? session.Title : tails[parent] + " › " + session.Title;
+                int match = trail.IndexOf(search, StringComparison.OrdinalIgnoreCase);
+                if (match >= 0 && !titleMatch) nearestMatch[i] = trail.Substring(match, search.Length);
+                tails[i] = trail.Length < search.Length ? trail : trail[^(search.Length - 1)..];
+            }
+            string? parentTitle = parent < 0 ? null : ordered[parent].Session.Title;
+            BackstageDetail? matchDetail = null;
             if (search.Length > 0 && !titleMatch && !Matches(session.DisplayLocator))
             {
-                if (Matches(session.Folder)) matchDetail = session.Folder;
-                else if (Matches(session.Program?.DisplayName)) matchDetail = session.Program!.DisplayName;
-                else if (ancestor >= 0) matchDetail = (ancestor == parent ? "From " : "Under ") + ordered[ancestor].Session.Title;
-                else if (Matches(tab)) matchDetail = grouped ? null : tab;
+                if (Matches(session.Folder)) matchDetail = new(BackstageDetailKind.Folder, session.Folder);
+                else if (Matches(session.Program?.DisplayName)) matchDetail = new(BackstageDetailKind.Program, session.Program!.DisplayName);
+                else if (ancestor != null)
+                    matchDetail = new(Matches(parentTitle) ? BackstageDetailKind.Parent : BackstageDetailKind.Ancestor, ancestor);
+                else if (Matches(tab)) matchDetail = grouped ? null : new(BackstageDetailKind.Origin, tab);
                 else continue;
             }
 
@@ -91,13 +113,33 @@ public sealed class BackstageProjection
             while (visible.TryPeek(out int last) && last != parent) visible.Pop();
             int depth = visible.Count;
             visible.Push(i);
-            string? parentTitle = parent < 0 ? null : ordered[parent].Session.Title;
             bool branch = depth is 1 or 2;
-            var detail = !branch && !string.IsNullOrWhiteSpace(parentTitle) ? $"From {parentTitle}" : session.Folder;
+            var detail = !branch && !string.IsNullOrWhiteSpace(parentTitle)
+                ? new BackstageDetail(BackstageDetailKind.Parent, parentTitle)
+                : new BackstageDetail(BackstageDetailKind.Folder, session.Folder);
             if (session.Id == previous) selectedIndex = rows.Count;
-            rows.Add(new(session, pane, grouped ? tab ?? "Orphans" : null, machine, machine.Id != origin, parentTitle,
+            rows.Add(new(session, pane, grouped ? tab ?? "Orphans" : null, machine, showExecution, parentTitle,
                 Math.Min(2, depth), branch, matchDetail ?? detail));
         }
-        return new(rows, rows.Count == 0 ? -1 : selectedIndex);
+        ConnectBranches(rows);
+        return new(rows, rows.Count == 0 ? -1 : selectedIndex, search);
+    }
+
+    static void ConnectBranches(List<BackstageRow> rows)
+    {
+        // Carry a rail back from the next visible elbow to its parent. Every recycled
+        // item draws its own slice, even if the rest of the family is off screen.
+        bool outer = false, inner = false;
+        for (int i = rows.Count - 1; i >= 0; --i)
+        {
+            var row = rows[i];
+            row.StartsBranch = row.Depth == 0 ? outer : row.Depth == 1 && inner;
+            if (row.Depth < 2) inner = false;
+            if (row.Depth == 0) outer = false;
+            row.OuterRail = outer;
+            row.InnerRail = inner;
+            if (row.Depth == 1) outer = true;
+            if (row.Depth == 2 && row.HasElbow) inner = true;
+        }
     }
 }

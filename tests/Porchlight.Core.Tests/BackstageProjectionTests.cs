@@ -15,19 +15,24 @@ public class BackstageProjectionTests
     public void SpaceGroupsDistinctPanesBeforeOrphansButAgentMachineAndPanelessSpaceStayFlat()
     {
         TerminalSessionId left = new("north"), right = new("south"), active = new("current"),
-            a = new("x"), b = new("j"), c = new("z"), d = new("h"), e = new("y"), f = new("q");
+            firstLeft = new("x"), firstRight = new("j"), secondLeft = new("z"), orphan = new("h"), selected = new("y"), machineOnly = new("q");
         SpaceSnapshot space = new(Work, Home, "Work", [
             new(new("v"), Work, "Pair", "Pair", new SplitNode(SplitDirection.Horizontal, .5, new PaneNode(left), new PaneNode(right))),
             new(new("a"), Work, "Notes", "Notes", new PaneNode(active))]);
         var snapshot = MultiplexerSnapshot.Connecting(0).Next(default, [Local with { Spaces = [space] }, Remote],
-            [new(left, Home, ""), new(right, Home, ""), new(active, Home, ""), new(a, Home, "Shell"),
-             new(b, Away, "Shell"), new(c, Home, "Shell"), new(d, Away, "Loose"), new(e, Home, "Shell"), new(f, Home, "Machine")],
-            [new(d, Home, Work), new(a, Home, Work, left), new(b, Home, Work, right), new(c, Home, Work, left),
-             new(f, Home), new(e, Home, Work, active)], [new(left, new("Pi"), AgentStatus.Working)]);
+            [new(left, Home, ""), new(right, Home, ""), new(active, Home, ""), new(firstLeft, Home, "Shell"),
+             new(firstRight, Away, "Shell"), new(secondLeft, Home, "Shell"), new(orphan, Away, "Loose"), new(selected, Home, "Shell"), new(machineOnly, Home, "Machine")],
+            [new(orphan, Home, Work), new(firstLeft, Home, Work, left), new(firstRight, Home, Work, right), new(secondLeft, Home, Work, left),
+             new(machineOnly, Home), new(selected, Home, Work, active)], [new(left, new("Pi"), AgentStatus.Working)]);
 
-        var picker = new BackstageProjection(snapshot, new(Home, Work), active);
+        var catalog = new BackstageCatalog(snapshot);
+        Assert.AreEqual(5, catalog.Count(new(Home, Work)));
+        Assert.AreEqual(1, catalog.Count(new(Home)));
+        Assert.AreEqual(2, catalog.Count(new(Home, Work, left)));
+        Assert.AreEqual(0, catalog.Count(new(Away, AgentTarget: left)));
+        var picker = catalog.Project(new(Home, Work), active);
         var rows = picker.Filter().Rows;
-        CollectionAssert.AreEqual(new[] { e, a, c, b, d }, rows.Select(r => r.Session.Id).ToArray());
+        CollectionAssert.AreEqual(new[] { selected, firstLeft, secondLeft, firstRight, orphan }, rows.Select(r => r.Session.Id).ToArray());
         CollectionAssert.AreEqual(new[] { "Notes", "Pair", "Pair", "Pair", "Orphans" }, rows.Select(r => r.Header).ToArray());
         Assert.AreNotEqual(rows[2].OriginPane, rows[3].OriginPane);
         Assert.AreEqual("Orphans", picker.Filter("loose").Rows.Single().Header);
@@ -35,16 +40,16 @@ public class BackstageProjectionTests
         Assert.IsTrue(rows[3].ShowExecution);
         Assert.IsFalse(rows[2].ShowExecution);
 
-        var agent = new BackstageProjection(snapshot, new(Home, AgentTarget: left)).Filter().Rows;
-        CollectionAssert.AreEqual(new[] { a, c }, agent.Select(r => r.Session.Id).ToArray());
+        var agent = catalog.Project(new(Home, AgentTarget: left)).Filter().Rows;
+        CollectionAssert.AreEqual(new[] { firstLeft, secondLeft }, agent.Select(r => r.Session.Id).ToArray());
         Assert.IsTrue(agent.All(r => r.Header == null));
-        var machine = new BackstageProjection(snapshot, new(Home)).Filter().Rows.Single();
-        Assert.AreEqual(f, machine.Session.Id);
+        var machine = catalog.Project(new(Home)).Filter().Rows.Single();
+        Assert.AreEqual(machineOnly, machine.Session.Id);
         Assert.IsNull(machine.Header);
         var flat = snapshot.Next(default, snapshot.Machines, snapshot.Sessions.Values,
             snapshot.Backstage.Select(entry => entry with { OriginPaneSessionId = null }), []);
-        rows = new BackstageProjection(flat, new(Home, Work)).Filter().Rows;
-        CollectionAssert.AreEqual(new[] { d, a, b, c, e }, rows.Select(r => r.Session.Id).ToArray());
+        rows = new BackstageCatalog(flat).Project(new(Home, Work)).Filter().Rows;
+        CollectionAssert.AreEqual(new[] { orphan, firstLeft, firstRight, secondLeft, selected }, rows.Select(r => r.Session.Id).ToArray());
         Assert.IsTrue(rows.All(r => r.Header == null));
     }
 
@@ -55,17 +60,21 @@ public class BackstageProjectionTests
         var snapshot = MultiplexerSnapshot.Connecting(0).Next(default, [Local],
             ids.Select((id, i) => new TerminalSessionSnapshot(id, Home, i == 0 ? "Root" : $"Task {i}", Folder: "/work", DisplayLocator: "here")),
             ids.Select((id, i) => new BackstageEntry(id, Home, ParentSessionId: i == 0 ? null : ids[i - 1])).Reverse(), []);
-        var picker = new BackstageProjection(snapshot, new(Home));
+        var picker = new BackstageCatalog(snapshot).Project(new(Home));
         var rows = picker.Filter().Rows;
         CollectionAssert.AreEqual(ids, rows.Select(r => r.Session.Id).ToArray());
         Assert.IsTrue(rows.Skip(2).All(r => r.Depth == 2));
-        Assert.IsTrue(rows[2].HasBranch);
+        Assert.IsTrue(rows[0].StartsBranch);
+        Assert.IsTrue(rows[1].StartsBranch);
+        Assert.IsTrue(rows[2].HasElbow);
+        Assert.IsFalse(rows[2].StartsBranch);
         Assert.AreEqual("here · /work", rows[2].Caption);
-        Assert.IsFalse(rows[3].HasBranch);
+        Assert.IsFalse(rows[3].HasElbow);
         Assert.AreEqual("here · From Task 2", rows[3].Caption);
         var last = picker.Filter("Task 32").Rows.Single();
         Assert.AreEqual(0, last.Depth);
-        Assert.IsFalse(last.HasBranch);
+        Assert.IsFalse(last.HasElbow);
+        Assert.IsFalse(last.OuterRail || last.InnerRail);
         Assert.AreEqual("here · From Task 31", last.Caption);
         rows = picker.Filter("  rOOt ").Rows;
         Assert.HasCount(33, rows);
@@ -74,7 +83,7 @@ public class BackstageProjectionTests
 
         var cut = snapshot.Next(default, [Local], snapshot.Sessions.Values.Where(s => s.Id != ids[12]),
             snapshot.Backstage.Where(e => e.SessionId != ids[12]).Select(e => e.ParentSessionId == ids[12] ? e with { ParentSessionId = null } : e), []);
-        var revised = new BackstageProjection(cut, new(Home));
+        var revised = new BackstageCatalog(cut).Project(new(Home));
         Assert.HasCount(12, revised.Filter("Root").Rows);
         var newRoot = revised.Filter().Rows.Single(r => r.Session.Id == ids[13]);
         Assert.IsNull(newRoot.ParentTitle);
@@ -83,7 +92,7 @@ public class BackstageProjectionTests
     }
 
     [TestMethod]
-    public void MatchesHiddenMetadataOnTheSecondLineAndRestartsBelowAFilteredParent()
+    public void MatchesHiddenMetadataOnTheSecondLine()
     {
         TerminalSessionId pane = new("pine"), start = new("anchor"), hidden = new("cedar"), leaf = new("branch"), end = new("twig");
         SpaceSnapshot space = new(Work, Home, "Work", [new(new("key"), Work, "Planning", "Planning", new PaneNode(pane))]);
@@ -92,7 +101,7 @@ public class BackstageProjectionTests
              new(leaf, Home, "Check", new("Editor"), "/code/unique/archive", "client#3"), new(end, Home, "Tests", DisplayLocator: "check-4")],
             [new(start, Home, Work, pane), new(hidden, Home, Work, pane, start), new(leaf, Home, Work, pane, hidden),
              new(end, Home, Work, pane, leaf)], [new(pane, new("Pi"), AgentStatus.Working)]);
-        var picker = new BackstageProjection(snapshot, new(Home, AgentTarget: pane));
+        var picker = new BackstageCatalog(snapshot).Project(new(Home, AgentTarget: pane));
         var matches = picker.Filter("cHeCk").Rows;
         // The root's title matches, so the entire live family remains visible.
         Assert.HasCount(4, matches);
@@ -111,7 +120,7 @@ public class BackstageProjectionTests
         var initial = MultiplexerSnapshot.Connecting(0).Next(default, [Local],
             [new(first, Home, "Worker"), new(second, Home, "Worker"), new(third, Home, "Spare")],
             [new(first, Home), new(second, Home), new(third, Home)], []);
-        var picker = new BackstageProjection(initial, new(Home));
+        var picker = new BackstageCatalog(initial).Project(new(Home));
         Assert.AreEqual(0, picker.Filter().SelectedIndex);
         Assert.AreEqual(1, picker.Filter("work", second).SelectedIndex);
         Assert.AreEqual(0, picker.Filter("spare", second).SelectedIndex);
@@ -120,9 +129,9 @@ public class BackstageProjectionTests
 
         var skipped = initial.Next(default, [Local], [], [], []);
         var reordered = skipped.Next(default, [Local], initial.Sessions.Values, initial.Backstage.Reverse(), []);
-        Assert.AreEqual(0, new BackstageProjection(reordered, new(Home)).Filter("work", second).SelectedIndex);
+        Assert.AreEqual(0, new BackstageCatalog(reordered).Project(new(Home)).Filter("work", second).SelectedIndex);
         var gone = reordered.Next(default, [Local], [initial.Sessions[first]], [new(first, Home)], []);
-        Assert.AreEqual(0, new BackstageProjection(gone, new(Home)).Filter("work", second).SelectedIndex);
+        Assert.AreEqual(0, new BackstageCatalog(gone).Project(new(Home)).Filter("work", second).SelectedIndex);
     }
 
     [TestMethod]
@@ -131,7 +140,7 @@ public class BackstageProjectionTests
         TerminalSessionId id = new("pearl");
         var snapshot = MultiplexerSnapshot.Connecting(0).Next(default, [Local], [new(id, Home, "Solo", Folder: " ")],
             [new(id, Home)], []);
-        var row = new BackstageProjection(snapshot, new(Home)).Filter().Rows.Single();
+        var row = new BackstageCatalog(snapshot).Project(new(Home)).Filter().Rows.Single();
         Assert.AreEqual("Desk", row.ExecutionMachine.DisplayName);
         Assert.IsFalse(row.ShowExecution);
         Assert.AreEqual("", row.Caption);
@@ -146,7 +155,7 @@ public class BackstageProjectionTests
              new(child, Home, "Subtask", DisplayLocator: "hit"), new(sibling, Home, "Sibling", DisplayLocator: "hit")],
             [new(root, Home), new(hidden, Home, ParentSessionId: root), new(leaf, Home, ParentSessionId: hidden),
              new(child, Home, ParentSessionId: leaf), new(sibling, Home, ParentSessionId: root)], []);
-        var rows = new BackstageProjection(snapshot, new(Home)).Filter("hit").Rows;
+        var rows = new BackstageCatalog(snapshot).Project(new(Home)).Filter("hit").Rows;
         CollectionAssert.AreEqual(new[] { root, leaf, child, sibling }, rows.Select(r => r.Session.Id).ToArray());
         CollectionAssert.AreEqual(new[] { 0, 0, 1, 0 }, rows.Select(r => r.Depth).ToArray());
         Assert.AreEqual("hit · From Hidden", rows[1].Caption);
@@ -165,9 +174,17 @@ public class BackstageProjectionTests
              new(unit, Home, ParentSessionId: build), new(deploy, Home), new(build, Home),
              new(report, Home, ParentSessionId: unit)], []);
 
-        var rows = new BackstageProjection(snapshot, new(Home)).Filter().Rows;
+        var picker = new BackstageCatalog(snapshot).Project(new(Home));
+        var joined = picker.Filter("  buILD › UniT ").Rows.Single();
+        Assert.AreEqual(report, joined.Session.Id);
+        Assert.AreEqual("Under Build › Unit", joined.Caption);
+        var rows = picker.Filter().Rows;
         CollectionAssert.AreEqual(new[] { deploy, upload, build, integration, unit, report }, rows.Select(r => r.Session.Id).ToArray());
         CollectionAssert.AreEqual(new[] { 0, 1, 0, 1, 1, 2 }, rows.Select(r => r.Depth).ToArray());
+        Assert.IsFalse(rows[1].OuterRail);
+        Assert.IsTrue(rows[3].OuterRail);
+        Assert.IsFalse(rows[4].OuterRail);
+        Assert.IsTrue(rows[4].StartsBranch);
         Assert.AreEqual("Unit", rows[5].ParentTitle);
         Assert.IsTrue(rows.All(r => r.Header == null));
     }

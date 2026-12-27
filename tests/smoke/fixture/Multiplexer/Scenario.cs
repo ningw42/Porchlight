@@ -103,8 +103,8 @@ internal sealed partial class ScriptedMultiplexer
                 var live = CurrentSnapshot;
                 var sessions = ids.Select((id, i) => new TerminalSessionSnapshot(id, i == 1 ? Alpine : Zephyr,
                     i switch { 0 => "Foundation", 1 or 2 => "Compile", 32 => last, _ => $"Task {i}" },
-                    Folder: i is 1 or 2 ? $"/projects/a-very-long-folder/hidden-segment/and-a-longer-folder/build-{i}/artifacts" : null,
-                    DisplayLocator: i == 0 ? null : $"ref {i}"));
+                    Folder: i == 5 ? "/home" : i is 1 or 2 ? $"/projects/a-very-long-folder/hidden-segment/and-a-longer-folder/build-{i}/artifacts" : null,
+                    DisplayLocator: i switch { 0 => null, 4 => "needle", 5 => new string('W', 80) + "needle", _ => $"ref {i}" }));
                 var family = ids.Select((id, i) => new BackstageEntry(id, Zephyr, Work, Olive, i == 0 ? null : ids[i - 1]));
                 // A sibling below the chain keeps a branch running through recycled rows.
                 Publish(live.Next(default, live.Machines,

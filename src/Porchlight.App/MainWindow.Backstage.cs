@@ -12,6 +12,8 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     (BackstagePicker View, BackstagePickerRequest Request, BackstageStack? Deck)? picker;
+    BackstageCatalog? backstage;
+    BackstageCatalog Backstage => backstage ??= new(shown);
     BackstagePickerRequest? WindowUI.OpenPicker => picker?.Request;
     BackstageCardState? card;
     BackstageCardState? WindowUI.CurrentCard => card;
@@ -55,7 +57,7 @@ public sealed partial class MainWindow
         if (deck != null) deck.PickerOpen = true;
         try
         {
-            view.Update(shown, requested);
+            view.Update(Backstage, requested);
             view.Show(anchor, placement);
         }
         catch
@@ -149,7 +151,7 @@ public sealed partial class MainWindow
         if (picker is { View.IsOpen: true } open)
         {
             if (!open.Request.HasSource(snapshot, selection, card)) open.View.Hide();
-            else open.View.Update(snapshot, requested);
+            else open.View.Update(Backstage, requested);
         }
         if (card == null) return;
         card = card.Refresh(snapshot);

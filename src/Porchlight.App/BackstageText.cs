@@ -2,10 +2,11 @@ using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
+using Porchlight.Core;
 
 namespace Porchlight.App;
 
-internal sealed record PickerLabel(string Text, string Search, string? Detail = null, bool IsFolder = false);
+internal sealed record PickerLabel(string Text, string Search, BackstageDetail Detail = default);
 
 // Format only realized labels. Measure with the actual font and available width, not a
 // character limit: a checkmark, execution cue, indent or text scaling changes that width.
@@ -27,51 +28,60 @@ internal sealed class BackstageText : DependencyObject
     static void Render(TextBlock block)
     {
         if (GetLabel(block) is not { } label) return;
-        var search = label.Search;
-        var text = block.RenderSize.Width > 0 && (label.IsFolder || search.Length > 0) ? Fit(block, label) : label.Text;
+        var (text, search, detail) = label;
+        string value = string.IsNullOrWhiteSpace(detail.Value) ? "" : detail.Value;
+        int cue = value.Length > 0 ? detail.Cue.Length : 0;
+        int start = text.Length - value.Length;
+        string leading = text[..(start - cue)];
+        string prefix = text[(start - cue)..start];
+        // A recycled auto-sized header may still have the previous title's width.
+        double width = double.IsFinite(block.MaxWidth) ? block.MaxWidth : block.RenderSize.Width;
+        bool folder = value.Length > 0 && detail.Kind == BackstageDetailKind.Folder;
+        if (width > 0 && (folder || search.Length > 0))
+        {
+            var probe = new TextBlock { FontFamily = block.FontFamily, FontSize = block.FontSize, FontWeight = block.FontWeight };
+            bool Fits(string s)
+            {
+                probe.Text = s;
+                probe.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+                return probe.DesiredSize.Width <= width;
+            }
+
+            if (!Fits(text))
+            {
+                int match = search.Length == 0 ? -1 : leading.IndexOf(search, StringComparison.OrdinalIgnoreCase);
+                if (match >= 0 && !Fits(leading[..(match + search.Length)] + "…"))
+                    leading = "…" + leading[match..];
+                var full = value;
+                if (folder) value = ShortenFolder(leading, full, Fits);
+                // Keep the locator and cue beside an otherwise elided match if possible.
+                int at = search.Length == 0 || match >= 0 ? -1 : full.IndexOf(search, StringComparison.OrdinalIgnoreCase);
+                if (at >= 0 && (folder ? !value.Contains(search, StringComparison.OrdinalIgnoreCase) :
+                    !Fits(leading + prefix + full[..(at + search.Length)] + "…")))
+                {
+                    if (!Fits(leading + prefix + "…" + search + "…")) leading = prefix = "";
+                    value = "…" + full[at..];
+                }
+            }
+        }
         block.TextHighlighters.Clear();
-        block.Text = text;
+        block.Text = leading + prefix + value;
         if (search.Length == 0) return;
         var highlight = new TextHighlighter();
-        int start = 0;
-        while ((start = text.IndexOf(search, start, StringComparison.OrdinalIgnoreCase)) >= 0)
-        {
-            highlight.Ranges.Add(new TextRange { StartIndex = start, Length = search.Length });
-            start += search.Length;
-        }
+        // The synthetic From/Under cue isn't searchable metadata.
+        Highlight(leading, 0);
+        Highlight(value, leading.Length + prefix.Length);
         if (highlight.Ranges.Count != 0) block.TextHighlighters.Add(highlight);
-    }
 
-    static string Fit(TextBlock block, PickerLabel label)
-    {
-        var probe = new TextBlock { FontFamily = block.FontFamily, FontSize = block.FontSize, FontWeight = block.FontWeight };
-        bool Fits(string value)
+        void Highlight(string part, int offset)
         {
-            probe.Text = value;
-            probe.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-            return probe.DesiredSize.Width <= block.RenderSize.Width;
+            int index = 0;
+            while ((index = part.IndexOf(search, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                highlight.Ranges.Add(new TextRange { StartIndex = offset + index, Length = search.Length });
+                index += search.Length;
+            }
         }
-
-        var (text, search, detail, folder) = label;
-        if (Fits(text)) return text;
-        int detailStart = string.IsNullOrWhiteSpace(detail) ? text.Length : text.Length - detail.Length;
-        string compact = folder ? ShortenFolder(text[..detailStart], detail!, Fits) : text;
-        int match = search.Length == 0 ? -1 : text.IndexOf(search, StringComparison.OrdinalIgnoreCase);
-        if (match < 0 || (folder ? compact.Contains(search, StringComparison.OrdinalIgnoreCase) :
-            Fits(text[..(match + search.Length)] + "…")))
-            return compact;
-
-        // The matching substring would be elided. Retain the locator and relationship
-        // cue when possible and let native trailing ellipsis handle the remainder.
-        int keep = match < detailStart ? 0 : detailStart;
-        if (match >= detailStart && !folder)
-        {
-            if (detail!.StartsWith("From ", StringComparison.Ordinal)) keep += 5;
-            if (detail.StartsWith("Under ", StringComparison.Ordinal)) keep += 6;
-        }
-        string prefix = text[..Math.Min(keep, match)] + "…";
-        if (!Fits(prefix + search + "…")) prefix = "…";
-        return prefix + text[match..];
     }
 
     static string ShortenFolder(string prefix, string folder, Func<string, bool> fits)
@@ -86,14 +96,16 @@ internal sealed class BackstageText : DependencyObject
             if (fits(prefix + "…" + folder[offsets[mid]..])) hi = mid;
             else lo = mid + 1;
         }
-        if (lo == offsets.Length) return prefix + "…";
+        if (lo == offsets.Length) return "…";
         int cut = offsets[lo];
         int boundary = folder.IndexOfAny(['/', '\\'], cut);
-        if (boundary < 0 || boundary == folder.Length - 1) return prefix + "…" + folder[cut..];
+        // Don't reduce a long path to a common leaf (e.g. /artifacts) if part of
+        // its parent also fits and is the only distinction between two sessions.
+        if (boundary < 0 || folder.AsSpan(boundary + 1).IndexOfAny('/', '\\') < 0) return "…" + folder[cut..];
         var suffix = folder[boundary..];
         int first = folder.IndexOfAny(['/', '\\'], 1);
         if (first > 0 && first < boundary && fits(prefix + folder[..first] + "…" + suffix))
-            return prefix + folder[..first] + "…" + suffix;
-        return prefix + "…" + suffix;
+            return folder[..first] + "…" + suffix;
+        return "…" + suffix;
     }
 }

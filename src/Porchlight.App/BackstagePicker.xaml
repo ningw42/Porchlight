@@ -25,7 +25,7 @@
   <TextBox x:Name="BackstageSearch" Padding="30,5,10,6" PlaceholderText="Find a terminal or ancestor…"
            AutomationProperties.Name="Find a terminal or ancestor" TextChanged="SearchChanged" />
   <FontIcon Glyph="&#xE721;" FontSize="14" HorizontalAlignment="Left" Margin="9,0,0,0" IsHitTestVisible="False"
-            Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw" />
+            IsTextScaleFactorEnabled="False" AutomationProperties.AccessibilityView="Raw" />
   <ListView x:Name="Results" Grid.Row="1" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="PickItem"
             ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
             AutomationProperties.Name="Backstage terminals">
@@ -69,12 +69,12 @@
         <Grid Padding="6,0" MinHeight="{x:Bind MinimumHeight}">
           <Grid Width="32" HorizontalAlignment="Left" ColumnDefinitions="16,16" RowDefinitions="*,*"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
-            <Border Grid.RowSpan="2" Width="1" Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind OuterRail}" />
-            <Border Grid.RowSpan="2" Grid.Column="1" Width="1" Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind InnerRail}" />
+            <Border Grid.RowSpan="2" Width="1" Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.OuterRail}" />
+            <Border Grid.RowSpan="2" Grid.Column="1" Width="1" Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.InnerRail}" />
             <Border Grid.Column="{x:Bind ElbowColumn}" Margin="8,0,0,0" BorderThickness="1,0,0,1" CornerRadius="0,0,0,3"
-                    BorderBrush="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.HasBranch}" />
+                    BorderBrush="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.HasElbow}" />
             <Border Grid.Column="{x:Bind Row.Depth}" Grid.Row="1" Width="1" Margin="0,10,0,0"
-                    Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind StartsBranch}" />
+                    Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.StartsBranch}" />
           </Grid>
           <Grid Margin="{x:Bind Indent}" ColumnDefinitions="16,*,Auto,Auto">
             <FontIcon FontSize="16" local:ProgramIcon.Spec="{x:Bind Icon}" AutomationProperties.Name="{x:Bind ProgramName}" />
@@ -83,7 +83,7 @@
               <TextBlock local:BackstageText.Label="{x:Bind Caption}" FontSize="12" Margin="0,-1,0,0" Visibility="{x:Bind HasCaption}"
                          Style="{ThemeResource PickerDetail}" MaxLines="1" TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <FontIcon x:Name="LocalExecutionIcon" Grid.Column="2" Margin="6,0,0,0" FontSize="14" Visibility="{x:Bind ShowLocalIcon}"
+            <FontIcon x:Name="LocalExecutionIcon" Grid.Column="2" Margin="6,0,0,0" FontSize="14" IsTextScaleFactorEnabled="False" Visibility="{x:Bind ShowLocalIcon}"
                       Glyph="{x:Bind local:LocalMachineIcon.Source.Glyph, Mode=OneWay}"
                       AutomationProperties.Name="{x:Bind Row.ExecutionMachine.DisplayName}" ToolTipService.ToolTip="{x:Bind Row.ExecutionMachine.DisplayName}" />
             <!-- Two 6px rack units on the picker's 14px grid. -->
@@ -95,7 +95,7 @@
                             M 1.5,8 H 12.5 a 1.5,1.5 0 0 1 1.5,1.5 v 3 a 1.5,1.5 0 0 1 -1.5,1.5 H 1.5 A 1.5,1.5 0 0 1 0,12.5 v -3 A 1.5,1.5 0 0 1 1.5,8 Z
                             M 1.5,9 H 12.5 a .5,.5 0 0 1 .5,.5 v 3 a .5,.5 0 0 1 -.5,.5 H 1.5 A .5,.5 0 0 1 1,12.5 v -3 A .5,.5 0 0 1 1.5,9 Z
                             M 3.85,11 a .6,.6 0 1 1 -1.2,0 a .6,.6 0 1 1 1.2,0 Z M 7.5,10.5 H 11 a .5,.5 0 0 1 0,1 H 7.5 a .5,.5 0 0 1 0,-1 Z" />
-            <FontIcon Grid.Column="3" Margin="6,0,0,0" Glyph="&#xE73E;" FontSize="14" Visibility="{x:Bind Current}"
+            <FontIcon Grid.Column="3" Margin="6,0,0,0" Glyph="&#xE73E;" FontSize="14" IsTextScaleFactorEnabled="False" Visibility="{x:Bind Current}"
                       AutomationProperties.AccessibilityView="Raw" />
           </Grid>
         </Grid>

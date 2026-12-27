@@ -58,7 +58,6 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     InvokeButton SpaceBackstage
     [void](WaitFor 'sibling picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    $textScale = (Get-ItemProperty 'HKCU:\Software\Microsoft\Accessibility' -ErrorAction SilentlyContinue).TextScaleFactor
     [void](WaitForWithDetail 'compact search, group and two-line result' {
         param($capture)
         $search = (FindId BackstageSearch).Current.BoundingRectangle
@@ -66,8 +65,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         $row = @(Results)[0].Current.BoundingRectangle
         $capture.Last = "search $search, list $list, row $row at $scale"
         [Math]::Abs($search.Width - 346 * $scale) -le 1 -and [Math]::Abs($list.Top - $search.Bottom - 4 * $scale) -le 1 -and
-            ($textScale -gt 100 -or ([Math]::Abs($search.Height - 32 * $scale) -le 1 -and
-            [Math]::Abs($row.Top - $list.Top - 20 * $scale) -le 1 -and [Math]::Abs($row.Height - 40 * $scale) -le 1))
+            (PickerHeightMatches $search.Height 32) -and (PickerHeightMatches ($row.Top - $list.Top) 20) -and (PickerHeightMatches $row.Height 40)
     })
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('absent')
     [void](WaitFor 'no selectable rows and an empty message' { !(Results) -and (FindId Empty).Current.Name -ceq 'No matching terminals' })
@@ -636,6 +634,14 @@ Invoke-SmokeFixture -SelectAddress 'studio/t85' -BeforeConnect {
         $matches = @(Results)
         $matches.Count -eq 2 -and $matches[1].Current.Name -like 'helper,*' -and
             $matches[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected
+    })
+    $matches = @(Results)
+    $matches[1].SetFocus()
+    [void](WaitFor 'keyboard focus on the open card result' { $matches[1].Current.HasKeyboardFocus })
+    SendFixtureKey $root UpArrow
+    [void](WaitFor 'focus and highlight move together past Orphans' {
+        $matches[0].Current.HasKeyboardFocus -and $matches[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
+            $matches[1].Current.Name -like '*Open in card'
     })
     SendFixtureKey $root Escape
     CheckCard core-studio/t85

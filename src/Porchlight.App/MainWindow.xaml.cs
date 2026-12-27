@@ -456,6 +456,7 @@ public sealed partial class MainWindow : Window, WindowUI
             windowNotice = null;
             ShowStatus();
         }
+        if (shown != snapshot) backstage = null;
         shown = snapshot;
         if (snapshot.Connection == ConnectionState.Ended) StopRefreshes();
         bool captureCloseFocus;
@@ -469,7 +470,7 @@ public sealed partial class MainWindow : Window, WindowUI
             var selected = SelectedSpaceIn(snapshot);
             ShowTerminalTabs(snapshot, selected);
             SpaceBackstage.Display("Space", selected == null ? 0 :
-                snapshot.Backstage.Count(new BackstageScope(selected.MachineId, selected.Id).Contains));
+                Backstage.Count(new(selected.MachineId, selected.Id)));
             SyncNotifications();
             ShowMachineGroups(snapshot, selected?.Id);
             if (change.TerminalView is TerminalViewTransition.Select { ExpandMachine: { } owner }) ExpandMachine(owner);
@@ -523,7 +524,7 @@ public sealed partial class MainWindow : Window, WindowUI
                 if (rows.Contains(group)) rows.Remove(group);
                 rows.Insert(i, group);
             }
-            group.Stack.Display("Machine", snapshot.Backstage.Count(new BackstageScope(machine.Id).Contains));
+            group.Stack.Display("Machine", Backstage.Count(new(machine.Id)));
             group.Display(machine, selected);
         }
     }

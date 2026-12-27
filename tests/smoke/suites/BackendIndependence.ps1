@@ -1,6 +1,7 @@
 using namespace System.IO.Pipes
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/BackstageDeck.ps1"
 . "$PSScriptRoot/../fixture/NotificationLog.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/ThemePixels.ps1"
@@ -235,10 +236,9 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
     InvokeButton SpaceBackstage
     [void](WaitFor 'search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    $textScale = (Get-ItemProperty 'HKCU:\Software\Microsoft\Accessibility' -ErrorAction SilentlyContinue).TextScaleFactor
     $list = FindId Results
     $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
-    function VisibleCaption($item, $expected) {
+    function CaptionMatches($item, $expected) {
         $texts = $item.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text))
         @($texts | Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -clike $expected }).Count -eq 1
     }
@@ -251,28 +251,32 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         if ($rows.Count -lt 4) { return }
         $capture.Last = ($rows[0..3] | ForEach-Object { "$($_.Current.Name) at $($_.Current.BoundingRectangle)" }) -join '; '
         $first = (FindId ProgramIcon $rows[0]).Current
-        if ($first.Name -cne 'Program' -or ($textScale -le 100 -and [Math]::Abs($rows[0].Current.BoundingRectangle.Height - 30 * $scale) -gt 1)) { return }
+        if ($first.Name -cne 'Program' -or !(PickerHeightMatches $rows[0].Current.BoundingRectangle.Height 30)) { return }
         foreach ($i in 1..3) {
             $offset = (FindId ProgramIcon $rows[$i]).Current.BoundingRectangle.Left - $first.BoundingRectangle.Left
             if ([Math]::Abs($offset - @(0,16,32,32)[$i] * $scale) -gt 1 -or
-                ($textScale -le 100 -and [Math]::Abs($rows[$i].Current.BoundingRectangle.Height - 40 * $scale) -gt 1)) { return }
+                !(PickerHeightMatches $rows[$i].Current.BoundingRectangle.Height 40)) { return }
         }
         $rows[1].Current.Name -clike 'Compile, ref 1, */hidden-segment/*/build-1/artifacts, From Foundation, On Alpine' -and
-            (VisibleCaption $rows[1] 'ref 1 · *…*/build-1/artifacts') -and (VisibleCaption $rows[2] 'ref 2 · *…*/build-2/artifacts') -and
-            (VisibleCaption $rows[3] 'ref 3 · From Compile') -and !$list.GetCurrentPattern([ScrollPattern]::Pattern).Current.HorizontallyScrollable
+            (CaptionMatches $rows[1] 'ref 1 · *…*1/artifacts') -and (CaptionMatches $rows[2] 'ref 2 · *…*2/artifacts') -and
+            (CaptionMatches $rows[3] 'ref 3 · From Compile') -and !$list.GetCurrentPattern([ScrollPattern]::Pattern).Current.HorizontallyScrollable
     })
+    $search.SetValue('needle')
+    [void](WaitFor 'matching locator pair' { (Highlighted).Current.Name -like 'Task 4, needle,*' })
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'matching locator suffix survives truncation' { CaptionMatches (Highlighted) '…needle*' })
     $search.SetValue('hidden-segment')
-    [void](WaitFor 'the matched part of a shortened folder is visible' { (Highlighted).Current.Name -like 'Compile, ref 1,*' -and (VisibleCaption (Highlighted) '*hidden-segment*') })
+    [void](WaitFor 'the matched part of a shortened folder is visible' { (Highlighted).Current.Name -like 'Compile, ref 1,*' -and (CaptionMatches (Highlighted) '*hidden-segment*') })
     $search.SetValue('Foundation')
     [void](WaitForWithDetail 'selection survived widening' {
         param($capture)
         $item = Highlighted
         if (!$item) { return }
         $capture.Last = $item.Current.Name
-        $item.Current.Name -like 'Compile, ref 1,*' -and (VisibleCaption $item 'ref 1 · From Foundation')
+        $item.Current.Name -like 'Compile, ref 1,*' -and (CaptionMatches $item 'ref 1 · From Foundation')
     })
     foreach ($i in 2..32) { SendFixtureKey $root DownArrow }
-    [void](WaitFor 'visible deep match after scrolling' { (Highlighted).Current.Name -like 'Finish, ref 32,*' -and (VisibleCaption (Highlighted) 'ref 32 · Under Foundation') })
+    [void](WaitFor 'visible deep match after scrolling' { (Highlighted).Current.Name -like 'Finish, ref 32, From Task 31, Under Foundation,*' -and (CaptionMatches (Highlighted) 'ref 32 · Under Foundation') })
     [void](WaitForWithDetail 'uninterrupted sibling branch after scrolling, without an extra deep elbow' {
         param($capture)
         $bounds = (Highlighted).Current.BoundingRectangle
@@ -290,12 +294,16 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         $leaf = Highlighted
         $icon = FindId ProgramIcon $leaf
         $icon -and [Math]::Abs($icon.Current.BoundingRectangle.Left - $leaf.Current.BoundingRectangle.Left - 6 * $scale) -le 1 -and
-            (VisibleCaption $leaf 'ref 32 · From Task 31')
+            (CaptionMatches $leaf 'ref 32 · From Task 31')
     })
     $search.SetValue('')
-    [void](WaitFor 'leaf scrolled back into view' { (Highlighted).Current.Name -like 'Complete, ref 32,*' -and (VisibleCaption (Highlighted) 'ref 32 · From Task 31') })
+    [void](WaitFor 'leaf scrolled back into view' { (Highlighted).Current.Name -like 'Complete, ref 32,*' -and (CaptionMatches (Highlighted) 'ref 32 · From Task 31') })
+    $target = Highlighted
+    if ([Math]::Abs($target.Current.BoundingRectangle.Width - $list.Current.BoundingRectangle.Width) -gt 1) {
+        throw 'The invokable result does not span the list'
+    }
     Step still-browsing
-    (Highlighted).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    $target.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitForTerminalText BackstageCard $root 'VT seed:58')
     if (FindId BackstageSearch) { throw 'Row invocation left the picker open' }
     Step picked-leaf
