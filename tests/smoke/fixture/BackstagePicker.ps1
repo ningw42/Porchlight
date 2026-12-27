@@ -8,6 +8,29 @@ function PickerFrame($field) {
     }
 }
 
+function CheckSearchGlyph {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    [void](WaitForWithDetail 'search glyph centered above the root icon column' {
+        param($capture)
+        $field = (FindId BackstageSearch).Current.BoundingRectangle
+        $rect = NewScreenRect ($field.Left + 10 * $scale) (($field.Top + $field.Bottom) / 2 - 10 * $scale) (20 * $scale) (20 * $scale)
+        $sample = ReadOwnedWindowPixels $hwnd $rect
+        if (!$sample.Owned) { $capture.Last = $sample.Reason; return }
+        $left = $rect.Width
+        $right = 0
+        for ($i = 0; $i -lt $sample.Pixels.Length; ++$i) {
+            $x = $i % $rect.Width
+            $paper = [Drawing.Color]::FromArgb($sample.Pixels[$i - $x])
+            if ((DeckColorDelta $paper ([Drawing.Color]::FromArgb($sample.Pixels[$i]))) -gt 40) {
+                $left = [Math]::Min($left, $x)
+                $right = [Math]::Max($right, $x + 1)
+            }
+        }
+        $capture.Last = "search glyph ink from $left to $right of $($rect.Width) pixels"
+        $right -gt $left -and [Math]::Abs(($left + $right - $rect.Width) / 2) -le 1
+    })
+}
+
 # Sample the actual selection fill against its immediate surroundings, not a theme swatch.
 function CheckPickerPaint($item, [int]$depth, [switch]$Last) {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
@@ -65,7 +88,7 @@ function CheckPickerPaint($item, [int]$depth, [switch]$Last) {
     })
 }
 
-function CheckPickerBranch($parent, $child) {
+function CheckPickerBranch($parent, $child, [switch]$Last) {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     [void](WaitForWithDetail 'one continuous centered branch into the child' {
         param($capture)
@@ -97,6 +120,11 @@ function CheckPickerBranch($parent, $child) {
             if ((Stroke $y ($left - 1)) -or (Stroke $y ($left + $width))) { return }
             for ($x = $left; $x -lt $left + $width; ++$x) {
                 if ((Stroke $y $x) -ne ($y -ge $first)) { return }
+            }
+        }
+        if ($Last) {
+            for ($x = $left; $x -lt $left + $width; ++$x) {
+                if ((Stroke ($turn + $width + 1) $x) -or ($scale -eq 2 -and !(Stroke ($turn + 1) $x))) { return }
             }
         }
         $end = $to.Left - 3 * $scale

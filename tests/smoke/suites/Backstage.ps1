@@ -509,6 +509,14 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     InvokeButton CardSwitcher
     [void](WaitFor 'card picker for the Personal agent over Work' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
     CheckPickerPaint @(Results)[0] 0
+    $marked = @(Results)[1]
+    $leading = (FindId ProgramIcon $marked).Current.BoundingRectangle
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'open-card check is independent of the highlight' {
+        $marked.Current.Name -clike 'Shell, *Open in card' -and $marked.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
+            (FindId ProgramIcon $marked).Current.BoundingRectangle.Equals($leading)
+    })
+    CheckPickerPaint $marked 1
     SendAgentEvent status t75 @{status=$null}
     [void](WaitFor 'agent shortcut disappears without dismissing the card picker' {
         !(FindId AgentRow-session/core-local/t75) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3

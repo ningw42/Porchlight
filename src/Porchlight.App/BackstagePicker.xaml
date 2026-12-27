@@ -65,7 +65,8 @@
                     <VisualState x:Name="Pressed">
                       <VisualState.Setters>
                         <Setter Target="Surface.Background" Value="{ThemeResource ListViewItemBackgroundPressed}" />
-                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundPointerOver}" />
+                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundPressed}" />
+                        <Setter Target="PressOutline.Visibility" Value="Visible" />
                       </VisualState.Setters>
                     </VisualState>
                     <VisualState x:Name="Selected">
@@ -85,12 +86,15 @@
                     <VisualState x:Name="PressedSelected">
                       <VisualState.Setters>
                         <Setter Target="Surface.Background" Value="{ThemeResource ListViewItemBackgroundSelectedPressed}" />
-                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundSelected}" />
+                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundSelectedPressed}" />
+                        <Setter Target="PressOutline.Visibility" Value="Visible" />
                         <Setter Target="Marker.Visibility" Value="Visible" />
                       </VisualState.Setters>
                     </VisualState>
                   </VisualStateGroup>
                 </VisualStateManager.VisualStateGroups>
+                <Border x:Name="PressOutline" Visibility="Collapsed" IsHitTestVisible="False" BorderThickness="1"
+                        CornerRadius="{ThemeResource ListViewItemCornerRadius}" BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
                 <Border x:Name="Marker" Width="3" Height="16" CornerRadius="1.5" Visibility="Collapsed"
                         HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
                         Background="{ThemeResource ListViewItemSelectionIndicatorBrush}" />
@@ -140,7 +144,7 @@
             <!-- Center every vertical slice in the same 16-DIP column, including the final half rail. -->
             <Border Grid.Column="{x:Bind ElbowColumn}" Width="1" Background="{Binding Foreground, ElementName=TitleLabel}"
                     Visibility="{x:Bind Row.EndsBranch}" />
-            <Border Grid.Column="{x:Bind ElbowColumn}" Grid.RowSpan="2" Height="1" Margin="8,0,3,0"
+            <Border Grid.Column="{x:Bind ElbowColumn}" Grid.RowSpan="2" Height="1" Margin="7.5,0,3,0"
                     Background="{Binding Foreground, ElementName=TitleLabel}" Visibility="{x:Bind Row.HasElbow}" />
             <Border Grid.Column="{x:Bind Row.Depth}" Grid.Row="1" Width="1" Margin="0,11,0,0"
                     Background="{Binding Foreground, ElementName=TitleLabel}" Visibility="{x:Bind Row.StartsBranch}" />

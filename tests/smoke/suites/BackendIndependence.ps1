@@ -272,12 +272,13 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         (PickerHeightMatches $header 20) -and [Math]::Abs($bounds.Height - $header - $count * $first.Height) -le 1
     })
     CheckPickerPaint (Highlighted) 0
+    CheckSearchGlyph
     SendFixtureKey $root DownArrow
     [void](WaitFor 'highlighted child' { (Highlighted).Current.Name -like 'Compile, ref 1,*' })
     CheckPickerPaint (Highlighted) 1
     $family = @(Results $list)
     CheckPickerBranch $family[0] $family[1]
-    CheckPickerBranch $family[1] $family[2]
+    CheckPickerBranch $family[1] $family[2] -Last
     $initial = $list.Current.BoundingRectangle
     $headerHeight = $family[0].Current.BoundingRectangle.Top - $initial.Top
     $pinned = (FindId BackstageSearch).Current.BoundingRectangle

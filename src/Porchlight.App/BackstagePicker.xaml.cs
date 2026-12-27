@@ -89,7 +89,11 @@ public sealed partial class BackstagePicker : Grid
         };
         flyout.Closed += (_, _) =>
         {
-            if (anchor == null) { closed(choice); return; }
+            if (anchor is not { IsLoaded: true } || (!reposition && anchor.XamlRoot.Size == rootSize))
+            {
+                closed(choice);
+                return;
+            }
             // WinUI dismisses open flyouts when the window resizes. Reuse the query,
             // selection and native placement only while the original source survives.
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
