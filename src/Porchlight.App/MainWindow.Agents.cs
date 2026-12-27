@@ -115,7 +115,7 @@ public sealed partial class MainWindow
                 if (!rows.TryGetValue(id, out var row)) row = CreateAgentRow(id);
                 var placement = snapshot.FindPlacement(id)!;
                 var scope = new BackstageScope(placement.Machine.Id, AgentTarget: id);
-                row.Display(agent, placement, snapshot.Backstage.Count(scope.Contains), id == viewed);
+                row.Display(agent, placement, Backstage.Count(scope), id == viewed);
                 panel.PlaceRow(row, j, focused, focusState);
             }
         }

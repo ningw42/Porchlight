@@ -1,6 +1,7 @@
 using namespace System.IO.Pipes
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/../fixture/BackstageDeck.ps1"
 . "$PSScriptRoot/../fixture/NotificationLog.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/ThemePixels.ps1"
@@ -116,10 +117,10 @@ function OpenFlatPicker($button, $first, $second, $badge = 'RemoteExecutionIcon'
     [void](WaitFor "flat $button in adapter order with $badge" {
         $list = FindId Results
         if (!$list -or !(FindId BackstageSearch).Current.HasKeyboardFocus) { return }
-        $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
-        $rows.Count -eq 2 -and $rows[0].Current.Name -ceq $first -and $rows[1].Current.Name -ceq $second -and
+        $rows = @(Results $list)
+        $rows.Count -eq 2 -and $rows[0].Current.Name -clike "$first,*On Alpine" -and $rows[1].Current.Name -ceq "$second, On Alpine" -and
             !$list.FindFirst('Children', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Group)) -and
-            !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Closed Terminals')) -and
+            !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Orphans')) -and
             (HasExecutionBadge $rows[0] $badge Alpine)
     })
 }
@@ -220,13 +221,117 @@ Invoke-MultiplexerFixture -ExpectLaunchError -ExtraArguments '--pipe=\\.\pipe\po
     })
 }
 
-Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
+Invoke-MultiplexerFixture -ExtraArguments '--browse' -SettingsLines '[appearance]', 'mode = "Light"' -Test {
     Step local-icons
     [void](WaitFor 'local Alpine and remote Zephyr' { (FindId MachineGroup-a:1) -and (FindId MachineBackstage-z:9) })
     OpenFlatPicker MachineBackstage-z:9 Zinc Argon LocalExecutionIcon
     Step detect-laptop
     SendFixtureKey $root Escape
     [void](WaitFor 'dismissed local execution picker' { !(FindId BackstageSearch) })
+}
+
+Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
+    Step family
+    [void](WaitFor 'complete family' { (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 34' })
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    $list = FindId Results
+    $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
+    function CaptionMatches($item, $expected) {
+        $texts = $item.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text))
+        @($texts | Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -clike $expected }).Count -eq 1
+    }
+    function Highlighted {
+        $list.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()[0]
+    }
+    [void](WaitForWithDetail 'sparse root, two compact indents, distinguishing suffixes and capped fourth row' {
+        param($capture)
+        $rows = @(Results $list)
+        if ($rows.Count -lt 4) { return }
+        $capture.Last = ($rows[0..3] | ForEach-Object { "$($_.Current.Name) at $($_.Current.BoundingRectangle)" }) -join '; '
+        $first = (FindId ProgramIcon $rows[0]).Current
+        if ($first.Name -cne 'Program' -or !(PickerHeightMatches $rows[0].Current.BoundingRectangle.Height 30)) { return }
+        foreach ($i in 1..3) {
+            $offset = (FindId ProgramIcon $rows[$i]).Current.BoundingRectangle.Left - $first.BoundingRectangle.Left
+            if ([Math]::Abs($offset - @(0,16,32,32)[$i] * $scale) -gt 1 -or
+                !(PickerHeightMatches $rows[$i].Current.BoundingRectangle.Height 40)) { return }
+        }
+        $rows[1].Current.Name -clike 'Compile, ref 1, */hidden-segment/*/build-1/artifacts, From Foundation, On Alpine' -and
+            (CaptionMatches $rows[1] 'ref 1 · *…*1/artifacts') -and (CaptionMatches $rows[2] 'ref 2 · *…*2/artifacts') -and
+            (CaptionMatches $rows[3] 'ref 3 · From Compile') -and !$list.GetCurrentPattern([ScrollPattern]::Pattern).Current.HorizontallyScrollable
+    })
+    $search.SetValue('sibling')
+    [void](WaitForWithDetail 'caption-only row without a reserved title line' {
+        param($capture)
+        $row = Highlighted
+        $capture.Last = "$($row.Current.Name) at $($row.Current.BoundingRectangle)"
+        (CaptionMatches $row 'Sibling · From Foundation') -and (PickerHeightMatches $row.Current.BoundingRectangle.Height 30)
+    })
+    $search.SetValue('·')
+    [void](WaitFor 'the real middle dot in the shortened folder, not just the separator' {
+        (Highlighted).Current.Name -like 'Task 6,*' -and (CaptionMatches (Highlighted) 'ref 6 · …·real/*')
+    })
+    $search.SetValue('needle')
+    [void](WaitFor 'matching locator pair' { (Highlighted).Current.Name -like 'Task 4, needle,*' })
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'matching locator suffix survives truncation' { CaptionMatches (Highlighted) '…needle*' })
+    $search.SetValue('W' * 80)
+    [void](WaitFor 'no false ellipsis before a match at the start of a long locator' { CaptionMatches (Highlighted) 'WW*needle*' })
+    $search.SetValue('hidden-segment')
+    [void](WaitFor 'the matched part of a shortened folder is visible' { (Highlighted).Current.Name -like 'Compile, ref 1,*' -and (CaptionMatches (Highlighted) '*hidden-segment*') })
+    $search.SetValue('Foundation')
+    [void](WaitForWithDetail 'selection survived widening' {
+        param($capture)
+        $item = Highlighted
+        if (!$item) { return }
+        $capture.Last = $item.Current.Name
+        $item.Current.Name -like 'Compile, ref 1,*' -and (CaptionMatches $item 'ref 1 · From Foundation')
+    })
+    foreach ($i in 2..5) { SendFixtureKey $root DownArrow }
+    [void](WaitForWithDetail 'overlong locator gives way to the unabridged ancestor cue' {
+        param($capture)
+        $item = Highlighted
+        $capture.Last = ($item.FindAll('Descendants', [Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join '; '
+        $item.Current.Name -like 'Task 5,*' -and (CaptionMatches $item 'Under Foundation')
+    })
+    foreach ($i in 6..32) { SendFixtureKey $root DownArrow }
+    [void](WaitFor 'visible deep match after scrolling' { (Highlighted).Current.Name -like 'Finish, ref 32, From Task 31, Under Foundation,*' -and (CaptionMatches (Highlighted) 'ref 32 · Under Foundation') })
+    [void](WaitForWithDetail 'uninterrupted sibling branch after scrolling, without an extra deep elbow' {
+        param($capture)
+        $bounds = (Highlighted).Current.BoundingRectangle
+        if ($bounds.IsEmpty) { return }
+        $y = ($bounds.Top + $bounds.Bottom) / 2
+        $stem = MeasureThemeRegion $hwnd (NewScreenRect ($bounds.Left + 11 * $scale) ($y - 5 * $scale) (6 * $scale) (10 * $scale))
+        $clear = MeasureThemeRegion $hwnd (NewScreenRect ($bounds.Left + 27 * $scale) ($y - 5 * $scale) (8 * $scale) (10 * $scale))
+        $capture.Last = "stem $stem, inner indent $clear"
+        $stem.Owned -and $clear.Owned -and $stem.Max - $stem.Min -gt 20 -and $clear.Max - $clear.Min -lt 10
+    })
+    Step refresh-family
+    [void](WaitFor 'same highlighted ID after refresh' { $search.Current.Value -ceq 'Foundation' -and (Highlighted).Current.Name -like 'Complete, ref 32,*' })
+    $search.SetValue('complete')
+    [void](WaitFor 'deep leaf alone at base inset' {
+        $leaf = Highlighted
+        $icon = FindId ProgramIcon $leaf
+        $icon -and [Math]::Abs($icon.Current.BoundingRectangle.Left - $leaf.Current.BoundingRectangle.Left - 6 * $scale) -le 1 -and
+            (CaptionMatches $leaf 'ref 32 · From Task 31')
+    })
+    $search.SetValue('')
+    [void](WaitFor 'leaf scrolled back into view' { (Highlighted).Current.Name -like 'Complete, ref 32,*' -and (CaptionMatches (Highlighted) 'ref 32 · From Task 31') })
+    $target = Highlighted
+    if ([Math]::Abs($target.Current.BoundingRectangle.Width - $list.Current.BoundingRectangle.Width) -gt 1) {
+        throw 'The invokable result does not span the list'
+    }
+    SendFixtureKey $root UpArrow
+    [void](WaitFor 'invoke a visible leaf different from the highlighted result' {
+        (Highlighted).Current.Name -like 'Task 31, ref 31,*' -and !$target.Current.IsOffscreen -and
+            !$target.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected
+    })
+    Step still-browsing
+    $target.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    [void](WaitForTerminalText BackstageCard $root 'VT seed:58')
+    if (FindId BackstageSearch) { throw 'Row invocation left the picker open' }
+    Step picked-leaf
 }
 
 # Compare the same unselected tab against canonical glyphs on this display, not a fixed DPI bitmap.
@@ -237,10 +342,22 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         $mask = CaptureRectGlyphMask $hwnd (TabIconRect $tab)
         if ($mask.Owned -and $mask.Ink -gt 0 -and $mask.Ink -lt $mask.MaskLength) { $mask.Hash }
     }
+    # UIA can expose the tab while its first nonblank frames are still changing.
+    # As with Settings glyphs, require three identical owned samples for a reference.
+    function ReferenceMask($label, $differentFrom = $null) {
+        $sample = @{ hash = $null; stable = 0 }
+        WaitFor "stable $label glyph" {
+            $hash = TabMask
+            if (!$hash -or $hash -eq $differentFrom) { $sample.stable = 0; return }
+            if ($hash -eq $sample.hash) { $sample.stable++ } else { $sample.stable = 1 }
+            $sample.hash = $hash
+            if ($sample.stable -ge 3) { $hash }
+        }
+    }
     WithTopMostOnScreen $hwnd {
-        $program = WaitFor 'canonical program' { TabMask }
+        $program = ReferenceMask 'canonical program'
         Step agent-reference
-        $agent = WaitFor 'distinct canonical agent' { $hash = TabMask; if ($hash -ne $program) { $hash } }
+        $agent = ReferenceMask 'distinct canonical agent' $program
         Step unknown-program
         [void](WaitFor 'unknown terminal uses program glyph' { (TabMask) -eq $program })
         Step unknown-agent
@@ -256,8 +373,28 @@ Invoke-MultiplexerFixture -ExtraArguments '--select=east:9' -Test {
 }
 
 Invoke-MultiplexerFixture -ExtraArguments '--machine=Alpine','--select=argon:8' -Test {
-    Step launch
+    Step live-card
     [void](WaitForTerminalText BackstageCard $root 'VT argon:8')
+    InvokeButton MachineBackstage-z:9
+    [void](WaitFor 'independent machine picker over the card' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
+    $search.SetValue('Argo')
+    [void](WaitFor 'machine picker marks the open card' { @(Results)[0].Current.Name -ceq 'Argon, On Alpine, Open in card' })
+    Step lose-card
+    [void](WaitForWithDetail 'stream loss clears the check without closing the filtered deck picker' {
+        param($capture)
+        $row = @(Results)[0]
+        $capture.Last = "card: $([bool](FindId BackstageCard)), row: $($row.Current.Name)"
+        !(FindId BackstageCard) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and $search.Current.Value -ceq 'Argo' -and
+            $row.Current.Name -ceq 'Argon, On Alpine'
+    })
+    $search.SetValue('')
+    [void](WaitFor 'clearing the query does not resurrect the card check' {
+        $rows = @(Results)
+        $rows.Count -eq 2 -and $rows[1].Current.Name -ceq 'Argon, On Alpine' -and
+            $rows[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected
+    })
+    SendFixtureKey $root Escape
 }
 
 Invoke-MultiplexerFixture -ExtraArguments '--select=missing' -Test {

@@ -1,5 +1,18 @@
 using namespace System.Windows.Automation
 
+function Results($list = (FindId Results)) {
+    if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
+}
+
+function PickerHeightMatches($pixels, $dips) {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    $textScale = (Get-ItemProperty 'HKCU:\Software\Microsoft\Accessibility' -ErrorAction SilentlyContinue).TextScaleFactor
+    if ($textScale -le 100) { return [Math]::Abs($pixels - $dips * $scale) -le 1 }
+    # At large text sizes two lines must grow; smaller increases can fit the existing minimum.
+    if ($textScale -ge 125 -and $dips -eq 40) { return $pixels -gt $dips * $scale + 1 }
+    $pixels -ge $dips * $scale - 1
+}
+
 # The numeral is visible text, but not a second action or announcement in the control view.
 function DeckNumeral($button) { [TreeWalker]::RawViewWalker.GetFirstChild($button) }
 

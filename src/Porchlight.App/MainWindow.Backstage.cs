@@ -12,6 +12,8 @@ namespace Porchlight.App;
 public sealed partial class MainWindow
 {
     (BackstagePicker View, BackstagePickerRequest Request, BackstageStack? Deck)? picker;
+    BackstageCatalog? backstage;
+    BackstageCatalog Backstage => backstage ??= new(shown);
     BackstagePickerRequest? WindowUI.OpenPicker => picker?.Request;
     BackstageCardState? card;
     BackstageCardState? WindowUI.CurrentCard => card;
@@ -34,7 +36,7 @@ public sealed partial class MainWindow
     {
         var (anchor, placement) = PickerAnchor(request);
         var deck = anchor as BackstageStack;
-        var view = new BackstagePicker(request.Scope, card?.Session.Id, target =>
+        var view = new BackstagePicker(request.Scope, target =>
         {
             if (!ReferenceEquals(picker?.Request, request)) return;
             try
@@ -55,7 +57,7 @@ public sealed partial class MainWindow
         if (deck != null) deck.PickerOpen = true;
         try
         {
-            view.Update(shown, requested);
+            view.Update(Backstage, requested, card?.Session.Id);
             view.Show(anchor, placement);
         }
         catch
@@ -146,14 +148,20 @@ public sealed partial class MainWindow
 
     void RefreshBackstage(MultiplexerSnapshot snapshot)
     {
-        if (picker is { View.IsOpen: true } open)
+        if (card != null)
         {
-            if (!open.Request.HasSource(snapshot, selection, card)) open.View.Hide();
-            else open.View.Update(snapshot, requested);
+            card = card.Refresh(snapshot);
+            RenderCard(snapshot);
+            if (card == null) return; // DismissCard already reconciled the independent deck.
         }
-        if (card == null) return;
-        card = card.Refresh(snapshot);
-        RenderCard(snapshot);
+        RefreshPicker();
+    }
+
+    void RefreshPicker()
+    {
+        if (picker is not { View.IsOpen: true } open) return;
+        if (!open.Request.HasSource(shown, selection, card)) open.View.Hide();
+        else open.View.Update(Backstage, requested, card?.Session.Id);
     }
 
     void RenderCard(MultiplexerSnapshot snapshot)
@@ -243,6 +251,7 @@ public sealed partial class MainWindow
         if (card == null) return;
         if (picker?.Request.SwitchFrom != null) ClosePicker();
         card = null;
+        RefreshPicker();
         BackstageLayer.Visibility = Visibility.Collapsed;
         UpdatePaneStatus();
         CardLoading.IsActive = false;

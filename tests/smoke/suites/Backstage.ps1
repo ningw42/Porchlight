@@ -27,11 +27,6 @@ function CheckCard($route) {
 
 function InvokeButton($id) { (Pattern $id ([InvokePattern]::Pattern)).Invoke() }
 
-function Results {
-    $list = FindId Results
-    if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
-}
-
 function CheckGroupHeader($name) {
     $byName = [PropertyCondition]::new([AutomationElement]::NameProperty, $name)
     # The flyout can still be sliding when UIA first exposes its children.
@@ -57,7 +52,23 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
     InvokeButton SpaceBackstage
     [void](WaitFor 'sibling picker' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    [void](WaitForWithDetail 'compact search, group and two-line result' {
+        param($capture)
+        $search = (FindId BackstageSearch).Current.BoundingRectangle
+        $list = (FindId Results).Current.BoundingRectangle
+        $row = @(Results)[0].Current.BoundingRectangle
+        $capture.Last = "search $search, list $list, row $row at $scale"
+        [Math]::Abs($search.Width - 346 * $scale) -le 1 -and [Math]::Abs($list.Top - $search.Bottom - 4 * $scale) -le 1 -and
+            (PickerHeightMatches $search.Height 32) -and (PickerHeightMatches ($row.Top - $list.Top) 20) -and (PickerHeightMatches $row.Height 40)
+    })
+    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('absent')
+    [void](WaitFor 'no selectable rows and an empty message' { !(Results) -and (FindId Empty).Current.Name -ceq 'No matching terminals' })
     SendFixtureKey $root Enter
+    (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('')
+    [void](WaitFor 'one selectable session after clearing' { @(Results).Count -eq 1 })
+    SendFixtureKey $root Enter
+    [void](WaitFor 'choice dismissed picker' { !(FindId BackstageSearch) })
     CheckCard t85
     $state.auxiliary.expectDetach = $true
     AuthorizeAttach t76
@@ -88,7 +99,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     InvokeButton SpaceBackstage
     [void](WaitFor 'Tools picker contains only the moved child' {
         $rows = @(Results)
-        $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'moves, t86'
+        $rows.Count -eq 1 -and $rows[0].Current.Name -clike 'moves, t86,*'
     })
     SendFixtureKey $root Escape
 }
@@ -154,7 +165,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
             }
             [void](WaitFor 'filtered picker retains search and focus' {
                 $rows = @(Results)
-                (FindId BackstageSearch).Current.HasKeyboardFocus -and $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'child 1, t1001'
+                (FindId BackstageSearch).Current.HasKeyboardFocus -and $rows.Count -eq 1 -and $rows[0].Current.Name -clike 'child 1, t1001,*'
             })
             if ($count -eq 999) {
                 SendFixtureKey $root Escape
@@ -193,7 +204,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         InvokeButton MachineBackstage-core-local
         [void](WaitFor 'only machine-origin sessions' {
             $names = @(Results).Current.Name
-            $names.Count -eq 2 -and 'machine only, t91' -in $names -and 'second, t92' -in $names
+            $names.Count -eq 2 -and ($names -clike 'machine only, t91,*') -and ($names -clike 'second, t92,*')
         })
         CheckDeckAppearance $machine $true
         SendFixtureKey $root Escape
@@ -212,9 +223,9 @@ Invoke-SmokeFixture -BeforeConnect {
     [void](WaitFor 'flat Backstage after the only origin exits, without attaching' {
         $list = FindId Results
         $rows = @(Results)
-        $list -and $rows.Count -eq 1 -and $rows[0].Current.Name -ceq 'Review, t85' -and
+        $list -and $rows.Count -eq 1 -and $rows[0].Current.Name -clike 'Review, t85,*' -and
             !(FindId TerminalTab-tab/core-local/t74) -and (FindId TerminalTab-tab/core-local/t76) -and
-            !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Closed Terminals')) -and
+            !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Orphans')) -and
             !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'pwsh')) -and
             (PaneMatches $null '')
     })
@@ -233,7 +244,7 @@ Invoke-SmokeFixture -BeforeConnect {
     InvokeButton AgentBackstage-session/core-studio/t74
     [void](WaitFor 'local execution cue in remote agent picker' {
         $row = @(Results)[0]
-        $row -and $row.Current.Name -ceq 'local helper, t85' -and
+        $row -and $row.Current.Name -clike 'local helper, t85,*' -and
             (HasExecutionBadge $row LocalExecutionIcon $localHostName)
     })
     SendAgentEvent status studio/t74 @{status=$null}
@@ -350,7 +361,9 @@ Invoke-SmokeFixture -BeforeConnect {
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('CoDeX')
     [void](WaitFor 'worker matched by program name with locality intact' {
         $row = @(Results)[0]
-        $row -and (HasExecutionBadge $row RemoteExecutionIcon studio) -and (FindId ProgramIcon $row).Current.Name -ceq 'Codex'
+        $row -and (HasExecutionBadge $row RemoteExecutionIcon studio) -and (FindId ProgramIcon $row).Current.Name -ceq 'Codex' -and
+            $row.Current.Name -clike 'worker, studio/t85, /build, Codex, On studio*' -and
+            $row.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'studio/t85 · Codex'))
     })
     SendFixtureKey $root Escape
     CheckTerminalFocus t74
@@ -600,21 +613,30 @@ Invoke-SmokeFixture -SelectAddress 'studio/t85' -BeforeConnect {
     InvokeButton CardSwitcher
     [void](WaitFor 'switcher search after handoff' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     CheckGroupHeader 'work sibling'
-    CheckGroupHeader 'Closed Terminals'
+    CheckGroupHeader Orphans
     $rows = @(Results)
-    if ($rows.Count -ne 2 -or $rows[0].Current.Name -notlike 'sibling child,*') { throw 'Expected live tab before Closed Terminals' }
+    if ($rows.Count -ne 2 -or $rows[0].Current.Name -notlike 'sibling child,*' -or $rows[0].Current.Name -like '*Open in card*' -or
+        $rows[1].Current.Name -notlike 'helper,*Open in card') { throw 'Expected highlighted pane before the open orphan' }
     SendFixtureKey $root DownArrow
-    [void](WaitFor 'Down skips the closed group header' { $rows[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected })
+    [void](WaitFor 'Down skips the Orphans header' { $rows[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected })
     SendFixtureKey $root UpArrow
     [void](WaitFor 'Up returns to the live group' { $rows[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected })
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('studio/t85')
-    [void](WaitFor 'filtered closed group only' { @(Results).Count -eq 1 -and @(Results)[0].Current.Name -like 'helper,*' })
-    CheckGroupHeader 'Closed Terminals'
+    [void](WaitFor 'filtered Orphans group only' { @(Results).Count -eq 1 -and @(Results)[0].Current.Name -like 'helper,*' })
+    CheckGroupHeader Orphans
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('')
     [void](WaitFor 'clearing the filter keeps the selected child in its group' {
         $matches = @(Results)
         $matches.Count -eq 2 -and $matches[1].Current.Name -like 'helper,*' -and
             $matches[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected
+    })
+    $matches = @(Results)
+    $matches[1].SetFocus()
+    [void](WaitFor 'keyboard focus on the open card result' { $matches[1].Current.HasKeyboardFocus })
+    SendFixtureKey $root UpArrow
+    [void](WaitFor 'focus and highlight move together past Orphans' {
+        $matches[0].Current.HasKeyboardFocus -and $matches[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
+            $matches[1].Current.Name -like '*Open in card'
     })
     SendFixtureKey $root Escape
     CheckCard core-studio/t85

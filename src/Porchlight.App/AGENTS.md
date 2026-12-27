@@ -18,7 +18,7 @@
 - Resolve tab icons from `Layout.FirstPane()` and pane breadcrumbs from their own session. Use the same snapshot’s `Agents` membership for both fallbacks.
 - Preserve adapter order and copy. Key groups, rows and tabs by opaque machine, space and tab IDs; use session IDs for agents and Backstage links. Append ID values verbatim to automation prefixes.
 - Order Agents groups by triage priority and preserve adapter order within each group. Keep expansion per status for the window lifetime, including when a group empties.
-- Group space pickers only if the unfiltered scope has an origin pane. Show the selected pane first, then other panes in tab order and “Closed Terminals” last. Keep flat lists in adapter order.
+- Render Backstage from the same [scoped projection](../Porchlight.Core/AGENTS.md#window-operations-and-shortcuts) for every deck and card switcher. Draw connectors per row so list recycling never requires a mounted parent.
 
 # Terminal views, selection, and focus
 
