@@ -3,6 +3,7 @@ using Porchlight.Multiplexer;
 namespace Porchlight.Core;
 
 public enum SidebarMode { Spaces, Agents }
+public readonly record struct SpaceTarget(MachineId Machine, SpaceId Space);
 public readonly record struct TabTarget(MachineId Machine, SpaceId Space, TabId Tab);
 
 // Guidance and Backstage failures can cover a retained notice without coming from it.
@@ -133,18 +134,50 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
         finally { rendering = false; }
     }
 
-    public void SelectSpace(MachineId machine, SpaceId space)
+    public void SelectNextSpace() => SelectAdjacentSpace(previous: false);
+    public void SelectPreviousSpace() => SelectAdjacentSpace(previous: true);
+
+    void SelectAdjacentSpace(bool previous)
     {
-        if (ActiveSelection is not { } selection || selection.Snapshot.FindSpace(space)?.MachineId != machine) return;
-        bool reselect = selection.Space == space;
-        var change = reselect ? selection.ReselectSpace() : selection.EnterSpace(machine, space);
+        if (ActiveSelection is not { } selection) return;
+        SpaceTarget? current = selection is { Machine: { } machine, Space: { } space } ? new(machine, space) : null;
+        var spaces = selection.Snapshot.Machines.SelectMany(m => m.Spaces)
+            .Select(item => new SpaceTarget(item.MachineId, item.Id)).ToArray();
+        if (Adjacent(spaces, current, previous) is { } target) SelectSpace(target);
+    }
+
+    public void SelectSpace(SpaceTarget target)
+    {
+        if (ActiveSelection is not { } selection || selection.Snapshot.FindSpace(target.Space)?.MachineId != target.Machine) return;
+        bool reselect = IsSelectedSpace(selection, target);
+        var change = reselect ? selection.ReselectSpace() : selection.EnterSpace(target.Machine, target.Space);
         ApplyAndDismissCard(selection, change, afterInput: reselect);
     }
 
-    public void DeselectSpace(MachineId machine, SpaceId space)
+    public void DeselectSpace(SpaceTarget target)
     {
-        if (ActiveSelection is { } selection && IsSelectedSpace(selection, machine, space))
-            ApplyAndDismissCard(selection, selection.EnterSpace(machine));
+        if (ActiveSelection is { } selection && IsSelectedSpace(selection, target))
+            ApplyAndDismissCard(selection, selection.EnterSpace(target.Machine));
+    }
+
+    public void SelectNextTab() => SelectAdjacentTab(previous: false);
+    public void SelectPreviousTab() => SelectAdjacentTab(previous: true);
+
+    void SelectAdjacentTab(bool previous)
+    {
+        if (ActiveSelection is not { Machine: { } machine, Space: { } space } selection ||
+            selection.Snapshot.FindSpace(space) is not { } strip) return;
+        if (Adjacent(strip.Tabs.Select(item => item.Id).ToArray(), selection.Tab, previous) is { } tab)
+            SelectTab(new(machine, space, tab));
+    }
+
+    static T? Adjacent<T>(T[] targets, T? current, bool previous) where T : struct
+    {
+        if (targets.Length == 0) return null;
+        if (current == null) return previous ? targets[^1] : targets[0];
+        int index = Array.IndexOf(targets, current.Value);
+        if (index < 0 || targets.Length == 1) return null;
+        return targets[(index + (previous ? targets.Length - 1 : 1)) % targets.Length];
     }
 
     public void SelectTab(TabTarget target)
@@ -209,11 +242,11 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
     }
 
     static bool IsOnSelectedStrip(WindowSelection selection, TabTarget target) =>
-        IsSelectedSpace(selection, target.Machine, target.Space) &&
+        IsSelectedSpace(selection, new(target.Machine, target.Space)) &&
         selection.Snapshot.FindTab(target.Tab)?.SpaceId == target.Space;
 
-    static bool IsSelectedSpace(WindowSelection selection, MachineId machine, SpaceId space) =>
-        selection.Machine == machine && selection.Space == space;
+    static bool IsSelectedSpace(WindowSelection selection, SpaceTarget target) =>
+        selection.Machine == target.Machine && selection.Space == target.Space;
 
     void Apply(WindowSelection selection, WindowTransition change)
     {

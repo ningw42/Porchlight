@@ -11,7 +11,7 @@ public partial class WindowOperationsTests
         var mux = NavigationCatalog();
         using var selection = OpenSelection(mux);
         var (ui, operations) = CoveredWindow(selection);
-        operations.SelectSpace(Home, Work);
+        operations.SelectSpace(new(Home, Work));
         ui.Rendering = () => throw new InvalidOperationException("Render failed");
 
         Assert.ThrowsExactly<InvalidOperationException>(() =>
@@ -45,7 +45,7 @@ public partial class WindowOperationsTests
         var (ui, operations) = CoveredWindow(selection);
         if (newSpace) Invoke(operations, mapped, static window => window.CreateSpace(Home));
         else Invoke(operations, mapped, static window => window.CreateTab());
-        operations.SelectSpace(Remote, Lab);
+        operations.SelectSpace(new(Remote, Lab));
         Assert.AreEqual(Prompt, selection.Focus);
 
         ui.Card = new();
@@ -159,7 +159,7 @@ public partial class WindowOperationsTests
             Invoke(operations, mapped, static window => window.CreateTab());
         };
 
-        operations.SelectSpace(Remote, Lab);
+        operations.SelectSpace(new(Remote, Lab));
 
         Assert.AreEqual(Lab, selection.Space);
         Assert.IsEmpty(mux.Requests);

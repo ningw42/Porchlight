@@ -55,7 +55,7 @@ public partial class WindowOperationsTests
         selection.EnterSpace(Home, Work);
         var (ui, operations) = CoveredWindow(selection);
 
-        Invoke(operations, mapped, static window => window.SelectSpace(Remote, Lab));
+        Invoke(operations, mapped, static window => window.SelectSpace(new(Remote, Lab)));
 
         Assert.AreEqual(Remote, selection.Machine);
         Assert.AreEqual(Build, selection.Tab);
@@ -77,9 +77,9 @@ public partial class WindowOperationsTests
         mux.Publish(selection.Snapshot.Next(default, [moved, Empty], selection.Snapshot.Sessions.Values, [], []));
         selection.Refresh();
 
-        Invoke(operations, mapped, static window => window.SelectSpace(Remote, Lab));
-        Invoke(operations, mapped, static window => window.SelectSpace(Home, new("gone")));
-        Invoke(operations, mapped, static window => window.SelectSpace(new("gone"), Work));
+        Invoke(operations, mapped, static window => window.SelectSpace(new(Remote, Lab)));
+        Invoke(operations, mapped, static window => window.SelectSpace(new(Home, new("gone"))));
+        Invoke(operations, mapped, static window => window.SelectSpace(new(new("gone"), Work)));
 
         Assert.IsEmpty(ui.Events);
         Assert.AreEqual(WorkSession, selection.Focus);
@@ -92,7 +92,7 @@ public partial class WindowOperationsTests
         using var selection = OpenSelection(browse: true);
         var (ui, operations) = CoveredWindow(selection);
 
-        Invoke(operations, mapped, static window => window.SelectSpace(Home, Work));
+        Invoke(operations, mapped, static window => window.SelectSpace(new(Home, Work)));
         Assert.IsNull(selection.Tab);
         Assert.IsEmpty(ui.Changes);
         Assert.IsNotNull(ui.Card);
@@ -100,7 +100,7 @@ public partial class WindowOperationsTests
         ui.Deferred!();
         Assert.AreSame(replacement, ui.Card);
 
-        Invoke(operations, mapped, static window => window.SelectSpace(Home, Work));
+        Invoke(operations, mapped, static window => window.SelectSpace(new(Home, Work)));
         ui.Deferred!();
         CollectionAssert.AreEqual(new[] { "defer", "defer", "dismiss" }, ui.Events);
     }
@@ -113,7 +113,7 @@ public partial class WindowOperationsTests
         selection.BeginCreateSpace(Remote);
         var (ui, operations) = CoveredWindow(selection);
 
-        Invoke(operations, mapped, static window => window.SelectSpace(Home, Work));
+        Invoke(operations, mapped, static window => window.SelectSpace(new(Home, Work)));
 
         Assert.IsTrue(selection.IsCreating);
         Assert.IsFalse(selection.AwaitingCreatedSelection);
@@ -132,10 +132,10 @@ public partial class WindowOperationsTests
         using var selection = OpenSelection();
         var (ui, operations) = CoveredWindow(selection);
 
-        Invoke(operations, mapped, static window => window.DeselectSpace(Remote, Lab));
-        Invoke(operations, mapped, static window => window.DeselectSpace(Remote, Work));
+        Invoke(operations, mapped, static window => window.DeselectSpace(new(Remote, Lab)));
+        Invoke(operations, mapped, static window => window.DeselectSpace(new(Remote, Work)));
         Assert.IsEmpty(ui.Events);
-        Invoke(operations, mapped, static window => window.DeselectSpace(Home, Work));
+        Invoke(operations, mapped, static window => window.DeselectSpace(new(Home, Work)));
 
         Assert.AreEqual(Home, selection.Machine);
         Assert.IsNull(selection.Space);
@@ -222,11 +222,13 @@ public partial class WindowOperationsTests
         ui.Rendering = () =>
         {
             ui.Rendering = null;
+            operations.SelectNextTab();
+            operations.SelectPreviousSpace();
             operations.SelectTab(new(Remote, Lab, Build));
             throw new InvalidOperationException("Render failed");
         };
 
-        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(Remote, Lab));
+        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(new(Remote, Lab)));
         Assert.IsEmpty(ui.Events);
         Assert.IsNotNull(ui.Card);
         Assert.AreEqual(Prompt, selection.Focus);
@@ -247,7 +249,7 @@ public partial class WindowOperationsTests
         var ui = new RecordingWindowUI();
         var operations = ui.CreateOperations(selection);
 
-        if (browse) Invoke(operations, mapped, static window => window.SelectSpace(Home, Work));
+        if (browse) Invoke(operations, mapped, static window => window.SelectSpace(new(Home, Work)));
         else Invoke(operations, mapped, static window => window.SelectTab(new(Home, Work, Editor)));
 
         var change = ui.Changes.Single();
@@ -262,7 +264,7 @@ public partial class WindowOperationsTests
         var mux = NavigationCatalog();
         using var selection = OpenSelection(mux);
         var (ui, operations) = CoveredWindow(selection);
-        operations.SelectSpace(Home, Work);
+        operations.SelectSpace(new(Home, Work));
         if (closing) ui.IsClosing = true;
         else
         {
@@ -272,9 +274,11 @@ public partial class WindowOperationsTests
         }
 
         ui.Deferred!();
+        operations.SelectNextSpace();
+        operations.SelectPreviousTab();
         operations.SelectTab(new(Home, Work, Editor));
-        operations.DeselectSpace(Home, Work);
-        Press(Map(operations, static window => window.SelectSpace(Remote, Lab)));
+        operations.DeselectSpace(new(Home, Work));
+        Press(Map(operations, static window => window.SelectSpace(new(Remote, Lab))));
 
         CollectionAssert.AreEqual(new[] { "defer" }, ui.Events);
         Assert.AreEqual(closing ? WorkSession : null, selection.Focus);
@@ -288,10 +292,10 @@ public partial class WindowOperationsTests
         using var second = OpenSelection(mux);
         var (left, leftOperations) = CoveredWindow(first);
         var (right, rightOperations) = CoveredWindow(second);
-        var keys = Map(rightOperations, static window => window.SelectSpace(Remote, Lab));
+        var keys = Map(rightOperations, static window => window.SelectSpace(new(Remote, Lab)));
         left.Rendering = () => Press(keys);
 
-        leftOperations.DeselectSpace(Home, Work);
+        leftOperations.DeselectSpace(new(Home, Work));
 
         Assert.IsNull(first.Space);
         Assert.AreEqual(Prompt, second.Focus);
@@ -328,7 +332,7 @@ public partial class WindowOperationsTests
         void Navigate()
         {
             if (tab) operations.SelectTab(new(Remote, Lab, Build));
-            else operations.SelectSpace(Remote, Lab);
+            else operations.SelectSpace(new(Remote, Lab));
         }
 
         Assert.ThrowsExactly<InvalidOperationException>(Navigate);
@@ -349,10 +353,10 @@ public partial class WindowOperationsTests
     {
         using var selection = OpenSelection();
         var (ui, operations) = CoveredWindow(selection);
-        operations.SelectSpace(Home, Work);
+        operations.SelectSpace(new(Home, Work));
         ui.Rendering = () => throw new InvalidOperationException("Render failed");
 
-        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(Remote, Lab));
+        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(new(Remote, Lab)));
         ui.Deferred!();
 
         Assert.IsNotNull(ui.Card);
@@ -366,7 +370,7 @@ public partial class WindowOperationsTests
         using var selection = OpenSelection(mux);
         var (ui, operations) = CoveredWindow(selection);
         ui.Rendering = () => throw new InvalidOperationException("Render failed");
-        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(Remote, Lab));
+        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(new(Remote, Lab)));
 
         RemoveShell(mux);
 
@@ -394,11 +398,11 @@ public partial class WindowOperationsTests
             operations.SetAgentGroupExpanded(AgentStatus.Working, false);
         };
 
-        operations.DeselectSpace(Home, Work);
+        operations.DeselectSpace(new(Home, Work));
         CollectionAssert.AreEqual(new[] { "apply" }, ui.Events);
         Assert.IsTrue(roster.Project([agent]).Single().IsExpanded);
 
-        ui.Rendering = () => operations.SelectSpace(Home, Work);
+        ui.Rendering = () => operations.SelectSpace(new(Home, Work));
         operations.SetMachineGroupExpanded(Home, false);
         Assert.IsNull(selection.Space);
         CollectionAssert.AreEqual(new[] { "apply", "local/7 False" }, ui.Events);

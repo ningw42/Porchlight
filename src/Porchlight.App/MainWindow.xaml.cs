@@ -543,8 +543,9 @@ public sealed partial class MainWindow : Window, WindowUI
     void SpaceSelectionRequested(MachineSpaceGroup group, SpaceId space, bool selected)
     {
         if (updatingSelection || MachineGroup(group.Machine.Id) != group) return;
-        if (selected) operations.SelectSpace(group.Machine.Id, space);
-        else operations.DeselectSpace(group.Machine.Id, space);
+        var target = new SpaceTarget(group.Machine.Id, space);
+        if (selected) operations.SelectSpace(target);
+        else operations.DeselectSpace(target);
     }
 
     void SyncTerminalOptions()
