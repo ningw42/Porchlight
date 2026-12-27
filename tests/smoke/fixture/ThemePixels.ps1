@@ -2,6 +2,10 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/ScreenPixels.ps1"
 
+function RgbDelta([Drawing.Color]$a, [Drawing.Color]$b) {
+    [Math]::Max([Math]::Abs($a.R - $b.R), [Math]::Max([Math]::Abs($a.G - $b.G), [Math]::Abs($a.B - $b.B)))
+}
+
 function WindowsAppsUseLightTheme {
     $val = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme
     ($null -eq $val) -or ([int]$val -ne 0)

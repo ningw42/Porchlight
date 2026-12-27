@@ -21,6 +21,7 @@ public sealed record BackstageRow(TerminalSessionSnapshot Session, TerminalSessi
     bool HasElbow, BackstageDetail Detail)
 {
     public bool StartsBranch { get; internal set; }
+    public bool EndsBranch => HasElbow && !(Depth == 1 ? OuterRail : InnerRail);
     public bool OuterRail { get; internal set; }
     public bool InnerRail { get; internal set; }
     public string Locator => string.IsNullOrWhiteSpace(Session.DisplayLocator) ? "" : Session.DisplayLocator;

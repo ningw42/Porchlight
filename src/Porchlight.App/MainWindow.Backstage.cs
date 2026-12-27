@@ -75,7 +75,7 @@ public sealed partial class MainWindow
         // Retire the request before Hide can synchronously raise Closed or queue a late callback.
         picker = null;
         if (open.Deck != null) open.Deck.PickerOpen = false;
-        if (open.View.IsOpen) open.View.Hide();
+        if (open.View.IsActive) open.View.Hide();
     }
 
     void WindowUI.ShowBackstageCard(BackstageCardState next, bool reuseView) => ShowCard(next, reuseView);
@@ -159,7 +159,7 @@ public sealed partial class MainWindow
 
     void RefreshPicker()
     {
-        if (picker is not { View.IsOpen: true } open) return;
+        if (picker is not { View.IsActive: true } open) return;
         if (!open.Request.HasSource(shown, selection, card)) open.View.Hide();
         else open.View.Update(Backstage, requested, card?.Session.Id);
     }

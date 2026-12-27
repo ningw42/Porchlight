@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/BackstageDeck.ps1"
+. "$PSScriptRoot/../fixture/BackstagePicker.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
@@ -62,8 +63,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         [Math]::Abs($search.Width - 346 * $scale) -le 1 -and [Math]::Abs($list.Top - $search.Bottom - 4 * $scale) -le 1 -and
             (PickerHeightMatches $search.Height 32) -and (PickerHeightMatches ($row.Top - $list.Top) 20) -and (PickerHeightMatches $row.Height 40)
     })
+    CheckPickerPaint @(Results)[0] 0 -Last
+    $full = (FindId Results).Current.BoundingRectangle
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('absent')
-    [void](WaitFor 'no selectable rows and an empty message' { !(Results) -and (FindId Empty).Current.Name -ceq 'No matching terminals' })
+    [void](WaitFor 'empty message replaces the results viewport' {
+        $message = FindId Empty
+        !(Results) -and $message.Current.Name -ceq 'No matching terminals' -and $message.Current.BoundingRectangle.Bottom -lt $full.Bottom
+    })
     SendFixtureKey $root Enter
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('')
     [void](WaitFor 'one selectable session after clearing' { @(Results).Count -eq 1 })
@@ -181,6 +187,16 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
                 CheckDeck $agent Agent 999 36
                 InvokeButton $agentId
                 [void](WaitFor 'agent search' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+                [void](WaitForWithDetail 'flat picker fits whole rows and scrolls the rest' {
+                    param($capture)
+                    $list = FindId Results
+                    $first = @(Results $list)[0].Current.BoundingRectangle
+                    $height = $list.Current.BoundingRectangle.Height
+                    $capture.Last = "first $first, viewport $height"
+                    (PickerHeightMatches $first.Height 40) -and
+                        [Math]::Abs([Math]::IEEERemainder($height, $first.Height)) -le 1 -and
+                        $list.GetCurrentPattern([ScrollPattern]::Pattern).Current.VerticallyScrollable
+                })
                 (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('other pane')
                 [void](WaitFor 'agent excludes the sibling pane' { @(Results).Count -eq 0 })
                 SendAgentEvent status t76 @{status=@{app='pi';state='idle'}}
@@ -217,13 +233,30 @@ Invoke-SmokeFixture -BeforeConnect {
     $state.extraTargets = @{ t85 = @{address='t85'; name='Review'; state='live'; parent='t74'} }
     ActivateFixtureWindow
 } -Test {
+    # At default text size this leaves ~97 DIPs below the anchor: enough for a
+    # flat row, but not a heading plus its first row. Test the first opening.
+    ResizeFixtureInDips 920 146
     InvokeButton SpaceBackstage
+    [void](WaitFor 'fresh grouped picker opens beside the deck' {
+        $field = FindId BackstageSearch
+        $field -and $field.Current.HasKeyboardFocus -and
+            $field.Current.BoundingRectangle.Right -lt (FindId SpaceBackstage).Current.BoundingRectangle.Left
+    })
+    ResizeFixtureInDips 920 620
+    [void](WaitFor 'search restored below the deck' {
+        $field = FindId BackstageSearch
+        $field -and $field.Current.HasKeyboardFocus -and
+            $field.Current.BoundingRectangle.Top -gt (FindId SpaceBackstage).Current.BoundingRectangle.Bottom
+    })
     CheckGroupHeader pwsh
+    $grouped = (FindId Results).Current.BoundingRectangle.Height
     SendCatalogEdit finish-terminal t74
     [void](WaitFor 'flat Backstage after the only origin exits, without attaching' {
         $list = FindId Results
         $rows = @(Results)
         $list -and $rows.Count -eq 1 -and $rows[0].Current.Name -clike 'Review, t85,*' -and
+            (PickerHeightMatches ($grouped - $list.Current.BoundingRectangle.Height) 20) -and
+            [Math]::Abs($list.Current.BoundingRectangle.Height - $rows[0].Current.BoundingRectangle.Height) -le 1 -and
             !(FindId TerminalTab-tab/core-local/t74) -and (FindId TerminalTab-tab/core-local/t76) -and
             !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Orphans')) -and
             !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'pwsh')) -and
@@ -432,6 +465,7 @@ Invoke-SmokeFixture -BeforeConnect {
     InvokeButton AgentBackstage-session/core-studio/t74
     [void](WaitFor 'remote picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 1 })
     $row = @(Results)[0]
+    CheckPickerPaint $row 0 -Last
     if ((FindId LocalExecutionIcon $row) -or (FindId RemoteExecutionIcon $row)) { throw 'Same-machine row has an execution badge' }
     SendFixtureKey $root Enter
     CheckCard core-studio/t85
@@ -488,6 +522,15 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckCard t85
     InvokeButton CardSwitcher
     [void](WaitFor 'card picker for the Personal agent over Work' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
+    CheckPickerPaint @(Results)[0] 0
+    $marked = @(Results)[1]
+    $leading = (FindId ProgramIcon $marked).Current.BoundingRectangle
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'open-card check is independent of the highlight' {
+        $marked.Current.Name -clike 'Shell, *Open in card' -and $marked.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
+            (FindId ProgramIcon $marked).Current.BoundingRectangle.Equals($leading)
+    })
+    CheckPickerPaint $marked 1
     SendAgentEvent status t75 @{status=$null}
     [void](WaitFor 'agent shortcut disappears without dismissing the card picker' {
         !(FindId AgentRow-session/core-local/t75) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3
@@ -518,6 +561,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'remaining two children on Machine stack' { (FindId MachineBackstage-core-local).Current.Name -ceq 'Machine Backstage, 2' })
     InvokeButton MachineBackstage-core-local
     [void](WaitFor 'machine picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
+    CheckPickerPaint @(Results)[0] 0
     $aux.nextTerminal = 't85'
     SendFixtureKey $root Enter
     CheckCard t85
@@ -614,6 +658,11 @@ Invoke-SmokeFixture -SelectAddress 'studio/t85' -BeforeConnect {
     [void](WaitFor 'switcher search after handoff' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     CheckGroupHeader 'work sibling'
     CheckGroupHeader Orphans
+    [void](WaitFor 'both headings and their complete rows fit in the switcher' {
+        $rows = @(Results)
+        $last = $rows[1].Current.BoundingRectangle
+        (PickerHeightMatches $last.Height 40) -and [Math]::Abs($last.Bottom - (FindId Results).Current.BoundingRectangle.Bottom) -le 1
+    })
     $rows = @(Results)
     if ($rows.Count -ne 2 -or $rows[0].Current.Name -notlike 'sibling child,*' -or $rows[0].Current.Name -like '*Open in card*' -or
         $rows[1].Current.Name -notlike 'helper,*Open in card') { throw 'Expected highlighted pane before the open orphan' }

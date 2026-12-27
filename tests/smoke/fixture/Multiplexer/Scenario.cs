@@ -105,7 +105,7 @@ internal sealed partial class ScriptedMultiplexer
         if (firstStep == "family")
         {
             var ids = Enumerable.Range(0, 33).Select(i => new TerminalSessionId($"seed:{90 - i}")).ToArray();
-            void Family(string last)
+            void Family(string last, bool grouped = true)
             {
                 var live = CurrentSnapshot;
                 var sessions = ids.Select((id, i) => new TerminalSessionSnapshot(id, i == 1 ? Alpine : Zephyr,
@@ -118,14 +118,17 @@ internal sealed partial class ScriptedMultiplexer
                         _ => null
                     },
                     DisplayLocator: i switch { 0 => null, 4 => "needle", 5 => new string('W', 80) + "needle", _ => $"ref {i}" }));
-                var family = ids.Select((id, i) => new BackstageEntry(id, Zephyr, Work, Olive, i == 0 ? null : ids[i - 1]));
+                TerminalSessionId? origin = grouped ? Olive : null;
+                var family = ids.Select((id, i) => new BackstageEntry(id, Zephyr, Work, origin, i == 0 ? null : ids[i - 1]));
                 // A sibling below the chain keeps a branch running through recycled rows.
                 Publish(live.Next(default, live.Machines,
                     [.. live.Sessions.Values.Where(s => live.FindPlacement(s.Id) != null), .. sessions,
                      new(Argon, Zephyr, " ", DisplayLocator: "Sibling")],
-                    [.. family.Reverse(), new(Argon, Zephyr, Work, Olive, ids[0])], live.Agents));
+                    [.. family.Reverse(), new(Argon, Zephyr, Work, origin, ids[0])], live.Agents));
             }
             yield return (firstStep, () => { Launch(); Family("Finish"); });
+            yield return ("flat-family", () => Family("Finish", grouped: false));
+            yield return ("grouped-family", () => Family("Finish"));
             yield return ("refresh-family", () => { Family("Updating"); Family("Complete"); });
             yield return ("still-browsing", () => Require(attachCalls == 0, "Browsing attached a terminal"));
             yield return ("picked-leaf", () => Require(attachCalls == 1 && attachments.ContainsKey(ids[^1]), "Expected only the last session"));

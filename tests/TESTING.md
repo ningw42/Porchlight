@@ -104,6 +104,13 @@ On a disposable catalog with machine-only sessions and an agent with live childr
 1. Move rapidly between the row and deck, then open the picker, move into search and dismiss. Only the targeted deck should fan out. The front number, surrounding content and row highlight must not move, and no button rectangle should appear. Repeat with Tab, Space and Escape; check visible focus and a single scope/count announcement.
 2. Inspect the overlapping edges and numerals at 100%, 125%, 150% and 200% display scale, including the maximized tab strip. Check Light, Dark, High Contrast and increased Windows text size for clipping. With animations disabled, verify immediate color feedback without movement.
 
+### Backstage picker layout
+
+Run the isolated Backstage and BackendIndependence suites on a display at 200% and at a fractional scale (125% or 150%). The picker probes need unobscured rows. Repeat with larger Windows text and in Light, Dark and a contrast theme. Record unavailable configurations separately.
+
+- Open from a space, a machine, an agent and the card switcher. Hover, press and focus a root and child. The highlight should share both search edges, with a clear gap before the icon; the open-card check should not move the label. Check that the accent and connectors remain visible against the selected row.
+- Scroll a deep family slowly past a row boundary, then filter out its parent. Look for jumps, stray elbows or clipped text. Resize with a later match highlighted: search stays pinned, the match stays visible and the last row fits on opening. Free scrolling can expose partial rows.
+
 ### Sidebar scrollbar clearance
 
 Expand enough machines or shorten the window until the sidebar scrolls. Hover the scrollbar and click a chevron and the right edge of a space row—each should activate without grabbing the scrollbar track—then drag the thumb to select the last space. Repeat with Windows **Settings → Accessibility → Visual effects → Always show scrollbars** both off and on, then restore the setting.
