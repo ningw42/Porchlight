@@ -81,6 +81,21 @@ public partial class WindowOperationsTests
     }
 
     [TestMethod]
+    public void RelativeNavigationStartsAtTheOwningMachineNotTheExecutionMachine()
+    {
+        using var selection = OpenSelection();
+        var operations = new RecordingWindowUI().CreateOperations(selection);
+        operations.SelectPane(Right); // Lab belongs to Remote, but this pane runs on Home.
+
+        operations.SelectNextTab();
+        Assert.AreEqual(Shell, selection.Tab);
+        operations.SelectPreviousTab();
+        Assert.AreEqual(Right, selection.Focus);
+        operations.SelectNextSpace();
+        Assert.AreEqual(Work, selection.Space);
+    }
+
+    [TestMethod]
     public void RelativeSingletonsLeaveTheLaunchAndCardAloneUntilExplicitReselection()
     {
         var mux = Catalog();
@@ -90,17 +105,25 @@ public partial class WindowOperationsTests
         selection.BeginCreateTab(Work);
         var (ui, operations) = CoveredWindow(selection);
 
-        operations.SelectNextTab();
-        operations.SelectPreviousTab();
-        operations.SelectNextSpace();
-        operations.SelectPreviousSpace();
+        AssertRelativeNavigationIsInert(selection, ui, operations);
 
-        Assert.IsTrue(selection.AwaitingCreatedSelection);
-        Assert.IsNotNull(ui.Card);
-        Assert.IsEmpty(ui.Events);
         operations.SelectTab(new(Home, Work, Editor));
         Assert.IsFalse(selection.AwaitingCreatedSelection);
         CollectionAssert.AreEqual(new[] { "dismiss" }, ui.Events);
+    }
+
+    [TestMethod]
+    public void RelativeNavigationCanEnterAnUnselectedSingleton()
+    {
+        using var selection = OpenSelection(Catalog(), browse: true);
+        var operations = new RecordingWindowUI().CreateOperations(selection);
+
+        operations.SelectPreviousTab();
+        Assert.AreEqual(Editor, selection.Tab);
+        operations.DeselectSpace(new(Home, Work));
+        operations.SelectNextSpace();
+        Assert.AreEqual(Work, selection.Space);
+        Assert.AreEqual(WorkSession, selection.Focus);
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
@@ -131,25 +154,27 @@ public partial class WindowOperationsTests
         Assert.AreEqual(previous ? Work : Lab, selection.Space);
     }
 
-    [TestMethod, DataRow(false), DataRow(true)]
-    public void RelativeAndExactNavigationRestoreTheSameSplitPaneBeforeDismissal(bool tab)
+    [TestMethod]
+    public void RelativeAndExactTabSelectionRestoreTheSameSplitPaneBeforeDismissal() =>
+        AssertSplitPaneHandoff(Prompt, static window => window.SelectTab(new(Remote, Lab, Build)),
+            static window => window.SelectNextTab());
+
+    [TestMethod]
+    public void RelativeAndExactSpaceSelectionRestoreTheSameSplitPaneBeforeDismissal() =>
+        AssertSplitPaneHandoff(WorkSession, static window => window.SelectSpace(new(Remote, Lab)),
+            static window => window.SelectPreviousSpace());
+
+    static void AssertSplitPaneHandoff(TerminalSessionId from, Action<WindowOperations> selectExact,
+        Action<WindowOperations> selectRelative)
     {
         var mux = NavigationCatalog();
         using var exact = OpenSelection(mux);
         using var relative = OpenSelection(mux);
-        var (directUI, direct) = Prepare(exact);
-        var (keyUI, keys) = Prepare(relative);
+        var (exactUI, exactOperations) = Prepare(exact);
+        var (relativeUI, relativeOperations) = Prepare(relative);
 
-        if (tab)
-        {
-            direct.SelectTab(new(Remote, Lab, Build));
-            Press(Map(keys, static window => window.SelectNextTab()));
-        }
-        else
-        {
-            direct.SelectSpace(new(Remote, Lab));
-            Press(Map(keys, static window => window.SelectPreviousSpace()));
-        }
+        selectExact(exactOperations);
+        Press(Map(relativeOperations, selectRelative));
 
         Assert.AreEqual(Remote, relative.Machine);
         Assert.AreEqual(Lab, relative.Space);
@@ -157,16 +182,15 @@ public partial class WindowOperationsTests
         Assert.AreEqual(Right, relative.Focus);
         Assert.IsFalse(relative.AwaitingCreatedSelection);
         Assert.IsTrue(relative.IsCreating);
-        Assert.AreEqual(directUI.Changes.Single(), keyUI.Changes.Single());
-        CollectionAssert.AreEqual(new[] { "apply", "dismiss", "focus leaf" }, keyUI.Events);
-        CollectionAssert.AreEqual(directUI.Events, keyUI.Events);
+        Assert.AreEqual(exactUI.Changes.Single(), relativeUI.Changes.Single());
+        CollectionAssert.AreEqual(new[] { "apply", "dismiss", "focus leaf" }, relativeUI.Events);
+        CollectionAssert.AreEqual(exactUI.Events, relativeUI.Events);
 
         (RecordingWindowUI, WindowOperations) Prepare(WindowSelection selection)
         {
             selection.FocusPane(Right);
-            if (tab) selection.ChooseTab(Shell);
-            else selection.EnterSpace(Home, Work);
-            selection.BeginCreateTab(tab ? Lab : Work);
+            selection.FocusPane(from);
+            selection.BeginCreateTab(selection.Space!.Value);
             var (ui, operations) = CoveredWindow(selection);
             ui.ReadyPane = Right;
             return (ui, operations);
@@ -182,12 +206,17 @@ public partial class WindowOperationsTests
         selection.BeginCreateSpace(Remote);
         var (ui, operations) = CoveredWindow(selection);
 
+        AssertRelativeNavigationIsInert(selection, ui, operations);
+        Assert.AreEqual(emptyStrip ? Lab : null, selection.Space);
+    }
+
+    static void AssertRelativeNavigationIsInert(WindowSelection selection, RecordingWindowUI ui, WindowOperations operations)
+    {
         operations.SelectNextTab();
         operations.SelectPreviousTab();
         operations.SelectNextSpace();
         operations.SelectPreviousSpace();
 
-        Assert.AreEqual(emptyStrip ? Lab : null, selection.Space);
         Assert.IsTrue(selection.AwaitingCreatedSelection);
         Assert.IsNotNull(ui.Card);
         Assert.IsEmpty(ui.Events);
