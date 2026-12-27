@@ -10,10 +10,11 @@ public partial class WindowOperationsTests
     {
         var mux = NavigationCatalog();
         var live = mux.CurrentSnapshot;
-        var extra = new TabSnapshot(new("ash"), Lab, "Notes", "Notes", new PaneNode(new("rock")));
+        var extraSession = new TerminalSessionId("rock");
+        var extra = new TabSnapshot(new("ash"), Lab, "Notes", "Notes", new PaneNode(extraSession));
         var shell = live.FindTab(Shell)!;
         var build = live.FindTab(Build)!;
-        var sessions = live.Sessions.Values.Append(new TerminalSessionSnapshot(new("rock"), Remote, ""));
+        var sessions = live.Sessions.Values.Append(new TerminalSessionSnapshot(extraSession, Remote, ""));
         Publish(shell, build, extra);
         using var first = OpenSelection(mux);
         using var second = OpenSelection(mux);

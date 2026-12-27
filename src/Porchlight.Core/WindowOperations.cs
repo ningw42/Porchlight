@@ -167,9 +167,8 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
     {
         if (ActiveSelection is not { Machine: { } machine, Space: { } space } selection ||
             selection.Snapshot.FindSpace(space) is not { } strip) return;
-        TabTarget? current = selection.Tab is { } tab ? new(machine, space, tab) : null;
-        var tabs = strip.Tabs.Select(item => new TabTarget(machine, space, item.Id)).ToArray();
-        if (Adjacent(tabs, current, previous) is { } target) SelectTab(target);
+        if (Adjacent(strip.Tabs.Select(item => item.Id).ToArray(), selection.Tab, previous) is { } tab)
+            SelectTab(new(machine, space, tab));
     }
 
     static T? Adjacent<T>(T[] targets, T? current, bool previous) where T : struct
