@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Data;
@@ -11,26 +12,49 @@ namespace Porchlight.App;
 
 internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<BackstageChoice>(rows)
 {
-    public string Header => this[0].PaneTitle ?? "Closed Terminals";
+    public PickerLabel Header => new(this[0].Row.Header!, this[0].Search);
 }
 
-internal sealed record BackstageChoice(TerminalSessionSnapshot Session, TerminalSessionId? OriginPane, string? PaneTitle,
-    string Path, MachineSnapshot? ExecutionMachine, bool Current)
+internal sealed record BackstageChoice(BackstageRow Row, string Search, bool Current, bool StartsBranch, bool OuterRail, bool InnerRail)
 {
-    public string Title => Session.Title;
-    public ProgramIconSpec Icon => ProgramIcon.ForSession(Session);
-    public string ProgramName => ProgramIcon.ProgramName(Session);
-    public string Caption => string.Join(" · ", new[] { Session.DisplayLocator, Session.Folder }.Where(s => !string.IsNullOrEmpty(s)));
-    public bool HasPath => Path.Length > 0;
-    public bool ShowLocalIcon => ExecutionMachine is { IsLocal: true };
-    public bool ShowRemoteIcon => ExecutionMachine is { IsLocal: false };
-    public override string ToString() => Caption.Length == 0 ? Title : $"{Title}, {Caption}";
+    public PickerLabel Title => new(Row.Session.Title, Search);
+    public PickerLabel Caption => new(Row.Caption, Search, Row.Detail,
+        !string.IsNullOrWhiteSpace(Row.Detail) && Row.Detail == Row.Session.Folder);
+    public ProgramIconSpec Icon => ProgramIcon.ForSession(Row.Session);
+    public string ProgramName => ProgramIcon.ProgramName(Row.Session);
+    public bool HasCaption => Row.Caption.Length > 0;
+    public double MinimumHeight => HasCaption ? 40 : 30;
+    public Thickness Indent => new(16 * Row.Depth, 0, 0, 0);
+    public int ElbowColumn => Row.Depth == 2 ? 1 : 0;
+    public bool ShowLocalIcon => Row.ShowExecution && Row.ExecutionMachine.IsLocal;
+    public bool ShowRemoteIcon => Row.ShowExecution && !Row.ExecutionMachine.IsLocal;
 
-    public bool Matches(string search)
+    public override string ToString()
     {
-        bool Contains(string? text) => text?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
-        return Contains(Title) || Contains(Session.DisplayLocator) || Contains(Session.Program?.DisplayName) ||
-            Contains(Session.Folder) || Contains(PaneTitle) || Contains(Path);
+        var session = Row.Session;
+        return string.Join(", ", new[] { session.Title, session.DisplayLocator, session.Folder, session.Program?.DisplayName,
+            string.IsNullOrWhiteSpace(Row.ParentTitle) ? null : $"From {Row.ParentTitle}",
+            $"On {Row.ExecutionMachine.DisplayName}", Current ? "Open in card" : null }
+            .Where(s => !string.IsNullOrWhiteSpace(s)));
+    }
+
+    public static BackstageChoice[] Create(IReadOnlyList<BackstageRow> rows, string search, TerminalSessionId? current)
+    {
+        // Carry a rail back from the next visible elbow to its parent. Every recycled
+        // item draws its own slice, even if the rest of the family is off screen.
+        var choices = new BackstageChoice[rows.Count];
+        bool outer = false, inner = false;
+        for (int i = rows.Count - 1; i >= 0; --i)
+        {
+            var row = rows[i];
+            bool starts = row.Depth == 0 ? outer : row.Depth == 1 && inner;
+            if (row.Depth < 2) inner = false;
+            if (row.Depth == 0) outer = false;
+            choices[i] = new(row, search, row.Session.Id == current, starts, outer, inner);
+            if (row.Depth == 1) outer = true;
+            if (row.Depth == 2 && row.HasBranch) inner = true;
+        }
+        return choices;
     }
 }
 
@@ -40,8 +64,7 @@ public sealed partial class BackstagePicker : Grid
     readonly CollectionViewSource groups = new() { IsSourceGrouped = true };
     readonly BackstageScope scope;
     readonly TerminalSessionId? current;
-    BackstageChoice[] items = [];
-    bool grouped;
+    BackstageProjection? projection;
     TerminalSessionId? choice;
 
     internal BackstagePicker(BackstageScope scope, TerminalSessionId? current, Action<TerminalSessionId?> closed)
@@ -49,6 +72,7 @@ public sealed partial class BackstagePicker : Grid
         this.scope = scope;
         this.current = current;
         InitializeComponent();
+        flyout.FlyoutPresenterStyle = (Style)Resources["PickerPresenter"];
         flyout.Content = this;
         flyout.Opened += (_, _) => BackstageSearch.Focus(FocusState.Programmatic);
         flyout.Closed += (_, _) => closed(choice);
@@ -65,25 +89,8 @@ public sealed partial class BackstagePicker : Grid
 
     internal void Update(MultiplexerSnapshot snapshot, TerminalSessionId? selected)
     {
-        var entries = snapshot.Backstage.Where(scope.Contains).ToArray();
-        if (entries.Length == 0) { flyout.Hide(); return; }
-        // Filtering out every live pane must not flatten a mixed scope.
-        grouped = scope.SpaceId != null && scope.AgentTarget == null && entries.Any(b => b.OriginPaneSessionId != null);
-        if (grouped)
-        {
-            // Selected pane first, then adapter tab order, then survivors of closed tabs.
-            var byTab = entries.ToLookup(b => b.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Id : (TabId?)null);
-            var tabs = snapshot.FindSpace(scope.SpaceId!.Value)!.Tabs;
-            entries = [.. tabs.SelectMany(tab => byTab[tab.Id]).OrderByDescending(b => b.OriginPaneSessionId == selected), .. byTab[null]];
-        }
-        items = entries.Select(entry =>
-        {
-            var paneTitle = entry.OriginPaneSessionId is { } id ? snapshot.FindPlacement(id)!.Tab.Title : null;
-            var path = string.Join(" › ", BackstageCardState.Lineage(snapshot, entry).Select(parent => snapshot.Sessions[parent].Title));
-            var session = snapshot.Sessions[entry.SessionId];
-            var machine = session.ExecutionMachineId == entry.OriginMachineId ? null : snapshot.FindMachine(session.ExecutionMachineId);
-            return new BackstageChoice(session, entry.OriginPaneSessionId, paneTitle, path, machine, entry.SessionId == current);
-        }).ToArray();
+        projection = new(snapshot, scope, selected);
+        if (projection.IsEmpty) { flyout.Hide(); return; }
         Filter();
     }
 
@@ -91,33 +98,34 @@ public sealed partial class BackstagePicker : Grid
 
     void Filter()
     {
-        var search = BackstageSearch.Text.Trim();
-        var previous = (Results.SelectedItem as BackstageChoice)?.Session.Id;
-        var rows = items.Where(row => row.Matches(search)).ToList();
-        if (grouped)
+        if (projection == null) return;
+        var previous = Results.SelectedItem as BackstageChoice;
+        var result = projection.Filter(BackstageSearch.Text, previous?.Row.Session.Id);
+        var rows = BackstageChoice.Create(result.Rows, BackstageSearch.Text.Trim(), current);
+        if (rows.FirstOrDefault()?.Row.Header != null)
         {
-            groups.Source = rows.GroupBy(r => r.OriginPane).Select(g => new BackstageGroup(g)).ToArray();
+            groups.Source = rows.GroupBy(r => r.Row.OriginPane).Select(g => new BackstageGroup(g)).ToArray();
             Results.ItemsSource = groups.View;
         }
         else Results.ItemsSource = rows;
-        Empty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (rows.Count == 0) return;
-        // A split tab's panes can be interleaved before grouping. Select the actual
-        // row rather than applying an ungrouped index to the flattened view.
-        Results.SelectedItem = rows.FirstOrDefault(r => r.Session.Id == previous) ?? rows[0];
-        Results.ScrollIntoView(Results.SelectedItem);
+        Empty.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Select(result.SelectedIndex);
     }
 
     void Select(int index)
     {
         Results.SelectedIndex = index;
-        Results.ScrollIntoView(Results.SelectedItem);
+        if (Results.SelectedItem != null) Results.ScrollIntoView(Results.SelectedItem);
+        if (BackstageSearch.FocusState != FocusState.Unfocused)
+            FrameworkElementAutomationPeer.FromElement(BackstageSearch)?.RaiseNotificationEvent(
+                AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent,
+                Results.SelectedItem?.ToString() ?? Empty.Text, "BackstageSelection");
     }
 
     void PickItem(object sender, ItemClickEventArgs e) => Pick((BackstageChoice)e.ClickedItem);
     void Pick(BackstageChoice row)
     {
-        choice = row.Session.Id;
+        choice = row.Row.Session.Id;
         flyout.Hide();
     }
 

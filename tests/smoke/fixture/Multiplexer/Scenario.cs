@@ -95,6 +95,29 @@ internal sealed partial class ScriptedMultiplexer
             yield break;
         }
 
+        if (firstStep == "family")
+        {
+            var ids = Enumerable.Range(0, 33).Select(i => new TerminalSessionId($"seed:{90 - i}")).ToArray();
+            void Family(string last)
+            {
+                var live = CurrentSnapshot;
+                var sessions = ids.Select((id, i) => new TerminalSessionSnapshot(id, i == 1 ? Alpine : Zephyr,
+                    i switch { 0 => "Foundation", 1 or 2 => "Compile", 32 => last, _ => $"Task {i}" },
+                    Folder: i is 1 or 2 ? $"/projects/a-very-long-folder/hidden-segment/and-a-longer-folder/build-{i}/artifacts" : null,
+                    DisplayLocator: i == 0 ? null : $"ref {i}"));
+                var family = ids.Select((id, i) => new BackstageEntry(id, Zephyr, Work, Olive, i == 0 ? null : ids[i - 1]));
+                // A sibling below the chain keeps a branch running through recycled rows.
+                Publish(live.Next(default, live.Machines,
+                    [.. live.Sessions.Values.Where(s => live.FindPlacement(s.Id) != null), .. sessions, new(Argon, Zephyr, "Sibling")],
+                    [.. family.Reverse(), new(Argon, Zephyr, Work, Olive, ids[0])], live.Agents));
+            }
+            yield return (firstStep, () => { Launch(); Family("Finish"); });
+            yield return ("refresh-family", () => { Family("Updating"); Family("Complete"); });
+            yield return ("still-browsing", () => Require(attachCalls == 0, "Browsing attached a terminal"));
+            yield return ("picked-leaf", () => Require(attachCalls == 1 && attachments.ContainsKey(ids[^1]), "Expected only the last session"));
+            yield break;
+        }
+
         if (firstStep == "icon-references")
         {
             yield return (firstStep, () => { oliveProgram = new("Program", "program"); Launch(); });
