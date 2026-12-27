@@ -1,5 +1,9 @@
 using namespace System.Windows.Automation
 
+function Results($list = (FindId Results)) {
+    if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
+}
+
 function PickerHeightMatches($pixels, $dips) {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $textScale = (Get-ItemProperty 'HKCU:\Software\Microsoft\Accessibility' -ErrorAction SilentlyContinue).TextScaleFactor

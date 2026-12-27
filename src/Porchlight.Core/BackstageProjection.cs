@@ -23,7 +23,7 @@ public sealed record BackstageRow(TerminalSessionSnapshot Session, TerminalSessi
     public bool StartsBranch { get; internal set; }
     public bool OuterRail { get; internal set; }
     public bool InnerRail { get; internal set; }
-    public string Caption => string.Join(" · ", new[] { Session.DisplayLocator, Detail.ToString() }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    public string Locator => string.IsNullOrWhiteSpace(Session.DisplayLocator) ? "" : Session.DisplayLocator;
     public string? MatchContext => Detail.Kind is BackstageDetailKind.Origin or BackstageDetailKind.Ancestor ? Detail.ToString() : null;
 }
 

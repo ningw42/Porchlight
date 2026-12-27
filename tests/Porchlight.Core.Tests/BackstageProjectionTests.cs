@@ -68,18 +68,19 @@ public class BackstageProjectionTests
         Assert.IsTrue(rows[1].StartsBranch);
         Assert.IsTrue(rows[2].HasElbow);
         Assert.IsFalse(rows[2].StartsBranch);
-        Assert.AreEqual("here · /work", rows[2].Caption);
+        Assert.AreEqual("/work", rows[2].Detail.ToString());
         Assert.IsFalse(rows[3].HasElbow);
-        Assert.AreEqual("here · From Task 2", rows[3].Caption);
+        Assert.AreEqual("From Task 2", rows[3].Detail.ToString());
         var last = picker.Filter("Task 32").Rows.Single();
         Assert.AreEqual(0, last.Depth);
         Assert.IsFalse(last.HasElbow);
         Assert.IsFalse(last.OuterRail || last.InnerRail);
-        Assert.AreEqual("here · From Task 31", last.Caption);
+        Assert.AreEqual("here", last.Locator);
+        Assert.AreEqual("From Task 31", last.Detail.ToString());
         rows = picker.Filter("  rOOt ").Rows;
         Assert.HasCount(33, rows);
-        Assert.AreEqual("here · From Root", rows[1].Caption);
-        Assert.AreEqual("here · Under Root", rows[^1].Caption);
+        Assert.AreEqual("From Root", rows[1].Detail.ToString());
+        Assert.AreEqual("Under Root", rows[^1].Detail.ToString());
 
         var cut = snapshot.Next(default, [Local], snapshot.Sessions.Values.Where(s => s.Id != ids[12]),
             snapshot.Backstage.Where(e => e.SessionId != ids[12]).Select(e => e.ParentSessionId == ids[12] ? e with { ParentSessionId = null } : e), []);
@@ -88,7 +89,7 @@ public class BackstageProjectionTests
         var newRoot = revised.Filter().Rows.Single(r => r.Session.Id == ids[13]);
         Assert.IsNull(newRoot.ParentTitle);
         Assert.AreEqual(0, newRoot.Depth);
-        Assert.AreEqual("here · /work", newRoot.Caption);
+        Assert.AreEqual("/work", newRoot.Detail.ToString());
     }
 
     [TestMethod]
@@ -105,11 +106,11 @@ public class BackstageProjectionTests
         var matches = picker.Filter("cHeCk").Rows;
         // The root's title matches, so the entire live family remains visible.
         Assert.HasCount(4, matches);
-        Assert.AreEqual("client#3 · Editor", picker.Filter("  dItoR ").Rows.Single().Caption);
-        Assert.AreEqual("client#3 · /code/unique/archive", picker.Filter("UNIQUE").Rows.Single().Caption);
-        Assert.AreEqual("client#3 · From Build", picker.Filter("#3").Rows.Single().Caption);
-        Assert.AreEqual("Planning", picker.Filter("plann").Rows[0].Caption);
-        Assert.AreEqual("", picker.Filter().Rows[0].Caption);
+        Assert.AreEqual("Editor", picker.Filter("  dItoR ").Rows.Single().Detail.ToString());
+        Assert.AreEqual("/code/unique/archive", picker.Filter("UNIQUE").Rows.Single().Detail.ToString());
+        Assert.AreEqual("From Build", picker.Filter("#3").Rows.Single().Detail.ToString());
+        Assert.AreEqual("Planning", picker.Filter("plann").Rows[0].Detail.ToString());
+        Assert.AreEqual("", picker.Filter().Rows[0].Detail.ToString());
         Assert.IsEmpty(picker.Filter("pine").Rows);
     }
 
@@ -143,7 +144,8 @@ public class BackstageProjectionTests
         var row = new BackstageCatalog(snapshot).Project(new(Home)).Filter().Rows.Single();
         Assert.AreEqual("Desk", row.ExecutionMachine.DisplayName);
         Assert.IsFalse(row.ShowExecution);
-        Assert.AreEqual("", row.Caption);
+        Assert.AreEqual("", row.Locator);
+        Assert.AreEqual("", row.Detail.ToString());
     }
 
     [TestMethod]
@@ -158,8 +160,8 @@ public class BackstageProjectionTests
         var rows = new BackstageCatalog(snapshot).Project(new(Home)).Filter("hit").Rows;
         CollectionAssert.AreEqual(new[] { root, leaf, child, sibling }, rows.Select(r => r.Session.Id).ToArray());
         CollectionAssert.AreEqual(new[] { 0, 0, 1, 0 }, rows.Select(r => r.Depth).ToArray());
-        Assert.AreEqual("hit · From Hidden", rows[1].Caption);
-        Assert.AreEqual("hit · From Base", rows[^1].Caption);
+        Assert.AreEqual("From Hidden", rows[1].Detail.ToString());
+        Assert.AreEqual("From Base", rows[^1].Detail.ToString());
     }
 
     [TestMethod]
@@ -177,7 +179,7 @@ public class BackstageProjectionTests
         var picker = new BackstageCatalog(snapshot).Project(new(Home));
         var joined = picker.Filter("  buILD › UniT ").Rows.Single();
         Assert.AreEqual(report, joined.Session.Id);
-        Assert.AreEqual("Under Build › Unit", joined.Caption);
+        Assert.AreEqual("Under Build › Unit", joined.Detail.ToString());
         var rows = picker.Filter().Rows;
         CollectionAssert.AreEqual(new[] { deploy, upload, build, integration, unit, report }, rows.Select(r => r.Session.Id).ToArray());
         CollectionAssert.AreEqual(new[] { 0, 1, 0, 1, 1, 2 }, rows.Select(r => r.Depth).ToArray());

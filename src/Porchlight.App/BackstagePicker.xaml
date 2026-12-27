@@ -79,8 +79,9 @@
           <Grid Margin="{x:Bind Indent}" ColumnDefinitions="16,*,Auto,Auto">
             <FontIcon FontSize="16" local:ProgramIcon.Spec="{x:Bind Icon}" AutomationProperties.Name="{x:Bind ProgramName}" />
             <StackPanel Grid.Column="1" Margin="6,3,0,3" VerticalAlignment="Center">
-              <TextBlock local:BackstageText.Label="{x:Bind Title}" MaxLines="1" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-              <TextBlock local:BackstageText.Label="{x:Bind Caption}" FontSize="12" Margin="0,-1,0,0" Visibility="{x:Bind HasCaption}"
+              <TextBlock local:BackstageText.Label="{x:Bind Title}" Visibility="{x:Bind HasTitle}"
+                         MaxLines="1" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock local:BackstageText.Label="{x:Bind Caption}" FontSize="12" Margin="{x:Bind CaptionMargin}" Visibility="{x:Bind HasCaption}"
                          Style="{ThemeResource PickerDetail}" MaxLines="1" TextTrimming="CharacterEllipsis" />
             </StackPanel>
             <FontIcon x:Name="LocalExecutionIcon" Grid.Column="2" Margin="6,0,0,0" FontSize="14" IsTextScaleFactorEnabled="False" Visibility="{x:Bind ShowLocalIcon}"

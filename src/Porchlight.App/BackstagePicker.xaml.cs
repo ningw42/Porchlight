@@ -18,11 +18,13 @@ internal sealed class BackstageGroup(IEnumerable<BackstageChoice> rows) : List<B
 internal sealed record BackstageChoice(BackstageRow Row, string Search, bool Current)
 {
     public PickerLabel Title => new(Row.Session.Title, Search);
-    public PickerLabel Caption => new(Row.Caption, Search, Row.Detail);
+    public PickerLabel Caption => new(Row.Locator, Search, Row.Detail);
     public ProgramIconSpec Icon => ProgramIcon.ForSession(Row.Session);
     public string ProgramName => ProgramIcon.ProgramName(Row.Session);
-    public bool HasCaption => Row.Caption.Length > 0;
-    public double MinimumHeight => HasCaption ? 40 : 30;
+    public bool HasTitle => !string.IsNullOrWhiteSpace(Row.Session.Title);
+    public bool HasCaption => Row.Locator.Length > 0 || !string.IsNullOrWhiteSpace(Row.Detail.Value);
+    public double MinimumHeight => HasTitle && HasCaption ? 40 : 30;
+    public Thickness CaptionMargin => new(0, HasTitle ? -1 : 0, 0, 0);
     public Thickness Indent => new(16 * Row.Depth, 0, 0, 0);
     public int ElbowColumn => Row.Depth == 2 ? 1 : 0;
     public bool ShowLocalIcon => Row.ShowExecution && Row.ExecutionMachine.IsLocal;
@@ -44,14 +46,13 @@ public sealed partial class BackstagePicker : Grid
     readonly Flyout flyout = new();
     readonly CollectionViewSource groups = new() { IsSourceGrouped = true };
     readonly BackstageScope scope;
-    readonly TerminalSessionId? current;
+    TerminalSessionId? current;
     BackstageProjection? projection;
     TerminalSessionId? choice;
 
-    internal BackstagePicker(BackstageScope scope, TerminalSessionId? current, Action<TerminalSessionId?> closed)
+    internal BackstagePicker(BackstageScope scope, Action<TerminalSessionId?> closed)
     {
         this.scope = scope;
-        this.current = current;
         InitializeComponent();
         flyout.FlyoutPresenterStyle = (Style)Resources["PickerPresenter"];
         flyout.Content = this;
@@ -68,8 +69,9 @@ public sealed partial class BackstagePicker : Grid
     internal bool IsOpen => flyout.IsOpen;
     internal void Hide() => flyout.Hide();
 
-    internal void Update(BackstageCatalog catalog, TerminalSessionId? selected)
+    internal void Update(BackstageCatalog catalog, TerminalSessionId? selected, TerminalSessionId? current)
     {
+        this.current = current;
         projection = catalog.Project(scope, selected);
         if (projection.IsEmpty) { flyout.Hide(); return; }
         Filter();

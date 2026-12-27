@@ -117,7 +117,7 @@ function OpenFlatPicker($button, $first, $second, $badge = 'RemoteExecutionIcon'
     [void](WaitFor "flat $button in adapter order with $badge" {
         $list = FindId Results
         if (!$list -or !(FindId BackstageSearch).Current.HasKeyboardFocus) { return }
-        $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
+        $rows = @(Results $list)
         $rows.Count -eq 2 -and $rows[0].Current.Name -clike "$first,*On Alpine" -and $rows[1].Current.Name -ceq "$second, On Alpine" -and
             !$list.FindFirst('Children', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Group)) -and
             !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Orphans')) -and
@@ -247,7 +247,7 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
     }
     [void](WaitForWithDetail 'sparse root, two compact indents, distinguishing suffixes and capped fourth row' {
         param($capture)
-        $rows = $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
+        $rows = @(Results $list)
         if ($rows.Count -lt 4) { return }
         $capture.Last = ($rows[0..3] | ForEach-Object { "$($_.Current.Name) at $($_.Current.BoundingRectangle)" }) -join '; '
         $first = (FindId ProgramIcon $rows[0]).Current
@@ -261,10 +261,23 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
             (CaptionMatches $rows[1] 'ref 1 · *…*1/artifacts') -and (CaptionMatches $rows[2] 'ref 2 · *…*2/artifacts') -and
             (CaptionMatches $rows[3] 'ref 3 · From Compile') -and !$list.GetCurrentPattern([ScrollPattern]::Pattern).Current.HorizontallyScrollable
     })
+    $search.SetValue('sibling')
+    [void](WaitForWithDetail 'caption-only row without a reserved title line' {
+        param($capture)
+        $row = Highlighted
+        $capture.Last = "$($row.Current.Name) at $($row.Current.BoundingRectangle)"
+        (CaptionMatches $row 'Sibling · From Foundation') -and (PickerHeightMatches $row.Current.BoundingRectangle.Height 30)
+    })
+    $search.SetValue('·')
+    [void](WaitFor 'the real middle dot in the shortened folder, not just the separator' {
+        (Highlighted).Current.Name -like 'Task 6,*' -and (CaptionMatches (Highlighted) 'ref 6 · …·real/*')
+    })
     $search.SetValue('needle')
     [void](WaitFor 'matching locator pair' { (Highlighted).Current.Name -like 'Task 4, needle,*' })
     SendFixtureKey $root DownArrow
     [void](WaitFor 'matching locator suffix survives truncation' { CaptionMatches (Highlighted) '…needle*' })
+    $search.SetValue('W' * 80)
+    [void](WaitFor 'no false ellipsis before a match at the start of a long locator' { CaptionMatches (Highlighted) 'WW*needle*' })
     $search.SetValue('hidden-segment')
     [void](WaitFor 'the matched part of a shortened folder is visible' { (Highlighted).Current.Name -like 'Compile, ref 1,*' -and (CaptionMatches (Highlighted) '*hidden-segment*') })
     $search.SetValue('Foundation')
@@ -275,7 +288,14 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         $capture.Last = $item.Current.Name
         $item.Current.Name -like 'Compile, ref 1,*' -and (CaptionMatches $item 'ref 1 · From Foundation')
     })
-    foreach ($i in 2..32) { SendFixtureKey $root DownArrow }
+    foreach ($i in 2..5) { SendFixtureKey $root DownArrow }
+    [void](WaitForWithDetail 'overlong locator gives way to the unabridged ancestor cue' {
+        param($capture)
+        $item = Highlighted
+        $capture.Last = ($item.FindAll('Descendants', [Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join '; '
+        $item.Current.Name -like 'Task 5,*' -and (CaptionMatches $item 'Under Foundation')
+    })
+    foreach ($i in 6..32) { SendFixtureKey $root DownArrow }
     [void](WaitFor 'visible deep match after scrolling' { (Highlighted).Current.Name -like 'Finish, ref 32, From Task 31, Under Foundation,*' -and (CaptionMatches (Highlighted) 'ref 32 · Under Foundation') })
     [void](WaitForWithDetail 'uninterrupted sibling branch after scrolling, without an extra deep elbow' {
         param($capture)
@@ -302,6 +322,11 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
     if ([Math]::Abs($target.Current.BoundingRectangle.Width - $list.Current.BoundingRectangle.Width) -gt 1) {
         throw 'The invokable result does not span the list'
     }
+    SendFixtureKey $root UpArrow
+    [void](WaitFor 'invoke a visible leaf different from the highlighted result' {
+        (Highlighted).Current.Name -like 'Task 31, ref 31,*' -and !$target.Current.IsOffscreen -and
+            !$target.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected
+    })
     Step still-browsing
     $target.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitForTerminalText BackstageCard $root 'VT seed:58')
@@ -336,8 +361,28 @@ Invoke-MultiplexerFixture -ExtraArguments '--select=east:9' -Test {
 }
 
 Invoke-MultiplexerFixture -ExtraArguments '--machine=Alpine','--select=argon:8' -Test {
-    Step launch
+    Step live-card
     [void](WaitForTerminalText BackstageCard $root 'VT argon:8')
+    InvokeButton MachineBackstage-z:9
+    [void](WaitFor 'independent machine picker over the card' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
+    $search.SetValue('Argo')
+    [void](WaitFor 'machine picker marks the open card' { @(Results)[0].Current.Name -ceq 'Argon, On Alpine, Open in card' })
+    Step lose-card
+    [void](WaitForWithDetail 'stream loss clears the check without closing the filtered deck picker' {
+        param($capture)
+        $row = @(Results)[0]
+        $capture.Last = "card: $([bool](FindId BackstageCard)), row: $($row.Current.Name)"
+        !(FindId BackstageCard) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and $search.Current.Value -ceq 'Argo' -and
+            $row.Current.Name -ceq 'Argon, On Alpine'
+    })
+    $search.SetValue('')
+    [void](WaitFor 'clearing the query does not resurrect the card check' {
+        $rows = @(Results)
+        $rows.Count -eq 2 -and $rows[1].Current.Name -ceq 'Argon, On Alpine' -and
+            $rows[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected
+    })
+    SendFixtureKey $root Escape
 }
 
 Invoke-MultiplexerFixture -ExtraArguments '--select=missing' -Test {
