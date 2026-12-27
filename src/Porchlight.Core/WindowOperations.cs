@@ -174,9 +174,9 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
     static T? Adjacent<T>(T[] targets, T? current, bool previous) where T : struct
     {
         if (targets.Length == 0) return null;
-        if (current == null) return previous ? targets[^1] : targets[0];
-        int index = Array.IndexOf(targets, current.Value);
-        if (index < 0 || targets.Length == 1) return null;
+        int index = current is { } anchor ? Array.IndexOf(targets, anchor) : -1;
+        if (index < 0) return previous ? targets[^1] : targets[0];
+        if (targets.Length == 1) return null;
         return targets[(index + (previous ? targets.Length - 1 : 1)) % targets.Length];
     }
 
@@ -213,8 +213,7 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
         if (ActiveSelection is not { } selection) return;
         var agents = roster.Project(selection.Snapshot.Agents).SelectMany(group => group.Members)
             .Select(agent => agent.SessionId).ToArray();
-        TerminalSessionId? current = selection.Focus is { } focus && agents.Contains(focus) ? focus : null;
-        if (Adjacent(agents, current, previous) is { } session) SelectPane(session);
+        if (Adjacent(agents, selection.Focus, previous) is { } session) SelectPane(session);
     }
 
     public void SelectPane(TerminalSessionId session) => SelectPane(session, fromBackground: false);
