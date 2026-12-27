@@ -67,14 +67,36 @@ Cold-attaching requests the program’s current screen and up to 2,000 history l
 
 ## Window shortcuts
 
-Press `Ctrl+Shift+S` to switch between Spaces and Agents without leaving the terminal or expanding a collapsed sidebar. To change the shortcut, edit [settings.toml](#terminal-appearance-and-settings) and restart Porchlight:
+These shortcuts work in the current main window, even with a terminal focused. Each press acts once. Release and press again to move another step.
+
+| Action | Default shortcut | Settings ID |
+| --- | --- | --- |
+| New tab | `Ctrl+Shift+T` | `create_tab` |
+| Close current tab | `Ctrl+Shift+W` | `close_current_tab` |
+| Previous tab | `Ctrl+Shift+Left` | `previous_tab` |
+| Next tab | `Ctrl+Shift+Right` | `next_tab` |
+| New space on the current machine | `Ctrl+Shift+N` | `create_space` |
+| Previous space | `Ctrl+Shift+Up` | `previous_space` |
+| Next space | `Ctrl+Shift+Down` | `next_space` |
+| Previous agent | `Ctrl+Shift+Alt+Up` | `previous_agent` |
+| Next agent | `Ctrl+Shift+Alt+Down` | `next_agent` |
+| Open Settings | `Ctrl+,` | `open_settings` |
+| Show or hide the sidebar | `Ctrl+Shift+B` | `toggle_sidebar` |
+| Switch between Spaces and Agents | `Ctrl+Shift+S` | `switch_sidebar_mode` |
+
+Space navigation crosses machines. A new space goes on the selected machine, even if the focused session runs elsewhere. Switching sidebar mode leaves a collapsed sidebar closed.
+
+To rebind or disable a shortcut, edit only the entries you want to change in [settings.toml](#terminal-appearance-and-settings) and restart Porchlight. Write `Ctrl+,` as `Ctrl+OemComma` in TOML.
 
 ```toml
 [shortcuts]
 switch_sidebar_mode = "Ctrl+Shift+E"
+close_current_tab = "none"
 ```
 
-Use `"none"` to send the default shortcut to the terminal instead. Remove the key or use `""` to restore the default. Chords use one key plus `Ctrl`, `Alt`, `Shift` or `Win`. Only `F1`–`F24` can be bound without `Ctrl`, `Alt` or `Win`.
+Remove an entry or use `""` to inherit the default. An explicit binding takes precedence over another action’s default, so assigning `Ctrl+Shift+T` to `switch_sidebar_mode` replaces New tab on that chord. Don’t assign the same chord to two entries. `"none"` disables an action and lets the terminal receive its shortcut unless another action claims it.
+
+Chords use one key plus `Ctrl`, `Alt`, `Shift` or `Win`. Only `F1`–`F24` can be bound without `Ctrl`, `Alt` or `Win`.
 
 ## Clipboard and hyperlinks
 

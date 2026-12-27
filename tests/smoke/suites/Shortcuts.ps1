@@ -41,8 +41,11 @@ public static class ShortcutInput {
 
     public static void Press(IntPtr hwnd, uint pid, ushort[] chord, int downs) {
         var batch = new List<Input>();
-        // VK_RMENU needs KEYEVENTF_EXTENDEDKEY to distinguish AltGr from left Alt.
-        foreach (var key in chord) batch.Add(new Input { Type=1, Key=key, Flags=key == 0xA5 ? 1u : 0u });
+        // Distinguish right Alt and the dedicated arrow keys from left Alt and the keypad.
+        foreach (var key in chord) {
+            bool extended = key == 0xA5 || (key >= 0x25 && key <= 0x28);
+            batch.Add(new Input { Type=1, Key=key, Flags=extended ? 1u : 0u });
+        }
         for (int i=1; i<downs; i++) batch.Add(batch[^1]);
         for (int i=chord.Length-1; i>=0; i--)
             batch.Add(new Input { Type=1, Key=chord[i], Flags=batch[i].Flags | 2 });
@@ -71,14 +74,49 @@ function ExpectInput([ushort[]]$keys, [byte[]]$bytes, $view = $state.roots.t74) 
     Press $keys
     [void](WaitFor "expected input on $($view.activeAddress) ($binding)" { $null -eq $view.expectInputByte })
 }
-function CheckTyping {
-    CheckTerminalFocus t74
-    ExpectInput 0x4B ([byte][char]'k')
+function CheckTyping($route = 't74') {
+    CheckTerminalFocus $route
+    ExpectInput 0x4B ([byte][char]'k') $state.roots[$route]
 }
 
 $Startup = 'Default'
 $CheckFocus = $true
 $defaultChord = 0xA2,0xA0,0x53 # Left Ctrl + Left Shift + S
+$visibilityChord = 0xA2,0xA0,0x42 # Ctrl+Shift+B
+Invoke-SmokeFixture -BeforeConnect {
+    $state.extraTargets = @{
+        t76 = @{ address='t76'; name='work sibling'; state='live'; status=@{app='pi'; state='working'}; labels=@{'porchlight.space'='sp1'} }
+        t77 = @{ address='t77'; name='build logs'; state='live'; status=@{app='pi'; state='idle'} }
+    }
+} -Test {
+    # This gateway doesn't offer creation. It rejects any unexpected terminal DATA.
+    Press 0xA2,0xA0,0x54 -downs 2 # Ctrl+Shift+T
+    CheckTyping
+    AuthorizeAttach t76
+    Press 0xA2,0xA0,0x27 -downs 4 # Ctrl+Shift+Right
+    CheckScope core-local Work $localWork t76
+    CheckTyping t76
+    Press 0xA2,0xA0,0x25 # Ctrl+Shift+Left
+    CheckScope core-local Work $localWork t74
+    CheckTyping
+
+    AuthorizeAttach t75
+    Press 0xA2,0xA0,0x28 # Ctrl+Shift+Down
+    CheckScope core-local Personal $personal t75
+    CheckTyping t75
+    Press 0xA2,0xA0,0x26 # Ctrl+Shift+Up
+    CheckScope core-local Work $localWork t74
+    CheckTyping
+
+    Press 0xA2,0xA0,0xA4,0x28 # Ctrl+Shift+Left Alt+Down: first agent, not the next space
+    CheckScope core-local Work $localWork t76
+    CheckTyping t76
+    AuthorizeAttach t77
+    Press 0xA2,0xA0,0xA4,0x26 # Ctrl+Shift+Left Alt+Up: wrap to the last agent
+    CheckScope core-local Tools $tools t77
+    CheckTyping t77
+}
+
 Invoke-SmokeFixture -Instant -Test {
     CheckTyping
     Press $defaultChord
@@ -105,16 +143,17 @@ Invoke-SmokeFixture -Instant -Test {
         [ShortcutInput]::Move($hwnd, $viewer.Id, $old, $true)
     }
 
-    $toggle.Toggle()
+    Press $visibilityChord -downs 2
     [void](WaitFor 'collapsed sidebar' { !(FindId SidebarMode) })
-    FocusFixturePane t74
+    CheckTyping
     Press $defaultChord
     CheckTyping
     if ($toggle.Current.ToggleState -ne 'Off') { throw 'Shortcut expanded the sidebar' }
-    $toggle.Toggle()
+    Press $visibilityChord
     CheckMode AgentsMode
-    FocusFixturePane t74
-    $settings = OpenSettings
+    CheckTyping
+    Press 0xA2,0xBC # Ctrl+comma
+    $settings = WaitForOpenSettings
     # Closing via UIA can overtake queued input. Fence it with a real Settings focus move.
     $category = WaitFor 'Appearance category' { FindId AppearanceCategory $settings }
     $category.SetFocus()
@@ -136,6 +175,7 @@ Invoke-SmokeFixture -BeforeConnect {
     $open.Invoke()
     [void](WaitFor 'picker search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
     Press $defaultChord
+    Press $visibilityChord
     Press 0x1B # Escape belongs to the picker
     [void](WaitFor 'picker closed' { !(FindId BackstageSearch) })
     CheckTerminalFocus t74
@@ -168,6 +208,7 @@ $Startup = 'Default'
 $path = Join-Path ([IO.Path]::GetTempPath()) "porchlight-shortcuts-$([guid]::NewGuid()).toml"
 try {
     $bindings = [ordered]@{
+        'Ctrl+Shift+T' = 0xA2,0xA0,0x54
         'Ctrl+Tab' = 0xA2,0x09
         'Ctrl+A' = 0xA2,0x41
         'Alt+1' = 0xA4,0x31
@@ -186,7 +227,7 @@ try {
                 CheckMode SpacesMode
             }
             if ($bindings[$binding]) {
-                Press $bindings[$binding]
+                Press $bindings[$binding] -downs 2
                 CheckMode AgentsMode
                 CheckTyping
                 if (!(TabsMatch $localWork.Values $localWork.t74)) { throw "$binding switched tabs" }
