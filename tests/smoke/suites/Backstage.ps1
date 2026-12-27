@@ -62,8 +62,13 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         [Math]::Abs($search.Width - 346 * $scale) -le 1 -and [Math]::Abs($list.Top - $search.Bottom - 4 * $scale) -le 1 -and
             (PickerHeightMatches $search.Height 32) -and (PickerHeightMatches ($row.Top - $list.Top) 20) -and (PickerHeightMatches $row.Height 40)
     })
+    CheckPickerPaint @(Results)[0] 0 -Last
+    $full = (FindId Results).Current.BoundingRectangle
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('absent')
-    [void](WaitFor 'no selectable rows and an empty message' { !(Results) -and (FindId Empty).Current.Name -ceq 'No matching terminals' })
+    [void](WaitFor 'empty message replaces the results viewport' {
+        $message = FindId Empty
+        !(Results) -and $message.Current.Name -ceq 'No matching terminals' -and $message.Current.BoundingRectangle.Bottom -lt $full.Bottom
+    })
     SendFixtureKey $root Enter
     (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('')
     [void](WaitFor 'one selectable session after clearing' { @(Results).Count -eq 1 })
@@ -181,6 +186,16 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
                 CheckDeck $agent Agent 999 36
                 InvokeButton $agentId
                 [void](WaitFor 'agent search' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+                [void](WaitForWithDetail 'flat picker fits whole rows and scrolls the rest' {
+                    param($capture)
+                    $list = FindId Results
+                    $first = @(Results $list)[0].Current.BoundingRectangle
+                    $height = $list.Current.BoundingRectangle.Height
+                    $capture.Last = "first $first, viewport $height"
+                    (PickerHeightMatches $first.Height 40) -and
+                        [Math]::Abs([Math]::IEEERemainder($height, $first.Height)) -le 1 -and
+                        $list.GetCurrentPattern([ScrollPattern]::Pattern).Current.VerticallyScrollable
+                })
                 (Pattern BackstageSearch ([ValuePattern]::Pattern)).SetValue('other pane')
                 [void](WaitFor 'agent excludes the sibling pane' { @(Results).Count -eq 0 })
                 SendAgentEvent status t76 @{status=@{app='pi';state='idle'}}

@@ -251,7 +251,7 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         if ($rows.Count -lt 4) { return }
         $capture.Last = ($rows[0..3] | ForEach-Object { "$($_.Current.Name) at $($_.Current.BoundingRectangle)" }) -join '; '
         $first = (FindId ProgramIcon $rows[0]).Current
-        if ($first.Name -cne 'Program' -or !(PickerHeightMatches $rows[0].Current.BoundingRectangle.Height 30)) { return }
+        if ($first.Name -cne 'Program' -or !(PickerHeightMatches $rows[0].Current.BoundingRectangle.Height 40)) { return }
         foreach ($i in 1..3) {
             $offset = (FindId ProgramIcon $rows[$i]).Current.BoundingRectangle.Left - $first.BoundingRectangle.Left
             if ([Math]::Abs($offset - @(0,16,32,32)[$i] * $scale) -gt 1 -or
@@ -261,13 +261,70 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
             (CaptionMatches $rows[1] 'ref 1 · *…*1/artifacts') -and (CaptionMatches $rows[2] 'ref 2 · *…*2/artifacts') -and
             (CaptionMatches $rows[3] 'ref 3 · From Compile') -and !$list.GetCurrentPattern([ScrollPattern]::Pattern).Current.HorizontallyScrollable
     })
+    [void](WaitForWithDetail 'complete grouped opening viewport' {
+        param($capture)
+        $bounds = $list.Current.BoundingRectangle
+        $first = @(Results $list)[0].Current.BoundingRectangle
+        $header = $first.Top - $bounds.Top
+        $capture.Last = "list $bounds, heading $header, first $first"
+        $count = [Math]::Floor((440 * $scale - (FindId BackstageSearch).Current.BoundingRectangle.Height - 4 * $scale - $header) / $first.Height)
+        (PickerHeightMatches $header 20) -and [Math]::Abs($bounds.Height - $header - $count * $first.Height) -le 1
+    })
+    CheckPickerPaint (Highlighted) 0
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'highlighted child' { (Highlighted).Current.Name -like 'Compile, ref 1,*' })
+    CheckPickerPaint (Highlighted) 1
+    $family = @(Results $list)
+    CheckPickerBranch $family[0] $family[1]
+    CheckPickerBranch $family[1] $family[2]
+    $initial = $list.Current.BoundingRectangle
+    $headerHeight = $family[0].Current.BoundingRectangle.Top - $initial.Top
+    $pinned = (FindId BackstageSearch).Current.BoundingRectangle
+    $scroll = $list.GetCurrentPattern([ScrollPattern]::Pattern)
+    $rowHeight = $family[1].Current.BoundingRectangle.Height
+    $scroll.SetScrollPercent(-1, 23.5)
+    [void](WaitFor 'free scrolling clips a row without moving search or refitting the viewport' {
+        $partial = @(Results $list | Where-Object {
+            $height = $_.Current.BoundingRectangle.Height
+            $height -gt 1 -and $height -lt $rowHeight - 2
+        })
+        $partial.Count -and [Math]::Abs($scroll.Current.VerticalScrollPercent - 23.5) -lt 0.1 -and
+            $pinned.Equals((FindId BackstageSearch).Current.BoundingRectangle) -and $initial.Equals($list.Current.BoundingRectangle)
+    })
+    $search.SetValue('ref')
+    [void](WaitFor 'filtered family' { (Highlighted).Current.Name -like 'Compile, ref 1,*' })
+    foreach ($i in 1..8) { SendFixtureKey $root DownArrow }
+    [void](WaitFor 'fully visible keyboard selection' {
+        (Highlighted).Current.Name -like 'Task 11, ref 11,*' -and
+            [Math]::Abs((Highlighted).Current.BoundingRectangle.Height - $rowHeight) -le 1
+    })
+    ResizeFixtureInDips 920 412
+    [void](WaitForWithDetail 'shorter whole rows viewport with the same search and selection' {
+        param($capture)
+        $field = FindId BackstageSearch
+        if (!$field) { $capture.Last = 'picker dismissed'; return }
+        $list = FindId Results
+        $bounds = $list.Current.BoundingRectangle
+        $target = Highlighted
+        $capture.Last = "search $($field.Current.BoundingRectangle), list $bounds, selection $($target.Current.Name) at $($target.Current.BoundingRectangle)"
+        $field.Current.HasKeyboardFocus -and $field.GetCurrentPattern([ValuePattern]::Pattern).Current.Value -ceq 'ref' -and
+            $bounds.Height -lt $initial.Height -and [Math]::Abs($bounds.Top - $field.Current.BoundingRectangle.Bottom - 4 * $scale) -le 1 -and
+            $target.Current.Name -like 'Task 11, ref 11,*' -and [Math]::Abs($target.Current.BoundingRectangle.Height - $rowHeight) -le 1 -and
+            [Math]::Abs([Math]::IEEERemainder($bounds.Height - $headerHeight, $rowHeight)) -le 1
+    })
+    $list = FindId Results
+    $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
     $search.SetValue('sibling')
     [void](WaitForWithDetail 'caption-only row without a reserved title line' {
         param($capture)
         $row = Highlighted
         $capture.Last = "$($row.Current.Name) at $($row.Current.BoundingRectangle)"
-        (CaptionMatches $row 'Sibling · From Foundation') -and (PickerHeightMatches $row.Current.BoundingRectangle.Height 30)
+        (CaptionMatches $row 'Sibling · From Foundation') -and (PickerHeightMatches $row.Current.BoundingRectangle.Height 40)
     })
+    CheckPickerPaint (Highlighted) 0 -Last
+    $field = FindId BackstageSearch
+    $text = $field.GetCurrentPattern([TextPattern]::Pattern).DocumentRange.GetBoundingRectangles()[0]
+    if ([Math]::Abs($text.Left - $field.Current.BoundingRectangle.Left - 36 * $scale) -gt 1) { throw 'Search text is not aligned with root titles' }
     $search.SetValue('·')
     [void](WaitFor 'the real middle dot in the shortened folder, not just the separator' {
         (Highlighted).Current.Name -like 'Task 6,*' -and (CaptionMatches (Highlighted) 'ref 6 · …·real/*')
@@ -302,8 +359,8 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         $bounds = (Highlighted).Current.BoundingRectangle
         if ($bounds.IsEmpty) { return }
         $y = ($bounds.Top + $bounds.Bottom) / 2
-        $stem = MeasureThemeRegion $hwnd (NewScreenRect ($bounds.Left + 11 * $scale) ($y - 5 * $scale) (6 * $scale) (10 * $scale))
-        $clear = MeasureThemeRegion $hwnd (NewScreenRect ($bounds.Left + 27 * $scale) ($y - 5 * $scale) (8 * $scale) (10 * $scale))
+        $stem = MeasureThemeRegion $hwnd (NewScreenRect ($bounds.Left + 17 * $scale) ($y - 5 * $scale) (6 * $scale) (10 * $scale))
+        $clear = MeasureThemeRegion $hwnd (NewScreenRect ($bounds.Left + 33 * $scale) ($y - 5 * $scale) (8 * $scale) (10 * $scale))
         $capture.Last = "stem $stem, inner indent $clear"
         $stem.Owned -and $clear.Owned -and $stem.Max - $stem.Min -gt 20 -and $clear.Max - $clear.Min -lt 10
     })
@@ -313,11 +370,19 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
     [void](WaitFor 'deep leaf alone at base inset' {
         $leaf = Highlighted
         $icon = FindId ProgramIcon $leaf
-        $icon -and [Math]::Abs($icon.Current.BoundingRectangle.Left - $leaf.Current.BoundingRectangle.Left - 6 * $scale) -le 1 -and
+        $icon -and [Math]::Abs($icon.Current.BoundingRectangle.Left - $leaf.Current.BoundingRectangle.Left - 12 * $scale) -le 1 -and
             (CaptionMatches $leaf 'ref 32 · From Task 31')
     })
     $search.SetValue('')
     [void](WaitFor 'leaf scrolled back into view' { (Highlighted).Current.Name -like 'Complete, ref 32,*' -and (CaptionMatches (Highlighted) 'ref 32 · From Task 31') })
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'locator alone without blank lines or separators at the end of the family' {
+        $sibling = Highlighted
+        (CaptionMatches $sibling 'Sibling') -and (PickerHeightMatches $sibling.Current.BoundingRectangle.Height 40)
+    })
+    CheckPickerPaint (Highlighted) 1 -Last
+    SendFixtureKey $root UpArrow
+    [void](WaitFor 'back to the leaf' { (Highlighted).Current.Name -like 'Complete, ref 32,*' })
     $target = Highlighted
     if ([Math]::Abs($target.Current.BoundingRectangle.Width - $list.Current.BoundingRectangle.Width) -gt 1) {
         throw 'The invokable result does not span the list'

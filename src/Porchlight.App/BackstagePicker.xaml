@@ -17,23 +17,87 @@
       </ResourceDictionary.ThemeDictionaries>
       <Style x:Key="PickerPresenter" TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
         <Setter Property="Padding" Value="6" />
+        <Setter Property="ScrollViewer.VerticalScrollMode" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
         <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled" />
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
       </Style>
     </ResourceDictionary>
   </Grid.Resources>
-  <TextBox x:Name="BackstageSearch" Padding="30,5,10,6" PlaceholderText="Find a terminal or ancestor…"
+  <!-- Measure with this XamlRoot's font scaling and pixel rounding, even when the only
+       realized row has a single line. Canvas contributes no size to the picker. -->
+  <Canvas x:Name="Metrics" Opacity="0" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+    <TextBlock x:Name="TitleLine" Text="M" FontSize="14" FontWeight="SemiBold" AutomationProperties.AccessibilityView="Raw" />
+    <TextBlock x:Name="DetailLine" Text="M" FontSize="12" AutomationProperties.AccessibilityView="Raw" />
+  </Canvas>
+  <TextBox x:Name="BackstageSearch" Padding="35,5,10,6" PlaceholderText="Find a terminal or ancestor…"
            AutomationProperties.Name="Find a terminal or ancestor" TextChanged="SearchChanged" />
-  <FontIcon Glyph="&#xE721;" FontSize="14" HorizontalAlignment="Left" Margin="9,0,0,0" IsHitTestVisible="False"
+  <FontIcon Glyph="&#xE721;" FontSize="14" Width="16" HorizontalAlignment="Left" Margin="12,0,0,0" IsHitTestVisible="False"
             IsTextScaleFactorEnabled="False" AutomationProperties.AccessibilityView="Raw" />
   <ListView x:Name="Results" Grid.Row="1" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="PickItem"
             ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
             AutomationProperties.Name="Backstage terminals">
+    <ListView.ItemsPanel>
+      <ItemsPanelTemplate>
+        <ItemsStackPanel AreStickyGroupHeadersEnabled="False" />
+      </ItemsPanelTemplate>
+    </ListView.ItemsPanel>
     <ListView.ItemContainerStyle>
       <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-        <Setter Property="MinHeight" Value="30" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <!-- ListViewItemPresenter insets both selection and pointer paint inside the hit target. -->
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="ListViewItem">
+              <Grid x:Name="Surface" Background="Transparent" CornerRadius="{ThemeResource ListViewItemCornerRadius}"
+                    Control.IsTemplateFocusTarget="True">
+                <VisualStateManager.VisualStateGroups>
+                  <VisualStateGroup x:Name="CommonStates">
+                    <VisualState x:Name="Normal" />
+                    <VisualState x:Name="PointerOver">
+                      <VisualState.Setters>
+                        <Setter Target="Surface.Background" Value="{ThemeResource ListViewItemBackgroundPointerOver}" />
+                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundPointerOver}" />
+                      </VisualState.Setters>
+                    </VisualState>
+                    <VisualState x:Name="Pressed">
+                      <VisualState.Setters>
+                        <Setter Target="Surface.Background" Value="{ThemeResource ListViewItemBackgroundPressed}" />
+                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundPointerOver}" />
+                      </VisualState.Setters>
+                    </VisualState>
+                    <VisualState x:Name="Selected">
+                      <VisualState.Setters>
+                        <Setter Target="Surface.Background" Value="{ThemeResource ListViewItemBackgroundSelected}" />
+                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundSelected}" />
+                        <Setter Target="Marker.Visibility" Value="Visible" />
+                      </VisualState.Setters>
+                    </VisualState>
+                    <VisualState x:Name="PointerOverSelected">
+                      <VisualState.Setters>
+                        <Setter Target="Surface.Background" Value="{ThemeResource ListViewItemBackgroundSelectedPointerOver}" />
+                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundSelected}" />
+                        <Setter Target="Marker.Visibility" Value="Visible" />
+                      </VisualState.Setters>
+                    </VisualState>
+                    <VisualState x:Name="PressedSelected">
+                      <VisualState.Setters>
+                        <Setter Target="Surface.Background" Value="{ThemeResource ListViewItemBackgroundSelectedPressed}" />
+                        <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundSelected}" />
+                        <Setter Target="Marker.Visibility" Value="Visible" />
+                      </VisualState.Setters>
+                    </VisualState>
+                  </VisualStateGroup>
+                </VisualStateManager.VisualStateGroups>
+                <Border x:Name="Marker" Width="3" Height="16" CornerRadius="1.5" Visibility="Collapsed"
+                        HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
+                        Background="{ThemeResource ListViewItemSelectionIndicatorBrush}" />
+                <ContentPresenter x:Name="Body" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+              </Grid>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
       </Style>
     </ListView.ItemContainerStyle>
     <ListView.GroupStyle>
@@ -66,19 +130,22 @@
     </ListView.GroupStyle>
     <ListView.ItemTemplate>
       <DataTemplate x:DataType="local:BackstageChoice">
-        <Grid Padding="6,0" MinHeight="{x:Bind MinimumHeight}">
+        <Grid Padding="12,0">
           <Grid Width="32" HorizontalAlignment="Left" ColumnDefinitions="16,16" RowDefinitions="*,*"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
             <Border Grid.RowSpan="2" Width="1" Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.OuterRail}" />
             <Border Grid.RowSpan="2" Grid.Column="1" Width="1" Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.InnerRail}" />
-            <Border Grid.Column="{x:Bind ElbowColumn}" Margin="8,0,0,0" BorderThickness="1,0,0,1" CornerRadius="0,0,0,3"
-                    BorderBrush="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.HasElbow}" />
-            <Border Grid.Column="{x:Bind Row.Depth}" Grid.Row="1" Width="1" Margin="0,10,0,0"
+            <!-- Center every vertical slice in the same 16-DIP column, including the final half rail. -->
+            <Border Grid.Column="{x:Bind ElbowColumn}" Width="1" Background="{ThemeResource TextFillColorTertiaryBrush}"
+                    Visibility="{x:Bind EndsBranch}" />
+            <Border Grid.Column="{x:Bind ElbowColumn}" Grid.RowSpan="2" Height="1" Margin="8,0,3,0"
+                    Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.HasElbow}" />
+            <Border Grid.Column="{x:Bind Row.Depth}" Grid.Row="1" Width="1" Margin="0,11,0,0"
                     Background="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Row.StartsBranch}" />
           </Grid>
           <Grid Margin="{x:Bind Indent}" ColumnDefinitions="16,*,Auto,Auto">
             <FontIcon FontSize="16" local:ProgramIcon.Spec="{x:Bind Icon}" AutomationProperties.Name="{x:Bind ProgramName}" />
-            <StackPanel Grid.Column="1" Margin="6,3,0,3" VerticalAlignment="Center">
+            <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
               <TextBlock local:BackstageText.Label="{x:Bind Title}" Visibility="{x:Bind HasTitle}"
                          MaxLines="1" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
               <TextBlock local:BackstageText.Label="{x:Bind Caption}" FontSize="12" Margin="{x:Bind CaptionMargin}" Visibility="{x:Bind HasCaption}"
