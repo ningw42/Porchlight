@@ -78,11 +78,28 @@ function CheckTyping($route = 't74') {
     CheckTerminalFocus $route
     ExpectInput 0x4B ([byte][char]'k') $state.roots[$route]
 }
+function CheckNavigation([ushort[]]$chord, $space, $terminals, $route, $downs = 1) {
+    AuthorizeAttach $route
+    Press $chord -downs $downs
+    CheckScope core-local $space $terminals $route
+    CheckTyping $route
+}
 
 $Startup = 'Default'
 $CheckFocus = $true
-$defaultChord = 0xA2,0xA0,0x53 # Left Ctrl + Left Shift + S
-$visibilityChord = 0xA2,0xA0,0x42 # Ctrl+Shift+B
+$ctrlShift = 0xA2,0xA0 # Left Ctrl + Left Shift
+$ctrlShiftAlt = $ctrlShift + 0xA4 # Left Alt, not AltGr
+$newTabChord = $ctrlShift + [ConsoleKey]::T
+$nextTabChord = $ctrlShift + [ConsoleKey]::RightArrow
+$previousTabChord = $ctrlShift + [ConsoleKey]::LeftArrow
+$nextSpaceChord = $ctrlShift + [ConsoleKey]::DownArrow
+$previousSpaceChord = $ctrlShift + [ConsoleKey]::UpArrow
+$nextAgentChord = $ctrlShiftAlt + [ConsoleKey]::DownArrow
+$previousAgentChord = $ctrlShiftAlt + [ConsoleKey]::UpArrow
+$switchModeChord = $ctrlShift + [ConsoleKey]::S
+$visibilityChord = $ctrlShift + [ConsoleKey]::B
+$settingsChord = 0xA2,[ConsoleKey]::OemComma
+
 Invoke-SmokeFixture -BeforeConnect {
     $state.extraTargets = @{
         t76 = @{ address='t76'; name='work sibling'; state='live'; status=@{app='pi'; state='working'}; labels=@{'porchlight.space'='sp1'} }
@@ -90,39 +107,22 @@ Invoke-SmokeFixture -BeforeConnect {
     }
 } -Test {
     # This gateway doesn't offer creation. It rejects any unexpected terminal DATA.
-    Press 0xA2,0xA0,0x54 -downs 2 # Ctrl+Shift+T
+    Press $newTabChord -downs 2
     CheckTyping
-    AuthorizeAttach t76
-    Press 0xA2,0xA0,0x27 -downs 4 # Ctrl+Shift+Right
-    CheckScope core-local Work $localWork t76
-    CheckTyping t76
-    Press 0xA2,0xA0,0x25 # Ctrl+Shift+Left
-    CheckScope core-local Work $localWork t74
-    CheckTyping
-
-    AuthorizeAttach t75
-    Press 0xA2,0xA0,0x28 # Ctrl+Shift+Down
-    CheckScope core-local Personal $personal t75
-    CheckTyping t75
-    Press 0xA2,0xA0,0x26 # Ctrl+Shift+Up
-    CheckScope core-local Work $localWork t74
-    CheckTyping
-
-    Press 0xA2,0xA0,0xA4,0x28 # Ctrl+Shift+Left Alt+Down: first agent, not the next space
-    CheckScope core-local Work $localWork t76
-    CheckTyping t76
-    AuthorizeAttach t77
-    Press 0xA2,0xA0,0xA4,0x26 # Ctrl+Shift+Left Alt+Up: wrap to the last agent
-    CheckScope core-local Tools $tools t77
-    CheckTyping t77
+    CheckNavigation $nextTabChord Work $localWork t76 -downs 4
+    CheckNavigation $previousTabChord Work $localWork t74
+    CheckNavigation $nextSpaceChord Personal $personal t75
+    CheckNavigation $previousSpaceChord Work $localWork t74
+    CheckNavigation $nextAgentChord Work $localWork t76 # First agent, not the next space
+    CheckNavigation $previousAgentChord Tools $tools t77 # Wrap to the last agent
 }
 
 Invoke-SmokeFixture -Instant -Test {
     CheckTyping
-    Press $defaultChord
+    Press $switchModeChord
     CheckMode AgentsMode
     CheckTyping
-    Press $defaultChord -downs 4
+    Press $switchModeChord -downs 4
     CheckTyping # Fence the whole burst before testing the final selection.
     CheckMode SpacesMode
 
@@ -134,10 +134,10 @@ Invoke-SmokeFixture -Instant -Test {
     try {
         $tooltip = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ToolTip)
         [void](WaitFor 'live hover tooltip' { $root.FindFirst('Descendants', $tooltip) })
-        Press $defaultChord
+        Press $switchModeChord
         CheckMode AgentsMode
         CheckTyping
-        Press $defaultChord
+        Press $switchModeChord
         CheckMode SpacesMode
     } finally {
         [ShortcutInput]::Move($hwnd, $viewer.Id, $old, $true)
@@ -146,19 +146,19 @@ Invoke-SmokeFixture -Instant -Test {
     Press $visibilityChord -downs 2
     [void](WaitFor 'collapsed sidebar' { !(FindId SidebarMode) })
     CheckTyping
-    Press $defaultChord
+    Press $switchModeChord
     CheckTyping
     if ($toggle.Current.ToggleState -ne 'Off') { throw 'Shortcut expanded the sidebar' }
     Press $visibilityChord
     CheckMode AgentsMode
     CheckTyping
-    Press 0xA2,0xBC # Ctrl+comma
+    Press $settingsChord
     $settings = WaitForOpenSettings
     # Closing via UIA can overtake queued input. Fence it with a real Settings focus move.
     $category = WaitFor 'Appearance category' { FindId AppearanceCategory $settings }
     $category.SetFocus()
     [void](WaitFor 'keyboard focus on Settings navigation' { $category.Current.HasKeyboardFocus })
-    Press $defaultChord -window $settings
+    Press $switchModeChord -window $settings
     Press 0x09 -window $settings
     [void](WaitFor 'Tab moved focus inside Settings' { !$category.Current.HasKeyboardFocus })
     CloseSettings $settings
@@ -174,13 +174,13 @@ Invoke-SmokeFixture -BeforeConnect {
     $open = Pattern SpaceBackstage ([InvokePattern]::Pattern)
     $open.Invoke()
     [void](WaitFor 'picker search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
-    Press $defaultChord
+    Press $switchModeChord
     Press $visibilityChord
     Press 0x1B # Escape belongs to the picker
     [void](WaitFor 'picker closed' { !(FindId BackstageSearch) })
     CheckTerminalFocus t74
     CheckMode SpacesMode
-    Press $defaultChord
+    Press $switchModeChord
     CheckMode AgentsMode
     CheckTyping
     $open.Invoke()
@@ -188,7 +188,7 @@ Invoke-SmokeFixture -BeforeConnect {
     Press 0x0D
     $card = (WaitForTerminalText BackstageCard $root 'Fixture t85').DocumentRange.GetEnclosingElement()
     [void](WaitFor 'card focus' { $card.Current.HasKeyboardFocus -and $state.auxiliary.focusedAddress -ceq 't85' })
-    Press $defaultChord
+    Press $switchModeChord
     CheckMode SpacesMode
     if (!$card.Current.HasKeyboardFocus) { throw 'Shortcut stole focus from Backstage' }
     ExpectInput 0x4B ([byte][char]'k') $state.auxiliary
@@ -199,7 +199,7 @@ Invoke-SmokeFixture -Test {
     $button = FindId SidebarToggle
     $button.SetFocus()
     [void](WaitFor 'sidebar button focus without a terminal' { $button.Current.HasKeyboardFocus })
-    Press $defaultChord
+    Press $switchModeChord
     CheckMode AgentsMode
     if (!$button.Current.HasKeyboardFocus) { throw 'Shortcut moved keyboard focus' }
 }
@@ -208,7 +208,7 @@ $Startup = 'Default'
 $path = Join-Path ([IO.Path]::GetTempPath()) "porchlight-shortcuts-$([guid]::NewGuid()).toml"
 try {
     $bindings = [ordered]@{
-        'Ctrl+Shift+T' = 0xA2,0xA0,0x54
+        'Ctrl+Shift+T' = $newTabChord
         'Ctrl+Tab' = 0xA2,0x09
         'Ctrl+A' = 0xA2,0x41
         'Alt+1' = 0xA4,0x31
@@ -220,7 +220,7 @@ try {
         [IO.File]::WriteAllText($path, "[shortcuts]`nswitch_sidebar_mode = '$binding'`n")
         Invoke-SmokeFixture -SettingsPath $path -Test {
             # The old default now reaches the terminal as Ctrl+S (DC3).
-            ExpectInput $defaultChord 19
+            ExpectInput $switchModeChord 19
             CheckMode SpacesMode
             if ($binding -in 'Ctrl+Q','Ctrl+Alt+Q') {
                 ExpectInput 0xA2,0xA5,0x51 27,113 # AltGr+Q -> ESC q on the US keyboard layout

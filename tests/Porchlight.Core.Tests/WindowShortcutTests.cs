@@ -7,8 +7,8 @@ namespace Porchlight.Core.Tests;
 public class WindowShortcutTests
 {
     static readonly KeyGesture SwitchMode = new('S', RawKeyModifiers.LeftControl | RawKeyModifiers.Shift, false);
-    static readonly KeyGesture Visibility = SwitchMode with { VirtualKey = 'B' };
-    static readonly KeyGesture ControlComma = new(0xBC, RawKeyModifiers.LeftControl, false);
+    static readonly KeyGesture ToggleSidebar = SwitchMode with { VirtualKey = 'B' };
+    static readonly KeyGesture ControlComma = new((ushort)ShortcutKey.OemComma, RawKeyModifiers.LeftControl, false);
 
     [TestMethod]
     public void SharedBindingsMatchExplicitChoicesInTheInvokingWindowOnly()
@@ -32,7 +32,7 @@ public class WindowShortcutTests
         CollectionAssert.AreEqual(new[] { "capture", "Agents", "restore", "capture", "Spaces", "restore" }, first.Events);
         CollectionAssert.AreEqual(first.Events, second.Events);
 
-        Assert.AreEqual(KeyDisposition.Consumed, rightKeys.HandleKey(Visibility));
+        Assert.AreEqual(KeyDisposition.Consumed, rightKeys.HandleKey(ToggleSidebar));
         Assert.IsTrue(first.IsSidebarOpen);
         Assert.IsFalse(second.IsSidebarOpen);
     }
@@ -47,11 +47,10 @@ public class WindowShortcutTests
     public void SidebarShortcutsPreserveFocusAndRevealTheModeChosenWhileCollapsed()
     {
         var (ui, shortcuts) = WithDefaultBindings();
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(Visibility));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(Visibility with { IsRepeat = true }));
+        shortcuts.AssertPressAndRepeatConsumed(ToggleSidebar);
         Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(SwitchMode));
         Assert.IsFalse(ui.IsSidebarOpen);
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(Visibility));
+        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(ToggleSidebar));
         Assert.IsTrue(ui.IsSidebarOpen);
         Assert.AreEqual(SidebarMode.Agents, ui.CurrentSidebarMode);
         CollectionAssert.AreEqual(new[] { "capture", "hide", "restore", "capture", "Agents", "restore",
@@ -63,7 +62,7 @@ public class WindowShortcutTests
     {
         var (ui, shortcuts) = WithDefaultBindings();
         ui.IsClosing = true;
-        foreach (var key in new[] { SwitchMode, Visibility, ControlComma })
+        foreach (var key in new[] { SwitchMode, ToggleSidebar, ControlComma })
             Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(key));
         Assert.IsEmpty(ui.Events);
     }
@@ -104,8 +103,7 @@ public class WindowShortcutTests
     {
         var (ui, shortcuts) = WithDefaultBindings();
         var rightControl = SwitchMode with { Modifiers = RawKeyModifiers.RightControl | RawKeyModifiers.Shift };
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(rightControl));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(rightControl with { IsRepeat = true }));
+        shortcuts.AssertPressAndRepeatConsumed(rightControl);
         Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(rightControl with { VirtualKey = 'E', IsRepeat = true }));
         CollectionAssert.AreEqual(new[] { "capture", "Agents", "restore" }, ui.Events);
     }
@@ -139,8 +137,7 @@ public class WindowShortcutTests
         Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(ControlComma));
         Assert.IsEmpty(ui.Events);
         ui.SettingsReady = true;
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(ControlComma));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(ControlComma with { IsRepeat = true }));
+        shortcuts.AssertPressAndRepeatConsumed(ControlComma);
         Assert.AreEqual("settings", ui.Events.Single());
     }
 
@@ -152,9 +149,8 @@ public class WindowShortcutTests
         var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
         var ui = new RecordingWindowUI();
         var shortcuts = new WindowShortcuts(ui.CreateOperations(), settings.Shortcuts);
-        Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(Visibility));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(ControlComma));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(ControlComma with { IsRepeat = true }));
+        Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(ToggleSidebar));
+        shortcuts.AssertPressAndRepeatConsumed(ControlComma);
         Assert.IsFalse(ui.IsSidebarOpen);
 
         settings.ResetShortcut(ShortcutActions.ToggleSidebar);
@@ -164,5 +160,17 @@ public class WindowShortcutTests
         CollectionAssert.AreEqual(new[] { "capture", "hide", "restore" }, ui.Events);
         await store.FlushAsync();
         Assert.AreEqual("[shortcuts]\nopen_settings = 'none'\n", await File.ReadAllTextAsync(temp.Root.SettingsPath));
+    }
+}
+
+static class ShortcutAssertions
+{
+    public static void AssertPressAndRepeatConsumed(this WindowShortcuts shortcuts, RawKeyModifiers modifiers, ShortcutKey key) =>
+        shortcuts.AssertPressAndRepeatConsumed(new((ushort)key, modifiers, false));
+
+    public static void AssertPressAndRepeatConsumed(this WindowShortcuts shortcuts, KeyGesture press)
+    {
+        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(press));
+        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(press with { IsRepeat = true }));
     }
 }

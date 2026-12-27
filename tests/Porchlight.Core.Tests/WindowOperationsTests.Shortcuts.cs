@@ -11,13 +11,6 @@ public partial class WindowOperationsTests
     static WindowShortcuts DefaultShortcuts(WindowOperations operations) =>
         new(operations, ShortcutMap.Resolve(ShortcutSettings.Defaults));
 
-    static void Hold(WindowShortcuts shortcuts, ShortcutKey key, RawKeyModifiers modifiers = CtrlShift)
-    {
-        var press = new KeyGesture((ushort)key, modifiers, false);
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(press));
-        Assert.AreEqual(KeyDisposition.Consumed, shortcuts.HandleKey(press with { IsRepeat = true }));
-    }
-
     [TestMethod]
     public void NewSpaceShortcutUsesTheCurrentAgentsOwnerNotItsExecutionMachine()
     {
@@ -29,7 +22,7 @@ public partial class WindowOperationsTests
         var shortcuts = DefaultShortcuts(operations);
         operations.SelectNextAgent(); // Right runs on Home in a space owned by Remote.
 
-        Hold(shortcuts, ShortcutKey.N);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.N);
 
         var request = mux.Requests.Single();
         Assert.AreEqual(Remote, request.Machine);
@@ -49,10 +42,10 @@ public partial class WindowOperationsTests
             [new(WorkSession, Home, "")], [], []));
         selection.Refresh();
         Assert.AreEqual(Remote, selection.Machine);
-        Hold(shortcuts, ShortcutKey.N);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.N);
 
         selection.EnterSpace(null);
-        Hold(shortcuts, ShortcutKey.N);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.N);
         Assert.IsTrue(operations.CanCreateSpace(Home));
         Assert.IsEmpty(mux.Requests);
         Assert.IsEmpty(ui.Events);
@@ -70,17 +63,17 @@ public partial class WindowOperationsTests
         var ui = new RecordingWindowUI();
         var shortcuts = new WindowShortcuts(ui.CreateOperations(selection), settings.Shortcuts);
 
-        Hold(shortcuts, ShortcutKey.T);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.T);
         Assert.AreEqual(SidebarMode.Agents, ui.CurrentSidebarMode);
         Assert.IsEmpty(mux.Requests);
         Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(new('S', CtrlShift, false)));
 
         settings.ResetShortcut(ShortcutActions.SwitchSidebarMode);
         shortcuts.ApplyBindings(settings.Shortcuts);
-        Hold(shortcuts, ShortcutKey.S);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.S);
         Assert.AreEqual(SidebarMode.Spaces, ui.CurrentSidebarMode);
         selection.FocusPane(Right);
-        Hold(shortcuts, ShortcutKey.T);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.T);
         var request = mux.Requests.Single();
         Assert.AreEqual(Lab, request.Space);
         Assert.AreEqual(Right, request.Hint);
@@ -124,7 +117,7 @@ public partial class WindowOperationsTests
         Assert.AreEqual(WorkSession, selection.Focus);
         Assert.IsEmpty(ui.Events);
 
-        Hold(shortcuts, key, CtrlShift | RawKeyModifiers.LeftAlt);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift | RawKeyModifiers.LeftAlt, key);
         Assert.AreEqual(key == ShortcutKey.Up ? Left : Right, selection.Focus);
     }
 }

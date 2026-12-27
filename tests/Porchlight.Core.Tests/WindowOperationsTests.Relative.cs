@@ -141,19 +141,19 @@ public partial class WindowOperationsTests
 
         var shortcuts = DefaultShortcuts(operations);
         var key = previous ? ShortcutKey.Left : ShortcutKey.Right;
-        Hold(shortcuts, key);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, key);
         Assert.AreEqual(previous ? Build : Shell, selection.Tab);
-        Hold(shortcuts, key);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, key);
         Assert.AreEqual(previous ? Shell : Build, selection.Tab);
 
         operations.DeselectSpace(new(Remote, Lab));
         ui.Events.Clear();
-        Hold(shortcuts, ShortcutKey.Right);
-        Hold(shortcuts, ShortcutKey.Left);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.Right);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.Left);
         Assert.IsEmpty(ui.Events);
         Assert.IsNull(selection.Space);
 
-        Hold(shortcuts, previous ? ShortcutKey.Up : ShortcutKey.Down);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, previous ? ShortcutKey.Up : ShortcutKey.Down);
         Assert.AreEqual(previous ? Work : Lab, selection.Space);
     }
 
