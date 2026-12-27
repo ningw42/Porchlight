@@ -25,7 +25,8 @@
 # Window navigation
 
 - Drive each window’s `WindowSelection` only from multiplexer snapshots. Remember tabs by space and focused pane sessions by tab, scoped to the owning machine. A new machine incarnation forgets both.
-- Resolve next/previous from the observed strip or global space order (including collapsed groups), then call the exact operation. Only explicit targets can reselect; a relative no-op preserves launch handoff and Backstage.
+- Resolve next/previous from the observed tab strip, global space order or agent roster (including collapsed groups), then call the exact operation. Only explicit targets can reselect; a relative no-op preserves launch handoff and Backstage.
+- Anchor agent navigation on the focused session. If absent from the roster, enter at the requested end. Follow the resolved session’s current placement even if it stops reporting.
 - Wait on the pinned launch target, not unrelated machines. An exact miss never chooses a substitute. Browse enters the scope without a pane or card.
 - Suspend the destination across drops. Renew a terminal view across a coalesced reconnect. A live timeout fallback ends recovery: follow its placement without redirecting input. Navigation supersedes recovery.
 - Fold every cursor revision on the window thread. Stamp create, close and reconnect replies with the current revision, apply them after that revision and evaluate deadlines last. Invalidation, timers and replies only wake the window.

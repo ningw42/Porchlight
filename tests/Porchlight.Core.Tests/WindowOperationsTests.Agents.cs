@@ -55,35 +55,39 @@ public partial class WindowOperationsTests
         Assert.AreEqual(previous ? Right : Left, selection.Focus);
     }
 
-    [TestMethod, DataRow(false), DataRow(true)]
-    public void RelativeAgentMatchesExactPaneSelectionAcrossMachinesAndWithinASplit(bool fromSibling)
+    [TestMethod]
+    public void RelativeAgentMatchesExactPaneSelectionAcrossMachinesBeforeUncovering() =>
+        AssertAgentHandoff(WorkSession, static window => window.SelectNextAgent(),
+            static () => new() { Card = new(), ReadyPane = Right, Machines = { [Remote] = false } },
+            ["apply", "dismiss", "focus leaf", "other:9 True"]);
+
+    [TestMethod]
+    public void RelativeAgentMatchesExactPaneSelectionWithinASplit() =>
+        AssertAgentHandoff(Left, static window => window.SelectPreviousAgent(),
+            static () => new() { ReadyPane = Right }, ["apply", "focus leaf"]);
+
+    static void AssertAgentHandoff(TerminalSessionId from, Action<WindowOperations> selectRelative,
+        Func<RecordingWindowUI> createUI, string[] expectedEvents)
     {
         var mux = NavigationCatalog();
         PublishAgents(mux, (WorkSession, AgentStatus.NeedsInput), (Right, AgentStatus.Done), (Left, AgentStatus.Done));
         using var exact = OpenSelection(mux);
         using var relative = OpenSelection(mux);
-        var exactUI = Prepare(exact);
-        var relativeUI = Prepare(relative);
-        var operations = relativeUI.CreateOperations(relative);
+        exact.FocusPane(from);
+        relative.FocusPane(from);
+        var exactUI = createUI();
+        var relativeUI = createUI();
 
         exactUI.CreateOperations(exact).SelectPane(Right);
-        if (fromSibling) operations.SelectPreviousAgent();
-        else operations.SelectNextAgent();
+        selectRelative(relativeUI.CreateOperations(relative));
 
         Assert.AreEqual(Remote, relative.Machine);
         Assert.AreEqual(Lab, relative.Space);
         Assert.AreEqual(Build, relative.Tab);
         Assert.AreEqual(Right, relative.Focus);
         Assert.AreEqual(exactUI.Changes.Single(), relativeUI.Changes.Single());
-        CollectionAssert.AreEqual(fromSibling ? new[] { "apply", "focus leaf" }
-            : new[] { "apply", "dismiss", "focus leaf", "other:9 True" }, relativeUI.Events);
+        CollectionAssert.AreEqual(expectedEvents, relativeUI.Events);
         CollectionAssert.AreEqual(exactUI.Events, relativeUI.Events);
-
-        RecordingWindowUI Prepare(WindowSelection selection)
-        {
-            if (fromSibling) selection.FocusPane(Left);
-            return new() { Card = fromSibling ? null : new(), ReadyPane = Right, Machines = { [Remote] = fromSibling } };
-        }
     }
 
     [TestMethod]
@@ -111,8 +115,8 @@ public partial class WindowOperationsTests
         Assert.AreEqual(WorkSession, first.Focus);
     }
 
-    [TestMethod]
-    public void RelativeAgentFollowsTheResolvedSessionEvenIfItMovesAndStopsReporting()
+    [TestMethod, DataRow(false), DataRow(true)]
+    public void RelativeAgentFollowsTheMovedSessionThenEntersTheRemainingSingleton(bool previous)
     {
         var mux = NavigationCatalog();
         PublishAgents(mux, (WorkSession, AgentStatus.Done), (Prompt, AgentStatus.Working), (Right, AgentStatus.Idle));
@@ -132,7 +136,8 @@ public partial class WindowOperationsTests
         Assert.AreEqual(Prompt, selection.Focus);
         Assert.AreSame(mux.CurrentSnapshot, ui.Changes.Single().Snapshot);
 
-        operations.SelectNextAgent();
+        if (previous) operations.SelectPreviousAgent();
+        else operations.SelectNextAgent();
         Assert.AreEqual(Left, selection.Focus);
     }
 
