@@ -342,10 +342,22 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         $mask = CaptureRectGlyphMask $hwnd (TabIconRect $tab)
         if ($mask.Owned -and $mask.Ink -gt 0 -and $mask.Ink -lt $mask.MaskLength) { $mask.Hash }
     }
+    # UIA can expose the tab while its first nonblank frames are still changing.
+    # As with Settings glyphs, require three identical owned samples for a reference.
+    function ReferenceMask($label, $differentFrom = $null) {
+        $sample = @{ hash = $null; stable = 0 }
+        WaitFor "stable $label glyph" {
+            $hash = TabMask
+            if (!$hash -or $hash -eq $differentFrom) { $sample.stable = 0; return }
+            if ($hash -eq $sample.hash) { $sample.stable++ } else { $sample.stable = 1 }
+            $sample.hash = $hash
+            if ($sample.stable -ge 3) { $hash }
+        }
+    }
     WithTopMostOnScreen $hwnd {
-        $program = WaitFor 'canonical program' { TabMask }
+        $program = ReferenceMask 'canonical program'
         Step agent-reference
-        $agent = WaitFor 'distinct canonical agent' { $hash = TabMask; if ($hash -ne $program) { $hash } }
+        $agent = ReferenceMask 'distinct canonical agent' $program
         Step unknown-program
         [void](WaitFor 'unknown terminal uses program glyph' { (TabMask) -eq $program })
         Step unknown-agent
