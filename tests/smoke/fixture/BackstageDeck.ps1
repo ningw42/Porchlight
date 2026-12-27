@@ -1,17 +1,6 @@
 using namespace System.Windows.Automation
 
-function Results($list = (FindId Results)) {
-    if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
-}
-
-function PickerHeightMatches($pixels, $dips) {
-    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    $textScale = (Get-ItemProperty 'HKCU:\Software\Microsoft\Accessibility' -ErrorAction SilentlyContinue).TextScaleFactor
-    if ($textScale -le 100) { return [Math]::Abs($pixels - $dips * $scale) -le 1 }
-    # At large text sizes two lines must grow; smaller increases can fit the existing minimum.
-    if ($textScale -ge 125 -and $dips -eq 40) { return $pixels -gt $dips * $scale + 1 }
-    $pixels -ge $dips * $scale - 1
-}
+. "$PSScriptRoot/ThemePixels.ps1"
 
 # The numeral is visible text, but not a second action or announcement in the control view.
 function DeckNumeral($button) { [TreeWalker]::RawViewWalker.GetFirstChild($button) }
@@ -50,10 +39,6 @@ function CheckDeck($button, $scope, $count, $height = 30) {
     })
 }
 
-function DeckColorDelta([Drawing.Color]$a, [Drawing.Color]$b) {
-    [Math]::Max([Math]::Abs($a.R - $b.R), [Math]::Max([Math]::Abs($a.G - $b.G), [Math]::Abs($a.B - $b.B)))
-}
-
 function CheckDeckAppearance($button, [bool]$active, $theme) {
     Add-Type -AssemblyName PresentationFramework
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
@@ -87,23 +72,23 @@ function CheckDeckAppearance($button, [bool]$active, $theme) {
         if ($active -and $contrast) {
             if ($rear.ToArgb() -ne [Drawing.SystemColors]::Highlight.ToArgb() -or
                 $front.ToArgb() -ne [Drawing.SystemColors]::HighlightText.ToArgb()) { return }
-        } elseif ((DeckColorDelta $rear $surface) -lt 24 -or (DeckColorDelta $front $surface) -lt 50) { return }
-        if ((DeckColorDelta (Pixel 0 ($halfHeight - 0.5)) $front) -gt 12) { return }
+        } elseif ((RgbDelta $rear $surface) -lt 24 -or (RgbDelta $front $surface) -lt 50) { return }
+        if ((RgbDelta (Pixel 0 ($halfHeight - 0.5)) $front) -gt 12) { return }
         if ($theme -and !$contrast -and (($surface.GetBrightness() -gt 0.5) -ne ($theme -eq 'Light'))) { return }
         if (!$active) {
             # Two clear DIPs between the outlines on both axes. The covered right edge
             # of the rear window must also disappear inside the single-digit face.
-            if (!$contrast -and (DeckColorDelta $front $surface) -le (DeckColorDelta $rear $surface)) { return }
-            if ((DeckColorDelta (Pixel (-$halfWidth - 2.5) 0) $surface) -lt 24) { return }
+            if (!$contrast -and (RgbDelta $front $surface) -le (RgbDelta $rear $surface)) { return }
+            if ((RgbDelta (Pixel (-$halfWidth - 2.5) 0) $surface) -lt 24) { return }
             foreach ($point in @($inside, $gap, (Pixel (-$halfWidth - 1) 0))) {
-                if ((DeckColorDelta $point $surface) -gt 5) { return }
+                if ((RgbDelta $point $surface) -gt 5) { return }
             }
-            if ($halfWidth -eq 8 -and (DeckColorDelta (Pixel 4.5 0) $surface) -gt 5) { return }
+            if ($halfWidth -eq 8 -and (RgbDelta (Pixel 4.5 0) $surface) -gt 5) { return }
         } elseif ($contrast) {
             if ($inside.ToArgb() -ne [Drawing.SystemColors]::Highlight.ToArgb()) { return }
         } else {
             # Only the tint, never the rear fill, may show behind the number.
-            if ((DeckColorDelta $gap $rear) -gt 8) { return }
+            if ((RgbDelta $gap $rear) -gt 8) { return }
             foreach ($channel in 'R','G','B') {
                 $tint = 0.9 * $surface.$channel + 0.1 * $rear.$channel
                 if ([Math]::Abs($inside.$channel - $tint) -gt 5) { return }
@@ -115,21 +100,21 @@ function CheckDeckAppearance($button, [bool]$active, $theme) {
             # Bracket the exposed right edge above the face. A missing 1-DIP move paints the outer probe.
             $y = -$halfHeight - 1.5
             $edge = -4 + ($halfWidth + ($y + 4) * $sin) / $cos
-            $inner = DeckColorDelta (Pixel ($edge - 0.5) $y) $rear
-            $outer = DeckColorDelta (Pixel ($edge + 0.5) $y) $surface
+            $inner = RgbDelta (Pixel ($edge - 0.5) $y) $rear
+            $outer = RgbDelta (Pixel ($edge + 0.5) $y) $surface
             $capture.Last += ", right edge deltas $inner/$outer"
-            if ([Math]::Max($inner, $outer) -gt (DeckColorDelta $rear $surface) / 2) { return }
+            if ([Math]::Max($inner, $outer) -gt (RgbDelta $rear $surface) / 2) { return }
 
             # Rotate the center of the 2-DIP corner arc, then step up one radius to its highest point.
             $tipX = -4 + ($halfWidth - 2) * $cos - ($halfHeight - 2) * $sin
             $tipY = -4 - ($halfWidth - 2) * $sin - ($halfHeight - 2) * $cos - 2
             $clearance = $cy + $tipY * $scale
             $capture.Last += ", corner clearance $clearance px"
-            if ($clearance -lt 0 -or (DeckColorDelta (Pixel $tipX ($tipY + 0.75)) $surface) -lt 24) { return }
+            if ($clearance -lt 0 -or (RgbDelta (Pixel $tipX ($tipY + 0.75)) $surface) -lt 24) { return }
         }
         # At (-4,-4) and -12 degrees the top edge crosses this scanline near x=-2.
-        $left = DeckColorDelta (Pixel -7 (-$halfHeight - 4.5)) $surface
-        $right = DeckColorDelta (Pixel 0 (-$halfHeight - 4.5)) $surface
+        $left = RgbDelta (Pixel -7 (-$halfHeight - 4.5)) $surface
+        $right = RgbDelta (Pixel 0 (-$halfHeight - 4.5)) $surface
         $capture.Last += ", raised edge deltas $left/$right"
         $left -lt 24 -and (($right -gt 24) -eq $fanned)
     })

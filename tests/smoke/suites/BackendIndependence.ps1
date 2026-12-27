@@ -1,11 +1,9 @@
 using namespace System.IO.Pipes
 using namespace System.Windows.Automation
 
-. "$PSScriptRoot/../fixture/BackstageDeck.ps1"
 . "$PSScriptRoot/../fixture/BackstagePicker.ps1"
 . "$PSScriptRoot/../fixture/NotificationLog.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
-. "$PSScriptRoot/../fixture/ThemePixels.ps1"
 
 # A shipping executable launched without an explicit gateway could discover a live core.
 if (Test-Path -LiteralPath (Join-Path (Split-Path $exePath) 'Porchlight.Multiplexer.HerdrCore.dll')) {
@@ -233,6 +231,8 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -SettingsLines '[appearance
 
 Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
     Step family
+    # Use the same work-area-clamped size on opening and restoring, not the launch default.
+    ResizeFixtureInDips 920 620
     [void](WaitFor 'complete family' { (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 34' })
     InvokeButton SpaceBackstage
     [void](WaitFor 'search focus' { (FindId BackstageSearch).Current.HasKeyboardFocus })
@@ -267,8 +267,13 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         $bounds = $list.Current.BoundingRectangle
         $first = @(Results $list)[0].Current.BoundingRectangle
         $header = $first.Top - $bounds.Top
-        $capture.Last = "list $bounds, heading $header, first $first"
-        $count = [Math]::Floor((440 * $scale - (FindId BackstageSearch).Current.BoundingRectangle.Height - 4 * $scale - $header) / $first.Height)
+        $field = FindId BackstageSearch
+        $searchBounds = $field.Current.BoundingRectangle
+        $frame = PickerFrame $field
+        $bottomInset = $searchBounds.Top - $frame.Top
+        $available = (GetWindowFrameGeometry $hwnd).Client.Bottom - $searchBounds.Top - $bottomInset
+        $capture.Last = "list $bounds, heading $header, first $first, available $available"
+        $count = [Math]::Floor(([Math]::Min(440 * $scale, $available) - $searchBounds.Height - 4 * $scale - $header) / $first.Height)
         (PickerHeightMatches $header 20) -and [Math]::Abs($bounds.Height - $header - $count * $first.Height) -le 1
     })
     CheckPickerPaint (Highlighted) 0
@@ -300,7 +305,8 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         (Highlighted).Current.Name -like 'Task 11, ref 11,*' -and
             [Math]::Abs((Highlighted).Current.BoundingRectangle.Height - $rowHeight) -le 1
     })
-    ResizeFixtureInDips 920 412
+    $shorter = [Math]::Min(412.0, (GetWindowFrameGeometry $hwnd).Window.Height / $scale - 2 * $rowHeight / $scale)
+    ResizeFixtureInDips 920 $shorter
     [void](WaitForWithDetail 'shorter whole rows viewport with the same search and selection' {
         param($capture)
         $field = FindId BackstageSearch
@@ -314,6 +320,41 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
             $target.Current.Name -like 'Task 11, ref 11,*' -and [Math]::Abs($target.Current.BoundingRectangle.Height - $rowHeight) -le 1 -and
             [Math]::Abs([Math]::IEEERemainder($bounds.Height - $headerHeight, $rowHeight)) -le 1
     })
+    # Below the deck, allow a row but only half a heading. A live heading then requires side placement.
+    $window = GetWindowFrameGeometry $hwnd
+    $frame = PickerFrame (FindId BackstageSearch)
+    $short = ($frame.Top - $window.Window.Top + $frame.Height - (FindId Results).Current.BoundingRectangle.Height + $rowHeight + $headerHeight / 2 + $window.Insets.Bottom) / $scale
+    Step flat-family
+    [void](WaitFor 'family is flat' { [Math]::Abs([Math]::IEEERemainder((FindId Results).Current.BoundingRectangle.Height, $rowHeight)) -le 1 })
+    ResizeFixtureInDips 920 $short
+    [void](WaitFor 'one flat row below the deck' {
+        $list = FindId Results
+        $field = FindId BackstageSearch
+        $field -and $field.Current.HasKeyboardFocus -and $field.Current.BoundingRectangle.Top -gt (FindId SpaceBackstage).Current.BoundingRectangle.Bottom -and
+            [Math]::Abs($list.Current.BoundingRectangle.Height - $rowHeight) -le 1
+    })
+    Step grouped-family
+    [void](WaitFor 'live heading moves the retained result beside the deck' {
+        $field = FindId BackstageSearch
+        $list = FindId Results
+        $field -and $field.Current.HasKeyboardFocus -and $field.Current.BoundingRectangle.Right -lt (FindId SpaceBackstage).Current.BoundingRectangle.Left -and
+            $list.Current.BoundingRectangle.Height -ge $rowHeight + $headerHeight - 1 -and (Highlighted).Current.Name -like 'Task 11, ref 11,*' -and
+            $field.GetCurrentPattern([ValuePattern]::Pattern).Current.Value -ceq 'ref'
+    })
+    # Return to the original size before WinUI has necessarily raised Flyout.Closed.
+    $window = (GetWindowFrameGeometry $hwnd).Window
+    foreach ($height in ($window.Height - 12), $window.Height) {
+        # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, [IntPtr]::Zero, 0, 0, $window.Width, $height, 0x0016)) {
+            throw 'Could not resize the picker fixture'
+        }
+    }
+    [void](WaitFor 'resize bounce keeps the picker and selected session' {
+        $list = FindId Results
+        $field = FindId BackstageSearch
+        $list -and $field.Current.HasKeyboardFocus -and $field.GetCurrentPattern([ValuePattern]::Pattern).Current.Value -ceq 'ref' -and
+            (Highlighted).Current.Name -like 'Task 11, ref 11,*'
+    })
     ResizeFixtureInDips 920 95
     [void](WaitFor 'results remain scrollable when no complete first group fits' {
         $list = FindId Results
@@ -326,10 +367,25 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
         $list = FindId Results
         (Highlighted).Current.Name -like 'Task 12, ref 12,*' -and !(Highlighted).Current.BoundingRectangle.IsEmpty
     })
+    ResizeFixtureInDips 920 56
+    [void](WaitFor 'search and scrolling remain reachable even below the normal pinned height' {
+        $list = FindId Results
+        $field = (FindId BackstageSearch).Current.BoundingRectangle
+        if (!$field -or !$list) { return }
+        $bounds = $list.Current.BoundingRectangle
+        !$field.IsEmpty -and !$bounds.IsEmpty -and $field.Bottom -le $bounds.Top -and
+            $bounds.Bottom -le (GetWindowFrameGeometry $hwnd).Client.Bottom -and
+            $list.GetCurrentPattern([ScrollPattern]::Pattern).Current.VerticallyScrollable
+    })
+    SendFixtureKey $root UpArrow
+    [void](WaitFor 'previous session reachable below pinned height' {
+        $list = FindId Results
+        (Highlighted).Current.Name -like 'Task 11, ref 11,*' -and !(Highlighted).Current.BoundingRectangle.IsEmpty
+    })
     ResizeFixtureInDips 920 620
     [void](WaitFor 'restored viewport retains keyboard selection' {
         $list = FindId Results
-        $list.Current.BoundingRectangle.Height -eq $initial.Height -and (Highlighted).Current.Name -like 'Task 12, ref 12,*'
+        [Math]::Abs($list.Current.BoundingRectangle.Height - $initial.Height) -le 1 -and (Highlighted).Current.Name -like 'Task 11, ref 11,*'
     })
     $list = FindId Results
     $search = Pattern BackstageSearch ([ValuePattern]::Pattern)

@@ -1,5 +1,20 @@
 using namespace System.Windows.Automation
 
+. "$PSScriptRoot/ThemePixels.ps1"
+
+function Results($list = (FindId Results)) {
+    if ($list) { $list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::ListItem)) }
+}
+
+function PickerHeightMatches($pixels, $dips) {
+    $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
+    $textScale = (Get-ItemProperty 'HKCU:\Software\Microsoft\Accessibility' -ErrorAction SilentlyContinue).TextScaleFactor
+    if ($textScale -le 100) { return [Math]::Abs($pixels - $dips * $scale) -le 1 }
+    # At large text sizes two lines must grow; smaller increases can fit the existing minimum.
+    if ($textScale -ge 125 -and $dips -eq 40) { return $pixels -gt $dips * $scale + 1 }
+    $pixels -ge $dips * $scale - 1
+}
+
 function PickerFrame($field) {
     $element = [TreeWalker]::RawViewWalker.GetParent($field)
     while ($element -and $element.Current.ProcessId -eq $viewer.Id) {
@@ -21,7 +36,7 @@ function CheckSearchGlyph {
         for ($i = 0; $i -lt $sample.Pixels.Length; ++$i) {
             $x = $i % $rect.Width
             $paper = [Drawing.Color]::FromArgb($sample.Pixels[$i - $x])
-            if ((DeckColorDelta $paper ([Drawing.Color]::FromArgb($sample.Pixels[$i]))) -gt 40) {
+            if ((RgbDelta $paper ([Drawing.Color]::FromArgb($sample.Pixels[$i]))) -gt 40) {
                 $left = [Math]::Min($left, $x)
                 $right = [Math]::Max($right, $x + 1)
             }
@@ -65,23 +80,23 @@ function CheckPickerPaint($item, [int]$depth, [switch]$Last) {
         $y = $row.Top + 8 * $scale
         $bottom = if ($Last) { $list.Bottom } else { $row.Bottom }
         $edges = @(
-            (DeckColorDelta (Pixel $search.Left $y) (Pixel ($search.Left - 2) $y))
-            (DeckColorDelta (Pixel ($search.Right - 1) $y) (Pixel ($search.Right + 1) $y))
-            (DeckColorDelta (Pixel $x $row.Top) (Pixel $x ($row.Top - 2)))
-            (DeckColorDelta (Pixel $x ($bottom - 1)) (Pixel $x ($bottom + 1)))
+            (RgbDelta (Pixel $search.Left $y) (Pixel ($search.Left - 2) $y))
+            (RgbDelta (Pixel ($search.Right - 1) $y) (Pixel ($search.Right + 1) $y))
+            (RgbDelta (Pixel $x $row.Top) (Pixel $x ($row.Top - 2)))
+            (RgbDelta (Pixel $x ($bottom - 1)) (Pixel $x ($bottom + 1)))
         )
         $capture.Last += ", painted edge deltas $edges"
         if (($edges | Measure-Object -Minimum).Minimum -lt 5) { return }
         $marker = Pixel $search.Left $cy
         $fill = Pixel $x $cy
-        if ((DeckColorDelta $marker $fill) -lt 20) { return }
+        if ((RgbDelta $marker $fill) -lt 20) { return }
         $bar = 0
-        while ($bar -lt 6 * $scale -and (DeckColorDelta $marker (Pixel ($search.Left + $bar) $cy)) -le 8) { ++$bar }
-        if ([Math]::Abs($bar - 3 * $scale) -gt 0.51 -or (DeckColorDelta $fill (Pixel ($search.Left + $bar) $cy)) -gt 8) { return }
+        while ($bar -lt 6 * $scale -and (RgbDelta $marker (Pixel ($search.Left + $bar) $cy)) -le 8) { ++$bar }
+        if ([Math]::Abs($bar - 3 * $scale) -gt 0.51 -or (RgbDelta $fill (Pixel ($search.Left + $bar) $cy)) -gt 8) { return }
         foreach ($side in -1,1) {
             $mid = $search.Left + [Math]::Floor(1.5 * $scale)
-            if ((DeckColorDelta $marker (Pixel $mid ($cy + $side * 7 * $scale))) -gt 8 -or
-                (DeckColorDelta $fill (Pixel $mid ($cy + $side * 9 * $scale))) -gt 8) { return }
+            if ((RgbDelta $marker (Pixel $mid ($cy + $side * 7 * $scale))) -gt 8 -or
+                (RgbDelta $fill (Pixel $mid ($cy + $side * 9 * $scale))) -gt 8) { return }
         }
         [Math]::Abs($icon.Left - $search.Left - (12 + 16 * $depth) * $scale) -le 1 -and
             [Math]::Abs($cy - ($row.Top + $row.Bottom) / 2) -le 1
@@ -101,11 +116,11 @@ function CheckPickerBranch($parent, $child, [switch]$Last) {
         if (!$sample.Owned) { $capture.Last = $sample.Reason; return }
         function Stroke($y, $x) {
             $offset = ($y - $rect.Top) * $rect.Width
-            (DeckColorDelta ([Drawing.Color]::FromArgb($sample.Pixels[$offset])) (
+            (RgbDelta ([Drawing.Color]::FromArgb($sample.Pixels[$offset])) (
                 [Drawing.Color]::FromArgb($sample.Pixels[$offset + $x - $rect.Left]))) -gt 24
         }
         $first = [int][Math]::Floor($from.Bottom + 3 * $scale)
-        $turn = [int][Math]::Round($mid - $scale / 2)
+        $turn = [int][Math]::Floor($mid - $scale / 2)
         # A centered odd-pixel stroke can snap either way, but every slice must agree.
         $ink = @((($rect.Left + 1)..($rect.Right - 1)) | Where-Object { Stroke ($first + 2) $_ })
         $left = $ink[0]
@@ -114,6 +129,9 @@ function CheckPickerBranch($parent, $child, [switch]$Last) {
         if (!$width -or [Math]::Abs($width - $scale) -gt 0.51 -or [Math]::Abs($left + $width / 2 - $axis) -gt 0.51) { return }
         if (!(Stroke $first $left)) { ++$first }
         if ([Math]::Abs($first - $from.Bottom - 3 * $scale) -gt 0.51) { return }
+        # Find the snapped arm at the child's midpoint before checking both sides of the join.
+        if (!(Stroke $turn ($left + $width))) { ++$turn }
+        if ([Math]::Abs($turn + $width / 2 - $mid) -gt 0.51) { return }
         # Compare every scanline through the row boundary, including a continuing sibling rail.
         for ($y = $first - 1; $y -lt $turn; ++$y) {
             $capture.Last = "parent $from, child $to, axis $axis at scanline $y"
@@ -122,17 +140,17 @@ function CheckPickerBranch($parent, $child, [switch]$Last) {
                 if ((Stroke $y $x) -ne ($y -ge $first)) { return }
             }
         }
-        if ($Last) {
-            for ($x = $left; $x -lt $left + $width; ++$x) {
-                if ((Stroke ($turn + $width + 1) $x) -or ($scale -eq 2 -and !(Stroke ($turn + 1) $x))) { return }
-            }
-        }
         $end = $to.Left - 3 * $scale
-        $capture.Last += ", turn $turn to $end"
-        foreach ($y in $turn,($turn + 1)) {
-            $x = $left + $width
+        $capture.Last += ", turn $turn to $end, stroke width $width"
+        for ($y = $turn; $y -lt $turn + $width; ++$y) {
+            if (Stroke $y ($left - 1)) { return }
+            $x = $left
             while ($x -lt $rect.Right -and (Stroke $y $x)) { ++$x }
-            if ([Math]::Abs($x - $end) -le 0.51) { return $true }
+            if ([Math]::Abs($x - $end) -gt 0.51) { return }
         }
+        for ($x = $left; $x -lt $left + $width; ++$x) {
+            if ((Stroke ($turn + $width) $x) -eq $Last.IsPresent) { return }
+        }
+        $true
     })
 }

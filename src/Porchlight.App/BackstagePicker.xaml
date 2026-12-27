@@ -7,12 +7,14 @@
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Default">
           <x:Double x:Key="BranchOpacity">0.53</x:Double>
+          <x:Double x:Key="SelectedHoverOpacity">0</x:Double>
           <Style x:Key="PickerDetail" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
           </Style>
         </ResourceDictionary>
         <ResourceDictionary x:Key="HighContrast">
           <x:Double x:Key="BranchOpacity">1</x:Double>
+          <x:Double x:Key="SelectedHoverOpacity">1</x:Double>
           <!-- Inherit the list item's highlight text as well as its normal foreground. -->
           <Style x:Key="PickerDetail" TargetType="TextBlock" />
         </ResourceDictionary>
@@ -22,8 +24,10 @@
         <Setter Property="FontWeight" Value="SemiBold" />
       </Style>
       <x:Double x:Key="DetailSize">12</x:Double>
+      <x:Double x:Key="HeadingMinimum">20</x:Double>
+      <Thickness x:Key="PickerPadding">6</Thickness>
       <Style x:Key="PickerPresenter" TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
-        <Setter Property="Padding" Value="6" />
+        <Setter Property="Padding" Value="{StaticResource PickerPadding}" />
         <Setter Property="ScrollViewer.VerticalScrollMode" Value="Disabled" />
         <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
         <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled" />
@@ -35,9 +39,11 @@
        realized row has a single line. Canvas contributes no size to the picker. -->
   <Canvas x:Name="Metrics" Opacity="0" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
     <TextBlock x:Name="TitleLine" Text="M" Style="{StaticResource PickerTitle}" AutomationProperties.AccessibilityView="Raw" />
+    <TextBlock x:Name="HeadingLine" Text="M" FontSize="{StaticResource DetailSize}" FontWeight="SemiBold"
+               MinHeight="{StaticResource HeadingMinimum}" AutomationProperties.AccessibilityView="Raw" />
     <TextBlock x:Name="DetailLine" Text="M" FontSize="{StaticResource DetailSize}" AutomationProperties.AccessibilityView="Raw" />
   </Canvas>
-  <TextBox x:Name="BackstageSearch" Padding="35,5,10,6" PlaceholderText="Find a terminal or ancestor…"
+  <TextBox x:Name="BackstageSearch" VerticalAlignment="Center" Padding="35,5,10,6" PlaceholderText="Find a terminal or ancestor…"
            AutomationProperties.Name="Find a terminal or ancestor" TextChanged="SearchChanged" />
   <FontIcon Glyph="&#xE721;" FontSize="14" Width="16" HorizontalAlignment="Left" Margin="12,0,0,0" IsHitTestVisible="False"
             IsTextScaleFactorEnabled="False" AutomationProperties.AccessibilityView="Raw" />
@@ -46,7 +52,6 @@
             AutomationProperties.Name="Backstage terminals">
     <ListView.ItemContainerStyle>
       <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-        <Setter Property="Padding" Value="0" />
         <!-- ListViewItemPresenter insets both selection and pointer paint inside the hit target. -->
         <Setter Property="Template">
           <Setter.Value>
@@ -79,6 +84,7 @@
                     <VisualState x:Name="PointerOverSelected">
                       <VisualState.Setters>
                         <Setter Target="Surface.Background" Value="{ThemeResource ListViewItemBackgroundSelectedPointerOver}" />
+                        <Setter Target="HoverLine.Opacity" Value="{ThemeResource SelectedHoverOpacity}" />
                         <Setter Target="Body.Foreground" Value="{ThemeResource ListViewItemForegroundSelected}" />
                         <Setter Target="Marker.Visibility" Value="Visible" />
                       </VisualState.Setters>
@@ -93,6 +99,9 @@
                     </VisualState>
                   </VisualStateGroup>
                 </VisualStateManager.VisualStateGroups>
+                <!-- Contrast themes use the same highlight fill for selected and hovered rows. -->
+                <Border x:Name="HoverLine" VerticalAlignment="Bottom" Height="2" Margin="8,0" Opacity="0"
+                        IsHitTestVisible="False" Background="{ThemeResource ListViewItemForegroundSelected}" />
                 <Border x:Name="PressOutline" Visibility="Collapsed" IsHitTestVisible="False" BorderThickness="1"
                         CornerRadius="{ThemeResource ListViewItemCornerRadius}" BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
                 <Border x:Name="Marker" Width="3" Height="16" CornerRadius="1.5" Visibility="Collapsed"
@@ -110,7 +119,7 @@
       <GroupStyle>
         <GroupStyle.HeaderContainerStyle>
           <Style TargetType="ListViewHeaderItem">
-            <Setter Property="MinHeight" Value="20" />
+            <Setter Property="MinHeight" Value="{StaticResource HeadingMinimum}" />
             <Setter Property="Margin" Value="0" />
             <Setter Property="IsTabStop" Value="False" />
             <Setter Property="Template">
@@ -125,7 +134,7 @@
         </GroupStyle.HeaderContainerStyle>
         <GroupStyle.HeaderTemplate>
           <DataTemplate x:DataType="local:BackstageGroup">
-            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" Padding="6,0" MinHeight="20">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" Padding="6,0" MinHeight="{StaticResource HeadingMinimum}">
               <TextBlock local:BackstageText.Label="{x:Bind Header}" FontSize="{StaticResource DetailSize}" FontWeight="SemiBold" VerticalAlignment="Center"
                          MaxWidth="300" MaxLines="1" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
               <Border Grid.Column="1" Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
@@ -144,7 +153,11 @@
             <!-- Center every vertical slice in the same 16-DIP column, including the final half rail. -->
             <Border Grid.Column="{x:Bind ElbowColumn}" Width="1" Background="{Binding Foreground, ElementName=TitleLabel}"
                     Visibility="{x:Bind Row.EndsBranch}" />
-            <Border Grid.Column="{x:Bind ElbowColumn}" Grid.RowSpan="2" Height="1" Margin="7.5,0,3,0"
+            <!-- Snap the joint exactly like the rail. The arm runs from the column midpoint,
+                 not a separately rounded half-stroke offset. -->
+            <Border Grid.Column="{x:Bind ElbowColumn}" Grid.RowSpan="2" Width="1" Height="1"
+                    Background="{Binding Foreground, ElementName=TitleLabel}" Visibility="{x:Bind Row.EndsBranch}" />
+            <Border Grid.Column="{x:Bind ElbowColumn}" Grid.RowSpan="2" Height="1" Margin="8,0,3,0"
                     Background="{Binding Foreground, ElementName=TitleLabel}" Visibility="{x:Bind Row.HasElbow}" />
             <Border Grid.Column="{x:Bind Row.Depth}" Grid.Row="1" Width="1" Margin="0,11,0,0"
                     Background="{Binding Foreground, ElementName=TitleLabel}" Visibility="{x:Bind Row.StartsBranch}" />

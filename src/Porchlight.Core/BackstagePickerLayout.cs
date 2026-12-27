@@ -5,7 +5,11 @@ public static class BackstagePickerLayout
     public static double ResultsHeight(double availableHeight, double pinnedHeight, double rowHeight,
         double headingHeight, IEnumerable<int> groupSizes)
     {
-        double budget = Math.Max(0, Math.Min(440, availableHeight) - pinnedHeight);
+        double content = Math.Min(440, availableHeight);
+        // If search alone would consume the window, share the remaining space
+        // between the pinned field and the scrollable viewport.
+        if (content <= pinnedHeight) return Math.Max(0, content / 2);
+        double budget = content - pinnedHeight;
         double height = 0;
         foreach (int count in groupSizes)
         {

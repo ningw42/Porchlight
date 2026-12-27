@@ -29,7 +29,9 @@ public class BackstagePickerLayoutTests
     [TestMethod]
     [DataRow(260, 146)]
     [DataRow(112, 64)]
-    [DataRow(40, 0)]
+    [DataRow(48, 24)]
+    [DataRow(40, 20)]
+    [DataRow(0, 0)]
     public void UseMeasuredSizesAndAllowScrollingWhenEvenTheFirstGroupCannotStart(int available, int expected)
     {
         Assert.AreEqual(expected, BackstagePickerLayout.ResultsHeight(available, 48, 60, 26, [2, 1]));
