@@ -128,7 +128,7 @@ public partial class WindowOperationsTests
     }
 
     [TestMethod, DataRow(false), DataRow(true)]
-    public void RelativeNavigationEntersAnUnselectedScopeAtTheRequestedEnd(bool previous)
+    public void TabAndSpaceShortcutsEnterAnUnselectedScopeAtTheRequestedEnd(bool previous)
     {
         var mux = NavigationCatalog();
         var live = mux.CurrentSnapshot;
@@ -139,19 +139,21 @@ public partial class WindowOperationsTests
         Assert.AreEqual(Lab, selection.Space);
         Assert.IsNull(selection.Tab);
 
-        if (previous) operations.SelectPreviousTab();
-        else operations.SelectNextTab();
+        var shortcuts = DefaultShortcuts(operations);
+        var key = previous ? ShortcutKey.Left : ShortcutKey.Right;
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, key);
         Assert.AreEqual(previous ? Build : Shell, selection.Tab);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, key);
+        Assert.AreEqual(previous ? Shell : Build, selection.Tab);
 
         operations.DeselectSpace(new(Remote, Lab));
         ui.Events.Clear();
-        operations.SelectNextTab();
-        operations.SelectPreviousTab();
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.Right);
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, ShortcutKey.Left);
         Assert.IsEmpty(ui.Events);
         Assert.IsNull(selection.Space);
 
-        if (previous) operations.SelectPreviousSpace();
-        else operations.SelectNextSpace();
+        shortcuts.AssertPressAndRepeatConsumed(CtrlShift, previous ? ShortcutKey.Up : ShortcutKey.Down);
         Assert.AreEqual(previous ? Work : Lab, selection.Space);
     }
 

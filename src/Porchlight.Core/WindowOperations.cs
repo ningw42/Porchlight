@@ -93,6 +93,11 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
 
     public bool CanCreateSpace(MachineId machine) => SpaceCreationTarget(machine) != null;
 
+    public void CreateSpaceOnCurrentMachine()
+    {
+        if (LaunchSelection?.Machine is { } machine) CreateSpace(machine);
+    }
+
     public void CreateSpace(MachineId machine)
     {
         if (rendering || SpaceCreationTarget(machine) is not { } selection) return;
@@ -296,6 +301,11 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
 
     public bool CanSelectSidebarMode => !ui.IsClosing;
     public bool CanSetSidebarOpen => !ui.IsClosing;
+
+    public void ToggleSidebar()
+    {
+        if (CanSetSidebarOpen) SetSidebarOpen(!ui.IsSidebarOpen);
+    }
 
     public void SetSidebarOpen(bool open)
     {
