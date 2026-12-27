@@ -205,6 +205,18 @@ public sealed partial class WindowOperations(WindowUI ui, AgentRoster roster, Fu
         if (fromBackground) ui.BringToForeground();
     }
 
+    public void SelectNextAgent() => SelectAdjacentAgent(previous: false);
+    public void SelectPreviousAgent() => SelectAdjacentAgent(previous: true);
+
+    void SelectAdjacentAgent(bool previous)
+    {
+        if (ActiveSelection is not { } selection) return;
+        var agents = roster.Project(selection.Snapshot.Agents).SelectMany(group => group.Members)
+            .Select(agent => agent.SessionId).ToArray();
+        TerminalSessionId? current = selection.Focus is { } focus && agents.Contains(focus) ? focus : null;
+        if (Adjacent(agents, current, previous) is { } session) SelectPane(session);
+    }
+
     public void SelectPane(TerminalSessionId session) => SelectPane(session, fromBackground: false);
 
     void SelectPane(TerminalSessionId session, bool fromBackground)
