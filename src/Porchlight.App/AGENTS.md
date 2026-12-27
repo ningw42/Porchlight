@@ -30,6 +30,7 @@
 - Mount one `TerminalViewHost` per visited pane on first selection and switch warm views synchronously in one XAML turn. Forward display changes even while hidden. Suppress `Resize` while hidden and call `UpdateLayout()` before un-hiding so hidden font or DPI edits never send collapsed grids.
 - When the displayed pane disappears, keep its terminal view mounted for trailing output until attachment completion, a tab-close handoff, space removal or navigation. Evict hidden views silently when their panes disappear.
 - Keep the covered pane disabled behind the Backstage veil, even after exit. Finish retiring an outgoing card view before mounting the next.
+- Keep the same picker active through WinUI resize dismissals while its source survives. Complete explicit dismissal synchronously so focus restoration cannot run past shutdown.
 - Close only an open picker on `Escape`; pass `Escape` and unbound `Alt+Left` straight to the Backstage terminal when the picker is closed. Allow nested synchronous VT replies on hidden and covered views while dropping user input.
 - Trust `AttachmentEnd`: keep detach silent through space prune, report unavailable or disconnected streams without inferring exit, and retain an exited card until dismissed. Capture focus before close/prune/attach awaits so XAML fallback is not mistaken for navigation.
 - Route user requests to create spaces or tabs and close tabs through `WindowOperations`. Expand a confirmed space after rendering machine groups. Leave keyboard focus with an open card or a control chosen during handoff.

@@ -1,6 +1,7 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/BackstageDeck.ps1"
+. "$PSScriptRoot/../fixture/BackstagePicker.ps1"
 . "$PSScriptRoot/../fixture/TerminalProbes.ps1"
 . "$PSScriptRoot/../fixture/ToggleSidebarWithPane.ps1"
 . "$PSScriptRoot/../fixture/ViewerRendererThreads.ps1"
@@ -234,11 +235,14 @@ Invoke-SmokeFixture -BeforeConnect {
 } -Test {
     InvokeButton SpaceBackstage
     CheckGroupHeader pwsh
+    $grouped = (FindId Results).Current.BoundingRectangle.Height
     SendCatalogEdit finish-terminal t74
     [void](WaitFor 'flat Backstage after the only origin exits, without attaching' {
         $list = FindId Results
         $rows = @(Results)
         $list -and $rows.Count -eq 1 -and $rows[0].Current.Name -clike 'Review, t85,*' -and
+            (PickerHeightMatches ($grouped - $list.Current.BoundingRectangle.Height) 20) -and
+            [Math]::Abs($list.Current.BoundingRectangle.Height - $rows[0].Current.BoundingRectangle.Height) -le 1 -and
             !(FindId TerminalTab-tab/core-local/t74) -and (FindId TerminalTab-tab/core-local/t76) -and
             !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'Orphans')) -and
             !$list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, 'pwsh')) -and
@@ -447,6 +451,7 @@ Invoke-SmokeFixture -BeforeConnect {
     InvokeButton AgentBackstage-session/core-studio/t74
     [void](WaitFor 'remote picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 1 })
     $row = @(Results)[0]
+    CheckPickerPaint $row 0 -Last
     if ((FindId LocalExecutionIcon $row) -or (FindId RemoteExecutionIcon $row)) { throw 'Same-machine row has an execution badge' }
     SendFixtureKey $root Enter
     CheckCard core-studio/t85
@@ -503,6 +508,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     CheckCard t85
     InvokeButton CardSwitcher
     [void](WaitFor 'card picker for the Personal agent over Work' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3 })
+    CheckPickerPaint @(Results)[0] 0
     SendAgentEvent status t75 @{status=$null}
     [void](WaitFor 'agent shortcut disappears without dismissing the card picker' {
         !(FindId AgentRow-session/core-local/t75) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3
@@ -533,6 +539,7 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     [void](WaitFor 'remaining two children on Machine stack' { (FindId MachineBackstage-core-local).Current.Name -ceq 'Machine Backstage, 2' })
     InvokeButton MachineBackstage-core-local
     [void](WaitFor 'machine picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
+    CheckPickerPaint @(Results)[0] 0
     $aux.nextTerminal = 't85'
     SendFixtureKey $root Enter
     CheckCard t85

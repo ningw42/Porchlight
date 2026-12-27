@@ -2,6 +2,7 @@ using namespace System.IO.Pipes
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/BackstageDeck.ps1"
+. "$PSScriptRoot/../fixture/BackstagePicker.ps1"
 . "$PSScriptRoot/../fixture/NotificationLog.ps1"
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/ThemePixels.ps1"
@@ -311,6 +312,23 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
             $bounds.Height -lt $initial.Height -and [Math]::Abs($bounds.Top - $field.Current.BoundingRectangle.Bottom - 4 * $scale) -le 1 -and
             $target.Current.Name -like 'Task 11, ref 11,*' -and [Math]::Abs($target.Current.BoundingRectangle.Height - $rowHeight) -le 1 -and
             [Math]::Abs([Math]::IEEERemainder($bounds.Height - $headerHeight, $rowHeight)) -le 1
+    })
+    ResizeFixtureInDips 920 95
+    [void](WaitFor 'results remain scrollable when no complete first group fits' {
+        $list = FindId Results
+        $height = $list.Current.BoundingRectangle.Height
+        $height -gt 0 -and $height -lt $headerHeight + $rowHeight -and
+            $list.GetCurrentPattern([ScrollPattern]::Pattern).Current.VerticallyScrollable
+    })
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'next result reachable in minimal space' {
+        $list = FindId Results
+        (Highlighted).Current.Name -like 'Task 12, ref 12,*' -and !(Highlighted).Current.BoundingRectangle.IsEmpty
+    })
+    ResizeFixtureInDips 920 620
+    [void](WaitFor 'restored viewport retains keyboard selection' {
+        $list = FindId Results
+        $list.Current.BoundingRectangle.Height -eq $initial.Height -and (Highlighted).Current.Name -like 'Task 12, ref 12,*'
     })
     $list = FindId Results
     $search = Pattern BackstageSearch ([ValuePattern]::Pattern)

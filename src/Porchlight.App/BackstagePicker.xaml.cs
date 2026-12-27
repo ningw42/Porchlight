@@ -28,7 +28,6 @@ internal sealed record BackstageChoice(BackstageRow Row, string Search, bool Cur
     public Thickness CaptionMargin => new(0, HasTitle ? -1 : 0, 0, 0);
     public Thickness Indent => new(16 * Row.Depth, 0, 0, 0);
     public int ElbowColumn => Row.Depth == 2 ? 1 : 0;
-    public bool EndsBranch => Row.HasElbow && !(ElbowColumn == 0 ? Row.OuterRail : Row.InnerRail);
     public bool ShowLocalIcon => Row.ShowExecution && Row.ExecutionMachine.IsLocal;
     public bool ShowRemoteIcon => Row.ShowExecution && !Row.ExecutionMachine.IsLocal;
 
@@ -55,7 +54,10 @@ public sealed partial class BackstagePicker : Grid
     BackstageGroup[]? visibleGroups;
     double rowHeight;
     FrameworkElement? anchor;
+    FlyoutPlacementMode preferredPlacement;
     Size rootSize;
+    double anchorTop;
+    bool reposition;
 
     internal BackstagePicker(BackstageScope scope, Action<TerminalSessionId?> closed)
     {
@@ -68,7 +70,23 @@ public sealed partial class BackstagePicker : Grid
             BackstageSearch.Focus(FocusState.Programmatic);
             RevealSelection();
         };
-        Results.SizeChanged += (_, _) => RevealSelection();
+        Results.SizeChanged += (_, _) =>
+        {
+            // In the partial-row exception a sticky heading can hide the entire viewport.
+            if (Results.ItemsPanelRoot is ItemsStackPanel panel)
+                panel.AreStickyGroupHeadersEnabled = Results.ActualHeight >= rowHeight + HeadingHeight;
+            RevealSelection();
+        };
+        LayoutUpdated += (_, _) =>
+        {
+            // A revision can move a surviving machine deck without resizing the window.
+            if (flyout.IsOpen && anchor is { IsLoaded: true } source && preferredPlacement != FlyoutPlacementMode.RightEdgeAlignedTop &&
+                source.XamlRoot.Size == rootSize && source.TransformToVisual(null).TransformPoint(default).Y != anchorTop)
+            {
+                reposition = true;
+                flyout.Hide();
+            }
+        };
         flyout.Closed += (_, _) =>
         {
             if (anchor == null) { closed(choice); return; }
@@ -76,8 +94,8 @@ public sealed partial class BackstagePicker : Grid
             // selection and native placement only while the original source survives.
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
-                if (anchor is { IsLoaded: true } source && source.XamlRoot.Size != rootSize)
-                    Show(source, flyout.Placement);
+                if (anchor is { IsLoaded: true, Visibility: Visibility.Visible } source && (reposition || source.XamlRoot.Size != rootSize))
+                    Show(source, preferredPlacement);
                 else closed(choice);
             });
         };
@@ -86,13 +104,25 @@ public sealed partial class BackstagePicker : Grid
     internal void Show(FrameworkElement anchor, FlyoutPlacementMode placement)
     {
         this.anchor = anchor;
+        preferredPlacement = placement;
         rootSize = anchor.XamlRoot.Size;
+        anchorTop = anchor.TransformToVisual(null).TransformPoint(default).Y;
+        MeasureContent();
+        reposition = false;
         double available = rootSize.Height;
         if (placement != FlyoutPlacementMode.RightEdgeAlignedTop)
         {
-            double top = anchor.TransformToVisual(null).TransformPoint(default).Y;
             // Allow a flip above the anchor and the standard 4-DIP flyout separation.
-            available = Math.Max(top, available - top - anchor.ActualHeight) - 4;
+            available = Math.Max(anchorTop, available - anchorTop - anchor.ActualHeight) - 4;
+            // On very short windows, move beside the same anchor rather than
+            // letting search consume the entire space above or below it.
+            var border = (Thickness)Application.Current.Resources["FlyoutBorderThemeThickness"];
+            if (available < PinnedHeight + HeadingHeight + rowHeight + 12 + border.Top + border.Bottom)
+            {
+                placement = placement == FlyoutPlacementMode.BottomEdgeAlignedRight
+                    ? FlyoutPlacementMode.LeftEdgeAlignedTop : FlyoutPlacementMode.RightEdgeAlignedTop;
+                available = rootSize.Height;
+            }
         }
         // Without this constraint WinUI can force the presenter to fill the entire
         // space on one side of the anchor, even when filtering down to one row.
@@ -105,7 +135,7 @@ public sealed partial class BackstagePicker : Grid
         flyout.ShowAt(anchor);
     }
 
-    internal bool IsOpen => anchor != null;
+    internal bool IsActive => anchor != null;
     internal void Hide()
     {
         anchor = null;
@@ -145,28 +175,31 @@ public sealed partial class BackstagePicker : Grid
         Select(result.SelectedIndex);
     }
 
-    // The presenter has already resolved placement and deducted its padding and border.
+    double PinnedHeight => BackstageSearch.DesiredSize.Height + RowSpacing;
+    double HeadingHeight => visibleGroups == null ? 0 : Math.Max(20, DetailLine.DesiredSize.Height);
+
+    void MeasureContent()
+    {
+        Size unconstrained = new(Width, double.PositiveInfinity);
+        BackstageSearch.Measure(unconstrained);
+        Metrics.Measure(unconstrained);
+        double required = Math.Max(40, TitleLine.DesiredSize.Height + DetailLine.DesiredSize.Height + 4);
+        if (rowHeight == required) return;
+        rowHeight = required;
+        Results.ItemContainerStyle = new Style(typeof(ListViewItem))
+        {
+            BasedOn = itemStyle,
+            Setters = { new Setter(HeightProperty, rowHeight) }
+        };
+    }
+
+    // The presenter has already deducted its padding and border from the constraint.
     protected override Size MeasureOverride(Size availableSize)
     {
         if (Results.Visibility == Visibility.Visible)
         {
-            Size unconstrained = new(availableSize.Width, double.PositiveInfinity);
-            BackstageSearch.Measure(unconstrained);
-            Metrics.Measure(unconstrained);
-            double detail = DetailLine.DesiredSize.Height;
-            double required = Math.Max(40, TitleLine.DesiredSize.Height + detail + 4);
-            if (rowHeight != required)
-            {
-                rowHeight = required;
-                Results.ItemContainerStyle = new Style(typeof(ListViewItem))
-                {
-                    BasedOn = itemStyle,
-                    Setters = { new Setter(HeightProperty, rowHeight) }
-                };
-            }
-            double pinned = BackstageSearch.DesiredSize.Height + RowSpacing;
-            double heading = visibleGroups == null ? 0 : Math.Max(20, detail);
-            double height = BackstagePickerLayout.ResultsHeight(availableSize.Height, pinned, rowHeight, heading,
+            MeasureContent();
+            double height = BackstagePickerLayout.ResultsHeight(availableSize.Height, PinnedHeight, rowHeight, HeadingHeight,
                 visibleGroups?.Select(g => g.Count) ?? [Results.Items.Count]);
             if (Results.Height != height) Results.Height = height;
         }
