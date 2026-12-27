@@ -139,7 +139,7 @@ public partial class WindowOperationsTests
             Assert.IsTrue(operations.CanCloseTab(new(Remote, Lab, Build)));
             Invoke(operations, mapped, static window => window.CloseTab(new(Remote, Lab, Build)));
         };
-        operations.SelectSpace(Remote, Lab);
+        operations.SelectSpace(new(Remote, Lab));
         Assert.IsEmpty(mux.Closes);
 
         ui.Rendering = () =>
@@ -219,7 +219,7 @@ public partial class WindowOperationsTests
 
         RemoveShell(mux);
         Assert.IsInstanceOfType<TerminalViewTransition.Keep>(selection.Refresh().TerminalView);
-        if (navigate) operations.SelectSpace(Home, Work);
+        if (navigate) operations.SelectSpace(new(Home, Work));
         mux.Closes[Shell].SetResult(new CloseResult.Accepted());
 
         var change = selection.Refresh().TerminalView;
@@ -260,7 +260,7 @@ public partial class WindowOperationsTests
         using var selection = OpenSelection(mux);
         var (ui, operations) = CoveredWindow(selection);
         ui.Rendering = () => throw new InvalidOperationException("Render failed");
-        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(Remote, Lab));
+        Assert.ThrowsExactly<InvalidOperationException>(() => operations.SelectSpace(new(Remote, Lab)));
         Assert.ThrowsExactly<InvalidOperationException>(() => operations.CloseTab(new(Remote, Lab, Build)));
 
         ui.Rendering = null;

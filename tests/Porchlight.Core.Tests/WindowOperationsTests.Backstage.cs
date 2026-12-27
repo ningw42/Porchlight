@@ -179,7 +179,7 @@ public partial class WindowOperationsTests
         CollectionAssert.AreEqual(new[] { "picker" }, ui.Events);
         ui.Apply(selection.Refresh());
         Assert.IsNull(selection.Space);
-        operations.SelectSpace(Home, Work);
+        operations.SelectSpace(new(Home, Work));
         Invoke(operations, mapped, static window => window.ShowSpaceBackstage());
         Assert.AreEqual(new BackstageScope(Home, Work), ui.OpenPicker?.Scope);
     }
@@ -234,7 +234,7 @@ public partial class WindowOperationsTests
         var (ui, operations) = OpenChildSwitcher(selection);
         ui.ReadyPane = WorkSession;
         ui.IsActive = !activeAtHandoff;
-        Invoke(operations, mapped, static window => window.SelectSpace(Home, Work));
+        Invoke(operations, mapped, static window => window.SelectSpace(new(Home, Work)));
         Assert.IsNotNull(ui.OpenPicker);
         ui.IsActive = activeAtHandoff;
         ui.Deferred!();
@@ -401,7 +401,7 @@ public partial class WindowOperationsTests
         ui.OpenPicker = null; // Escape is local to the flyout.
         Invoke(operations, mapped, static window => window.ChooseBackstage(Helper));
         Assert.AreSame(original, ui.Card);
-        operations.SelectSpace(Home, Work);
+        operations.SelectSpace(new(Home, Work));
         Invoke(operations, mapped, static window => window.ShowBackstageSwitcher());
         Invoke(operations, mapped, static window => window.ChooseBackstage(Child));
         Assert.IsNull(ui.OpenPicker);
