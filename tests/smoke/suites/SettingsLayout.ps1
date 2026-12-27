@@ -450,39 +450,44 @@ function CheckNotificationsLayout($settings) {
         throw 'Missing Notifications page heading'
     }
     $scale = $original.WindowDpi / 96.0
-    $masterLabel = [AndCondition]::new(
+    $masterLabelCondition = [AndCondition]::new(
         [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text),
         [PropertyCondition]::new([AutomationElement]::NameProperty, 'Agent notifications'))
-    $wide = 1150
-    foreach ($width in 550,$wide) {
+    foreach ($width in 550,1150) {
         $target = SetSettingsWidth $handle $original $width
+        # The page beside the navigation pane and divider caps at 840 DIPs, with 24-DIP insets.
+        $expectedWidth = [Math]::Min($target.Client.Width - 201 * $scale, 840 * $scale) - 48 * $scale
+        $previous = @{ Bounds = $null }
         [void](WaitForWithDetail "notification switches and joined sound pickers at $width DIPs" {
             param($capture)
             $window = $settings.Current.BoundingRectangle
             if ([Math]::Abs($window.Width - $target.Window.Width) -gt 1) { return }
             $left = (FindId NotificationsCategory $settings).Current.BoundingRectangle.Right
             $expander = FindId AgentNotificationsExpander $settings
+            $expanderBounds = $expander.Current.BoundingRectangle
+            $capture.Last = "expander=$expanderBounds expected width=$expectedWidth"
+            if (!$expander -or [Math]::Abs($expanderBounds.Width - $expectedWidth) -gt 2) { return }
             $master = FindId AgentNotificationsSwitch $expander
             if (!$master -or $master.Current.Name -cne 'Agent notifications') { return }
             $masterBounds = $master.Current.BoundingRectangle
-            $label = $expander.FindFirst('Descendants', $masterLabel).Current.BoundingRectangle
-            $capture.Last = "label=$label master=$masterBounds"
-            if (!$label -or $label.IsEmpty -or $master.Current.IsOffscreen -or $masterBounds.Width -lt 40 * $scale) { return }
-            # The work area can cap the requested width before the header fits inline.
-            $inline = $masterBounds.Left -ge $label.Right
-            if (!$inline -and $target.Window.Width -ge [Math]::Truncate($wide * $scale)) { return }
-            $bounds = @($label, $masterBounds)
+            $labelBounds = $expander.FindFirst('Descendants', $masterLabelCondition).Current.BoundingRectangle
+            $headerBounds = [TreeWalker]::ControlViewWalker.GetParent($master).Current.BoundingRectangle
+            $capture.Last = "header=$headerBounds label=$labelBounds master=$masterBounds"
+            if (!$labelBounds -or $labelBounds.IsEmpty -or !$headerBounds -or $headerBounds.IsEmpty -or
+                $master.Current.IsOffscreen -or $masterBounds.Width -lt 40 * $scale) { return }
+            # The Toolkit's 476-DIP SettingsCardWrapThreshold applies to the header card, excluding the chevron.
+            $inline = $masterBounds.Left -ge $labelBounds.Right
+            if (!$inline -and $headerBounds.Width -ge 476 * $scale) { return }
+            $bounds = @($headerBounds, $labelBounds, $masterBounds)
             $bottom = $masterBounds.Bottom
             foreach ($kind in 'NeedsInput','Done') {
-                $play = FindId "${kind}Preview" $expander
-                $combo = FindId "${kind}Sound" $expander
-                $toggle = FindId "${kind}Switch" $expander
-                foreach ($control in $play,$combo,$toggle) {
-                    $r = $control.Current.BoundingRectangle
-                    if (!$control.Current.IsEnabled -or !$control.Current.Name -or $control.Current.IsOffscreen -or $r.IsEmpty -or
+                $p, $c, $t = foreach ($suffix in 'Preview','Sound','Switch') {
+                    $control = (FindId "$kind$suffix" $expander).Current
+                    $r = $control.BoundingRectangle
+                    if (!$control.IsEnabled -or !$control.Name -or $control.IsOffscreen -or $r.IsEmpty -or
                         $r.Left -lt $left -or $r.Right -gt $window.Right -or $r.Top -lt $bottom) { return }
+                    $r
                 }
-                $p = $play.Current.BoundingRectangle; $c = $combo.Current.BoundingRectangle; $t = $toggle.Current.BoundingRectangle
                 $bounds += $p, $c, $t
                 $capture.Last += "; ${kind}=$t preview=$p picker=$c"
                 # ComboBox includes a four-DIP focus margin in its automation bounds.
@@ -492,8 +497,8 @@ function CheckNotificationsLayout($settings) {
                     ($inline -and [Math]::Abs($t.Right - $masterBounds.Right) -gt 1)) { return }
                 $bottom = $t.Bottom
             }
-            $settled = [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($capture.Bounds, $bounds)
-            $capture.Bounds = $bounds
+            $settled = [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($previous.Bounds, $bounds)
+            $previous.Bounds = $bounds
             $settled
         })
     }
