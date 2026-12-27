@@ -5,12 +5,17 @@
     <StackPanel Padding="24">
       <TextBlock x:Name="NotificationsPageHeading" Text="Notifications" Margin="0,0,0,16" Style="{ThemeResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
       <controls:SettingsExpander x:Name="AgentNotificationsExpander" Header="Agent notifications" IsExpanded="True">
+        <controls:SettingsExpander.Resources>
+          <!-- Put the Toolkit's chevron inset on the controls, not the card, so stacked rows can give up empty space. -->
+          <Thickness x:Key="SettingsExpanderItemPadding">16,8,0,8</Thickness>
+          <Thickness x:Key="NotificationChevronInset">0,0,44,0</Thickness>
+        </controls:SettingsExpander.Resources>
         <controls:SettingsExpander.Content>
           <ToggleSwitch x:Name="AgentNotificationsSwitch" AutomationProperties.Name="Agent notifications" MinWidth="0" OnContent="" OffContent="" />
         </controls:SettingsExpander.Content>
         <controls:SettingsExpander.Items>
-          <controls:SettingsCard Header="Needs input" Padding="16,8">
-            <StackPanel Orientation="Horizontal" Spacing="12">
+          <controls:SettingsCard Header="Needs input">
+            <StackPanel Orientation="Horizontal" Spacing="12" Padding="{StaticResource NotificationChevronInset}">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="NeedsInputPreview" AutomationProperties.Name="Preview needs input sound" ToolTipService.ToolTip="Preview sound"
                         Width="34" Height="32" Padding="0" CornerRadius="4,0,0,4">
@@ -22,8 +27,8 @@
               <ToggleSwitch x:Name="NeedsInputSwitch" AutomationProperties.Name="Needs input" MinWidth="0" OnContent="" OffContent="" />
             </StackPanel>
           </controls:SettingsCard>
-          <controls:SettingsCard Header="Completed turns" Padding="16,8">
-            <StackPanel Orientation="Horizontal" Spacing="12">
+          <controls:SettingsCard Header="Completed turns">
+            <StackPanel Orientation="Horizontal" Spacing="12" Padding="{StaticResource NotificationChevronInset}">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="DonePreview" AutomationProperties.Name="Preview completed turns sound" ToolTipService.ToolTip="Preview sound"
                         Width="34" Height="32" Padding="0" CornerRadius="4,0,0,4">
