@@ -450,9 +450,13 @@ function CheckNotificationsLayout($settings) {
         throw 'Missing Notifications page heading'
     }
     $scale = $original.WindowDpi / 96.0
-    foreach ($width in 550,1150) {
+    $masterLabel = [AndCondition]::new(
+        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text),
+        [PropertyCondition]::new([AutomationElement]::NameProperty, 'Agent notifications'))
+    $wide = 1150
+    foreach ($width in 550,$wide) {
         $target = SetSettingsWidth $handle $original $width
-        [void](WaitForWithDetail "joined sound pickers and aligned inline notification switches at $width DIPs" {
+        [void](WaitForWithDetail "notification switches and joined sound pickers at $width DIPs" {
             param($capture)
             $window = $settings.Current.BoundingRectangle
             if ([Math]::Abs($window.Width - $target.Window.Width) -gt 1) { return }
@@ -461,9 +465,13 @@ function CheckNotificationsLayout($settings) {
             $master = FindId AgentNotificationsSwitch $expander
             if (!$master -or $master.Current.Name -cne 'Agent notifications') { return }
             $masterBounds = $master.Current.BoundingRectangle
-            $previous = $capture.Last
-            $capture.Last = "master=$masterBounds"
-            if ($master.Current.IsOffscreen -or $masterBounds.Width -lt 40 * $scale) { return }
+            $label = $expander.FindFirst('Descendants', $masterLabel).Current.BoundingRectangle
+            $capture.Last = "label=$label master=$masterBounds"
+            if (!$label -or $label.IsEmpty -or $master.Current.IsOffscreen -or $masterBounds.Width -lt 40 * $scale) { return }
+            # The work area can cap the requested width before the header fits inline.
+            $inline = $masterBounds.Left -ge $label.Right
+            if (!$inline -and $target.Window.Width -ge [Math]::Truncate($wide * $scale)) { return }
+            $bounds = @($label, $masterBounds)
             $bottom = $masterBounds.Bottom
             foreach ($kind in 'NeedsInput','Done') {
                 $play = FindId "${kind}Preview" $expander
@@ -475,15 +483,18 @@ function CheckNotificationsLayout($settings) {
                         $r.Left -lt $left -or $r.Right -gt $window.Right -or $r.Top -lt $bottom) { return }
                 }
                 $p = $play.Current.BoundingRectangle; $c = $combo.Current.BoundingRectangle; $t = $toggle.Current.BoundingRectangle
+                $bounds += $p, $c, $t
                 $capture.Last += "; ${kind}=$t preview=$p picker=$c"
                 # ComboBox includes a four-DIP focus margin in its automation bounds.
                 if ([Math]::Abs($p.Right - $c.Left) -gt 5 * $scale -or $c.Right -ge $t.Left -or
                     $p.Bottom -le $t.Top -or $c.Top -ge $t.Bottom) { return }
                 if ([Math]::Abs($t.Width - $masterBounds.Width) -gt 1 -or
-                    ($width -eq 1150 -and [Math]::Abs($t.Right - $masterBounds.Right) -gt 1)) { return }
+                    ($inline -and [Math]::Abs($t.Right - $masterBounds.Right) -gt 1)) { return }
                 $bottom = $t.Bottom
             }
-            $capture.Last -eq $previous # Wait for the same bounds across two polls.
+            $settled = [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($capture.Bounds, $bounds)
+            $capture.Bounds = $bounds
+            $settled
         })
     }
     [void](SetRestoredWindowBounds $handle $original.Window)
