@@ -214,6 +214,61 @@ public class SurfaceControllerTests
     }
 
     [TestMethod]
+    public void UnloadingOrCollapsingAfterStreamFailureStillCancelsAndReleases()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display);
+        var sink = controller.Connect((_, b) => new Sink(b));
+        controller.SetViewport(new(200, 100, 1, 1));
+        sink.OnReply = () => throw new IOException();
+        Assert.ThrowsExactly<IOException>(() => sink.Binding.WriteVt("\x1b[6n"u8));
+        controller.SetViewport(new(200, 0, 1, 1));
+        Assert.IsNull(display.Pending);
+        Assert.AreEqual(0, display.ActiveLeases);
+        controller.SetViewport(null);
+        controller.IsHidden = true;
+        Dispatch();
+    }
+
+    [TestMethod]
+    public void ConcurrentReplyOverflowDuringPresentIsOnlyAStreamFault()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display);
+        var sink = controller.Connect((_, b) => new Sink(b));
+        int faults = 0;
+        controller.Faulted += (_, _) => faults++;
+        controller.PresentationFailed += (_, _) => Assert.Fail("A stream fault is not a graphics failure.");
+        controller.SetViewport(new(200, 100, 1, 1));
+        Dispatch();
+        var flood = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
+        display.OnPresent = () => Task.Run(() =>
+            Assert.ThrowsExactly<InvalidOperationException>(() => sink.Binding.WriteVt(flood)))
+            .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        display.Tick();
+        Dispatch();
+        Assert.AreEqual(1, faults);
+        Assert.AreEqual(0, display.ActiveLeases);
+    }
+
+    [TestMethod]
+    public void RevealAfterCollapsedLayoutWaitsForCurrentMeasurementBeforeNotifyingSink()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display) { HasFocus = true, IsWindowActive = true };
+        controller.SetViewport(new(300, 200, 1, 1));
+        controller.IsHidden = true;
+        controller.SetViewport(null);
+        var sink = controller.Connect((_, b) => new Sink(b));
+        controller.IsHidden = false;
+        Assert.IsEmpty(sink.Notifications);
+        Assert.AreEqual(0, display.ActiveLeases);
+        controller.SetViewport(new(1, 1, 2, 2));
+        var cell = controller.State.CellSize;
+        CollectionAssert.AreEqual(new[] { $"cell {cell.WidthPx}x{cell.HeightPx}", "grid 1x1", "focus True" }, sink.Notifications);
+        Dispatch();
+        display.Tick();
+        Assert.IsTrue(display.Forced);
+    }
+
+    [TestMethod]
     public void ReadOnlyViewReadsThroughImmediatelyAndCoalescesNotifications()
     {
         using var controller = new SurfaceController(ui.Enqueue);
@@ -372,7 +427,9 @@ public class SurfaceControllerTests
         Assert.ThrowsExactly<InvalidOperationException>(() => sink.Binding.WriteVt(flood));
         Assert.ThrowsExactly<InvalidOperationException>(sink.Binding.Reset);
         Assert.ThrowsExactly<InvalidOperationException>(controller.Reset);
-        Assert.ThrowsExactly<InvalidOperationException>(() => controller.SetViewport(new(320, 200, 1, 1)));
+        var retired = controller.State;
+        controller.SetViewport(new(320, 200, 1, 1));
+        Assert.AreEqual(retired, controller.State);
         controller.SendPaste("suppressed"u8);
         controller.IsWindowActive = true;
         controller.HasFocus = true;

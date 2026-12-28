@@ -54,7 +54,7 @@ function Assert-Specimen([int]$run, [string]$previousGrid = '') {
         $value = (Find-Control $id).Current.Name
         if ($value -cne $expected[$id]) { throw "$id`: expected '$($expected[$id])', got '$value'" }
     }
-    Write-Host "Run $run`: grid $($layout.Grid), cell $($layout.CellWidth) × $($layout.CellHeight) px, cursor 10, 2, Hello, 界!, ESC[3;11R"
+    Write-Host "Run $run`: grid $($layout.Grid), cell $($layout.CellWidth) × $($layout.CellHeight) px, cursor $($expected.CursorPosition), $($expected.RowPreview), $($expected.ProtocolReplies)"
     return $layout
 }
 

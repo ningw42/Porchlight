@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
-
 using static Porchlight.Terminal.WinUI.NativeMethods;
 
 namespace Porchlight.Terminal.WinUI;

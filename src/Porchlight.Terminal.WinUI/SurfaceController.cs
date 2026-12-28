@@ -1,6 +1,6 @@
 namespace Porchlight.Terminal.WinUI;
 
-internal sealed class SurfaceController : IDisposable
+internal sealed partial class SurfaceController : IDisposable
 {
     private enum Source { Unclaimed, Direct, Opening, OpeningDetached, Attached, Detached, OpenFailed }
 
@@ -12,16 +12,10 @@ internal sealed class SurfaceController : IDisposable
     private TerminalGridSize reportedGrid;
     private bool reportedFocus;
     private ChangedFlags pending;
-    private readonly IPresentation? presentation;
-    private IPresentationLease? lease;
-    private IDisposable? tick;
-    private bool force;
-    private bool recovering;
-    private int presentationEpoch;
     private Viewport? viewport;
     private volatile bool disposed;
     private Source source;
-    private bool faulted;
+    private volatile bool faulted;
     private int streamThread;
     private ITerminalByteSink? sink;
 
@@ -206,105 +200,14 @@ internal sealed class SurfaceController : IDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            ThrowIfFaulted();
-            if (viewport is not { WidthPx: > 0, HeightPx: > 0 }) viewport = null;
+            // Layout events continue after the stream is retired. They may still need to tear down a lease.
+            if (faulted || viewport is not { WidthPx: > 0, HeightPx: > 0 }) viewport = null;
             if (this.viewport == viewport) return;
             if (viewport is { } vp) Changed(surface.SetViewport(vp));
             this.viewport = viewport;
         }
         UpdatePresentation();
         ReportViewState();
-    }
-
-    private void UpdatePresentation()
-    {
-        if (disposed || IsHidden || viewport is null)
-        {
-            recovering = false;
-            ReleasePresentation();
-        }
-        else if (lease is null && !recovering && presentation is not null)
-        {
-            if (OpenLease()) RequestFrame();
-        }
-    }
-
-    private bool OpenLease()
-    {
-        try
-        {
-            lease = presentation!.Open();
-            force = true;
-            return true;
-        }
-        catch (Exception error)
-        {
-            FailPresentation(NativeMethods.Status.RenderFailed, error.HResult);
-            return false;
-        }
-    }
-
-    private void CancelFrame()
-    {
-        presentationEpoch++;
-        tick?.Dispose();
-        tick = null;
-    }
-
-    private void ReleasePresentation()
-    {
-        CancelFrame();
-        var previous = lease;
-        lease = null;
-        previous?.Dispose();
-    }
-
-    private void RequestFrame()
-    {
-        if ((lease is null && !recovering) || faulted) return;
-        if (State.RenderHold)
-        {
-            CancelFrame();
-            return;
-        }
-        if (tick is not null) return;
-        var epoch = presentationEpoch;
-        tick = presentation!.RequestFrame(() =>
-        {
-            if (epoch != presentationEpoch) return;
-            tick = null;
-            lock (gate)
-            {
-                if (disposed || faulted || surface.State.RenderHold) return;
-                // A write queued before this tick is included in the coming snapshot.
-                pending &= ~ChangedFlags.Frame;
-            }
-            if (lease is null && !OpenLease()) return;
-            var result = lease!.Present(surface, force);
-            if (epoch != presentationEpoch) return;
-            if (result.Status != NativeMethods.Status.Ok)
-            {
-                FailPresentation(result.Status, result.HResult);
-            }
-            else if (result.Outcome == NativeMethods.FrameOutcome.Drawn)
-            {
-                force = recovering = false;
-            }
-        });
-    }
-
-    private void FailPresentation(NativeMethods.Status status, int hresult)
-    {
-        ReleasePresentation();
-        if (status == NativeMethods.Status.DeviceLost && !recovering)
-        {
-            recovering = true;
-            RequestFrame();
-            return;
-        }
-        var lost = recovering || status == NativeMethods.Status.DeviceLost;
-        recovering = false;
-        PresentationFailed?.Invoke(this, new(lost, hresult));
     }
 
     internal TerminalInputMode InputMode { get; set; } = TerminalInputMode.Vt;
@@ -335,36 +238,36 @@ internal sealed class SurfaceController : IDisposable
 
     private void ReportViewState()
     {
-        ITerminalByteSink target;
-        TerminalCellSize cell;
-        TerminalGridSize grid;
-        bool focus;
-        lock (gate)
+        // Re-evaluate after every callback: the host may detach, hide, or change layout again.
+        while (true)
         {
-            if (sink is null || faulted) return;
-            target = sink;
-            cell = surface.State.CellSize;
-            if (IsHidden || cell == reportedCell) cell = default;
-            else reportedCell = cell;
+            Action notify;
+            lock (gate)
+            {
+                if (sink is not { } target || faulted) return;
+                // A collapsed panel has no current measurement until the reveal layout settles.
+                bool visible = !IsHidden && (presentation is null || viewport is not null);
+                var state = surface.State;
+                if (visible && state.CellSize != reportedCell)
+                {
+                    var cell = reportedCell = state.CellSize;
+                    notify = () => target.OnCellMeasured(cell);
+                }
+                else if (visible && state.GridSize != reportedGrid)
+                {
+                    var grid = reportedGrid = state.GridSize;
+                    notify = () => target.OnGridResized(grid);
+                }
+                else
+                {
+                    bool focus = visible && IsInputEnabled && IsWindowActive && HasFocus;
+                    if (focus == reportedFocus) return;
+                    reportedFocus = focus;
+                    notify = () => target.OnFocusChanged(focus);
+                }
+            }
+            notify();
         }
-        if (cell != default) target.OnCellMeasured(cell);
-        // A callback may detach, dispose, hide, or even change the layout again.
-        lock (gate)
-        {
-            if (sink is null || faulted) return;
-            grid = surface.State.GridSize;
-            if (IsHidden || grid == reportedGrid) grid = default;
-            else reportedGrid = grid;
-        }
-        if (grid != default) target.OnGridResized(grid);
-        lock (gate)
-        {
-            if (sink is null || faulted) return;
-            focus = !IsHidden && IsInputEnabled && IsWindowActive && HasFocus;
-            if (focus == reportedFocus) return;
-            reportedFocus = focus;
-        }
-        target.OnFocusChanged(focus);
     }
 
     internal void SendKey(KeyEvent key, ReadOnlySpan<byte> text = default) => SendInput(key, text);
@@ -396,7 +299,12 @@ internal sealed class SurfaceController : IDisposable
     {
         if (faulted) return;
         faulted = true;
-        post(() => { if (!disposed) Faulted?.Invoke(this, EventArgs.Empty); });
+        post(() =>
+        {
+            if (disposed) return;
+            ReleasePresentation();
+            Faulted?.Invoke(this, EventArgs.Empty);
+        });
     }
 
     private void Changed(ChangedFlags flags)

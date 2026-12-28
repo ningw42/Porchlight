@@ -51,12 +51,19 @@ internal sealed class PanelPresentation(SwapChainPanel panel) : IPresentation
             var result = target.Draw(surface, force, out var chain);
             if (chain == 0) return result;
             int hr = panel.SetSwapChain(chain);
-            return hr < 0 ? result with { Status = Status.RenderFailed, HResult = hr } : result;
+            if (hr >= 0) return result;
+            // DXGI_ERROR_DEVICE_REMOVED, DEVICE_RESET or DRIVER_INTERNAL_ERROR can also surface at bind.
+            var status = (uint)hr is 0x887A0005 or 0x887A0007 or 0x887A0020 ? Status.DeviceLost : Status.RenderFailed;
+            return result with { Status = status, HResult = hr };
         }
 
         public void Dispose()
         {
-            try { panel.SetSwapChain(0); }
+            try
+            {
+                int hr = panel.SetSwapChain(0);
+                if (hr < 0) System.Diagnostics.Trace.TraceError($"Failed to detach terminal swap chain: 0x{hr:X8}");
+            }
             finally { target.Dispose(); }
         }
     }

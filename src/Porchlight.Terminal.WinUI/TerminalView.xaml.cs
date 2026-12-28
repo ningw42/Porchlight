@@ -6,6 +6,8 @@ namespace Porchlight.Terminal.WinUI;
 public sealed partial class TerminalView : UserControl, IDisposable
 {
     private readonly SurfaceController controller;
+    private readonly long visibilityToken;
+    private bool awaitingLayout;
     private bool disposed;
 
     public TerminalView()
@@ -16,10 +18,12 @@ public sealed partial class TerminalView : UserControl, IDisposable
         controller.StateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         controller.Faulted += (_, _) => Faulted?.Invoke(this, EventArgs.Empty);
         controller.PresentationFailed += (_, e) => PresentationFailed?.Invoke(this, e);
+        visibilityToken = RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => VisibilityChanged());
         Panel.Loaded += (_, _) => SampleViewport();
         Panel.Unloaded += (_, _) =>
         {
             Panel.LayoutUpdated -= AfterShow;
+            awaitingLayout = false;
             if (!disposed) controller.SetViewport(null);
         };
         Panel.SizeChanged += (_, _) => SampleViewport();
@@ -63,27 +67,34 @@ public sealed partial class TerminalView : UserControl, IDisposable
         set
         {
             if (disposed || value == IsHidden) return;
-            Panel.LayoutUpdated -= AfterShow;
-            Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             controller.IsHidden = value;
-            if (!value) Panel.LayoutUpdated += AfterShow;
-            SampleViewport();
+            Visibility = value ? Visibility.Collapsed : Visibility.Visible;
         }
+    }
+
+    private void VisibilityChanged()
+    {
+        Panel.LayoutUpdated -= AfterShow;
+        awaitingLayout = Visibility == Visibility.Visible && Panel.IsLoaded;
+        if (awaitingLayout) Panel.LayoutUpdated += AfterShow;
+        else SampleViewport();
     }
 
     private void AfterShow(object? sender, object args)
     {
         Panel.LayoutUpdated -= AfterShow;
+        awaitingLayout = false;
         SampleViewport();
     }
 
     private void SampleViewport()
     {
-        if (disposed) return;
+        if (disposed || awaitingLayout) return;
         float x = Panel.CompositionScaleX, y = Panel.CompositionScaleY;
         double width = Math.Round(Panel.ActualWidth * x, MidpointRounding.AwayFromZero);
         double height = Math.Round(Panel.ActualHeight * y, MidpointRounding.AwayFromZero);
-        controller.SetViewport(Panel.IsLoaded && !IsHidden && x is > 0 and <= 16 && y is > 0 and <= 16
+        controller.SetViewport(Panel.IsLoaded && Visibility == Visibility.Visible && !IsHidden
+            && x is > 0 and <= 16 && y is > 0 and <= 16
             && width is > 0 and <= 16384 && height is > 0 and <= 16384
             ? new((uint)width, (uint)height, x, y) : null);
     }
@@ -108,6 +119,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        UnregisterPropertyChangedCallback(VisibilityProperty, visibilityToken);
         Panel.LayoutUpdated -= AfterShow;
         controller.Dispose();
     }
