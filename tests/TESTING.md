@@ -21,7 +21,10 @@ dotnet msbuild src/Porchlight.Terminal/Porchlight.Terminal.proj -t:Test
 dotnet test tests/Porchlight.Terminal.WinUI.Tests/Porchlight.Terminal.WinUI.Tests.csproj
 ```
 
-Both default to the host architecture. For cross-compilation, use `-t:BuildTests -p:Platform=ARM64` or `-t:BuildTests -p:Platform=x64` instead of `-t:Test` and run `SurfaceTests.exe` beside its DLLs on a compatible machine.
+Both default to the host architecture. For cross-compilation, use `-t:BuildTests -p:Platform=ARM64` or `-t:BuildTests -p:Platform=x64` instead of `-t:Test` and run `SurfaceTests.exe` and `GraphicsTests.exe` beside the DLLs and `TerminalSpecimen.vt` on a compatible machine.
+
+- `SurfaceTests.exe` exercises the deployed C ABI, including offscreen BGRA8 pixels on strict WARP and automatic device selection. Keep [the shared specimen](fixtures/TerminalSpecimen.vt) byte-exact (UTF-8, no BOM or trailing newline).
+- `GraphicsTests.exe` links the same native objects with test-controlled device creation and DirectWrite preferences. It checks real WARP pixels, concurrent VT ingestion, device loss and teardown without changing desktop settings. It reports hardware rendering separately when a D3D11 hardware device is available.
 
 On an interactive desktop, [build the Playground and set `$exe`](../build-and-run.md#terminal-playground), then run `.\tests\smoke\TerminalPlayground.ps1 -Exe $exe`. The script starts its own window, verifies the grid, cursor, modes, UTF-8 row and separate reply/input readouts through UI Automation, repeats after **Reset and replay**, then checks clean exit.
 

@@ -1,39 +1,20 @@
-#include "Porchlight.Terminal.h"
-#include <cassert>
-#include <cstdio>
-#include <cstdlib>
-#include <string>
-#include <string_view>
+#include "Test.h"
 
-// Avoid the interactive Windows CRT assert dialog on headless builders.
-#undef assert
-#define assert(test) do { if (!(test)) { std::fprintf(stderr, "Line %d: %s\n", __LINE__, #test); std::exit(1); } } while (0)
+void renderTests();
 
 static void lifecycle()
 {
-    assert(pt_abi_version() == 1);
+    assert(pt_abi_version() == 2);
     pt_surface* surface = nullptr;
     assert(pt_surface_create(nullptr, &surface) == PT_OK);
     pt_state state{};
     assert(pt_surface_get_state(surface, &state) == PT_OK);
     assert(state.cols == 80 && state.rows == 30 && state.cursor_visible);
+    assert(state.cell_width_px && state.cell_height_px);
     pt_surface_destroy(&surface);
     assert(surface == nullptr);
     pt_surface_destroy(&surface);
     pt_surface_destroy(nullptr);
-}
-
-static pt_state stateOf(pt_surface* s)
-{
-    pt_state state{};
-    assert(pt_surface_get_state(s, &state) == PT_OK);
-    return state;
-}
-
-static pt_status write(pt_surface* s, std::string_view bytes, pt_write_result* result = nullptr,
-                       uint8_t* buffer = nullptr, size_t capacity = 0, pt_changed_flags* changed = nullptr)
-{
-    return pt_surface_write(s, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), buffer, capacity, result, changed);
 }
 
 static void splitStream()
@@ -90,6 +71,14 @@ static void orderedReplies()
     assert(pt_surface_reset(s, &changed) == PT_FAULTED);
     assert(pt_surface_resize(s, 5, 5, 0, 0, &changed) == PT_FAULTED);
     assert(pt_surface_drain_replies(s, buf, 4, &out) == PT_FAULTED);
+    pt_viewport vp{640, 480, 1, 1};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_FAULTED);
+    assert(pt_surface_set_focused(s, 1, nullptr) == PT_FAULTED);
+    pt_target* target;
+    pt_frame frame;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_draw(target, s, 0, &frame) == PT_FAULTED);
+    pt_target_destroy(&target);
     pt_surface_destroy(&s);
 }
 
@@ -113,7 +102,7 @@ static void gridAndModes()
     state = stateOf(s);
     assert(state.active_screen == PT_ALTERNATE && state.render_hold && !state.cursor_visible && state.cursor_pending_wrap);
     assert(state.input_modes == (PT_DECCKM | PT_DECKPAM | PT_MOUSE_TRACKING | PT_FOCUS_REPORTING | PT_BRACKETED_PASTE | PT_WIN32_INPUT));
-    assert(pt_surface_reset(s, &changed) == PT_OK && (changed & PT_CHANGED_MODES));
+    assert(pt_surface_reset(s, &changed) == PT_OK && (changed & PT_CHANGED_MODES) && (changed & PT_CHANGED_FRAME));
     assert(!stateOf(s).render_hold && !stateOf(s).input_modes && stateOf(s).active_screen == PT_PRIMARY);
     assert(write(s, "\x1b[?1h\x1b[4;") == PT_OK);
     pt_surface_destroy(&s);
@@ -227,8 +216,57 @@ static void resetReplies()
     pt_surface_destroy(&s);
 }
 
-int main()
+static void layout()
 {
+    pt_surface* s{};
+    pt_config config{0, 0, 0, 4};
+    assert(pt_surface_create(&config, &s) == PT_INVALID_ARG && !s);
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto before = stateOf(s);
+    pt_changed_flags flags{};
+    pt_viewport vp{before.cell_width_px * 11 + 1, before.cell_height_px * 4 + 1, 1, 1};
+    assert(pt_surface_set_viewport(nullptr, &vp, nullptr) == PT_INVALID_ARG);
+    assert(pt_surface_set_viewport(s, nullptr, nullptr) == PT_INVALID_ARG);
+    for (auto invalid : {pt_viewport{0, 1, 1, 1}, {1, 0, 1, 1}, {16385, 1, 1, 1}, {1, 16385, 1, 1},
+                         {1, 1, NAN, 1}, {1, 1, 1, INFINITY}, {1, 1, 0, 1}, {1, 1, 1, -1}, {1, 1, 17, 1}})
+        assert(pt_surface_set_viewport(s, &invalid, nullptr) == PT_INVALID_ARG);
+    assert(stateOf(s).revision == before.revision);
+    assert(pt_surface_set_viewport(s, &vp, &flags) == PT_OK && (flags & PT_CHANGED_GRID_SIZE));
+    auto first = stateOf(s);
+    assert(first.cols == 11 && first.rows == 4 && first.revision > before.revision);
+    assert(pt_surface_set_viewport(s, &vp, &flags) == PT_OK && !flags && stateOf(s).revision == first.revision);
+    assert(pt_surface_set_focused(nullptr, 1, nullptr) == PT_INVALID_ARG);
+    assert(pt_surface_set_focused(s, 2, nullptr) == PT_INVALID_ARG);
+    assert(pt_surface_set_focused(s, 1, &flags) == PT_OK && !flags);
+    assert(pt_surface_set_focused(s, 0, &flags) == PT_OK && flags == (PT_CHANGED_STATE | PT_CHANGED_CURSOR | PT_CHANGED_FRAME));
+    assert(stateOf(s).revision == first.revision + 1);
+    assert(pt_surface_set_focused(s, 0, &flags) == PT_OK && !flags);
+    assert(write(s, "\x1b[?2026h", nullptr, nullptr, 0, &flags) == PT_OK);
+    assert((flags & PT_CHANGED_STATE) && !(flags & PT_CHANGED_FRAME));
+    assert(pt_surface_set_focused(s, 1, &flags) == PT_OK && flags == (PT_CHANGED_CURSOR | PT_CHANGED_STATE));
+    vp.scale_x = 2;
+    assert(pt_surface_set_viewport(s, &vp, &flags) == PT_OK && (flags & PT_CHANGED_CELL_SIZE));
+    auto scaled = stateOf(s);
+    assert(scaled.cell_width_px > first.cell_width_px && scaled.cell_height_px == first.cell_height_px);
+    assert(scaled.cols == vp.width_px / scaled.cell_width_px && scaled.rows == first.rows);
+    assert(scaled.render_hold && !(flags & PT_CHANGED_FRAME) && (flags & PT_CHANGED_STATE));
+    assert(write(s, "\x1b[?2026l", nullptr, nullptr, 0, &flags) == PT_OK && (flags & PT_CHANGED_FRAME));
+    assert(!stateOf(s).render_hold);
+    vp = {1, 1, 2, 2};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    auto tiny = stateOf(s);
+    assert(tiny.cols == 1 && tiny.rows == 1 && tiny.cell_height_px > first.cell_height_px);
+    assert(pt_surface_resize(s, 1, 1, 0, 0, &flags) == PT_OK && !(flags & PT_CHANGED_CELL_SIZE));
+    assert(stateOf(s).cell_width_px == tiny.cell_width_px && stateOf(s).cell_height_px == tiny.cell_height_px);
+    assert(pt_surface_resize(s, 1, 1, 5, 6, &flags) == PT_OK);
+    assert(flags == (PT_CHANGED_FRAME | PT_CHANGED_STATE | PT_CHANGED_CELL_SIZE));
+    pt_surface_destroy(&s);
+}
+
+int wmain()
+{
+    layout();
+    renderTests();
     lifecycle();
     splitStream();
     orderedReplies();

@@ -1,0 +1,17 @@
+#include "Platform.h"
+
+ComPtr<ID3D11Device> createDevice(D3D_DRIVER_TYPE type)
+{
+    ComPtr<ID3D11Device> device;
+    checkHR(D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        nullptr, 0, D3D11_SDK_VERSION, device.Put(), nullptr, nullptr));
+    return device;
+}
+
+ComPtr<IDWriteRenderingParams> textPreferences(IDWriteFactory* factory)
+{
+    ComPtr<IDWriteRenderingParams> params;
+    // No usable desktop preferences: let Direct2D supply grayscale defaults.
+    if (FAILED(factory->CreateRenderingParams(params.Put()))) return {};
+    return params;
+}

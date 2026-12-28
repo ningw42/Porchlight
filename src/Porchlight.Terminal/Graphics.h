@@ -1,0 +1,63 @@
+#pragma once
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <dwrite.h>
+#include <unknwn.h>
+#include <cstdint>
+#include <memory>
+#include <utility>
+
+// Classic COM only: the SDK's WRL smart pointer also imports WinRT headers.
+template<class T>
+class ComPtr {
+    T* ptr{};
+public:
+    ComPtr() = default;
+    ComPtr(const ComPtr& other) noexcept : ptr(other.ptr) { if (ptr) ptr->AddRef(); }
+    ComPtr(ComPtr&& other) noexcept : ptr(std::exchange(other.ptr, nullptr)) {}
+    ComPtr& operator=(ComPtr other) noexcept
+    {
+        std::swap(ptr, other.ptr);
+        return *this;
+    }
+    ~ComPtr() { Reset(); }
+
+    T* Get() const noexcept { return ptr; }
+    T* operator->() const noexcept { return ptr; }
+    explicit operator bool() const noexcept { return ptr != nullptr; }
+    void Reset() noexcept { if (auto old = std::exchange(ptr, nullptr)) old->Release(); }
+    T** Put() noexcept { Reset(); return &ptr; }
+};
+
+inline void checkHR(HRESULT hr)
+{
+    if (FAILED(hr)) throw hr;
+}
+
+// The first member of each owner, destroyed after all of its other resources.
+struct GraphicsLifetime {
+    enum Kind { Surface, Target };
+    explicit GraphicsLifetime(Kind kind);
+    ~GraphicsLifetime();
+    GraphicsLifetime(const GraphicsLifetime&) = delete;
+    GraphicsLifetime& operator=(const GraphicsLifetime&) = delete;
+
+    Kind kind;
+    uint64_t identity;
+};
+
+struct Fonts {
+    ComPtr<IDWriteFactory> factory;
+    ComPtr<IDWriteTextFormat> faces[2][2]; // bold, italic
+};
+
+struct CellGeometry {
+    uint32_t width, height;
+    float underline, underlineThickness, strike, strikeThickness;
+    float barWidth, underlineHeight, hollowStroke;
+    float scaleX, scaleY;
+    std::shared_ptr<const Fonts> fonts;
+};
+
+CellGeometry measure(float scaleX, float scaleY, uint32_t explicitHeight = 0);
