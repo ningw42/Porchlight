@@ -1,16 +1,19 @@
 #include "Target.h"
+#include <dxgi1_3.h>
 #include <utility>
 
 struct pt_target {
     GraphicsLifetime lifetime{GraphicsLifetime::Target};
     std::mutex mutex;
-    uint32_t driver{};
+    uint32_t kind{}, driver{};
     std::shared_ptr<RendererCore> core;
     FrameStamp displayed;
+    ComPtr<IDXGISwapChain2> chain;
+    bool submitted{};
     ComPtr<ID3D11Texture2D> texture, staging;
     ComPtr<ID2D1Bitmap1> bitmap;
 
-    HRESULT lossReason() const { return core ? core->lost.load() : S_OK; }
+    HRESULT lossReason() const { return core ? core->lossReason() : S_OK; }
 
     void releaseBuffers()
     {
@@ -28,6 +31,7 @@ struct pt_target {
         }
         releaseBuffers();
         if (FAILED(lossReason()) || deviceLost(hr, core ? core->device.Get() : nullptr)) {
+            chain.Reset();
             HRESULT healthy = S_OK;
             if (core) core->lost.compare_exchange_strong(healthy, hr);
             throw PT_DEVICE_LOST;
@@ -40,13 +44,29 @@ struct pt_target {
         if (auto hr = lossReason(); FAILED(hr)) fail(hr, frame);
     }
 
-    void resize(uint32_t width, uint32_t height)
+    void resizeComposition(const pt_viewport& vp)
     {
-        if (bitmap) {
-            auto size = bitmap->GetPixelSize();
-            if (size.width == width && size.height == height) return;
+        if (!chain) {
+            DXGI_SWAP_CHAIN_DESC1 desc{};
+            desc.Width = vp.width_px;
+            desc.Height = vp.height_px;
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            desc.BufferCount = 2;
+            desc.Scaling = DXGI_SCALING_STRETCH;
+            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+            ComPtr<IDXGISwapChain1> created;
+            checkHR(core->dxgi->CreateSwapChainForComposition(core->device.Get(), &desc, nullptr, created.Put()));
+            checkHR(created->QueryInterface(IID_PPV_ARGS(chain.Put())));
+        } else {
+            checkHR(chain->ResizeBuffers(0, vp.width_px, vp.height_px, DXGI_FORMAT_UNKNOWN, 0));
         }
-        releaseBuffers();
+    }
+
+    void resizeOffscreen(uint32_t width, uint32_t height)
+    {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = width;
         desc.Height = height;
@@ -54,10 +74,23 @@ struct pt_target {
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET;
         checkHR(core->device->CreateTexture2D(&desc, nullptr, texture.Put()));
+    }
+
+    void prepare(const pt_viewport& vp)
+    {
+        auto size = bitmap ? bitmap->GetPixelSize() : D2D1_SIZE_U{};
+        if (size.width == vp.width_px && size.height == vp.height_px) return;
+        releaseBuffers(); // ResizeBuffers requires all references to the old buffer to be gone.
         ComPtr<IDXGISurface> backBuffer;
-        checkHR(texture->QueryInterface(IID_PPV_ARGS(backBuffer.Put())));
+        if (kind == PT_TARGET_COMPOSITION) {
+            resizeComposition(vp);
+            checkHR(chain->GetBuffer(0, IID_PPV_ARGS(backBuffer.Put())));
+        } else {
+            resizeOffscreen(vp.width_px, vp.height_px);
+            checkHR(texture->QueryInterface(IID_PPV_ARGS(backBuffer.Put())));
+        }
         auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
         checkHR(core->context->CreateBitmapFromDxgiSurface(backBuffer.Get(), &props, bitmap.Put()));
     }
 
@@ -74,8 +107,13 @@ struct pt_target {
         displayed = {}; // A partial or failed redraw cannot satisfy the next clean check.
         try {
             checkHR(lossReason());
-            resize(frame.viewport.width_px, frame.viewport.height_px);
+            prepare(frame.viewport);
+            if (chain) {
+                DXGI_MATRIX_3X2_F inverse{1 / frame.viewport.scale_x, 0, 0, 1 / frame.viewport.scale_y, 0, 0};
+                checkHR(chain->SetMatrixTransform(&inverse));
+            }
             core->paint(bitmap.Get(), snapshot);
+            if (chain) checkHR(chain->Present(0, 0));
         } catch (HRESULT hr) {
             fail(hr, &frame);
         }
@@ -87,9 +125,9 @@ pt_status __cdecl pt_target_create(uint32_t kind, uint32_t driver, pt_target** o
     if (!out) return PT_INVALID_ARG;
     *out = nullptr;
     if (driver > PT_DRIVER_WARP || kind > PT_TARGET_OFFSCREEN) return PT_INVALID_ARG;
-    if (kind == PT_TARGET_COMPOSITION) return PT_RENDER_FAILED;
     return boundary([&] {
         *out = new pt_target;
+        (*out)->kind = kind;
         (*out)->driver = driver;
     });
 }
@@ -107,13 +145,17 @@ pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, uint32_
         std::lock_guard lease(target->mutex);
         // A lease never switches generations, even on a forced draw.
         target->checkGeneration(out);
-        RenderSnapshot snapshot(surface, flags & PT_DRAW_FORCE ? FrameStamp{} : target->displayed, *out);
+        RenderSnapshot snapshot(surface, target->kind, flags & PT_DRAW_FORCE ? FrameStamp{} : target->displayed, *out);
         // A sibling may have invalidated the generation while we waited
         // for the surface, including on a held or unchanged frame.
         target->checkGeneration(out);
         if (!snapshot.render) return;
         target->draw(snapshot, *out);
         check(ghostty_render_state_clean(snapshot.render));
+        if (target->chain && !target->submitted) {
+            out->bind_swap_chain = target->chain.Get();
+            target->submitted = true;
+        }
         target->displayed = snapshot.stamp;
         out->outcome = PT_FRAME_DRAWN;
     });
@@ -121,7 +163,7 @@ pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, uint32_
 
 pt_status __cdecl pt_target_read_bgra(pt_target* target, uint8_t* buf, size_t cap, uint32_t stride, size_t* len)
 {
-    if (!target || !len || (!buf && cap)) return PT_INVALID_ARG;
+    if (!target || target->kind != PT_TARGET_OFFSCREEN || !len || (!buf && cap)) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lease(target->mutex);
         if (!target->displayed.surfaceId) throw PT_INVALID_ARG;

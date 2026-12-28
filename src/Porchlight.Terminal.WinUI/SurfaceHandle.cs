@@ -1,46 +1,27 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
-
-[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+using static Porchlight.Terminal.WinUI.NativeMethods;
 
 namespace Porchlight.Terminal.WinUI;
 
-internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
+internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
-    private const string Library = "Porchlight.Terminal.dll";
-    private enum Status { Ok, InvalidArgument, OutOfMemory, BufferTooSmall, Faulted, Internal }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Snapshot
-    {
-        public ushort Columns, Rows, CursorColumn, CursorRow;
-        public byte Visible, PendingWrap;
-        public TerminalActiveScreen Screen;
-        public byte RenderHold;
-        public uint KittyFlags;
-        public TerminalInputModes Modes;
-        public uint CellWidth, CellHeight;
-        public ulong TotalRows, ScrollOffset, Revision;
-    }
-
     [StructLayout(LayoutKind.Sequential)]
     internal struct WriteResult
     {
         public nuint Length, Remaining;
     }
 
-    static SurfaceHandle()
-    {
-        if (AbiVersion() != 2)
-            throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
-    }
+    internal delegate Status MeasureViewport(SurfaceHandle surface, in Viewport viewport, out ChangedFlags changed);
 
+    private readonly MeasureViewport measureViewport;
     private readonly Action onFault;
 
-    internal SurfaceHandle(Action onFault) : base(true)
+    internal SurfaceHandle(Action onFault, MeasureViewport measureViewport) : base(true)
     {
         this.onFault = onFault;
+        this.measureViewport = measureViewport;
         Check(Create(0, out var value));
         SetHandle(value);
     }
@@ -56,9 +37,7 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
         get
         {
             Check(GetState(this, out var s));
-            return new(new(s.Rows, s.Columns), new(s.CursorColumn, s.CursorRow, s.Visible != 0, s.PendingWrap != 0),
-                s.Screen, s.RenderHold != 0, s.KittyFlags, s.Modes, s.TotalRows, s.ScrollOffset,
-                new(s.CellWidth, s.CellHeight), s.Revision);
+            return s.ToState();
         }
     }
 
@@ -74,7 +53,7 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
         return Encoding.UTF8.GetString(bytes, 0, checked((int)length));
     }
 
-    internal WriteResult Write(ReadOnlySpan<byte> bytes, Span<byte> replies, out int changed)
+    internal WriteResult Write(ReadOnlySpan<byte> bytes, Span<byte> replies, out ChangedFlags changed)
     {
         WriteResult result = default;
         fixed (byte* data = bytes, buffer = replies)
@@ -92,13 +71,22 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
         }
     }
 
-    internal int Resize(TerminalGridSize grid)
+    internal bool TrySetViewport(Viewport viewport, out ChangedFlags changed)
     {
-        Check(ResizeSurface(this, (uint)grid.Columns, (uint)grid.Rows, 0, 0, out var changed));
+        var status = measureViewport(this, in viewport, out changed);
+        if (status == Status.RenderFailed) return false;
+        if (status == Status.InvalidArgument) throw new ArgumentOutOfRangeException(nameof(viewport));
+        Check(status);
+        return true;
+    }
+
+    internal ChangedFlags SetFocused(bool focused)
+    {
+        Check(NativeMethods.SetFocused(this, (byte)(focused ? 1 : 0), out var changed));
         return changed;
     }
 
-    internal int Reset()
+    internal ChangedFlags Reset()
     {
         Check(ResetSurface(this, out var changed));
         return changed;
@@ -111,11 +99,11 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
             key.Text = data;
             key.TextLength = (nuint)text.Length;
             key.AllowWin32Input = (byte)(allowWin32 ? 1 : 0);
-            var status = EncodeKey(this, &key, null, 0, out var length);
+            var status = NativeMethods.EncodeKey(this, &key, null, 0, out var length);
             var bytes = AllocateOutput(status, length);
             if (bytes.Length == 0) return bytes;
             fixed (byte* buffer = bytes)
-                Check(EncodeKey(this, &key, buffer, length, out _));
+                Check(NativeMethods.EncodeKey(this, &key, buffer, length, out _));
             return bytes;
         }
     }
@@ -124,11 +112,11 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
     {
         fixed (byte* data = text)
         {
-            var status = EncodePaste(this, data, (nuint)text.Length, null, 0, out var length);
+            var status = NativeMethods.EncodePaste(this, data, (nuint)text.Length, null, 0, out var length);
             var bytes = AllocateOutput(status, length);
             if (bytes.Length == 0) return bytes;
             fixed (byte* buffer = bytes)
-                Check(EncodePaste(this, data, (nuint)text.Length, buffer, length, out _));
+                Check(NativeMethods.EncodePaste(this, data, (nuint)text.Length, buffer, length, out _));
             return bytes;
         }
     }
@@ -146,32 +134,4 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
         if (status == Status.Faulted) onFault();
         if (status != Status.Ok) throw new InvalidOperationException(Marshal.PtrToStringUTF8(ResultString(status)));
     }
-
-    [LibraryImport(Library, EntryPoint = "pt_abi_version")]
-    private static partial uint AbiVersion();
-    [LibraryImport(Library, EntryPoint = "pt_result_string")]
-    private static partial nint ResultString(Status status);
-    [LibraryImport(Library, EntryPoint = "pt_surface_create")]
-    private static partial Status Create(nint config, out nint surface);
-    [LibraryImport(Library, EntryPoint = "pt_surface_destroy")]
-    private static partial void Destroy(ref nint surface);
-
-    // The generated SafeHandle marshaller brackets every call with
-    // DangerousAddRef/DangerousRelease, including exceptions and sizing calls.
-    [LibraryImport(Library, EntryPoint = "pt_surface_get_state")]
-    private static partial Status GetState(SurfaceHandle surface, out Snapshot state);
-    [LibraryImport(Library, EntryPoint = "pt_surface_read_row_utf8")]
-    private static partial Status ReadRow(SurfaceHandle surface, uint row, byte* buffer, nuint cap, out nuint length);
-    [LibraryImport(Library, EntryPoint = "pt_surface_write")]
-    private static partial Status WriteVt(SurfaceHandle surface, byte* data, nuint len, byte* buffer, nuint cap, WriteResult* result, out int changed);
-    [LibraryImport(Library, EntryPoint = "pt_surface_drain_replies")]
-    private static partial Status DrainReplies(SurfaceHandle surface, byte* buffer, nuint cap, out WriteResult result);
-    [LibraryImport(Library, EntryPoint = "pt_surface_resize")]
-    private static partial Status ResizeSurface(SurfaceHandle surface, uint columns, uint rows, uint width, uint height, out int changed);
-    [LibraryImport(Library, EntryPoint = "pt_surface_encode_key")]
-    private static partial Status EncodeKey(SurfaceHandle surface, KeyEvent* key, byte* buffer, nuint cap, out nuint length);
-    [LibraryImport(Library, EntryPoint = "pt_surface_encode_paste")]
-    private static partial Status EncodePaste(SurfaceHandle surface, byte* text, nuint len, byte* buffer, nuint cap, out nuint length);
-    [LibraryImport(Library, EntryPoint = "pt_surface_reset")]
-    private static partial Status ResetSurface(SurfaceHandle surface, out int changed);
 }

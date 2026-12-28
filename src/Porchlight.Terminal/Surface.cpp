@@ -356,7 +356,7 @@ pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, pt_chan
     });
 }
 
-RenderSnapshot::RenderSnapshot(pt_surface* s, FrameStamp displayed, pt_frame& frame) : rendering(s->renderMutex)
+RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, FrameStamp displayed, pt_frame& frame) : rendering(s->renderMutex)
 {
     {
         std::lock_guard lock(s->mutex);
@@ -364,6 +364,7 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, FrameStamp displayed, pt_frame& fr
         frame.state = s->state;
         frame.viewport = s->viewport;
         if (!frame.viewport.width_px) {
+            if (kind == PT_TARGET_COMPOSITION) throw PT_INVALID_ARG;
             if (!s->geometry.width || !s->geometry.height || s->geometry.width > maxTargetDimension / s->state.cols ||
                 s->geometry.height > maxTargetDimension / s->state.rows) throw PT_INVALID_ARG;
             frame.viewport = {s->geometry.width * s->state.cols, s->geometry.height * s->state.rows, 1, 1};

@@ -18,7 +18,7 @@ struct RenderSnapshot {
     CellGeometry geometry{};
     bool focused{};
 
-    RenderSnapshot(pt_surface* surface, FrameStamp displayed, pt_frame& frame);
+    RenderSnapshot(pt_surface* surface, uint32_t kind, FrameStamp displayed, pt_frame& frame);
 };
 
 inline void check(GhosttyResult result)

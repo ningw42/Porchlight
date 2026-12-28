@@ -66,7 +66,7 @@ enum { PT_FRAME_UNCHANGED, PT_FRAME_DRAWN, PT_FRAME_HELD };
 typedef struct pt_frame {
     pt_state state;
     pt_viewport viewport;
-    void* bind_swap_chain;
+    void* bind_swap_chain; // Borrowed IDXGISwapChain*, only on first successful composition submission.
     uint32_t outcome;
     int32_t graphics_hr;
 } pt_frame;

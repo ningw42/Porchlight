@@ -6,6 +6,8 @@
     <DefaultLanguage>en-US</DefaultLanguage>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../tests/fixtures/TerminalSpecimen.vt" Link="TerminalSpecimen.vt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../Porchlight.Terminal.WinUI/Porchlight.Terminal.WinUI.csproj" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />

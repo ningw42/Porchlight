@@ -35,7 +35,7 @@ The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26
 
 ## Terminal Playground
 
-Build the standalone replacement [terminal view and surface](docs/adr/0001-terminal-surface.md) without the daily app, a multiplexer, or a running shell. The window shows native state and captured replies, not rendered terminal cells yet.
+Build the standalone replacement [terminal view and surface](docs/adr/0001-terminal-surface.md) without the daily app, a multiplexer, or a running shell. Resize the window to see the measured cell and grid sizes alongside the rendered specimen. **Hide terminal** releases its swap chain and asks for another cursor reply; **Reset and replay** works while hidden too.
 
 ```powershell
 $playground = '.\src\Porchlight.Terminal.Playground\Porchlight.Terminal.Playground.csproj'

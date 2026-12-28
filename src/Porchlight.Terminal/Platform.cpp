@@ -8,6 +8,11 @@ ComPtr<ID3D11Device> createDevice(D3D_DRIVER_TYPE type)
     return device;
 }
 
+HRESULT deviceRemovedReason(ID3D11Device* device)
+{
+    return device->GetDeviceRemovedReason();
+}
+
 ComPtr<IDWriteRenderingParams> textPreferences(IDWriteFactory* factory)
 {
     ComPtr<IDWriteRenderingParams> params;
