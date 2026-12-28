@@ -471,6 +471,26 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
     $target.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     [void](WaitForTerminalText BackstageCard $root 'VT seed:58')
     if (FindId BackstageSearch) { throw 'Row invocation left the picker open' }
+    # Recycle the open leaf out of view, then back. Scrolling alone must not select a visible substitute.
+    InvokeButton CardSwitcher
+    [void](WaitFor 'switcher over the picked leaf' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    $list = FindId Results
+    $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
+    $search.SetValue('complete')
+    [void](WaitFor 'open leaf alone' { (Highlighted).Current.Name -clike 'Complete, *Open in card' })
+    CheckPickerPaint (Highlighted) 0 -Open -Last
+    $search.SetValue('')
+    [void](WaitFor 'open leaf restored at depth two' { (CaptionMatches (Highlighted) 'ref 32 · From Task 31') })
+    CheckPickerPaint (Highlighted) 2 -Open
+    $scroll = $list.GetCurrentPattern([ScrollPattern]::Pattern)
+    $scroll.SetScrollPercent(-1, 0)
+    [void](WaitFor 'family root back in view' { $scroll.Current.VerticalScrollPercent -eq 0 })
+    CheckPickerPaint @(Results $list)[0] 0 -Untargeted
+    $scroll.SetScrollPercent(-1, 100)
+    [void](WaitFor 'same target after recycling' { $scroll.Current.VerticalScrollPercent -eq 100 -and (Highlighted).Current.Name -clike 'Complete, *Open in card' })
+    CheckPickerPaint (Highlighted) 2 -Open
+    SendFixtureKey $root Escape
+    [void](WaitFor 'Escape dismisses only the switcher' { !(FindId BackstageSearch) -and (FindId BackstageCard) })
     Step picked-leaf
 }
 
@@ -520,16 +540,18 @@ Invoke-MultiplexerFixture -ExtraArguments '--machine=Alpine','--select=argon:8' 
     $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
     $search.SetValue('Argo')
     [void](WaitFor 'machine picker marks the open card' { @(Results)[0].Current.Name -ceq 'Argon, On Alpine, Open in card' })
+    CheckPickerPaint @(Results)[0] 0 -Open -Last
     Step lose-card
-    [void](WaitForWithDetail 'stream loss clears the check without closing the filtered deck picker' {
+    [void](WaitForWithDetail 'stream loss clears the marker without closing the filtered deck picker' {
         param($capture)
         $row = @(Results)[0]
         $capture.Last = "card: $([bool](FindId BackstageCard)), row: $($row.Current.Name)"
         !(FindId BackstageCard) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and $search.Current.Value -ceq 'Argo' -and
             $row.Current.Name -ceq 'Argon, On Alpine'
     })
+    CheckPickerPaint @(Results)[0] 0 -Last
     $search.SetValue('')
-    [void](WaitFor 'clearing the query does not resurrect the card check' {
+    [void](WaitFor 'clearing the query does not resurrect the card marker' {
         $rows = @(Results)
         $rows.Count -eq 2 -and $rows[1].Current.Name -ceq 'Argon, On Alpine' -and
             $rows[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected

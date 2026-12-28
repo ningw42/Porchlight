@@ -1,3 +1,4 @@
+using CommunityToolkit.WinUI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -51,6 +52,7 @@ public sealed partial class BackstagePicker : Grid
     TerminalSessionId? current;
     BackstageProjection? projection;
     TerminalSessionId? choice;
+    Point? lastPointer;
     double rowHeight;
     double headingHeight;
     double pinnedHeight;
@@ -65,6 +67,7 @@ public sealed partial class BackstagePicker : Grid
         this.scope = scope;
         InitializeComponent();
         itemStyle = Results.ItemContainerStyle;
+        AddHandler(PointerMovedEvent, new PointerEventHandler(PickerPointerMoved), handledEventsToo: true);
         flyout.Content = this;
         flyout.Opened += (_, _) =>
         {
@@ -239,10 +242,23 @@ public sealed partial class BackstagePicker : Grid
         if (Results.SelectedItem != null) Results.ScrollIntoView(Results.SelectedItem);
     }
 
-    void Select(int index)
+    void PickerPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        // Layout can move a different row under a parked pointer. Compare window
+        // positions, not row-relative coordinates, and leave touch scrolling alone.
+        if (e.IsGenerated) return;
+        var point = e.GetCurrentPoint(null);
+        if (point.IsInContact || lastPointer == point.Position) return;
+        lastPointer = point.Position;
+        if (e.OriginalSource is not DependencyObject source || source.FindAscendantOrSelf<ListViewItem>() is not { } item) return;
+        int index = Results.IndexFromContainer(item);
+        if (index >= 0 && index != Results.SelectedIndex) Select(index, reveal: false);
+    }
+
+    void Select(int index, bool reveal = true)
     {
         Results.SelectedIndex = index;
-        RevealSelection();
+        if (reveal) RevealSelection();
         if (BackstageSearch.FocusState != FocusState.Unfocused)
             FrameworkElementAutomationPeer.CreatePeerForElement(BackstageSearch)?.RaiseNotificationEvent(
                 AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent,

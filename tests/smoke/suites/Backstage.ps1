@@ -43,6 +43,59 @@ function CheckGroupHeader($name) {
     })
 }
 
+# Browsing the family targets one result without attaching or taking focus from search.
+$Startup = 'Default'
+Invoke-SmokeFixture -Instant -BeforeConnect {
+    $state.extraTargets = @{
+        t85 = @{address='t85'; name='Review'; state='live'; parent='t74'}
+        t86 = @{address='t86'; name='Trace'; state='live'; parent='t85'}
+    }
+    ActivateFixtureWindow
+} -Test {
+    $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'parent and child in space picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
+    $parent, $child = @(Results)
+    CheckPickerPaint $parent 0
+    CheckPickerPaint $child 1 -Untargeted -Last
+    SendFixtureKey $root DownArrow
+    CheckPickerPaint $parent 0 -Untargeted
+    CheckPickerPaint $child 1 -Last
+    if (!(FindId BackstageSearch).Current.HasKeyboardFocus -or (FindId BackstageCard)) { throw 'Browsing left search or opened a card' }
+    $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t86'; resizeCount=0})
+    SendFixtureKey $root Enter
+    CheckCard t86
+
+    InvokeButton CardSwitcher
+    [void](WaitFor 'switcher opens with search focused' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
+    $parent, $child = @(Results)
+    CheckPickerPaint $parent 0
+    CheckPickerPaint $child 1 -Open -Untargeted -Last
+    SendFixtureKey $root DownArrow
+    CheckPickerPaint $parent 0 -Untargeted
+    CheckPickerPaint $child 1 -Open -Last
+
+    $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
+    $search.SetValue('t85')
+    [void](WaitFor 'filtered out the open child' { @(Results).Count -eq 1 -and @(Results)[0].Current.Name -clike 'Review, *' })
+    CheckPickerPaint @(Results)[0] 0 -Last
+    $search.SetValue('')
+    [void](WaitFor 'open child returns without displacing parent' { @(Results).Count -eq 2 })
+    $parent, $child = @(Results)
+    CheckPickerPaint $parent 0
+    CheckPickerPaint $child 1 -Open -Untargeted -Last
+    $parent.SetFocus()
+    [void](WaitFor 'keyboard focus on parent' { $parent.Current.HasKeyboardFocus })
+    SendFixtureKey $root DownArrow
+    [void](WaitFor 'keyboard focus on open child' { $child.Current.HasKeyboardFocus })
+    CheckPickerPaint $child 1 -Open -Last
+    $state.auxiliary.expectDetach = $true
+    $state.auxiliary.nextTerminal = 't85'
+    $parent.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    CheckCard t85
+    if (FindId BackstageSearch) { throw 'Invoking a different row did not dismiss the picker' }
+}
+
 # The pane breadcrumb leads to the child's origin, not the pane covered by the card.
 $Startup = 'Default'
 Invoke-SmokeFixture -Instant -BeforeConnect {
@@ -526,11 +579,11 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $marked = @(Results)[1]
     $leading = (FindId ProgramIcon $marked).Current.BoundingRectangle
     SendFixtureKey $root DownArrow
-    [void](WaitFor 'open-card check is independent of the highlight' {
+    [void](WaitFor 'open-card marker is independent of the highlight' {
         $marked.Current.Name -clike 'Shell, *Open in card' -and $marked.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
             (FindId ProgramIcon $marked).Current.BoundingRectangle.Equals($leading)
     })
-    CheckPickerPaint $marked 1
+    CheckPickerPaint $marked 1 -Open
     SendAgentEvent status t75 @{status=$null}
     [void](WaitFor 'agent shortcut disappears without dismissing the card picker' {
         !(FindId AgentRow-session/core-local/t75) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3
