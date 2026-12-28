@@ -1,0 +1,116 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+
+namespace Porchlight.Terminal.WinUI;
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct Viewport(uint WidthPx, uint HeightPx, float ScaleX, float ScaleY);
+
+[Flags]
+internal enum ChangedFlags : uint
+{
+    Frame = 1, Cursor = 2, GridSize = 4, Scrollbar = 8, Modes = 16,
+    Events = 32, ClipboardWrite = 64, CellSize = 128, State = 256
+}
+
+internal static unsafe partial class NativeMethods
+{
+    private const string Library = "Porchlight.Terminal.dll";
+    internal enum Status { Ok, InvalidArgument, OutOfMemory, BufferTooSmall, Faulted, Internal, DeviceLost, RenderFailed }
+
+    internal enum TargetKind : uint { Composition, Offscreen }
+    internal enum Driver : uint { Auto, Warp }
+    internal enum FrameOutcome : uint { Unchanged, Drawn, Held }
+    internal const uint DrawForce = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Frame
+    {
+        public Snapshot State;
+        public Viewport Viewport;
+        public nint BindSwapChain;
+        public FrameOutcome Outcome;
+        public int GraphicsHR;
+    }
+
+    static NativeMethods()
+    {
+        if (AbiVersion() != 2)
+            throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Snapshot
+    {
+        public ushort Columns, Rows, CursorColumn, CursorRow;
+        public byte Visible, PendingWrap;
+        public TerminalActiveScreen Screen;
+        public byte RenderHold;
+        public uint KittyFlags;
+        public TerminalInputModes Modes;
+        public uint CellWidth, CellHeight;
+        public ulong TotalRows, ScrollOffset, Revision;
+
+        internal readonly TerminalState ToState() => new(new(Rows, Columns),
+            new(CursorColumn, CursorRow, Visible != 0, PendingWrap != 0), Screen, RenderHold != 0,
+            KittyFlags, Modes, TotalRows, ScrollOffset, new(CellWidth, CellHeight), Revision);
+    }
+
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_abi_version")]
+    internal static partial uint AbiVersion();
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_result_string")]
+    internal static partial nint ResultString(Status status);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_create")]
+    internal static partial Status Create(nint config, out nint surface);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_destroy")]
+    internal static partial void Destroy(ref nint surface);
+
+    // The generated SafeHandle marshaller brackets every call with
+    // DangerousAddRef/DangerousRelease, including exceptions and sizing calls.
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_get_state")]
+    internal static partial Status GetState(SurfaceHandle surface, out Snapshot state);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_read_row_utf8")]
+    internal static partial Status ReadRow(SurfaceHandle surface, uint row, byte* buffer, nuint cap, out nuint length);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_write")]
+    internal static partial Status WriteVt(SurfaceHandle surface, byte* data, nuint len, byte* buffer, nuint cap, SurfaceHandle.WriteResult* result, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_drain_replies")]
+    internal static partial Status DrainReplies(SurfaceHandle surface, byte* buffer, nuint cap, out SurfaceHandle.WriteResult result);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_set_viewport")]
+    internal static partial Status SetViewport(SurfaceHandle surface, in Viewport viewport, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_encode_key")]
+    internal static partial Status EncodeKey(SurfaceHandle surface, KeyEvent* key, byte* buffer, nuint cap, out nuint length);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_encode_paste")]
+    internal static partial Status EncodePaste(SurfaceHandle surface, byte* text, nuint len, byte* buffer, nuint cap, out nuint length);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_reset")]
+    internal static partial Status ResetSurface(SurfaceHandle surface, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_set_focused")]
+    internal static partial Status SetFocused(SurfaceHandle surface, byte focused, out ChangedFlags changed);
+
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_target_create")]
+    internal static partial Status CreateTarget(TargetKind kind, Driver driver, out nint target);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_target_destroy")]
+    internal static partial void DestroyTarget(ref nint target);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_target_draw")]
+    internal static partial Status Draw(TargetHandle target, SurfaceHandle surface, uint flags, out Frame frame);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_target_read_bgra")]
+    internal static partial Status ReadBgra(TargetHandle target, byte* buffer, nuint capacity, uint stride, out nuint length);
+}

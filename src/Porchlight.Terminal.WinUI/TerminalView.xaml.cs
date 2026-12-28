@@ -6,14 +6,24 @@ namespace Porchlight.Terminal.WinUI;
 public sealed partial class TerminalView : UserControl, IDisposable
 {
     private readonly SurfaceController controller;
+    private bool disposed;
 
     public TerminalView()
     {
+        InitializeComponent();
         var queue = DispatcherQueue;
-        controller = new(action => queue.TryEnqueue(() => action()));
+        controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel));
         controller.StateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         controller.Faulted += (_, _) => Faulted?.Invoke(this, EventArgs.Empty);
-        InitializeComponent();
+        controller.PresentationFailed += (_, e) => PresentationFailed?.Invoke(this, e);
+        Panel.Loaded += (_, _) => SampleViewport();
+        Panel.Unloaded += (_, _) =>
+        {
+            Panel.LayoutUpdated -= AfterShow;
+            if (!disposed) controller.SetViewport(null);
+        };
+        Panel.SizeChanged += (_, _) => SampleViewport();
+        Panel.CompositionScaleChanged += (_, _) => SampleViewport();
         GettingFocus += (_, e) =>
         {
             if (IsHidden || !IsInputEnabled) e.TryCancel();
@@ -24,14 +34,15 @@ public sealed partial class TerminalView : UserControl, IDisposable
 
     public event EventHandler? StateChanged;
     public event EventHandler? Faulted;
+    public event EventHandler<TerminalPresentationFailedEventArgs>? PresentationFailed;
     public TerminalState State => controller.State;
     public TerminalGridSize GridSize => State.GridSize;
+    public TerminalCellSize CellSize => State.CellSize;
     public TerminalCursor Cursor => State.Cursor;
 
     public void Write(ReadOnlySpan<byte> bytes) => controller.Write(bytes);
     public void Reset() => controller.Reset();
     public string ReadViewportRow(int row) => controller.ReadViewportRow(row);
-    public void ResizeGrid(TerminalGridSize size) => controller.ResizeGrid(size);
 
     /// <summary>
     /// Connect once, before writing. Workers may start during open, but must
@@ -51,9 +62,30 @@ public sealed partial class TerminalView : UserControl, IDisposable
         get => controller.IsHidden;
         set
         {
+            if (disposed || value == IsHidden) return;
+            Panel.LayoutUpdated -= AfterShow;
             Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             controller.IsHidden = value;
+            if (!value) Panel.LayoutUpdated += AfterShow;
+            SampleViewport();
         }
+    }
+
+    private void AfterShow(object? sender, object args)
+    {
+        Panel.LayoutUpdated -= AfterShow;
+        SampleViewport();
+    }
+
+    private void SampleViewport()
+    {
+        if (disposed) return;
+        float x = Panel.CompositionScaleX, y = Panel.CompositionScaleY;
+        double width = Math.Round(Panel.ActualWidth * x, MidpointRounding.AwayFromZero);
+        double height = Math.Round(Panel.ActualHeight * y, MidpointRounding.AwayFromZero);
+        controller.SetViewport(Panel.IsLoaded && !IsHidden && x is > 0 and <= 16 && y is > 0 and <= 16
+            && width is > 0 and <= 16384 && height is > 0 and <= 16384
+            ? new((uint)width, (uint)height, x, y) : null);
     }
 
     public bool IsInputEnabled
@@ -72,5 +104,11 @@ public sealed partial class TerminalView : UserControl, IDisposable
         set => controller.IsWindowActive = value;
     }
 
-    public void Dispose() => controller.Dispose();
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        Panel.LayoutUpdated -= AfterShow;
+        controller.Dispose();
+    }
 }

@@ -8,23 +8,34 @@ internal sealed class SurfaceController : IDisposable
     private readonly SurfaceHandle surface;
     private readonly object gate = new();
     private readonly int uiThread = Environment.CurrentManagedThreadId;
+    private TerminalCellSize reportedCell;
     private TerminalGridSize reportedGrid;
     private bool reportedFocus;
-    private int pending;
+    private ChangedFlags pending;
+    private readonly IPresentation? presentation;
+    private IPresentationLease? lease;
+    private IDisposable? tick;
+    private bool force;
+    private bool recovering;
+    private int presentationEpoch;
+    private Viewport? viewport;
     private volatile bool disposed;
     private Source source;
     private bool faulted;
     private int streamThread;
     private ITerminalByteSink? sink;
 
-    internal SurfaceController(Action<Action> post)
+    internal SurfaceController(Action<Action> post, IPresentation? presentation = null)
     {
         this.post = post;
+        this.presentation = presentation;
         surface = new SurfaceHandle(Fault);
+        surface.SetFocused(false);
     }
 
     internal event EventHandler? StateChanged;
     internal event EventHandler? Faulted;
+    internal event EventHandler<TerminalPresentationFailedEventArgs>? PresentationFailed;
 
     internal TerminalState State
     {
@@ -190,39 +201,162 @@ internal sealed class SurfaceController : IDisposable
         }
     }
 
-    internal void ResizeGrid(TerminalGridSize grid)
+    internal void SetViewport(Viewport? viewport)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             ThrowIfFaulted();
-            if (grid == default) throw new ArgumentOutOfRangeException(nameof(grid));
-            if (surface.State.GridSize == grid) return;
-            Changed(surface.Resize(grid));
+            if (viewport is not { WidthPx: > 0, HeightPx: > 0 }) viewport = null;
+            if (this.viewport == viewport) return;
+            if (viewport is { } vp) Changed(surface.SetViewport(vp));
+            this.viewport = viewport;
+        }
+        UpdatePresentation();
+        ReportViewState();
+    }
+
+    private void UpdatePresentation()
+    {
+        if (disposed || IsHidden || viewport is null)
+        {
+            recovering = false;
+            ReleasePresentation();
+        }
+        else if (lease is null && !recovering && presentation is not null)
+        {
+            if (OpenLease()) RequestFrame();
+        }
+    }
+
+    private bool OpenLease()
+    {
+        try
+        {
+            lease = presentation!.Open();
+            force = true;
+            return true;
+        }
+        catch (Exception error)
+        {
+            FailPresentation(NativeMethods.Status.RenderFailed, error.HResult);
+            return false;
+        }
+    }
+
+    private void CancelFrame()
+    {
+        presentationEpoch++;
+        tick?.Dispose();
+        tick = null;
+    }
+
+    private void ReleasePresentation()
+    {
+        CancelFrame();
+        var previous = lease;
+        lease = null;
+        previous?.Dispose();
+    }
+
+    private void RequestFrame()
+    {
+        if ((lease is null && !recovering) || faulted) return;
+        if (State.RenderHold)
+        {
+            CancelFrame();
+            return;
+        }
+        if (tick is not null) return;
+        var epoch = presentationEpoch;
+        tick = presentation!.RequestFrame(() =>
+        {
+            if (epoch != presentationEpoch) return;
+            tick = null;
+            lock (gate)
+            {
+                if (disposed || faulted || surface.State.RenderHold) return;
+                // A write queued before this tick is included in the coming snapshot.
+                pending &= ~ChangedFlags.Frame;
+            }
+            if (lease is null && !OpenLease()) return;
+            var result = lease!.Present(surface, force);
+            if (epoch != presentationEpoch) return;
+            if (result.Status != NativeMethods.Status.Ok)
+            {
+                FailPresentation(result.Status, result.HResult);
+            }
+            else if (result.Outcome == NativeMethods.FrameOutcome.Drawn)
+            {
+                force = recovering = false;
+            }
+        });
+    }
+
+    private void FailPresentation(NativeMethods.Status status, int hresult)
+    {
+        ReleasePresentation();
+        if (status == NativeMethods.Status.DeviceLost && !recovering)
+        {
+            recovering = true;
+            RequestFrame();
+            return;
+        }
+        var lost = recovering || status == NativeMethods.Status.DeviceLost;
+        recovering = false;
+        PresentationFailed?.Invoke(this, new(lost, hresult));
+    }
+
+    internal TerminalInputMode InputMode { get; set; } = TerminalInputMode.Vt;
+    internal bool IsHidden
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            UpdatePresentation();
+            ReportViewState();
+        }
+    }
+    internal bool IsInputEnabled { get; set { field = value; ReportViewState(); } } = true;
+    internal bool IsWindowActive { get; set { field = value; FocusChanged(); } }
+    internal bool HasFocus { get; set { field = value; FocusChanged(); } }
+
+    private void FocusChanged()
+    {
+        lock (gate)
+        {
+            if (disposed || faulted) return;
+            Changed(surface.SetFocused(HasFocus && IsWindowActive));
         }
         ReportViewState();
     }
 
-    internal TerminalInputMode InputMode { get; set; } = TerminalInputMode.Vt;
-    internal bool IsHidden { get; set { field = value; ReportViewState(); } }
-    internal bool IsInputEnabled { get; set { field = value; ReportViewState(); } } = true;
-    internal bool IsWindowActive { get; set { field = value; ReportViewState(); } }
-    internal bool HasFocus { get; set { field = value; ReportViewState(); } }
-
     private void ReportViewState()
     {
         ITerminalByteSink target;
-        TerminalGridSize? resize = null;
+        TerminalCellSize cell;
+        TerminalGridSize grid;
         bool focus;
         lock (gate)
         {
             if (sink is null || faulted) return;
             target = sink;
-            var grid = surface.State.GridSize;
-            if (!IsHidden && grid != reportedGrid) resize = reportedGrid = grid;
+            cell = surface.State.CellSize;
+            if (IsHidden || cell == reportedCell) cell = default;
+            else reportedCell = cell;
         }
-        if (resize.HasValue) target.OnGridResized(resize.Value);
-        // The host may have detached or changed focus during the resize.
+        if (cell != default) target.OnCellMeasured(cell);
+        // A callback may detach, dispose, hide, or even change the layout again.
+        lock (gate)
+        {
+            if (sink is null || faulted) return;
+            grid = surface.State.GridSize;
+            if (IsHidden || grid == reportedGrid) grid = default;
+            else reportedGrid = grid;
+        }
+        if (grid != default) target.OnGridResized(grid);
         lock (gate)
         {
             if (sink is null || faulted) return;
@@ -265,14 +399,26 @@ internal sealed class SurfaceController : IDisposable
         post(() => { if (!disposed) Faulted?.Invoke(this, EventArgs.Empty); });
     }
 
-    private void Changed(int flags)
+    private void Changed(ChangedFlags flags)
     {
-        if (flags != 0 && Interlocked.Or(ref pending, flags) == 0)
-            post(() =>
-            {
-                Interlocked.Exchange(ref pending, 0);
-                if (!disposed) StateChanged?.Invoke(this, EventArgs.Empty);
-            });
+        if (flags == 0) return;
+        bool queued = pending != 0;
+        pending |= flags;
+        if (!queued) post(DispatchChanges);
+    }
+
+    private void DispatchChanges()
+    {
+        ChangedFlags flags;
+        lock (gate)
+        {
+            if (disposed) return;
+            flags = pending;
+            pending = 0;
+        }
+        if ((flags & ChangedFlags.Frame) != 0) RequestFrame();
+        else if (tick is not null && State.RenderHold) CancelFrame();
+        if ((flags & ChangedFlags.State) != 0) StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void Detach()
@@ -297,5 +443,6 @@ internal sealed class SurfaceController : IDisposable
             Detach();
             surface.Dispose();
         }
+        ReleasePresentation();
     }
 }
