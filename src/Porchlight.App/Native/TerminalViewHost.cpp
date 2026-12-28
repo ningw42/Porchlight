@@ -1,4 +1,5 @@
 #include <unknwn.h>
+#include <windows.graphics.capture.interop.h>
 #include <memory>
 #undef GetCurrentTime
 #include <winrt/Windows.Foundation.h>
@@ -11,9 +12,10 @@
 namespace xaml = winrt::Microsoft::UI::Xaml;
 namespace term = winrt::Microsoft::Terminal::Control;
 using winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection;
-using winrt::Windows::Foundation::IInspectable;
+using Inspectable = winrt::Windows::Foundation::IInspectable;
 using winrt::Windows::Foundation::TypedEventHandler;
 using winrt::Windows::System::VirtualKeyModifiers;
+#include "RexPrototype.h"
 
 template<typename T> static T fromAbi(void* ptr)
 {
@@ -79,14 +81,12 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountTerminalView(void* host,
         term::TermControl control(content);
         try
         {
-#ifdef HYPERLINK_FIXTURE
-            control.Tag(content); // Native-only access to the mounted interactivity for fixture input.
-#endif
+            control.Tag(content); // #260: expose the native core to probe input only.
             control.OwningHwnd(hwnd);
             control.KeyBindings(winrt::make<TerminalViewKeys>(control));
-            using TextHandler = TypedEventHandler<IInspectable, winrt::hstring>;
+            using TextHandler = TypedEventHandler<Inspectable, winrt::hstring>;
             auto onCopy = fromAbi<TextHandler>(copy);
-            auto onPaste = fromAbi<TypedEventHandler<IInspectable, TextHandler>>(paste);
+            auto onPaste = fromAbi<TypedEventHandler<Inspectable, TextHandler>>(paste);
             auto onOpen = fromAbi<TextHandler>(open);
             control.OpenHyperlink([onOpen](auto&&, auto&& args) { onOpen(nullptr, args.Uri()); });
             control.WriteToClipboard([onCopy](auto&&, auto&& args) { onCopy(nullptr, args.Plain()); });
@@ -97,13 +97,13 @@ extern "C" __declspec(dllexport) HRESULT __stdcall MountTerminalView(void* host,
                     if (auto target = core.get()) target.PasteText(text);
                 });
             });
-            auto onFocus = fromAbi<TypedEventHandler<IInspectable, bool>>(focus);
+            auto onFocus = fromAbi<TypedEventHandler<Inspectable, bool>>(focus);
             auto events = std::make_unique<TerminalViewSubscriptions>();
             events->got = border.GotFocus(winrt::auto_revoke, [onFocus](auto&&, auto&&) { onFocus(nullptr, true); });
             events->lost = border.LostFocus(winrt::auto_revoke, [onFocus](auto&&, auto&&) { onFocus(nullptr, false); });
             // TermControl handles VT mouse reports and leaves its Ctrl+wheel zoom unhandled.
             // Observe the bubbling gesture without changing its routing or replaying the input.
-            auto onZoom = fromAbi<TypedEventHandler<IInspectable, int32_t>>(zoom);
+            auto onZoom = fromAbi<TypedEventHandler<Inspectable, int32_t>>(zoom);
             events->wheel = control.PointerWheelChanged(winrt::auto_revoke, [onZoom](auto&&, auto&& args) {
                 constexpr auto ctrl = VirtualKeyModifiers::Control;
                 if (args.Handled() || (args.KeyModifiers() & (ctrl | VirtualKeyModifiers::Shift)) != ctrl) return;

@@ -13,8 +13,7 @@ namespace Porchlight.App;
 internal sealed partial class PaneConnection : ITerminalConnection
 {
     [ThreadStatic] static PaneConnection? dispatching;
-    readonly IMultiplexer multiplexer;
-    readonly TerminalSessionId target;
+    readonly Func<TerminalSize, ITerminalOutput, TerminalDisplay, ITerminalAttachment> attach;
     readonly CursorBlinkStream output;
 
     readonly object gate = new();
@@ -27,7 +26,14 @@ internal sealed partial class PaneConnection : ITerminalConnection
 
     internal PaneConnection(IMultiplexer multiplexer, TerminalSessionId target, TerminalOptions initial)
     {
-        this.multiplexer = multiplexer; this.target = target;
+        attach = (size, sink, display) => multiplexer.Attach(target, size, sink, display);
+        display = initial.Scheme.ToDisplay();
+        output = new(Render, initial.Blink);
+    }
+
+    internal PaneConnection(Trial trial, TerminalOptions initial)
+    {
+        attach = trial.Start;
         display = initial.Scheme.ToDisplay();
         output = new(Render, initial.Blink);
     }
@@ -55,7 +61,7 @@ internal sealed partial class PaneConnection : ITerminalConnection
             // No native work runs inline here, and the initial mode precedes the first terminal output.
             _ = ObserveLocal(output.StartAsync());
             sent = size;
-            attachment = stream = multiplexer.Attach(target, size, new Utf8TerminalOutput(output), display);
+            attachment = stream = attach(size, new Utf8TerminalOutput(output), display);
         }
         bool ok = await stream.Ready;
         lock (gate)

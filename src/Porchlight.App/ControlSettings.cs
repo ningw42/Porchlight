@@ -100,7 +100,7 @@ internal sealed partial class ControlSettings(TerminalOptions options) : IContro
 
     public bool ForceVTInput { get; } = false;
 
-    public int HistorySize { get; } = 2000;
+    public int HistorySize { get; } = 12000; // #260 throwaway only
 
     public int InitialCols { get; } = 80;
 

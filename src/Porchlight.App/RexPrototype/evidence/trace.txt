@@ -1,0 +1,340 @@
+    145.4 one child pid=53944 API=65 history cap=12000
+    262.8 local grid 46x15
+    286.6 attached owner 80x24
+    350.7 --- primary ---
+    371.1 local grid 46x15
+    378.6 attached owner 46x15
+    499.7 READY 9217 bytes 46x15 history=4190 alt=False cursor0=11,14 shown=1
+    500.5 FINISH 135843 bytes in 3 WS messages; live suffix=159
+    503.1 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+    509.8 VT primary=131779 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+    520.6 last TerminalOutput returned
+    521.6 APC #1 resize 46x15
+    522.6 revealed buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=15
+    524.9 next XAML Rendering buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=15
+    966.9 cold buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+    969.8 WGC 1048x724: 3 samples, 3 changes incl. baseline; ms=464.0,547.3,572.3
+   1004.8 live=0 APCs=1 suppressed=0
+   1007.5 --- bar-gate ---
+   1027.5 local grid 46x15
+   1034.3 attached owner 46x15
+   1069.8 READY 9217 bytes 46x15 history=4190 alt=False cursor0=11,14 shown=1
+   1070.5 FINISH 135843 bytes in 3 WS messages; live suffix=159
+   1071.1 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+   1072.5 VT primary=131779 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+   1077.9 last TerminalOutput returned
+   1078.1 APC #1 resize 46x15
+   1081.0 gate buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=15
+   1089.5 gate buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=15
+   1097.6 gate buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=15
+   1106.0 gate buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15
+   1106.2 revealed buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15
+   1115.5 next XAML Rendering buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15
+   1558.0 cold buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+   1559.3 WGC 1048x724: 2 samples, 2 changes incl. baseline; ms=1072.3,1139.0
+   1577.8 live=0 APCs=1 suppressed=0
+   1580.2 --- visible-control ---
+   1599.6 local grid 46x15
+   1604.2 attached owner 46x15
+   1628.4 READY 9217 bytes 46x15 history=4190 alt=False cursor0=11,14 shown=1
+   1915.2 FINISH 135843 bytes in 3 WS messages; live suffix=159
+   1916.7 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+   1920.5 VT primary=131779 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+   1923.1 wrote primary @0
+   2087.5 wrote primary @32768
+   2259.3 wrote primary @65536
+   2428.9 wrote primary @98304
+   2599.3 wrote primary @131072
+   2599.7 last TerminalOutput returned
+   2600.0 APC #1 resize 46x15
+   2600.3 already exposed buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4168/4168 page=15
+   2600.6 next XAML Rendering buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4168/4168 page=15
+   3037.5 cold buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+   3039.0 WGC 1048x724: 8 samples, 8 changes incl. baseline; ms=1630.7,1655.7,1939.0,1980.7,2097.4,2272.4,2439.1,2614.1
+   3102.9 live=0 APCs=1 suppressed=0
+   3105.6 --- delayed ---
+   3125.5 local grid 46x15
+   3132.6 attached owner 46x15
+   3169.8 READY 9217 bytes 46x15 history=4190 alt=False cursor0=11,14 shown=1
+   3455.7 FINISH 135843 bytes in 3 WS messages; live suffix=158
+   3456.5 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+   3457.7 VT primary=131779 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+   3458.7 wrote primary @0
+   3628.1 wrote primary @32768
+   3799.2 wrote primary @65536
+   3968.8 wrote primary @98304
+   4137.8 wrote primary @131072
+   4138.2 last TerminalOutput returned
+   4138.5 APC #1 resize 46x15
+   4138.8 revealed buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4168/4168 page=15
+   4140.4 next XAML Rendering buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4168/4168 page=15
+   4573.0 cold buf=4205 view=15 top=4190 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+   4574.3 WGC 1048x724: 2 samples, 2 changes incl. baseline; ms=3172.5,4164.2
+   4931.9 reference buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+   4933.3 WGC 1048x724: 4 samples, 4 changes incl. baseline; ms=4614.2,4630.9,4639.2,4672.6
+   4971.1 live=152 APCs=1 suppressed=0
+   4973.0 --- only-alt ---
+   4992.0 local grid 46x15
+   5000.9 attached owner 46x15
+   5036.5 READY 9817 bytes 46x15 history=4190 alt=True cursor0=11,5 shown=1
+   5037.2 FINISH 136459 bytes in 3 WS messages; live suffix=159
+   5037.4 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+   5038.1 VT primary=0 H=- L=- alternate=5733
+   5038.5 last TerminalOutput returned
+   5038.7 APC #1 resize 46x15
+   5039.0 revealed buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15
+   5040.8 next XAML Rendering buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15
+   5487.9 cold buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+   5489.3 WGC 1048x724: 2 samples, 2 changes incl. baseline; ms=5039.2,5064.2
+   5847.7 exit buf=15 view=15 top=0 cursor0=9.0,0.0 paste=0 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=False wrap=False metadata=False
+   5849.2 WGC 1048x724: 2 samples, 2 changes incl. baseline; ms=5530.9,5547.6
+   5863.9 live=30 APCs=1 suppressed=0
+   5924.0 --- both ---
+   5929.9 local grid 46x15
+   5935.5 attached owner 46x15
+   5955.7 READY 9817 bytes 46x15 history=4190 alt=True cursor0=11,5 shown=1
+   5956.4 FINISH 136459 bytes in 3 WS messages; live suffix=158
+   5956.6 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+   5957.1 saved primary cursor0=11,14
+   5958.5 VT primary=131792 H=2100 [1..2100] contiguous=True full=True L=- alternate=5733
+   5965.4 last TerminalOutput returned
+   5965.7 APC #1 resize 46x15
+   5966.0 revealed buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15
+   5971.1 not forwarded: asynchronous input (3 bytes)
+   5974.0 next XAML Rendering buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15
+   6406.6 cold buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+   6407.9 WGC 1048x724: 2 samples, 2 changes incl. baseline; ms=5956.0,5997.6
+   7047.1 core x/Up/paste sent=1B5B38383B303B3132303B313B303B315F1B5B33383B37323B303B313B3235363B315F1B5B33383B37323B303B303B3235363B315F1B5B3230307E70617374651B5B3230317E child=781b4f411b5b3230307e70617374651b5b3230317e
+   7404.3 exit buf=4205 view=15 top=4190 cursor0=20.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+   7406.2 WGC 1048x724: 3 samples, 3 changes incl. baseline; ms=7089.4,7106.1,7147.7
+   7429.2 live=45 APCs=1 suppressed=0
+   7496.4 --- delayed-both ---
+   7503.7 local grid 46x15
+   7510.0 attached owner 46x15
+   7544.7 READY 9817 bytes 46x15 history=4190 alt=True cursor0=11,5 shown=1
+   7837.8 FINISH 136459 bytes in 3 WS messages; live suffix=158
+   7838.2 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+   7838.3 saved primary cursor0=11,14
+   7841.1 VT primary=131792 H=2100 [1..2100] contiguous=True full=True L=- alternate=5733
+   7842.2 wrote primary @0
+   8009.4 wrote primary @32768
+   8166.3 wrote primary @65536
+   8337.6 wrote primary @98304
+   8506.9 wrote primary @131072
+   8664.8 last TerminalOutput returned
+   8665.1 APC #1 resize 46x15
+   8665.5 revealed buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+   8667.2 next XAML Rendering buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+   9106.6 cold buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+   9108.0 WGC 1048x724: 3 samples, 3 changes incl. baseline; ms=7547.7,8689.5,8714.5
+   9497.7 exit buf=4205 view=15 top=4190 cursor0=20.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+   9499.2 WGC 1048x724: 3 samples, 3 changes incl. baseline; ms=9172.9,9197.9,9239.5
+   9607.6 suppressed reply #1: 1B5B306E
+   9939.2 suppressed reply #2: 1B5B31353B323152
+  10270.7 suppressed reply #3: 1B5B3F36313B343B363B373B31343B32313B32323B32333B32343B32383B33323B343263
+  10603.1 suppressed reply #4: 1B5B3E303B31303B3163
+  10933.2 suppressed reply #5: 1B5D31303B7267623A636463642F643664362F663466341B5C
+  11265.2 suppressed reply #6: 1B5D31313B7267623A316531652F316531652F326532651B5C
+  11596.3 suppressed reply #7: 1B5D343B313B7267623A636363632F363636362F363636361B5C
+  11928.7 suppressed reply #8: 1B5B3F3075
+  12597.5 child replies {"status": "1b5b306e", "cursor": "1b5b31353b323152", "da1": "1b5b3f36323b323263", "da2": "1b5b3e313b303b3063", "fg": "1b5d31303b7267623a666666662f666666662f6666666607", "bg": "1b5d31313b7267623a323832382f326332632f3334333407", "palette": "1b5d343b313b7267623a636363632f363636362f3636363607", "kitty-key": "1b5b3f3075", "kitty-image": "1b5f47693d39313b4f4b1b5c"}
+  12599.1 queries buf=4206 view=15 top=4191 cursor0=12.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  12599.6 live=120 APCs=1 suppressed=8
+  12682.7 --- bar-alt ---
+  12689.7 local grid 46x15
+  12701.0 attached owner 46x15
+  12787.2 READY 9817 bytes 46x15 history=4190 alt=True cursor0=11,5 shown=1
+  13074.0 FINISH 136459 bytes in 3 WS messages; live suffix=158
+  13074.4 Ghostty cursor style=1 blinking=False DECSCUSR patch=True sync=False
+  13074.6 saved primary cursor0=11,14
+  13076.7 VT primary=131792 H=2100 [1..2100] contiguous=True full=True L=- alternate=5738
+  13078.9 wrote primary @0
+  13244.5 wrote primary @32768
+  13415.0 wrote primary @65536
+  13585.7 wrote primary @98304
+  13742.5 wrote primary @131072
+  13913.2 last TerminalOutput returned
+  13913.5 APC #1 resize 46x15
+  13914.0 gate buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  13915.0 gate buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  13923.5 gate buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  13931.7 gate buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  13940.1 gate buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  13948.4 gate buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  13948.6 revealed buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  13958.0 next XAML Rendering buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  14399.4 cold buf=15 view=15 top=0 cursor0=11.0,5.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+  14400.8 WGC 1048x724: 2 samples, 2 changes incl. baseline; ms=12789.8,13981.5
+  14425.2 live=0 APCs=1 suppressed=0
+  14445.1 --- sync-alt ---
+  14451.8 local grid 46x15
+  14460.3 attached owner 46x15
+  14495.5 READY 9828 bytes 46x15 history=4190 alt=True cursor0=11,9 shown=1
+  14789.7 FINISH 136470 bytes in 3 WS messages; live suffix=159
+  14790.1 Ghostty cursor style=1 blinking=False DECSCUSR patch=True sync=True
+  14790.2 saved primary cursor0=11,14
+  14792.9 VT primary=131800 H=2100 [1..2100] contiguous=True full=True L=- alternate=5772
+  14793.9 wrote primary @0
+  14962.0 wrote primary @32768
+  15131.9 wrote primary @65536
+  15302.7 wrote primary @98304
+  15459.4 wrote primary @131072
+  15615.2 last TerminalOutput returned
+  15615.5 APC #1 resize 46x15
+  15616.0 gate buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  15623.7 gate buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  15631.8 gate buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  15640.3 gate buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=4190/4190 page=15
+  15648.6 gate buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  15649.0 under-mask buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+  15649.2 revealed buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  15658.1 next XAML Rendering buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  16098.3 cold buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+  16099.7 WGC 1048x724: 4 samples, 3 changes incl. baseline; ms=14498.2,15681.6,15731.6
+  16130.6 live=0 APCs=1 suppressed=0
+  16132.8 --- sync-batch ---
+  16154.6 local grid 46x15
+  16160.6 attached owner 46x15
+  16195.8 READY 9828 bytes 46x15 history=4190 alt=True cursor0=11,9 shown=1
+  16486.4 FINISH 136470 bytes in 3 WS messages; live suffix=158
+  16486.7 Ghostty cursor style=1 blinking=False DECSCUSR patch=True sync=True
+  16486.8 saved primary cursor0=11,14
+  16490.0 VT primary=131800 H=2100 [1..2100] contiguous=True full=True L=- alternate=5772
+  16493.6 last TerminalOutput returned
+  16493.8 APC #1 resize 46x15
+  16494.2 gate buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  16494.7 under-mask buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+  16494.9 revealed buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  16500.0 next XAML Rendering buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  16945.5 cold buf=15 view=15 top=0 cursor0=11.0,9.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+  16946.8 WGC 1048x724: 4 samples, 3 changes incl. baseline; ms=16198.3,16523.4,16606.7
+  16967.3 live=0 APCs=1 suppressed=0
+  16969.3 --- sync-release ---
+  16990.2 local grid 46x15
+  16995.1 attached owner 46x15
+  17036.6 READY 9828 bytes 46x15 history=4190 alt=True cursor0=11,9 shown=1
+  17325.6 FINISH 136470 bytes in 3 WS messages; live suffix=158
+  17325.9 Ghostty cursor style=1 blinking=False DECSCUSR patch=True sync=True
+  17326.0 saved primary cursor0=11,14
+  17328.0 VT primary=131800 H=2100 [1..2100] contiguous=True full=True L=- alternate=5772
+  17331.4 last TerminalOutput returned
+  17331.6 APC #1 resize 46x15
+  17340.6 live release + marker delivered under mask
+  17341.1 gate buf=15 view=15 top=0 cursor0=8.0,10.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  17341.8 under-mask buf=15 view=15 top=0 cursor0=8.0,10.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+  17342.1 revealed buf=15 view=15 top=0 cursor0=8.0,10.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  17351.2 next XAML Rendering buf=15 view=15 top=0 cursor0=8.0,10.0 paste=1 cell=11x21.5 bar=0/0 page=15
+  17791.2 cold buf=15 view=15 top=0 cursor0=8.0,10.0 paste=1 cell=11x21.5 bar=0/0 page=15 H=- L=- bottom=False alt=True wrap=False metadata=False
+  17792.5 WGC 1048x724: 2 samples, 2 changes incl. baseline; ms=17040.1,17373.4
+  18164.5 exit buf=4205 view=15 top=4190 cursor0=20.0,14.0 paste=0 cell=11x21.5 bar=4190/4190 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  18166.0 WGC 1048x724: 3 samples, 3 changes incl. baseline; ms=17848.4,17865.1,17906.8
+  18188.9 live=53 APCs=1 suppressed=0
+  18335.1 --- cut ---
+  18341.4 local grid 46x15
+  18350.3 attached owner 46x15
+  18387.3 READY 10316 bytes 46x15 history=4227 alt=False cursor0=9,14 shown=1
+  18676.1 FINISH 136958 bytes in 3 WS messages; live suffix=159
+  18677.3 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+  18678.4 VT primary=132195 H=2100 [1..2100] contiguous=True full=True L=37 [1..37] contiguous=True full=False alternate=0
+  18679.5 wrote primary @0
+  18846.8 wrote primary @32768
+  19018.2 wrote primary @65536
+  19188.5 wrote primary @98304
+  19358.4 wrote primary @131072
+  19358.7 last TerminalOutput returned
+  19358.9 APC #1 resize 46x15
+  19359.3 revealed buf=4242 view=15 top=4227 cursor0=9.0,14.0 paste=0 cell=11x21.5 bar=4168/4168 page=15
+  19361.0 next XAML Rendering buf=4312 view=15 top=4297 cursor0=9.0,14.0 paste=0 cell=11x21.5 bar=4168/4168 page=15
+  19797.0 cold buf=4512 view=15 top=4497 cursor0=9.0,14.0 paste=0 cell=11x21.5 bar=4491/4491 page=15 H=2100 [1..2100] contiguous=True full=True L=307 [1..307] contiguous=True full=False bottom=True alt=False wrap=True metadata=False
+  19798.4 WGC 1048x724: 52 samples, 52 changes incl. baseline; ms=18390.2,19381.9,19390.2,19398.6,19406.9,19415.2,19423.6,19431.9,19440.2,19448.6,19456.9,19465.2,19473.6,19481.9,19490.2,19498.6,19506.9,19515.2,19523.6,19531.9,19540.2,19548.6,19556.9,19565.2,19573.6,19581.9,19590.2,19598.6,19606.9,19615.2,19623.6,19631.9,19640.2,19648.6,19656.9,19665.2,19673.6,19681.9,19690.2,19698.6,19706.9,19715.2,19723.6,19731.9,19740.2,19748.6,19756.9,19765.2,19773.6,19781.9,19790.2,19798.6
+  20294.3 joined buf=4606 view=15 top=4591 cursor0=9.0,14.0 paste=0 cell=11x21.5 bar=4586/4586 page=15 H=2100 [1..2100] contiguous=True full=True L=400 [1..400] contiguous=True full=True bottom=True alt=False wrap=True metadata=False
+  20294.6 live L=363 [38..400] contiguous=True full=False
+  20294.8 live=4004 APCs=1 suppressed=0
+  20373.9 --- wider ---
+  20385.7 local grid 65x19
+  20391.9 attached owner 46x15
+  20438.3 READY 9836 bytes 46x15 history=4190 alt=False cursor0=11,14 shown=1
+  20439.0 FINISH 136478 bytes in 3 WS messages; live suffix=159
+  20439.5 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+  20440.6 VT primary=131779 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+  20443.5 last TerminalOutput returned
+  20443.7 APC #1 resize 46x15
+  20444.3 gate buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=19
+  20448.9 gate buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=19
+  20457.2 gate buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=19
+  20465.7 gate buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=19
+  20473.9 gate buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=0/0 page=19
+  20482.7 gate buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=2085/2085 page=19
+  20482.9 revealed buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=2085/2085 page=19
+  20491.9 next XAML Rendering buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=2085/2085 page=19
+  20933.8 cold buf=2104 view=19 top=2085 cursor0=11.0,14.0 paste=0 cell=11x21.5 bar=2085/2085 page=19 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  20934.9 WGC 1468x889: 2 samples, 2 changes incl. baseline; ms=20440.3,20515.3
+  20966.1 live=0 APCs=1 suppressed=0
+  20967.9 --- wider-reflow ---
+  20988.5 local grid 65x19
+  20994.1 attached owner 46x15
+  21019.5 READY 9836 bytes 46x15 history=4190 alt=False cursor0=11,14 shown=1
+  21020.1 FINISH 136478 bytes in 3 WS messages; live suffix=159
+  21021.2 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+  21022.3 VT primary=131793 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+  21026.2 last TerminalOutput returned
+  21026.4 APC #1 resize 46x15
+  21032.5 gate buf=2104 view=19 top=2085 cursor0=11.0,18.0 paste=0 cell=11x21.5 bar=0/0 page=19
+  21040.5 gate buf=2104 view=19 top=2085 cursor0=11.0,18.0 paste=0 cell=11x21.5 bar=0/0 page=19
+  21048.9 gate buf=2104 view=19 top=2085 cursor0=11.0,18.0 paste=0 cell=11x21.5 bar=0/0 page=19
+  21057.5 gate buf=2104 view=19 top=2085 cursor0=11.0,18.0 paste=0 cell=11x21.5 bar=2085/2085 page=19
+  21057.7 revealed buf=2104 view=19 top=2085 cursor0=11.0,18.0 paste=0 cell=11x21.5 bar=2085/2085 page=19
+  21066.7 next XAML Rendering buf=2104 view=19 top=2085 cursor0=11.0,18.0 paste=0 cell=11x21.5 bar=2085/2085 page=19
+  21511.5 cold buf=2104 view=19 top=2085 cursor0=11.0,18.0 paste=0 cell=11x21.5 bar=2085/2085 page=19 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  21512.8 WGC 1468x889: 2 samples, 2 changes incl. baseline; ms=21015.3,21090.3
+  21544.1 live=0 APCs=1 suppressed=0
+  21565.5 --- mismatch ---
+  21577.0 local grid 34x12
+  21583.7 attached owner 46x15
+  21604.3 READY 9836 bytes 46x15 history=4190 alt=False cursor0=11,14 shown=1
+  21605.1 FINISH 136478 bytes in 3 WS messages; live suffix=159
+  21605.6 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+  21606.9 VT primary=131779 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+  21616.0 last TerminalOutput returned
+  21616.3 APC #1 resize 46x15
+  21616.6 revealed buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=0/0 page=12
+  21618.2 next XAML Rendering buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=0/0 page=12
+  22059.5 cold buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=4194/4194 page=12 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  22060.8 WGC 798x599: 3 samples, 3 changes incl. baseline; ms=21607.0,21640.4,21673.7
+  22086.1 live=0 APCs=1 suppressed=0
+  22088.1 --- reflow ---
+  22108.6 local grid 34x12
+  22113.5 attached owner 46x15
+  22154.2 READY 9836 bytes 46x15 history=4190 alt=False cursor0=11,14 shown=1
+  22154.8 FINISH 136478 bytes in 3 WS messages; live suffix=158
+  22155.6 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+  22156.7 VT primary=131772 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+  22160.2 last TerminalOutput returned
+  22160.4 APC #1 resize 46x15
+  22160.7 revealed buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=0/0 page=12
+  22162.0 next XAML Rendering buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=0/0 page=12
+  22595.6 cold buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=4194/4194 page=12 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  22596.8 WGC 798x599: 3 samples, 3 changes incl. baseline; ms=22157.1,22182.1,22215.4
+  22620.1 live=0 APCs=1 suppressed=0
+  22622.0 --- resize-first ---
+  22641.1 local grid 34x12
+  22645.5 attached owner 46x15
+  22662.5 READY 8840 bytes 34x12 history=4194 alt=False cursor0=11,11 shown=1
+  22663.2 FINISH 136381 bytes in 3 WS messages; live suffix=159
+  22663.7 Ghostty cursor style=1 blinking=False DECSCUSR patch=False sync=False
+  22664.9 VT primary=131772 H=2100 [1..2100] contiguous=True full=True L=- alternate=0
+  22668.7 last TerminalOutput returned
+  22668.9 APC #1 resize 34x12
+  22669.3 revealed buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=0/0 page=12
+  22672.4 not forwarded: asynchronous input (3 bytes)
+  22675.0 next XAML Rendering buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=0/0 page=12
+  23107.8 cold buf=4206 view=12 top=4194 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=4194/4194 page=12 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  23109.4 WGC 798x599: 3 samples, 3 changes incl. baseline; ms=22665.5,22698.8,22723.8
+  23137.2 suppressed reply #1: 1B5B31323B313252
+  23145.5 sized buf=4207 view=12 top=4195 cursor0=11.0,11.0 paste=0 cell=11x21.5 bar=4194/4194 page=12 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  23149.5 local grid 46x15
+  23170.0 APC #2 resize 46x15
+  23170.3 suppressed reply #2: 1B5B31323B313252
+  23170.5 child GRID-34x12! then GRID-46x15!
+  23171.8 resized buf=4209 view=15 top=4194 cursor0=11.0,12.0 paste=0 cell=11x21.5 bar=4194/4194 page=15 H=2100 [1..2100] contiguous=True full=True L=- bottom=True alt=False wrap=True metadata=False
+  23172.1 live=50 APCs=2 suppressed=2
