@@ -13,6 +13,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
     internal readonly TaskCompletionSource SettingsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Func<Task> ToggleSystemTheme = null!;
     internal Func<Task> DetectLaptop = null!;
+    internal Func<bool, Task> HoverPicker = null!;
     readonly Dictionary<TerminalSessionId, ScriptedAttachment> attachments = [];
     (TerminalSessionId Session, AttachmentEnd Outcome)? rejection;
     TerminalSessionId? renewingSession;
@@ -266,6 +267,7 @@ internal sealed partial class ScriptedMultiplexer : IMultiplexer
                 if (!script.MoveNext() || step != script.Current.Name) throw new InvalidOperationException($"Unexpected step: {step}");
                 if (step == "toggle-system-theme") await ToggleSystemTheme(); // UI callbacks need the gate.
                 if (step == "detect-laptop") await DetectLaptop();
+                if (step is "hover-last-result" or "hover-search") await HoverPicker(step == "hover-search");
                 lock (gate)
                 {
                     if (failure != null) throw new InvalidOperationException(failure);

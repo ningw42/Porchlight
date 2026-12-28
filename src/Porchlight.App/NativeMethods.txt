@@ -2,6 +2,7 @@ CallNextHookEx
 DefSubclassProc
 GetCurrentPackageFullName
 GetCurrentThreadId
+GetCursorPos
 GetDpiForMonitor
 GetKeyState
 GetSystemMetricsForDpi

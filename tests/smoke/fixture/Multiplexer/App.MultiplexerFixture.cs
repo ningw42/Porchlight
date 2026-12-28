@@ -38,6 +38,17 @@ public sealed partial class MainWindow
                 await Task.Delay(10);
             }
         });
+        fixture.HoverPicker = search => dispatcher.EnqueueAsync(() =>
+        {
+            var view = picker!.Value.View;
+            var list = view.FindDescendant<ListView>()!;
+            var panel = (ItemsStackPanel)list.ItemsPanelRoot;
+            var hit = search ? (FrameworkElement)view.FindName("BackstageSearch")
+                : (ListViewItem)list.ContainerFromIndex(panel.LastVisibleIndex);
+            var area = search ? hit : list;
+            var point = area.TransformToVisual(null).TransformPoint(new(area.ActualWidth / 2, area.ActualHeight - 1));
+            view.TrackPointer(hit, view.XamlRoot.CoordinateConverter.ConvertLocalToScreen(point));
+        });
         fixture.ToggleSystemTheme = () => dispatcher.EnqueueAsync(async () =>
         {
             // Exercise the real ActualThemeChanged subscription in System mode

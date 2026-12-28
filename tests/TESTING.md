@@ -108,7 +108,8 @@ On a disposable catalog with machine-only sessions and an agent with live childr
 
 Run the isolated Backstage and BackendIndependence suites on a display at 200% and at a fractional scale (125% or 150%). The picker probes need unobscured rows. Repeat with larger Windows text and in Light, Dark and a contrast theme. Record unavailable configurations separately.
 
-- Open from a space, a machine, an agent and the card switcher. Hover, press and focus a root and child. The highlight should share both search edges, with a clear gap before the icon; the open-card check should not move the label. Check that the accent and connectors remain visible against the selected row.
+- Open from a space, a machine, an agent and the card switcher. With no card, move from a parent to its child: the only fill follows the pointer and Enter opens the child. Reopen: the child alone has a leading bar, the parent alone has the fill. Target the child to see both cues together. Check both search edges, family connectors and the pressed and keyboard focus outlines. With a screen reader, distinguish the selected target from “Open in card”.
+- Park the pointer on the child, arrow to the parent and scroll, filter, resize or refresh the list. Only actual pointer movement should retarget. Leave the list and press Enter to open the last target. Repeat with the pointer still over the child and click it: the child opens instead. Both actions dismiss the picker; Escape leaves the card alone.
 - Scroll a deep family slowly past a row boundary, then filter out its parent. Look for jumps, stray elbows or clipped text. Resize with a later match highlighted: search stays pinned, the match stays visible and the last row fits on opening. Free scrolling can expose partial rows.
 
 ### Sidebar scrollbar clearance

@@ -46,10 +46,11 @@ function CheckSearchGlyph {
     })
 }
 
-# Sample the actual selection fill against its immediate surroundings, not a theme swatch.
-function CheckPickerPaint($item, [int]$depth, [switch]$Last) {
+# Check the full-row fill, rail and focus ring against nearby pixels and the row's UIA state.
+function CheckPickerPaint($item, [int]$depth, [switch]$Last, [switch]$Open, [switch]$Untargeted) {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
-    [void](WaitForWithDetail "full picker highlight at depth $depth" {
+    $targeted = !$Untargeted
+    [void](WaitForWithDetail "picker row at depth $depth (open: $Open, targeted: $targeted)" {
         param($capture)
         $field = FindId BackstageSearch
         $search = $field.Current.BoundingRectangle
@@ -76,7 +77,7 @@ function CheckPickerPaint($item, [int]$depth, [switch]$Last) {
             [Drawing.Color]::FromArgb($sample.Pixels[([int]$y - $rect.Top) * $rect.Width + [int]$x - $rect.Left])
         }
         $cy = ($icon.Top + $icon.Bottom) / 2
-        $x = $search.Left + 7 * $scale
+        $x = $search.Left + 9 * $scale
         $y = $row.Top + 8 * $scale
         $bottom = if ($Last) { $list.Bottom } else { $row.Bottom }
         $edges = @(
@@ -86,9 +87,24 @@ function CheckPickerPaint($item, [int]$depth, [switch]$Last) {
             (RgbDelta (Pixel $x ($bottom - 1)) (Pixel $x ($bottom + 1)))
         )
         $capture.Last += ", painted edge deltas $edges"
-        if (($edges | Measure-Object -Minimum).Minimum -lt 5) { return }
+        if ($item.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -ne $targeted -or
+            ($item.Current.Name -clike '*, Open in card') -ne $Open.IsPresent) { return }
+        if (!$targeted) {
+            # A neighboring target can touch the top or bottom but never the two side edges.
+            if ($edges[0] -ge 5 -or $edges[1] -ge 5) { return }
+        } elseif (($edges | Measure-Object -Minimum).Minimum -lt 5) { return }
         $marker = Pixel $search.Left $cy
         $fill = Pixel $x $cy
+        $capture.Last += ", marker $marker, fill $fill"
+        if ([Math]::Abs($icon.Left - $search.Left - (12 + 16 * $depth) * $scale) -gt 1 -or
+            [Math]::Abs($cy - ($row.Top + $row.Bottom) / 2) -gt 1) { return }
+        if ($item.Current.HasKeyboardFocus) {
+            # The two-tone system focus ring must remain visible beside, not over, the rail.
+            $primary = Pixel ($search.Left + 5 * $scale) $cy
+            $secondary = Pixel ($search.Left + [Math]::Floor(6.5 * $scale)) $cy
+            if ([Math]::Max((RgbDelta $primary $fill), (RgbDelta $secondary $fill)) -lt 20) { return }
+        }
+        if (!$Open) { return (RgbDelta $marker $fill) -le 8 }
         if ((RgbDelta $marker $fill) -lt 20) { return }
         $bar = 0
         while ($bar -lt 6 * $scale -and (RgbDelta $marker (Pixel ($search.Left + $bar) $cy)) -le 8) { ++$bar }
@@ -98,8 +114,7 @@ function CheckPickerPaint($item, [int]$depth, [switch]$Last) {
             if ((RgbDelta $marker (Pixel $mid ($cy + $side * 7 * $scale))) -gt 8 -or
                 (RgbDelta $fill (Pixel $mid ($cy + $side * 9 * $scale))) -gt 8) { return }
         }
-        [Math]::Abs($icon.Left - $search.Left - (12 + 16 * $depth) * $scale) -le 1 -and
-            [Math]::Abs($cy - ($row.Top + $row.Bottom) / 2) -le 1
+        $true
     })
 }
 
