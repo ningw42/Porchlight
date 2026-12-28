@@ -51,13 +51,12 @@ enum {
 
 typedef struct pt_write_result {
     size_t reply_len, reply_remaining;
-    pt_changed_flags changed;
 } pt_write_result;
 
 // Accept bytes synchronously. NULL out discards new replies; otherwise drain
 // reply_remaining before yielding the stream. Retire on PT_FAULTED, never retry.
 PT_API pt_status __cdecl pt_surface_write(pt_surface* surface, const uint8_t* data, size_t len,
-    uint8_t* reply_buf, size_t reply_cap, pt_write_result* out);
+    uint8_t* reply_buf, size_t reply_cap, pt_write_result* out, pt_changed_flags* changed);
 // Row and encoder buffers are not NUL terminated. On PT_BUFFER_TOO_SMALL,
 // out_len gives the exact required size. NULL with zero capacity probes it.
 PT_API pt_status __cdecl pt_surface_read_row_utf8(const pt_surface* surface, uint32_t row,

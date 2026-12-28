@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -32,6 +34,36 @@ public class AssemblyBoundaryTests
         }
         Visit(assembly);
         Assert.Contains("Porchlight.Terminal.WinUI", visited);
+    }
+
+    [TestMethod]
+    [DataRow("Porchlight.Terminal.dll")]
+    [DataRow("ghostty-vt.dll")]
+    public void DeployedNativeStackMatchesProcessAndImportsOnlyGhosttyAndWindows(string file)
+    {
+        using var image = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory, file)));
+        var machine = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? Machine.Arm64 : Machine.Amd64;
+        Assert.AreEqual(machine, image.PEHeaders.CoffHeader.Machine);
+        Assert.IsFalse(image.HasMetadata);
+        var directory = image.PEHeaders.PEHeader!.ImportTableDirectory;
+        var imports = image.GetSectionData(directory.RelativeVirtualAddress).GetReader(0, directory.Size);
+        var names = new List<string>();
+        // IMAGE_IMPORT_DESCRIPTOR: five DWORDs, the fourth points to the DLL name.
+        while (imports.RemainingBytes >= 20)
+        {
+            imports.Offset += 12;
+            int name = imports.ReadInt32();
+            if (name == 0) break;
+            var reader = image.GetSectionData(name).GetReader();
+            int length = reader.IndexOf(0);
+            names.Add(reader.ReadUTF8(length).ToLowerInvariant());
+            imports.Offset += 4;
+        }
+        Assert.Contains("kernel32.dll", names);
+        if (file == "Porchlight.Terminal.dll") Assert.Contains("ghostty-vt.dll", names);
+        foreach (var name in names)
+            Assert.IsTrue(name is "ghostty-vt.dll" or "ntdll.dll" or "kernel32.dll"
+                || name.StartsWith("api-ms-win-crt-", StringComparison.Ordinal), name);
     }
 
     private static void AssertAllowed(string name)

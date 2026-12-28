@@ -31,9 +31,9 @@ static pt_state stateOf(pt_surface* s)
 }
 
 static pt_status write(pt_surface* s, std::string_view bytes, pt_write_result* result = nullptr,
-                       uint8_t* buffer = nullptr, size_t capacity = 0)
+                       uint8_t* buffer = nullptr, size_t capacity = 0, pt_changed_flags* changed = nullptr)
 {
-    return pt_surface_write(s, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), buffer, capacity, result);
+    return pt_surface_write(s, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), buffer, capacity, result, changed);
 }
 
 static void splitStream()
@@ -65,26 +65,30 @@ static void orderedReplies()
     pt_write_result out{};
     uint8_t buf[4];
     assert(write(s, "x", &out, nullptr, 1) == PT_INVALID_ARG);
-    assert(pt_surface_write(s, nullptr, 1, buf, 4, &out) == PT_INVALID_ARG);
+    assert(pt_surface_write(s, nullptr, 1, buf, 4, &out, nullptr) == PT_INVALID_ARG);
     assert(write(s, "\x1b[6n") == PT_OK); // discard
     assert(write(s, "\x1b[6", &out) == PT_OK && !out.reply_remaining);
-    assert(write(s, "n\x1b[4;7H\x1b[6n", &out, buf, 4) == PT_OK);
-    assert(out.reply_len == 4 && out.reply_remaining == 8 && (out.changed & PT_CHANGED_CURSOR));
+    pt_changed_flags changed{};
+    assert(write(s, "n\x1b[4;7H\x1b[6n", &out, buf, 4, &changed) == PT_OK);
+    assert(out.reply_len == 4 && out.reply_remaining == 8 && (changed & PT_CHANGED_CURSOR));
     std::string reply(reinterpret_cast<char*>(buf), out.reply_len);
     assert(write(s, "x\x1b[6n", &out) == PT_OK && out.reply_remaining == 14);
     while (out.reply_remaining) {
         assert(pt_surface_drain_replies(s, buf, 4, &out) == PT_OK);
-        assert(out.reply_len && !out.changed);
+        assert(out.reply_len);
         reply.append(reinterpret_cast<char*>(buf), out.reply_len);
     }
     assert(reply == "\x1b[1;1R\x1b[4;7R\x1b[4;8R");
     std::string flood;
     for (int i = 0; i < 12000; ++i) flood += "\x1b[6n";
     assert(write(s, flood) == PT_OK); // discarded replies don't consume queue space
-    assert(write(s, flood, &out) == PT_FAULTED);
+    auto before = stateOf(s);
+    assert(write(s, "x" + flood, &out) == PT_FAULTED);
+    auto after = stateOf(s);
+    assert(after.revision > before.revision && after.cursor_col == before.cursor_col + 1);
     assert(write(s, "x") == PT_FAULTED);
-    assert(pt_surface_reset(s, &out.changed) == PT_FAULTED);
-    assert(pt_surface_resize(s, 5, 5, 0, 0, &out.changed) == PT_FAULTED);
+    assert(pt_surface_reset(s, &changed) == PT_FAULTED);
+    assert(pt_surface_resize(s, 5, 5, 0, 0, &changed) == PT_FAULTED);
     assert(pt_surface_drain_replies(s, buf, 4, &out) == PT_FAULTED);
     pt_surface_destroy(&s);
 }
@@ -104,9 +108,8 @@ static void gridAndModes()
     auto state = stateOf(s);
     assert(state.cols == 5 && state.rows == 2 && state.cell_width_px == 9 && state.cell_height_px == 17);
 
-    pt_write_result out{};
-    assert(write(s, "\x1b[?1049h\x1b[?1;66;1000;1004;2004;2026;9001h\x1b[?25l12345", &out) == PT_OK);
-    assert(out.changed & PT_CHANGED_MODES);
+    assert(write(s, "\x1b[?1049h\x1b[?1;66;1000;1004;2004;2026;9001h\x1b[?25l12345", nullptr, nullptr, 0, &changed) == PT_OK);
+    assert(changed & PT_CHANGED_MODES);
     state = stateOf(s);
     assert(state.active_screen == PT_ALTERNATE && state.render_hold && !state.cursor_visible && state.cursor_pending_wrap);
     assert(state.input_modes == (PT_DECCKM | PT_DECKPAM | PT_MOUSE_TRACKING | PT_FOCUS_REPORTING | PT_BRACKETED_PASTE | PT_WIN32_INPUT));

@@ -46,8 +46,8 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
             if (connected) throw new InvalidOperationException("Use the connected binding.");
             if (bytes.IsEmpty) return;
             written = true;
-            surface.Write(bytes);
-            Changed(1); // Frame invalidated; the reply-discard path has no output struct.
+            surface.Write(bytes, default, out var changed);
+            Changed(changed);
         }
     }
 
@@ -65,17 +65,16 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
             openingThread = Environment.CurrentManagedThreadId;
             binding = inbound = new Binding(this);
         }
+        T result;
         try
         {
-            var result = open(initial, inbound) ?? throw new InvalidOperationException("Missing terminal sink.");
+            result = open(initial, inbound) ?? throw new InvalidOperationException("Missing terminal sink.");
             lock (gate)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
                 reportedGrid = initial.GridSize;
                 if (binding == inbound) sink = result;
             }
-            ReportViewState();
-            return result;
         }
         catch
         {
@@ -90,6 +89,8 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
                 Monitor.PulseAll(gate);
             }
         }
+        ReportViewState();
+        return result;
     }
 
     private sealed class Binding(SurfaceController owner) : ITerminalViewBinding
@@ -106,12 +107,7 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
         int thread = Environment.CurrentManagedThreadId;
         lock (gate)
         {
-            while (binding == source && (openingThread != 0 || writerThread != 0))
-            {
-                if (openingThread == thread || writerThread == thread)
-                    throw new InvalidOperationException("Cannot re-enter the terminal stream.");
-                Monitor.Wait(gate);
-            }
+            WaitForStream(source);
             if (binding != source) return;
             ThrowIfFaulted();
             writerThread = thread;
@@ -133,8 +129,12 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
                         return;
                     }
                     target = sink!;
-                    result = drain ? surface.Drain(replies) : surface.Write(bytes, replies);
-                    Changed(result.Changed);
+                    if (drain) result = surface.Drain(replies);
+                    else
+                    {
+                        result = surface.Write(bytes, replies, out var changed);
+                        Changed(changed);
+                    }
                 }
                 if (result.Length != 0) target.SendProtocolReply(replies[..(int)result.Length]);
                 drain = result.Remaining != 0;
@@ -155,10 +155,22 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
         }
     }
 
+    private void WaitForStream(Binding source)
+    {
+        while (binding == source && (openingThread != 0 || writerThread != 0))
+        {
+            int thread = Environment.CurrentManagedThreadId;
+            if (openingThread == thread || writerThread == thread)
+                throw new InvalidOperationException("Cannot re-enter the terminal stream.");
+            Monitor.Wait(gate);
+        }
+    }
+
     internal void Reset()
     {
         lock (gate)
         {
+            if (binding != null) WaitForStream(binding);
             ObjectDisposedException.ThrowIf(disposed, this);
             ThrowIfFaulted();
             Changed(surface.Reset());
@@ -188,18 +200,24 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
     {
         ITerminalByteSink target;
         TerminalGridSize? resize = null;
-        bool? focus = null;
+        bool focus;
         lock (gate)
         {
             if (sink is null || faulted) return;
             target = sink;
-            if (!IsHidden && surface.State.GridSize is var grid && grid != reportedGrid)
-                resize = reportedGrid = grid;
-            bool focused = !IsHidden && IsInputEnabled && IsWindowActive && HasFocus;
-            if (focused != reportedFocus) focus = reportedFocus = focused;
+            var grid = surface.State.GridSize;
+            if (!IsHidden && grid != reportedGrid) resize = reportedGrid = grid;
         }
         if (resize.HasValue) target.OnGridResized(resize.Value);
-        if (focus.HasValue) target.OnFocusChanged(focus.Value);
+        // The host may have detached or changed focus during the resize.
+        lock (gate)
+        {
+            if (sink is null || faulted) return;
+            focus = !IsHidden && IsInputEnabled && IsWindowActive && HasFocus;
+            if (focus == reportedFocus) return;
+            reportedFocus = focus;
+        }
+        target.OnFocusChanged(focus);
     }
 
     internal void SendKey(KeyEvent key, ReadOnlySpan<byte> text = default) => SendInput(key, text);

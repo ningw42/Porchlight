@@ -28,7 +28,6 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
     internal struct WriteResult
     {
         public nuint Length, Remaining;
-        public int Changed;
     }
 
     static SurfaceHandle()
@@ -73,17 +72,12 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
         return Encoding.UTF8.GetString(bytes, 0, checked((int)length));
     }
 
-    internal void Write(ReadOnlySpan<byte> bytes)
+    internal WriteResult Write(ReadOnlySpan<byte> bytes, Span<byte> replies, out int changed)
     {
-        fixed (byte* data = bytes)
-            Check(WriteVt(this, data, (nuint)bytes.Length, null, 0, null));
-    }
-
-    internal WriteResult Write(ReadOnlySpan<byte> bytes, Span<byte> replies)
-    {
-        WriteResult result;
+        WriteResult result = default;
         fixed (byte* data = bytes, buffer = replies)
-            Check(WriteVt(this, data, (nuint)bytes.Length, buffer, (nuint)replies.Length, &result));
+            Check(WriteVt(this, data, (nuint)bytes.Length, buffer, (nuint)replies.Length,
+                replies.IsEmpty ? null : &result, out changed));
         return result;
     }
 
@@ -160,7 +154,7 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
     [LibraryImport(Library, EntryPoint = "pt_surface_read_row_utf8")]
     private static partial Status ReadRow(SurfaceHandle surface, uint row, byte* buffer, nuint cap, out nuint length);
     [LibraryImport(Library, EntryPoint = "pt_surface_write")]
-    private static partial Status WriteVt(SurfaceHandle surface, byte* data, nuint len, byte* buffer, nuint cap, WriteResult* result);
+    private static partial Status WriteVt(SurfaceHandle surface, byte* data, nuint len, byte* buffer, nuint cap, WriteResult* result, out int changed);
     [LibraryImport(Library, EntryPoint = "pt_surface_drain_replies")]
     private static partial Status DrainReplies(SurfaceHandle surface, byte* buffer, nuint cap, out WriteResult result);
     [LibraryImport(Library, EntryPoint = "pt_surface_resize")]

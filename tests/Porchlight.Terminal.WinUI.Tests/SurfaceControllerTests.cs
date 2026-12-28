@@ -38,8 +38,17 @@ public class SurfaceControllerTests
         public string Input = "";
         public List<TerminalGridSize> Grids = [];
         public List<bool> Focus = [];
-        public void OnGridResized(TerminalGridSize grid) => Grids.Add(grid);
-        public void OnFocusChanged(bool focused) => Focus.Add(focused);
+        public Action? OnFocus, OnResize;
+        public void OnGridResized(TerminalGridSize grid)
+        {
+            Grids.Add(grid);
+            OnResize?.Invoke();
+        }
+        public void OnFocusChanged(bool focused)
+        {
+            Focus.Add(focused);
+            if (focused) OnFocus?.Invoke();
+        }
         public int ReplyThread;
         public Action? OnReply;
 
@@ -53,25 +62,38 @@ public class SurfaceControllerTests
         public void SendUserInput(ReadOnlySpan<byte> bytes) => Input += Encoding.UTF8.GetString(bytes);
     }
 
+    private static Task<int> StartWaitingWriter(ITerminalViewBinding binding, byte[] bytes)
+    {
+        var done = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                binding.WriteVt(bytes);
+                done.SetResult(Environment.CurrentManagedThreadId);
+            }
+            catch (Exception error) { done.SetException(error); }
+        }) { IsBackground = true };
+        thread.Start();
+        // Observe a dedicated worker blocked inside WriteVt, not just scheduled
+        // to call it. The factory must not publish or fail until then.
+        Assert.IsTrue(SpinWait.SpinUntil(() => done.Task.IsCompleted ||
+            thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(5)));
+        Assert.IsFalse(done.Task.IsCompleted);
+        return done.Task;
+    }
+
     [TestMethod]
     public async Task ConnectPublishesBeforeEarlyWorkerCanDeliverReplies()
     {
         using var surface = new SurfaceController(ui.Enqueue);
         var grid = new TerminalGridSize(20, 40);
         surface.ResizeGrid(grid);
-        using var started = new ManualResetEventSlim();
         Task<int>? worker = null;
         var sink = surface.Connect((state, binding) =>
         {
             Assert.AreEqual(grid, state.GridSize);
-            worker = Task.Run(() =>
-            {
-                started.Set();
-                binding.WriteVt(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 100))));
-                return Environment.CurrentManagedThreadId;
-            });
-            Assert.IsTrue(started.Wait(TimeSpan.FromSeconds(5)));
-            Assert.IsFalse(worker.IsCompleted);
+            worker = StartWaitingWriter(binding, Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 100))));
             return new Sink(binding);
         });
         var thread = await worker!.WaitAsync(TimeSpan.FromSeconds(5));
@@ -86,18 +108,12 @@ public class SurfaceControllerTests
     public async Task FailedFactoryWakesWorkersAndFaultsOnlyOnce()
     {
         using var surface = new SurfaceController(ui.Enqueue);
-        using var started = new ManualResetEventSlim();
         int faults = 0;
         surface.Faulted += (_, _) => faults++;
         Task? worker = null;
         Assert.ThrowsExactly<IOException>(() => surface.Connect<Sink>((_, binding) =>
         {
-            worker = Task.Run(() =>
-            {
-                started.Set();
-                binding.WriteVt("\x1b[6n"u8);
-            });
-            Assert.IsTrue(started.Wait(TimeSpan.FromSeconds(5)));
+            worker = StartWaitingWriter(binding, "\x1b[6n"u8.ToArray());
             throw new IOException();
         }));
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => worker!.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -224,5 +240,30 @@ public class SurfaceControllerTests
         var sent = sink.Input;
         Input();
         Assert.AreEqual(sent, sink.Input);
+    }
+
+    [TestMethod]
+    public void InitialFocusCanUsePublishedBindingAndDetachedGridCannotReportFocus()
+    {
+        using var surface = new SurfaceController(ui.Enqueue) { HasFocus = true, IsWindowActive = true };
+        var sink = surface.Connect((_, b) => new Sink(b) { OnFocus = () => b.WriteVt("published"u8) });
+        Assert.AreEqual("published", surface.ReadViewportRow(0));
+        surface.IsHidden = true;
+        surface.ResizeGrid(new(31, 81));
+        sink.OnResize = sink.Binding.Dispose;
+        surface.IsHidden = false;
+        CollectionAssert.AreEqual(new[] { true, false }, sink.Focus);
+    }
+
+    [TestMethod]
+    public void ViewResetCannotInterruptDeliveryOfAConnectedWrite()
+    {
+        using var surface = new SurfaceController(ui.Enqueue);
+        var sink = surface.Connect((_, binding) => new Sink(binding));
+        sink.OnReply = () => Assert.ThrowsExactly<InvalidOperationException>(surface.Reset);
+        sink.Binding.WriteVt("x\x1b[6n"u8);
+        Assert.AreEqual("x", surface.ReadViewportRow(0));
+        surface.Reset();
+        Assert.AreEqual("", surface.ReadViewportRow(0));
     }
 }

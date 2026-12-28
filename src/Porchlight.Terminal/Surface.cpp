@@ -48,6 +48,7 @@ struct pt_surface {
     GhosttyFormatter formatter{};
     GhosttyKeyEncoder encoder{};
     std::deque<uint8_t> replies;
+    bool held{};
     bool retainReplies{};
     bool faulted{};
 
@@ -69,7 +70,7 @@ struct pt_surface {
 
     static void renderHold(GhosttyTerminal, void* data, bool held) noexcept
     {
-        static_cast<pt_surface*>(data)->state.render_hold = held;
+        static_cast<pt_surface*>(data)->held = held;
     }
 
     void drain(uint8_t* buf, size_t cap, pt_write_result& out)
@@ -104,8 +105,9 @@ struct pt_surface {
         return config.value;
     }
 
-    pt_changed_flags refresh(const pt_state& before)
+    pt_changed_flags refresh(const pt_state& before) try
     {
+        state.render_hold = held;
         state.cols = get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS);
         state.rows = get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS);
         state.cursor_col = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_X);
@@ -138,6 +140,11 @@ struct pt_surface {
             before.active_screen != state.active_screen || before.render_hold != state.render_hold)
             changed |= PT_CHANGED_MODES;
         return changed;
+    } catch (...) {
+        // A failed snapshot must never make consumed VT look retryable.
+        state = before;
+        faulted = true;
+        throw PT_FAULTED;
     }
 };
 
@@ -197,24 +204,23 @@ pt_status __cdecl pt_surface_get_state(const pt_surface* s, pt_state* out)
 }
 
 pt_status __cdecl pt_surface_write(pt_surface* s, const uint8_t* data, size_t len,
-    uint8_t* reply_buf, size_t reply_cap, pt_write_result* out)
+    uint8_t* reply_buf, size_t reply_cap, pt_write_result* out, pt_changed_flags* changed)
 {
     if (!s || (!data && len) || (out && !reply_buf && reply_cap)) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
-        if (out) *out = {};
+        if (out) *out = {0, s->replies.size()};
+        if (changed) *changed = 0;
         if (!len) return;
         auto before = s->state;
         s->retainReplies = out != nullptr;
         ghostty_terminal_vt_write(s->terminal, data, len);
         s->retainReplies = false;
+        auto flags = s->refresh(before);
         if (s->faulted) throw PT_FAULTED;
-        auto changed = s->refresh(before);
-        if (out) {
-            out->changed = changed;
-            s->drain(reply_buf, reply_cap, *out);
-        }
+        if (changed) *changed = flags;
+        if (out) s->drain(reply_buf, reply_cap, *out);
     });
 }
 
