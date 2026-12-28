@@ -13,11 +13,15 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         public nuint Length, Remaining;
     }
 
+    internal delegate Status MeasureViewport(SurfaceHandle surface, in Viewport viewport, out ChangedFlags changed);
+
+    private readonly MeasureViewport measureViewport;
     private readonly Action onFault;
 
-    internal SurfaceHandle(Action onFault) : base(true)
+    internal SurfaceHandle(Action onFault, MeasureViewport measureViewport) : base(true)
     {
         this.onFault = onFault;
+        this.measureViewport = measureViewport;
         Check(Create(0, out var value));
         SetHandle(value);
     }
@@ -67,12 +71,13 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         }
     }
 
-    internal ChangedFlags SetViewport(Viewport viewport)
+    internal bool TrySetViewport(Viewport viewport, out ChangedFlags changed)
     {
-        var status = NativeMethods.SetViewport(this, in viewport, out var changed);
+        var status = measureViewport(this, in viewport, out changed);
+        if (status == Status.RenderFailed) return false;
         if (status == Status.InvalidArgument) throw new ArgumentOutOfRangeException(nameof(viewport));
         Check(status);
-        return changed;
+        return true;
     }
 
     internal ChangedFlags SetFocused(bool focused)

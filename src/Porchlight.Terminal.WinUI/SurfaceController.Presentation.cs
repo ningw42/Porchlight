@@ -103,7 +103,7 @@ internal sealed partial class SurfaceController
             RequestFrame();
             return;
         }
-        var lost = recovering || status == Status.DeviceLost;
+        var lost = recovering;
         recovering = false;
         PresentationFailed?.Invoke(this, new(lost, hresult));
     }

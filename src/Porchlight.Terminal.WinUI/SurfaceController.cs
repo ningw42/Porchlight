@@ -19,11 +19,12 @@ internal sealed partial class SurfaceController : IDisposable
     private int streamThread;
     private ITerminalByteSink? sink;
 
-    internal SurfaceController(Action<Action> post, IPresentation? presentation = null)
+    internal SurfaceController(Action<Action> post, IPresentation? presentation = null,
+        SurfaceHandle.MeasureViewport? measureViewport = null)
     {
         this.post = post;
         this.presentation = presentation;
-        surface = new SurfaceHandle(Fault);
+        surface = new SurfaceHandle(Fault, measureViewport ?? NativeMethods.SetViewport);
         surface.SetFocused(false);
     }
 
@@ -197,16 +198,27 @@ internal sealed partial class SurfaceController : IDisposable
 
     internal void SetViewport(Viewport? viewport)
     {
+        bool measurementFailed = false;
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             // Layout events continue after the stream is retired. They may still need to tear down a lease.
             if (faulted || viewport is not { WidthPx: > 0, HeightPx: > 0 }) viewport = null;
             if (this.viewport == viewport) return;
-            if (viewport is { } vp) Changed(surface.SetViewport(vp));
-            this.viewport = viewport;
+            if (viewport is { } vp)
+            {
+                if (surface.TrySetViewport(vp, out var changed)) Changed(changed);
+                else measurementFailed = true;
+            }
+            this.viewport = measurementFailed ? null : viewport;
         }
         UpdatePresentation();
+        if (measurementFailed)
+        {
+            // ABI v2 returns a status, not the DirectWrite HRESULT, for CPU measurement.
+            PresentationFailed?.Invoke(this, new(false, unchecked((int)0x80004005))); // E_FAIL
+            return;
+        }
         ReportViewState();
     }
 

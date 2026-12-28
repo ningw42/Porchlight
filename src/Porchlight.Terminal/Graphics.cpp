@@ -110,7 +110,7 @@ std::shared_ptr<RendererCore> renderer(uint32_t driver)
 {
     std::lock_guard lock(resources);
     auto& slot = slots[driver];
-    if (slot && SUCCEEDED(slot->lost.load())) return slot;
+    if (slot && SUCCEEDED(slot->lossReason())) return slot;
     if (driver == PT_DRIVER_AUTO) {
         try {
             return slot = std::make_shared<RendererCore>(D3D_DRIVER_TYPE_HARDWARE, ++generation);

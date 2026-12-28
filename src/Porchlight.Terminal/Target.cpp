@@ -13,7 +13,7 @@ struct pt_target {
     ComPtr<ID3D11Texture2D> texture, staging;
     ComPtr<ID2D1Bitmap1> bitmap;
 
-    HRESULT lossReason() const { return core ? core->lost.load() : S_OK; }
+    HRESULT lossReason() const { return core ? core->lossReason() : S_OK; }
 
     void releaseBuffers()
     {
@@ -63,7 +63,6 @@ struct pt_target {
         } else {
             checkHR(chain->ResizeBuffers(0, vp.width_px, vp.height_px, DXGI_FORMAT_UNKNOWN, 0));
         }
-        checkHR(chain->GetBuffer(0, IID_PPV_ARGS(texture.Put())));
     }
 
     void resizeOffscreen(uint32_t width, uint32_t height)
@@ -82,10 +81,14 @@ struct pt_target {
         auto size = bitmap ? bitmap->GetPixelSize() : D2D1_SIZE_U{};
         if (size.width == vp.width_px && size.height == vp.height_px) return;
         releaseBuffers(); // ResizeBuffers requires all references to the old buffer to be gone.
-        if (kind == PT_TARGET_COMPOSITION) resizeComposition(vp);
-        else resizeOffscreen(vp.width_px, vp.height_px);
         ComPtr<IDXGISurface> backBuffer;
-        checkHR(texture->QueryInterface(IID_PPV_ARGS(backBuffer.Put())));
+        if (kind == PT_TARGET_COMPOSITION) {
+            resizeComposition(vp);
+            checkHR(chain->GetBuffer(0, IID_PPV_ARGS(backBuffer.Put())));
+        } else {
+            resizeOffscreen(vp.width_px, vp.height_px);
+            checkHR(texture->QueryInterface(IID_PPV_ARGS(backBuffer.Put())));
+        }
         auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
         checkHR(core->context->CreateBitmapFromDxgiSurface(backBuffer.Get(), &props, bitmap.Put()));

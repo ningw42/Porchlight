@@ -27,6 +27,17 @@ struct RendererCore {
 
     RendererCore(D3D_DRIVER_TYPE type, uint64_t generation);
     void paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot);
+
+    HRESULT lossReason()
+    {
+        // Removal can first surface outside draw, e.g. when XAML binds a presented chain.
+        if (auto hr = lost.load(); FAILED(hr)) return hr;
+        if (auto hr = deviceRemovedReason(device.Get()); FAILED(hr)) {
+            HRESULT healthy = S_OK;
+            lost.compare_exchange_strong(healthy, hr);
+        }
+        return lost.load();
+    }
 };
 
 std::shared_ptr<RendererCore> renderer(uint32_t driver);

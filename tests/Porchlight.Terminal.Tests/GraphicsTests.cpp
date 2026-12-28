@@ -15,7 +15,7 @@ namespace {
     DWRITE_PIXEL_GEOMETRY geometry;
     DWRITE_RENDERING_MODE renderingMode = DWRITE_RENDERING_MODE_DEFAULT;
     float level;
-    HRESULT failure, creationFailure;
+    HRESULT failure, creationFailure, removal;
     bool pauseDraw, allowHardware, hardwareAvailable;
     std::promise<void> painting, resume;
 
@@ -63,6 +63,13 @@ ComPtr<ID3D11Device> createDevice(D3D_DRIVER_TYPE type)
     assert(SUCCEEDED(device->SetPrivateDataInterface(id, marker)));
     marker->Release();
     return device;
+}
+
+HRESULT deviceRemovedReason(ID3D11Device* device)
+{
+    // One observation must invalidate the entire generation, even for a clean sibling.
+    if (FAILED(removal)) return std::exchange(removal, S_OK);
+    return device->GetDeviceRemovedReason();
 }
 
 ComPtr<IDWriteRenderingParams> textPreferences(IDWriteFactory* factory)
@@ -140,6 +147,39 @@ static void lossWhileWaiting(pt_target* first, pt_target* waiting, pt_surface* s
     failure = S_OK;
     pauseDraw = false;
     if (hold) assert(write(s, "\x1b[?2026l") == PT_OK);
+}
+
+static void lossAfterSubmission(bool recoveryFirst)
+{
+    pt_surface* s;
+    pt_target *panel, *sibling;
+    pt_viewport vp{200, 100, 1, 1};
+    pt_frame frame;
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &panel) == PT_OK);
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &sibling) == PT_OK);
+    assert(pt_target_draw(panel, s, 0, &frame) == PT_OK && frame.bind_swap_chain);
+    assert(pt_target_draw(sibling, s, 0, &frame) == PT_OK);
+    // The panel detected removal after Present, outside the native draw call.
+    pt_target_destroy(&panel);
+    const int before = created;
+    removal = DXGI_ERROR_DEVICE_HUNG;
+    auto recover = [&] {
+        assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &panel) == PT_OK);
+        assert(pt_target_draw(panel, s, PT_DRAW_FORCE, &frame) == PT_OK && frame.bind_swap_chain);
+        assert(created == before + 1);
+    };
+    if (recoveryFirst) recover();
+    assert(pt_target_draw(sibling, s, 0, &frame) == PT_DEVICE_LOST);
+    assert(frame.graphics_hr == DXGI_ERROR_DEVICE_HUNG && !frame.bind_swap_chain);
+    if (!recoveryFirst) recover();
+    assert(pt_target_draw(sibling, s, PT_DRAW_FORCE, &frame) == PT_DEVICE_LOST);
+    assert(write(s, "live") == PT_OK);
+    pt_target_destroy(&sibling);
+    pt_target_destroy(&panel);
+    pt_surface_destroy(&s);
+    assert(devices == 0);
 }
 
 static void hardwareIfAvailable()
@@ -222,5 +262,7 @@ int main()
     pt_target_destroy(&b);
     assert(devices == 0);
     hardwareIfAvailable();
+    lossAfterSubmission(true);
+    lossAfterSubmission(false);
     puts("Terminal graphics tests passed.");
 }

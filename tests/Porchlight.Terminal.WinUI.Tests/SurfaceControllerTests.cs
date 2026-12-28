@@ -141,17 +141,8 @@ public class SurfaceControllerTests
         var sink = controller.Connect((_, b) => new Sink(b));
         controller.SetViewport(new(200, 100, 1, 1));
         Dispatch();
-        display.OnPresent = display.OnDispose = () =>
-        {
-            using var done = new ManualResetEventSlim();
-            var worker = Task.Run(() =>
-            {
-                sink.Binding.WriteVt("x\x1b[6n"u8);
-                done.Set();
-            });
-            Assert.IsTrue(done.Wait(TimeSpan.FromSeconds(5)));
-            worker.GetAwaiter().GetResult();
-        };
+        display.OnPresent = display.OnDispose = () => Task.Run(() => sink.Binding.WriteVt("x\x1b[6n"u8))
+            .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         display.Tick();
         Assert.AreEqual("\x1b[1;2R", sink.Replies);
         controller.IsHidden = true;
@@ -262,10 +253,85 @@ public class SurfaceControllerTests
         Assert.AreEqual(0, display.ActiveLeases);
         controller.SetViewport(new(1, 1, 2, 2));
         var cell = controller.State.CellSize;
-        CollectionAssert.AreEqual(new[] { $"cell {cell.WidthPx}x{cell.HeightPx}", "grid 1x1", "focus True" }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), true }, sink.Notifications);
         Dispatch();
         display.Tick();
         Assert.IsTrue(display.Forced);
+    }
+
+    [TestMethod]
+    public void MeasurementFailureReleasesTheLeaseAndLeavesTheStreamReadyForLayoutRetry()
+    {
+        bool fail = false;
+        NativeMethods.Status Measure(SurfaceHandle surface, in Viewport viewport, out ChangedFlags changed)
+        {
+            if (!fail) return NativeMethods.SetViewport(surface, in viewport, out changed);
+            changed = 0;
+            return NativeMethods.Status.RenderFailed;
+        }
+
+        using var controller = new SurfaceController(ui.Enqueue, display, Measure);
+        var sink = controller.Connect((_, b) => new Sink(b));
+        var failures = new List<TerminalPresentationFailedEventArgs>();
+        controller.PresentationFailed += (_, e) => failures.Add(e);
+        controller.Faulted += (_, _) => Assert.Fail("Measurement failure retired the stream");
+        controller.SetViewport(new(200, 100, 1, 1));
+        Dispatch();
+        display.Tick();
+        var before = controller.State;
+        fail = true;
+        controller.SetViewport(new(300, 200, 2, 2));
+        Assert.AreEqual(0, display.ActiveLeases);
+        Assert.IsFalse(failures.Single().IsDeviceLost);
+        Assert.AreEqual(before, controller.State);
+        sink.Binding.WriteVt("X\x1b[6n"u8);
+        Dispatch();
+        Assert.AreEqual("\x1b[1;2R", sink.Replies);
+        Assert.IsNull(display.Pending);
+        fail = false;
+        controller.SetViewport(new(300, 200, 2, 2));
+        Dispatch();
+        display.Tick();
+        Assert.IsTrue(display.Forced);
+        Assert.AreEqual(controller.State, display.Last.State);
+        Assert.HasCount(300 * 200, display.Pixels);
+    }
+
+    [TestMethod]
+    public void WarmPanesShareOnlyTheActiveAndBackstageLeases()
+    {
+        using var first = new SurfaceController(ui.Enqueue, display);
+        using var second = new SurfaceController(ui.Enqueue, display) { IsHidden = true };
+        using var third = new SurfaceController(ui.Enqueue, display) { IsHidden = true };
+        using var backstage = new SurfaceController(ui.Enqueue, display) { IsHidden = true };
+        var panes = new[] { first, second, third };
+        var sinks = panes.Select(pane => pane.Connect((_, b) => new Sink(b))).ToArray();
+        Viewport bounds = new(200, 100, 1, 1);
+        foreach (var pane in panes) pane.SetViewport(bounds);
+        backstage.SetViewport(bounds);
+        Dispatch();
+        Assert.AreEqual(1, display.ActiveLeases);
+        backstage.IsHidden = false;
+        Assert.AreEqual(2, display.ActiveLeases);
+        display.Tick();
+        Assert.AreEqual(2, display.Presents);
+        for (int i = 0; i < panes.Length; i++)
+        {
+            panes[i].IsHidden = true;
+            Assert.AreEqual(1, display.ActiveLeases);
+            panes[(i + 1) % panes.Length].IsHidden = false;
+            sinks[i].Binding.WriteVt("warm\x1b[6n"u8);
+            Dispatch();
+            Assert.AreEqual("\x1b[1;5R", sinks[i].Replies);
+            Assert.AreEqual(2, display.ActiveLeases);
+            display.Tick();
+            Assert.AreEqual(3 + i, display.Presents);
+        }
+        foreach (var pane in panes) Assert.AreEqual("warm", pane.ReadViewportRow(0));
+        backstage.IsHidden = true;
+        Assert.AreEqual(1, display.ActiveLeases);
+        first.SetViewport(null);
+        Assert.AreEqual(0, display.ActiveLeases);
     }
 
     [TestMethod]
@@ -296,25 +362,23 @@ public class SurfaceControllerTests
         public ITerminalViewBinding Binding => binding;
         public string Replies = "";
         public string Input = "";
-        public List<TerminalGridSize> Grids = [];
-        public List<bool> Focus = [];
-        public List<string> Notifications = [];
+        public List<object> Notifications { get; } = [];
+        public IEnumerable<TerminalGridSize> Grids => Notifications.OfType<TerminalGridSize>();
+        public bool[] Focus => Notifications.OfType<bool>().ToArray();
         public Action? OnFocus, OnResize, OnMeasure;
         public void OnCellMeasured(TerminalCellSize cell)
         {
-            Notifications.Add($"cell {cell.WidthPx}x{cell.HeightPx}");
+            Notifications.Add(cell);
             OnMeasure?.Invoke();
         }
         public void OnGridResized(TerminalGridSize grid)
         {
-            Notifications.Add($"grid {grid.Columns}x{grid.Rows}");
-            Grids.Add(grid);
+            Notifications.Add(grid);
             OnResize?.Invoke();
         }
         public void OnFocusChanged(bool focused)
         {
-            Notifications.Add($"focus {focused}");
-            Focus.Add(focused);
+            Notifications.Add(focused);
             if (focused) OnFocus?.Invoke();
         }
         public int ReplyThread;
@@ -535,14 +599,14 @@ public class SurfaceControllerTests
         Assert.IsEmpty(sink.Notifications);
         controller.IsHidden = false;
         var cell = controller.State.CellSize;
-        CollectionAssert.AreEqual(new[] { $"cell {cell.WidthPx}x{cell.HeightPx}", "grid 1x1", "focus True" }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), true }, sink.Notifications);
         sink.Notifications.Clear();
         controller.SetViewport(new(1, 1, 2, 2));
         var scaled = controller.State.CellSize;
         Assert.AreNotEqual(cell, scaled);
         controller.SetViewport(new(2, 2, 2, 2));
         controller.SetViewport(new(2, 2, 2, 2));
-        CollectionAssert.AreEqual(new[] { $"cell {scaled.WidthPx}x{scaled.HeightPx}" }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { scaled }, sink.Notifications);
     }
 
     [TestMethod]

@@ -68,7 +68,11 @@ public sealed partial class TerminalView : UserControl, IDisposable
         {
             if (disposed || value == IsHidden) return;
             controller.IsHidden = value;
-            Visibility = value ? Visibility.Collapsed : Visibility.Visible;
+            // Focus callbacks can dispose the view or change IsHidden again.
+            if (disposed) return;
+            var visibility = controller.IsHidden ? Visibility.Collapsed : Visibility.Visible;
+            if (Visibility != visibility) Visibility = visibility;
+            else if (!controller.IsHidden) SampleViewport();
         }
     }
 

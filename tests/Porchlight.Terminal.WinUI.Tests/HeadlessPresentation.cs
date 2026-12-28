@@ -18,10 +18,9 @@ internal sealed class HeadlessPresentation : IPresentation
 
     public IDisposable RequestFrame(Action render)
     {
-        Assert.IsNull(pending);
-        pending = render;
+        pending += render;
         Requests++;
-        return new Cancellation(() => pending = null);
+        return new Cancellation(() => pending -= render);
     }
 
     private sealed class Cancellation(Action cancel) : IDisposable

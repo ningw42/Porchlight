@@ -44,6 +44,9 @@ internal sealed class PanelPresentation(SwapChainPanel panel) : IPresentation
 
     private sealed class PanelLease(ISwapChainPanelNative panel) : IPresentationLease
     {
+        private const uint DxgiErrorDeviceRemoved = 0x887A0005;
+        private const uint DxgiErrorDeviceReset = 0x887A0007;
+        private const uint DxgiErrorDriverInternalError = 0x887A0020;
         private readonly TargetHandle target = new(TargetKind.Composition, Driver.Auto);
 
         public PresentationResult Present(SurfaceHandle surface, bool force)
@@ -52,8 +55,8 @@ internal sealed class PanelPresentation(SwapChainPanel panel) : IPresentation
             if (chain == 0) return result;
             int hr = panel.SetSwapChain(chain);
             if (hr >= 0) return result;
-            // DXGI_ERROR_DEVICE_REMOVED, DEVICE_RESET or DRIVER_INTERNAL_ERROR can also surface at bind.
-            var status = (uint)hr is 0x887A0005 or 0x887A0007 or 0x887A0020 ? Status.DeviceLost : Status.RenderFailed;
+            var status = (uint)hr is DxgiErrorDeviceRemoved or DxgiErrorDeviceReset or DxgiErrorDriverInternalError
+                ? Status.DeviceLost : Status.RenderFailed;
             return result with { Status = status, HResult = hr };
         }
 
