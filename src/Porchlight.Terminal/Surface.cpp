@@ -1,5 +1,4 @@
-#define PT_BUILD
-#include "Porchlight.Terminal.h"
+#include "Native.h"
 #include <ghostty/vt/formatter.h>
 extern "C" {
 #include <ghostty/vt/key.h>
@@ -13,17 +12,6 @@ extern "C" {
 #include <utility>
 
 namespace {
-    void check(GhosttyResult result)
-    {
-        switch (result) {
-        case GHOSTTY_SUCCESS: return;
-        case GHOSTTY_OUT_OF_MEMORY: throw PT_OUT_OF_MEMORY;
-        case GHOSTTY_INVALID_VALUE: throw PT_INVALID_ARG;
-        case GHOSTTY_OUT_OF_SPACE: throw PT_BUFFER_TOO_SMALL;
-        default: throw PT_INTERNAL;
-        }
-    }
-
     GhosttyMods modifiers(uint16_t bits)
     {
         if (bits & ~(PT_SHIFT | PT_CTRL | PT_ALT | PT_SUPER | PT_CAPS_LOCK | PT_NUM_LOCK |
@@ -41,24 +29,15 @@ namespace {
         if (bits & PT_RIGHT_SUPER) mods |= GHOSTTY_MODS_SUPER_SIDE;
         return mods;
     }
-
-    template<typename F>
-    pt_status boundary(F operation) noexcept
-    {
-        try {
-            operation();
-            return PT_OK;
-        } catch (decltype(PT_OK) status) {
-            return status;
-        } catch (const std::bad_alloc&) {
-            return PT_OUT_OF_MEMORY;
-        } catch (...) {
-            return PT_INTERNAL;
-        }
-    }
 }
 
 struct pt_surface {
+    GraphicsLifetime lifetime{GraphicsLifetime::Surface};
+    CellGeometry geometry{};
+    pt_viewport viewport{};
+    bool focused{true};
+    std::mutex renderMutex;
+    GhosttyRenderState render{};
     mutable std::mutex mutex;
     GhosttyTerminal terminal{};
     pt_state state{};
@@ -103,6 +82,7 @@ struct pt_surface {
 
     ~pt_surface()
     {
+        ghostty_render_state_free(render);
         ghostty_key_encoder_free(encoder);
         ghostty_formatter_free(formatter);
         ghostty_terminal_free(terminal);
@@ -123,10 +103,29 @@ struct pt_surface {
         return config.value;
     }
 
+    void resize(uint32_t cols, uint32_t rows, CellGeometry& next)
+    {
+        if (next.width > UINT32_MAX / cols || next.height > UINT32_MAX / rows) throw PT_INVALID_ARG;
+        if (cols != state.cols || rows != state.rows || next.width != geometry.width || next.height != geometry.height) {
+            const bool synchronized = held;
+            check(ghostty_terminal_resize(terminal, uint16_t(cols), uint16_t(rows), next.width, next.height));
+            // Ghostty ends synchronized output on resize. A host layout change
+            // must not publish a partial frame or swallow the eventual DECRST.
+            if (synchronized) {
+                GhosttyTerminalModeConfig hold{GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, true};
+                check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &hold));
+                held = true;
+            }
+        }
+        std::swap(geometry, next); // Release the previous formats outside the state lock.
+    }
+
     pt_changed_flags refresh() try
     {
         pt_state next = state;
         next.render_hold = held;
+        next.cell_width_px = geometry.width;
+        next.cell_height_px = geometry.height;
         next.cols = get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS);
         next.rows = get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS);
         next.cursor_col = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_X);
@@ -148,7 +147,10 @@ struct pt_surface {
         next.scroll_offset = scrollbar.offset;
         ++next.revision;
 
-        pt_changed_flags changed = PT_CHANGED_FRAME;
+        pt_changed_flags changed = PT_CHANGED_STATE;
+        if (!next.render_hold) changed |= PT_CHANGED_FRAME;
+        if (state.cell_width_px != next.cell_width_px || state.cell_height_px != next.cell_height_px)
+            changed |= PT_CHANGED_CELL_SIZE;
         if (state.cursor_col != next.cursor_col || state.cursor_row != next.cursor_row ||
             state.cursor_visible != next.cursor_visible || state.cursor_pending_wrap != next.cursor_pending_wrap)
             changed |= PT_CHANGED_CURSOR;
@@ -167,7 +169,7 @@ struct pt_surface {
     }
 };
 
-uint32_t __cdecl pt_abi_version() { return 1; }
+uint32_t __cdecl pt_abi_version() { return 2; }
 
 const char* __cdecl pt_result_string(pt_status status)
 {
@@ -177,6 +179,8 @@ const char* __cdecl pt_result_string(pt_status status)
     case PT_OUT_OF_MEMORY: return "Out of memory";
     case PT_BUFFER_TOO_SMALL: return "Buffer too small";
     case PT_FAULTED: return "Terminal surface faulted";
+    case PT_DEVICE_LOST: return "Graphics device lost";
+    case PT_RENDER_FAILED: return "Rendering failed";
     default: return "Internal terminal error";
     }
 }
@@ -187,10 +191,25 @@ pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface** out)
     *out = nullptr;
     auto cols = config && config->cols ? config->cols : 80;
     auto rows = config && config->rows ? config->rows : 30;
-    if (cols > UINT16_MAX || rows > UINT16_MAX) return PT_INVALID_ARG;
+    if (cols > UINT16_MAX || rows > UINT16_MAX || (config && config->default_cursor_style > PT_CURSOR_BLOCK_HOLLOW))
+        return PT_INVALID_ARG;
     return boundary([&] {
         auto s = std::make_unique<pt_surface>();
         check(ghostty_terminal_new(nullptr, &s->terminal, uint16_t(cols), uint16_t(rows)));
+        GhosttyColorRgb palette[256];
+        ghostty_color_palette_default(palette);
+        GhosttyColorRgb background{12, 12, 12}, foreground{204, 204, 204}, cursor{255, 255, 255};
+        check(ghostty_terminal_set(s->terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette));
+        check(ghostty_terminal_set(s->terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background));
+        check(ghostty_terminal_set(s->terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground));
+        check(ghostty_terminal_set(s->terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor));
+        constexpr GhosttyCursorStyle styles[]{GHOSTTY_CURSOR_STYLE_BLOCK, GHOSTTY_CURSOR_STYLE_BAR,
+            GHOSTTY_CURSOR_STYLE_UNDERLINE, GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW};
+        auto style = styles[config ? config->default_cursor_style : 0];
+        check(ghostty_terminal_set(s->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style));
+        ghostty_terminal_reset(s->terminal);
+        s->geometry = measure(1, 1);
+        check(ghostty_terminal_resize(s->terminal, uint16_t(cols), uint16_t(rows), s->geometry.width, s->geometry.height));
         size_t lines = config && config->disable_scrollback ? 0 : 2000;
         // The default 10,000-byte cap would prune history before the line limit.
         size_t bytes = lines ? SIZE_MAX : 0;
@@ -203,6 +222,7 @@ pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface** out)
         check(ghostty_terminal_set(s->terminal, GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
             reinterpret_cast<const void*>(&pt_surface::renderHold)));
         check(ghostty_key_encoder_new(nullptr, &s->encoder));
+        check(ghostty_render_state_new(nullptr, &s->render));
         s->refresh();
         *out = s.release();
     });
@@ -272,16 +292,85 @@ pt_status __cdecl pt_surface_drain_replies(pt_surface* s, uint8_t* buf, size_t c
 pt_status __cdecl pt_surface_resize(pt_surface* s, uint32_t cols, uint32_t rows,
     uint32_t width, uint32_t height, pt_changed_flags* changed)
 {
-    if (!s || !cols || !rows || cols > UINT16_MAX || rows > UINT16_MAX || !changed ||
-        width > UINT32_MAX / cols || height > UINT32_MAX / rows) return PT_INVALID_ARG;
+    if (!s || !cols || !rows || cols > UINT16_MAX || rows > UINT16_MAX || !changed) return PT_INVALID_ARG;
+    return boundary([&] {
+        // An explicit grid has no viewport DPI. Center its 1x face and
+        // decorations within the requested cell rather than reusing a prior scale.
+        auto geometry = width || height ? measure(1, 1, std::min(height, 16384u)) : CellGeometry{};
+        std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
+        if (!width && !height) {
+            geometry = s->geometry;
+        } else {
+            geometry.width = width;
+            geometry.height = height;
+        }
+        s->resize(cols, rows, geometry);
+        s->viewport = {};
+        *changed = s->refresh();
+    });
+}
+
+pt_status __cdecl pt_surface_set_viewport(pt_surface* s, const pt_viewport* vp, pt_changed_flags* changed)
+{
+    if (!s || !vp || !vp->width_px || vp->width_px > 16384 || !vp->height_px || vp->height_px > 16384 ||
+        !(vp->scale_x > 0 && vp->scale_x <= 16 && vp->scale_y > 0 && vp->scale_y <= 16)) return PT_INVALID_ARG;
+    return boundary([&] {
+        auto geometry = measure(vp->scale_x, vp->scale_y);
+        auto cols = std::max(1u, vp->width_px / geometry.width);
+        auto rows = std::max(1u, vp->height_px / geometry.height);
+        std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
+        if (changed) *changed = 0;
+        auto& old = s->viewport;
+        if (old.width_px == vp->width_px && old.height_px == vp->height_px &&
+            old.scale_x == vp->scale_x && old.scale_y == vp->scale_y) return;
+        s->resize(cols, rows, geometry);
+        s->viewport = *vp;
+        auto flags = s->refresh();
+        if (changed) *changed = flags;
+    });
+}
+
+pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, pt_changed_flags* changed)
+{
+    if (!s || focused > 1) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
-        check(ghostty_terminal_resize(s->terminal, uint16_t(cols), uint16_t(rows), width, height));
-        *changed = s->refresh();
-        s->state.cell_width_px = width;
-        s->state.cell_height_px = height;
+        if (changed) *changed = 0;
+        if (s->focused == bool(focused)) return;
+        s->focused = focused != 0;
+        auto flags = s->refresh();
+        if (changed) *changed = flags | PT_CHANGED_CURSOR;
     });
+}
+
+RenderSnapshot::RenderSnapshot(pt_surface* s, FrameStamp displayed, pt_frame& frame) : rendering(s->renderMutex)
+{
+    {
+        std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
+        frame.state = s->state;
+        frame.viewport = s->viewport;
+        if (!frame.viewport.width_px) {
+            if (!s->geometry.width || !s->geometry.height || s->geometry.width > 16384u / s->state.cols ||
+                s->geometry.height > 16384u / s->state.rows) throw PT_INVALID_ARG;
+            frame.viewport = {s->geometry.width * s->state.cols, s->geometry.height * s->state.rows, 1, 1};
+        }
+        if (s->held) {
+            frame.outcome = PT_FRAME_HELD;
+            return;
+        }
+        // Layout and focus changes both advance revision.
+        stamp = {s->lifetime.identity, s->state.revision};
+        if (stamp == displayed) return;
+        geometry = s->geometry;
+        focused = s->focused;
+        render = s->render;
+        check(ghostty_render_state_begin_update(render, s->terminal));
+    }
+    check(ghostty_render_state_end_update(render));
 }
 
 pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)

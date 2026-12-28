@@ -13,12 +13,15 @@ extern "C" {
 #endif
 
 typedef struct pt_surface pt_surface;
+typedef struct pt_target pt_target;
 typedef int32_t pt_status;
-enum { PT_OK, PT_INVALID_ARG, PT_OUT_OF_MEMORY, PT_BUFFER_TOO_SMALL, PT_FAULTED, PT_INTERNAL };
+enum { PT_OK, PT_INVALID_ARG, PT_OUT_OF_MEMORY, PT_BUFFER_TOO_SMALL, PT_FAULTED, PT_INTERNAL,
+       PT_DEVICE_LOST, PT_RENDER_FAILED };
+enum { PT_CURSOR_BLOCK, PT_CURSOR_BAR, PT_CURSOR_UNDERLINE, PT_CURSOR_BLOCK_HOLLOW };
 
 typedef struct pt_config {
     uint32_t cols, rows; // Zero defaults to 80 columns, 30 rows.
-    uint8_t disable_scrollback;
+    uint8_t disable_scrollback, default_cursor_style;
 } pt_config;
 
 enum { PT_PRIMARY, PT_ALTERNATE };
@@ -46,8 +49,37 @@ typedef uint32_t pt_changed_flags;
 enum {
     PT_CHANGED_FRAME = 1, PT_CHANGED_CURSOR = 2, PT_CHANGED_GRID_SIZE = 4,
     PT_CHANGED_SCROLLBAR = 8, PT_CHANGED_MODES = 16,
-    PT_CHANGED_EVENTS = 32, PT_CHANGED_CLIPBOARD_WRITE = 64
+    PT_CHANGED_EVENTS = 32, PT_CHANGED_CLIPBOARD_WRITE = 64,
+    PT_CHANGED_CELL_SIZE = 128, PT_CHANGED_STATE = 256
 };
+
+typedef struct pt_viewport {
+    uint32_t width_px, height_px;
+    float scale_x, scale_y;
+} pt_viewport;
+
+enum { PT_TARGET_COMPOSITION, PT_TARGET_OFFSCREEN };
+enum { PT_DRIVER_AUTO, PT_DRIVER_WARP };
+enum { PT_DRAW_FORCE = 1 };
+enum { PT_FRAME_UNCHANGED, PT_FRAME_DRAWN, PT_FRAME_HELD };
+
+typedef struct pt_frame {
+    pt_state state;
+    pt_viewport viewport;
+    void* bind_swap_chain;
+    uint32_t outcome;
+    int32_t graphics_hr;
+} pt_frame;
+
+PT_API pt_status __cdecl pt_target_create(uint32_t kind, uint32_t driver, pt_target** out);
+PT_API void __cdecl pt_target_destroy(pt_target** target);
+PT_API pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, uint32_t flags, pt_frame* out);
+// Top-down, opaque BGRA8. Zero stride selects tightly packed rows.
+PT_API pt_status __cdecl pt_target_read_bgra(pt_target* target, uint8_t* out_buf, size_t cap,
+    uint32_t stride_bytes, size_t* out_len);
+
+PT_API pt_status __cdecl pt_surface_set_viewport(pt_surface* surface, const pt_viewport* viewport, pt_changed_flags* changed);
+PT_API pt_status __cdecl pt_surface_set_focused(pt_surface* surface, uint8_t focused, pt_changed_flags* changed);
 
 typedef struct pt_write_result {
     size_t reply_len, reply_remaining;

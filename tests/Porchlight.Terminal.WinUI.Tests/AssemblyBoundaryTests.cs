@@ -63,7 +63,8 @@ public class AssemblyBoundaryTests
         if (file == "Porchlight.Terminal.dll") Assert.Contains("ghostty-vt.dll", names);
         foreach (var name in names)
             Assert.IsTrue(name is "ghostty-vt.dll" or "ntdll.dll" or "kernel32.dll"
-                || name.StartsWith("api-ms-win-crt-", StringComparison.Ordinal), name);
+                || name.StartsWith("api-ms-win-crt-", StringComparison.Ordinal)
+                || (file == "Porchlight.Terminal.dll" && name is "d3d11.dll" or "dxgi.dll" or "d2d1.dll" or "dwrite.dll"), name);
     }
 
     [TestMethod]

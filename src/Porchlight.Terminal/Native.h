@@ -1,0 +1,50 @@
+#pragma once
+#define PT_BUILD
+#include "Porchlight.Terminal.h"
+#include "Graphics.h"
+#include <ghostty/vt/render.h>
+#include <mutex>
+
+struct FrameStamp {
+    uint64_t surfaceId{}, revision{};
+    bool operator==(const FrameStamp&) const = default;
+};
+
+// Keeps Ghostty's render state stable through submission, not the VT stream.
+struct RenderSnapshot {
+    std::unique_lock<std::mutex> rendering;
+    FrameStamp stamp;
+    GhosttyRenderState render{}; // null for held and unchanged frames
+    CellGeometry geometry{};
+    bool focused{};
+
+    RenderSnapshot(pt_surface* surface, FrameStamp displayed, pt_frame& frame);
+};
+
+inline void check(GhosttyResult result)
+{
+    switch (result) {
+    case GHOSTTY_SUCCESS: return;
+    case GHOSTTY_OUT_OF_MEMORY: throw PT_OUT_OF_MEMORY;
+    case GHOSTTY_INVALID_VALUE: throw PT_INVALID_ARG;
+    case GHOSTTY_OUT_OF_SPACE: throw PT_BUFFER_TOO_SMALL;
+    default: throw PT_INTERNAL;
+    }
+}
+
+template<typename F>
+pt_status boundary(F operation) noexcept
+{
+    try {
+        operation();
+        return PT_OK;
+    } catch (decltype(PT_OK) status) {
+        return status;
+    } catch (HRESULT) {
+        return PT_RENDER_FAILED;
+    } catch (const std::bad_alloc&) {
+        return PT_OUT_OF_MEMORY;
+    } catch (...) {
+        return PT_INTERNAL;
+    }
+}

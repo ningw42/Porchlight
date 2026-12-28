@@ -36,8 +36,8 @@
     <Touch Files="$(Cache)\.verified" AlwaysCreate="true" />
   </Target>
   <Target Name="CompileSurface" DependsOnTargets="Extract"
-          Inputs="Porchlight.Terminal.h;KeyCodes.inc;Surface.cpp;build.cmd;$(MSBuildProjectFullPath);$(Cache)\.verified"
-          Outputs="$(NativeBin)\Porchlight.Terminal.dll;$(NativeBin)\Porchlight.Terminal.lib">
+          Inputs="Porchlight.Terminal.h;KeyCodes.inc;Surface.cpp;Graphics.h;Graphics.cpp;Native.h;Target.h;Target.cpp;Renderer.cpp;Platform.h;Platform.cpp;build.cmd;$(MSBuildProjectFullPath);$(Cache)\.verified"
+          Outputs="$(NativeBin)\Porchlight.Terminal.dll;$(NativeBin)\Porchlight.Terminal.lib;$(Work)\Surface.obj;$(Work)\Graphics.obj;$(Work)\Target.obj;$(Work)\Renderer.obj">
     <MakeDir Directories="$(Work);$(NativeBin)" />
     <Exec Command="$(Compile) surface" />
     <!-- LINK retains an unchanged import library's timestamp. -->
@@ -46,12 +46,19 @@
   <Target Name="Build" DependsOnTargets="CompileSurface">
     <Copy SourceFiles="$(Ghostty)\bin\ghostty-vt.dll" DestinationFolder="$(NativeBin)" SkipUnchangedFiles="true" />
   </Target>
-  <Target Name="BuildTests" DependsOnTargets="Build"
-          Inputs="..\..\tests\Porchlight.Terminal.Tests\SurfaceTests.cpp;Porchlight.Terminal.h;build.cmd;$(NativeBin)\Porchlight.Terminal.lib"
-          Outputs="$(NativeBin)\SurfaceTests.exe">
+  <PropertyGroup>
+    <Tests>$(MSBuildProjectDirectory)\..\..\tests\Porchlight.Terminal.Tests</Tests>
+  </PropertyGroup>
+  <Target Name="DeploySpecimen" DependsOnTargets="Build">
+    <Copy SourceFiles="$(Tests)\..\fixtures\TerminalSpecimen.vt" DestinationFolder="$(NativeBin)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="BuildTests" DependsOnTargets="DeploySpecimen"
+          Inputs="$(Tests)\SurfaceTests.cpp;$(Tests)\RenderTests.cpp;$(Tests)\GraphicsTests.cpp;$(Tests)\Test.h;Porchlight.Terminal.h;build.cmd;$(NativeBin)\Porchlight.Terminal.lib"
+          Outputs="$(NativeBin)\SurfaceTests.exe;$(NativeBin)\GraphicsTests.exe">
     <Exec Command="$(Compile) tests" />
   </Target>
   <Target Name="Test" DependsOnTargets="BuildTests">
     <Exec Command="&quot;$(NativeBin)\SurfaceTests.exe&quot;" />
+    <Exec Command="&quot;$(NativeBin)\GraphicsTests.exe&quot;" />
   </Target>
 </Project>

@@ -32,7 +32,7 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
 
     static SurfaceHandle()
     {
-        if (AbiVersion() != 1)
+        if (AbiVersion() != 2)
             throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
     }
 
