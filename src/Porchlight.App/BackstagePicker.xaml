@@ -49,7 +49,7 @@
             IsTextScaleFactorEnabled="False" AutomationProperties.AccessibilityView="Raw" />
   <ListView x:Name="Results" Grid.Row="1" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="PickItem"
             ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-            AutomationProperties.Name="Backstage terminals">
+            SelectionChanged="TargetChanged" AutomationProperties.Name="Backstage terminals">
     <ListView.ItemContainerStyle>
       <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
         <!-- Keep the system focus outline clear of the rail without insetting the surface. -->

@@ -65,6 +65,9 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
         if (!(FindId BackstageSearch).Current.HasKeyboardFocus) { throw 'Browsing took focus from search' }
     }
     CheckFamilyTargets
+    $child = @(Results)[1]
+    $child.GetCurrentPattern([SelectionItemPattern]::Pattern).RemoveFromSelection()
+    CheckPickerPaint $child 1 -Last
     if (FindId BackstageCard) { throw 'Browsing opened a card' }
     $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t86'; resizeCount=0})
     SendFixtureKey $root Enter
@@ -578,11 +581,10 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $marked = @(Results)[1]
     $leading = (FindId ProgramIcon $marked).Current.BoundingRectangle
     SendFixtureKey $root DownArrow
-    [void](WaitFor 'open-card marker is independent of the highlight' {
-        $marked.Current.Name -clike 'Shell, *Open in card' -and $marked.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
-            (FindId ProgramIcon $marked).Current.BoundingRectangle.Equals($leading)
-    })
     CheckPickerPaint $marked 1 -Open
+    if ($marked.Current.Name -cnotlike 'Shell, *' -or !(FindId ProgramIcon $marked).Current.BoundingRectangle.Equals($leading)) {
+        throw 'Targeting the open Shell row changed its identity or shifted the icon'
+    }
     SendAgentEvent status t75 @{status=$null}
     [void](WaitFor 'agent shortcut disappears without dismissing the card picker' {
         !(FindId AgentRow-session/core-local/t75) -and (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 3

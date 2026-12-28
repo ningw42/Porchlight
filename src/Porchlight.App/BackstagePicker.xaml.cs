@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Input;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
 using Windows.Foundation;
+using Windows.Graphics;
 using Windows.Win32;
 using VirtualKey = Windows.System.VirtualKey;
 
@@ -241,6 +242,13 @@ public sealed partial class BackstagePicker : Grid
         return base.MeasureOverride(availableSize);
     }
 
+    void TargetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // Native single selection allows the last selection to be removed by UIA or Ctrl+Space.
+        if (Results.SelectedIndex < 0 && e.RemovedItems is [BackstageChoice previous] && Results.Items.Contains(previous))
+            Results.SelectedItem = previous;
+    }
+
     void RevealSelection()
     {
         if (Results.SelectedItem != null) Results.ScrollIntoView(Results.SelectedItem);
@@ -252,13 +260,27 @@ public sealed partial class BackstagePicker : Grid
         // and the live cursor can already be ahead of a queued move.
         if (e.IsGenerated) return;
         var point = e.GetCurrentPoint(null);
-        var pixel = XamlRoot.CoordinateConverter.ConvertLocalToScreen(point.Position);
+        var hit = point.IsInContact ? null : e.OriginalSource as DependencyObject;
+        TrackPointer(hit, XamlRoot.CoordinateConverter.ConvertLocalToScreen(point.Position));
+    }
+
+    internal void TrackPointer(DependencyObject? hit, PointInt32 pixel)
+    {
         if (lastPointer == (pixel.X, pixel.Y)) return;
         lastPointer = (pixel.X, pixel.Y);
-        if (point.IsInContact) return;
-        if (e.OriginalSource is not DependencyObject source || source.FindAscendantOrSelf<ListViewItem>() is not { } item) return;
+        if (hit?.FindAscendantOrSelf<ListViewItem>() is not { } item) return;
         int index = Results.IndexFromContainer(item);
-        if (index >= 0 && index != Results.SelectedIndex) Select(index, reveal: false);
+        if (index < 0 || index == Results.SelectedIndex) return;
+
+        // ListView synchronously focuses the selection and scrolls clipped rows
+        // even if focus is cancelled. Preserve both before the next paint.
+        static void KeepFocus(UIElement sender, GettingFocusEventArgs args) => args.TryCancel();
+        var scroll = item.FindAscendant<ScrollViewer>()!;
+        double offset = scroll.VerticalOffset;
+        Results.GettingFocus += KeepFocus;
+        try { Select(index, reveal: false); }
+        finally { Results.GettingFocus -= KeepFocus; }
+        if (scroll.VerticalOffset != offset) scroll.ChangeView(null, offset, null, disableAnimation: true);
     }
 
     void Select(int index, bool reveal = true)

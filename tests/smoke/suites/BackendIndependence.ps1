@@ -229,6 +229,75 @@ Invoke-MultiplexerFixture -ExtraArguments '--browse' -SettingsLines '[appearance
     [void](WaitFor 'dismissed local execution picker' { !(FindId BackstageSearch) })
 }
 
+# Exercise the native picker without sending desktop input. The fixture supplies
+# the hit and screen pixel; UIA observes focus, selection, geometry and paint.
+Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
+    Step pointer-family
+    ResizeFixtureInDips 920 620
+    [void](WaitFor 'family catalog' { (FindId SpaceBackstage).Current.Name -ceq 'Space Backstage, 34' })
+    InvokeButton SpaceBackstage
+    [void](WaitFor 'picker ready for pointer navigation' { (FindId BackstageSearch).Current.HasKeyboardFocus })
+    $list = FindId Results
+    $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
+    $scroll = $list.GetCurrentPattern([ScrollPattern]::Pattern)
+    $first = @(Results $list)[0]
+    CheckPickerPaint $first 0
+    $rowHeight = $first.Current.BoundingRectangle.Height
+    $scroll.SetScrollPercent(-1, 23.5)
+    $visible = @(WaitFor 'clipped last row' {
+        $rows = @(Results $list | Where-Object { !$_.Current.IsOffscreen })
+        if ($rows.Count -ge 4 -and $rows[-1].Current.BoundingRectangle.Height -lt $rowHeight - 1 -and
+            [Math]::Abs($scroll.Current.VerticalScrollPercent - 23.5) -lt 0.1) { $rows }
+    })
+    $focused = $visible[1]
+    $clipped = $visible[-1]
+    $focused.SetFocus()
+    [void](WaitFor 'keyboard focus in results at the same scroll offset' {
+        $focused.Current.HasKeyboardFocus -and [Math]::Abs($scroll.Current.VerticalScrollPercent - 23.5) -lt 0.1
+    })
+    $bounds = $clipped.Current.BoundingRectangle
+    Step hover-last-result
+    [void](WaitForWithDetail 'retarget clipped result without moving keyboard focus or scrolling' {
+        param($capture)
+        $capture.Last = "focus $($focused.Current.HasKeyboardFocus), scroll $($scroll.Current.VerticalScrollPercent), $bounds now $($clipped.Current.BoundingRectangle)"
+        $clipped.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
+            $focused.Current.HasKeyboardFocus -and $clipped.Current.BoundingRectangle.Equals($bounds)
+    })
+    SendFixtureKey $root UpArrow
+    [void](WaitFor 'arrow resumes keyboard focus from the pointer target' {
+        $visible[-2].Current.HasKeyboardFocus -and $visible[-2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected
+    })
+    (FindId BackstageSearch).SetFocus()
+    $targetName = $visible[-2].Current.Name
+    $scroll.SetScrollPercent(-1, 0)
+    [void](WaitFor 'family root back under parked pointer' { $scroll.Current.VerticalScrollPercent -eq 0 })
+    Step hover-last-result
+    $selected = $list.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+    if ($selected.Count -ne 1 -or $selected[0].Current.Name -cne $targetName) { throw 'Scrolling under a parked pointer changed the target' }
+
+    $search.SetValue('needle')
+    [void](WaitFor 'matching parent and child' { @(Results $list).Count -eq 2 })
+    $parent, $child = @(Results $list)
+    CheckPickerPaint $parent 0
+    Step hover-last-result
+    CheckPickerPaint $parent 0 -Untargeted
+    CheckPickerPaint $child 1 -Last
+    SendFixtureKey $root UpArrow
+    CheckPickerPaint $parent 0
+    Step hover-last-result
+    CheckPickerPaint $child 1 -Untargeted -Last
+    if (!(FindId BackstageSearch).Current.HasKeyboardFocus) { throw 'Pointer took focus from search' }
+    Step hover-search
+    Step hover-last-result
+    CheckPickerPaint $child 1 -Last
+    Step hover-search
+    CheckPickerPaint $child 1 -Last
+    SendFixtureKey $root Enter
+    [void](WaitForTerminalText BackstageCard $root 'VT seed:85')
+    if (FindId BackstageSearch) { throw 'Enter left the picker open' }
+    Step picked-child
+}
+
 Invoke-MultiplexerFixture -ExtraArguments '--browse' -Test {
     Step family
     # Use the same work-area-clamped size on opening and restoring, not the launch default.

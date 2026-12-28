@@ -102,7 +102,7 @@ internal sealed partial class ScriptedMultiplexer
             yield break;
         }
 
-        if (firstStep == "family")
+        if (firstStep is "family" or "pointer-family")
         {
             var ids = Enumerable.Range(0, 33).Select(i => new TerminalSessionId($"seed:{90 - i}")).ToArray();
             void Family(string last, bool grouped = true)
@@ -127,6 +127,19 @@ internal sealed partial class ScriptedMultiplexer
                     [.. family.Reverse(), new(Argon, Zephyr, Work, origin, ids[0])], live.Agents));
             }
             yield return (firstStep, () => { Launch(); Family("Finish"); });
+            if (firstStep == "pointer-family")
+            {
+                void Browsing() => Require(attachCalls == 0, "Browsing attached a terminal");
+                yield return ("hover-last-result", Browsing); // Clipped row
+                yield return ("hover-last-result", Browsing); // Same pixel after scrolling
+                yield return ("hover-last-result", Browsing); // Filtered child
+                yield return ("hover-last-result", Browsing); // Same pixel after Up
+                yield return ("hover-search", Browsing);
+                yield return ("hover-last-result", Browsing);
+                yield return ("hover-search", Browsing);
+                yield return ("picked-child", () => Require(attachCalls == 1 && attachments.ContainsKey(ids[5]), "Expected only the hovered child"));
+                yield break;
+            }
             yield return ("flat-family", () => Family("Finish", grouped: false));
             yield return ("grouped-family", () => Family("Finish"));
             yield return ("refresh-family", () => { Family("Updating"); Family("Complete"); });
