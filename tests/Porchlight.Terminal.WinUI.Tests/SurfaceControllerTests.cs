@@ -1,0 +1,315 @@
+using System.Text;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace Porchlight.Terminal.WinUI.Tests;
+
+[TestClass]
+public class SurfaceControllerTests
+{
+    private readonly Queue<Action> ui = new();
+
+    [TestMethod]
+    public void ReadOnlyViewReadsThroughImmediatelyAndCoalescesNotifications()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        Assert.AreEqual(new TerminalGridSize(30, 80), controller.State.GridSize);
+        int changes = 0;
+        controller.StateChanged += (_, _) => changes++;
+        controller.Write("\x1b[2;1H"u8);
+        controller.Write("字\x1b[6n"u8);
+        Assert.AreEqual("字", controller.ReadViewportRow(1));
+        Assert.AreEqual(new TerminalCursor(2, 1, true, false), controller.State.Cursor);
+        Assert.AreEqual(0, changes);
+        ui.Dequeue()();
+        Assert.AreEqual(1, changes);
+        Assert.IsEmpty(ui);
+        Assert.ThrowsExactly<InvalidOperationException>(() => controller.Connect((_, b) => new Sink(b)));
+        controller.Reset();
+        Assert.AreEqual("", controller.ReadViewportRow(1));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => controller.ReadViewportRow(-1));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new TerminalGridSize(0, 10));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new TerminalGridSize(10, 65536));
+    }
+
+    private sealed class Sink(ITerminalViewBinding binding) : ITerminalByteSink
+    {
+        public ITerminalViewBinding Binding => binding;
+        public string Replies = "";
+        public string Input = "";
+        public List<TerminalGridSize> Grids = [];
+        public List<bool> Focus = [];
+        public Action? OnFocus, OnResize;
+        public void OnGridResized(TerminalGridSize grid)
+        {
+            Grids.Add(grid);
+            OnResize?.Invoke();
+        }
+        public void OnFocusChanged(bool focused)
+        {
+            Focus.Add(focused);
+            if (focused) OnFocus?.Invoke();
+        }
+        public int ReplyThread;
+        public Action? OnReply;
+
+        public void SendProtocolReply(ReadOnlySpan<byte> bytes)
+        {
+            Replies += Encoding.UTF8.GetString(bytes);
+            ReplyThread = Environment.CurrentManagedThreadId;
+            OnReply?.Invoke();
+        }
+
+        public void SendUserInput(ReadOnlySpan<byte> bytes) => Input += Encoding.UTF8.GetString(bytes);
+    }
+
+    private static Task<int> StartWaitingWriter(ITerminalViewBinding binding, byte[] bytes)
+    {
+        var done = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                binding.WriteVt(bytes);
+                done.SetResult(Environment.CurrentManagedThreadId);
+            }
+            catch (Exception error) { done.SetException(error); }
+        }) { IsBackground = true };
+        thread.Start();
+        // Observe a dedicated worker blocked inside WriteVt, not just scheduled
+        // to call it. The factory must not publish or fail until then.
+        Assert.IsTrue(SpinWait.SpinUntil(() => done.Task.IsCompleted ||
+            thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(5)));
+        Assert.IsFalse(done.Task.IsCompleted);
+        return done.Task;
+    }
+
+    [TestMethod]
+    public async Task ConnectPublishesBeforeEarlyWorkerCanDeliverReplies()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        var grid = new TerminalGridSize(20, 40);
+        controller.ResizeGrid(grid);
+        Task<int>? worker = null;
+        var sink = controller.Connect((state, binding) =>
+        {
+            Assert.AreEqual(grid, state.GridSize);
+            worker = StartWaitingWriter(binding, Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 100))));
+            return new Sink(binding);
+        });
+        var thread = await worker!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(thread, sink.ReplyThread);
+        Assert.AreEqual(string.Concat(Enumerable.Repeat("\x1b[1;1R", 100)), sink.Replies);
+        Assert.AreEqual("", sink.Input);
+        Assert.ThrowsExactly<InvalidOperationException>(() => controller.Write("extra"u8));
+        Assert.ThrowsExactly<InvalidOperationException>(() => controller.Connect((_, b) => new Sink(b)));
+    }
+
+    [TestMethod]
+    public async Task FailedFactoryWakesWorkersAndFaultsOnlyOnce()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        int faults = 0;
+        controller.Faulted += (_, _) => faults++;
+        Task? worker = null;
+        Assert.ThrowsExactly<IOException>(() => controller.Connect<Sink>((_, binding) =>
+        {
+            worker = StartWaitingWriter(binding, "\x1b[6n"u8.ToArray());
+            throw new IOException();
+        }));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => worker!.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.ThrowsExactly<InvalidOperationException>(controller.Reset);
+        Assert.AreEqual(0, faults);
+        ui.Dequeue()();
+        Assert.AreEqual(1, faults);
+        Assert.IsEmpty(ui);
+    }
+
+    [TestMethod]
+    public void ReentryIsRejectedAndSinkFailureIsTerminal()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        int faults = 0;
+        controller.Faulted += (_, _) => faults++;
+        var sink = controller.Connect((_, b) => new Sink(b));
+        sink.OnReply = () => Assert.ThrowsExactly<InvalidOperationException>(() => sink.Binding.WriteVt("x"u8));
+        sink.Binding.WriteVt("\x1b[6n"u8);
+        sink.OnReply = () => throw new IOException();
+        Assert.ThrowsExactly<IOException>(() => sink.Binding.WriteVt("x\x1b[6n"u8));
+        Assert.ThrowsExactly<InvalidOperationException>(() => sink.Binding.WriteVt("x"u8));
+        Assert.AreEqual("x", controller.ReadViewportRow(0));
+        Assert.AreEqual(0, faults);
+        while (ui.TryDequeue(out var callback)) callback();
+        Assert.AreEqual(1, faults);
+    }
+
+    [TestMethod]
+    public void NativeReplyOverflowRetiresStreamWithoutRetry()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        int faults = 0;
+        controller.Faulted += (_, _) => faults++;
+        var sink = controller.Connect((_, b) => new Sink(b));
+        var flood = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
+        Assert.ThrowsExactly<InvalidOperationException>(() => sink.Binding.WriteVt(flood));
+        Assert.ThrowsExactly<InvalidOperationException>(sink.Binding.Reset);
+        Assert.ThrowsExactly<InvalidOperationException>(controller.Reset);
+        Assert.ThrowsExactly<InvalidOperationException>(() => controller.ResizeGrid(new(12, 40)));
+        controller.SendPaste("suppressed"u8);
+        controller.IsWindowActive = true;
+        controller.HasFocus = true;
+        Assert.AreEqual("", sink.Input);
+        Assert.IsEmpty(sink.Focus);
+        Assert.ThrowsExactly<InvalidOperationException>(() => sink.Binding.WriteVt("x"u8));
+        while (ui.TryDequeue(out var callback)) callback();
+        Assert.AreEqual(1, faults);
+        Assert.AreEqual("", sink.Replies);
+    }
+
+    [TestMethod]
+    public void DetachLeavesStateReadableButDisposalEndsViewOperations()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        var sink = controller.Connect((_, b) => new Sink(b));
+        sink.Binding.WriteVt("before"u8);
+        sink.Binding.Dispose();
+        sink.Binding.Reset();
+        sink.Binding.WriteVt("after"u8);
+        Assert.AreEqual("before", controller.ReadViewportRow(0));
+        controller.Dispose();
+        sink.Binding.Reset();
+        sink.Binding.WriteVt("after"u8);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => controller.Write(""u8));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => controller.Connect((_, b) => new Sink(b)));
+        Assert.ThrowsExactly<ObjectDisposedException>(controller.Reset);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => controller.ResizeGrid(new(1, 1)));
+        Assert.ThrowsExactly<ObjectDisposedException>(() => controller.ReadViewportRow(0));
+    }
+
+    [TestMethod]
+    public async Task ConcurrentDisposeLetsTrailingOutputFinishSafely()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        var sink = controller.Connect((_, b) => new Sink(b));
+        using var entered = new ManualResetEventSlim();
+        var worker = Task.Run(() =>
+        {
+            sink.Binding.WriteVt("first"u8);
+            entered.Set();
+            for (int i = 0; i < 5000; ++i) sink.Binding.WriteVt("more"u8);
+            sink.Binding.Reset();
+        });
+        Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+        controller.Dispose();
+        await worker.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    public void CoverageSuppressesOnlyUserInputAndHiddenGridClaims()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        var up = new KeyEvent { Code = PhysicalKey.ArrowUp, VirtualKey = 38, ScanCode = 72, Extended = 1 };
+        void Input()
+        {
+            controller.SendKey(up);
+            controller.SendPaste("字"u8);
+        }
+        controller.InputMode = TerminalInputMode.Vt;
+        Input(); // unconnected
+        var sink = controller.Connect((_, b) => new Sink(b));
+        controller.IsWindowActive = true;
+        controller.HasFocus = true;
+        controller.IsHidden = true;
+        controller.ResizeGrid(new(10, 30));
+        controller.ResizeGrid(new(12, 40));
+        sink.Binding.WriteVt("\x1b[?2004;9001h\x1b[6n"u8);
+        Input();
+        Assert.IsEmpty(sink.Grids);
+        controller.IsInputEnabled = false;
+        controller.IsHidden = false;
+        controller.IsHidden = false;
+        Assert.AreEqual(new TerminalGridSize(12, 40), sink.Grids.Single());
+        sink.Binding.WriteVt("\x1b[6n"u8);
+        Input();
+        controller.InputMode = TerminalInputMode.Disabled;
+        controller.IsInputEnabled = true;
+        sink.Binding.WriteVt("\x1b[6n"u8);
+        Input();
+        Assert.AreEqual("", sink.Input);
+        Assert.AreEqual("\x1b[1;1R\x1b[1;1R\x1b[1;1R", sink.Replies);
+        CollectionAssert.AreEqual(new[] { true, false, true }, sink.Focus);
+        controller.InputMode = TerminalInputMode.Vt;
+        Input();
+        Assert.AreEqual("\x1b[A\x1b[200~字\x1b[201~", sink.Input);
+        controller.InputMode = TerminalInputMode.Win32WhenRequested;
+        controller.SendKey(up);
+        Assert.EndsWith("\x1b[38;72;0;1;256;1_", sink.Input);
+        sink.Binding.Dispose();
+        var sent = sink.Input;
+        Input();
+        Assert.AreEqual(sent, sink.Input);
+    }
+
+    [TestMethod]
+    public void InitialFocusCanUsePublishedBindingAndDetachedGridCannotReportFocus()
+    {
+        using var controller = new SurfaceController(ui.Enqueue) { HasFocus = true, IsWindowActive = true };
+        var sink = controller.Connect((_, b) => new Sink(b) { OnFocus = () => b.WriteVt("published"u8) });
+        Assert.AreEqual("published", controller.ReadViewportRow(0));
+        controller.IsHidden = true;
+        controller.ResizeGrid(new(31, 81));
+        sink.OnResize = sink.Binding.Dispose;
+        controller.IsHidden = false;
+        CollectionAssert.AreEqual(new[] { true, false }, sink.Focus);
+    }
+
+    [TestMethod]
+    public void ViewResetCannotInterruptDeliveryOfAConnectedWrite()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        var sink = controller.Connect((_, binding) => new Sink(binding));
+        sink.OnReply = () => Assert.ThrowsExactly<InvalidOperationException>(controller.Reset);
+        sink.Binding.WriteVt("x\x1b[6n"u8);
+        Assert.AreEqual("x", controller.ReadViewportRow(0));
+        controller.Reset();
+        Assert.AreEqual("", controller.ReadViewportRow(0));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FailedOpenSurvivesImmediateTeardown(bool disposeView)
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        ITerminalViewBinding? inbound = null;
+        Task? worker = null;
+        Assert.ThrowsExactly<IOException>(() => controller.Connect<Sink>((_, binding) =>
+        {
+            inbound = binding;
+            worker = StartWaitingWriter(binding, "pending"u8.ToArray());
+            throw new IOException();
+        }));
+        if (disposeView) controller.Dispose();
+        else inbound!.Dispose();
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => worker!.WaitAsync(TimeSpan.FromSeconds(5)));
+        // This second call deterministically observes the state a delayed waiter sees.
+        Assert.ThrowsExactly<InvalidOperationException>(() => inbound!.WriteVt("late"u8));
+        Assert.ThrowsExactly<InvalidOperationException>(inbound!.Reset);
+    }
+
+    [TestMethod]
+    public void CallerValidationDoesNotRetireTheSurface()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        int faults = 0;
+        controller.Faulted += (_, _) => faults++;
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => controller.ResizeGrid(default));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => controller.ReadViewportRow(30));
+        controller.ResizeGrid(new(12, 40));
+        controller.Reset();
+        controller.Write("still active"u8);
+        Assert.AreEqual("still active", controller.ReadViewportRow(0));
+        while (ui.TryDequeue(out var callback)) callback();
+        Assert.AreEqual(0, faults);
+    }
+}

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../src/Porchlight.Terminal/KeyCodes.inc" LogicalName="KeyCodes.inc" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="MSTest.TestAdapter" />
+    <PackageReference Include="MSTest.TestFramework" />
+    <ProjectReference Include="../../src/Porchlight.Terminal.Playground/Porchlight.Terminal.Playground.csproj" />
+    <ProjectReference Include="../../src/Porchlight.Terminal.WinUI/Porchlight.Terminal.WinUI.csproj" />
+  </ItemGroup>
+</Project>

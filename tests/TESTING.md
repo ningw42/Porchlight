@@ -12,6 +12,19 @@ dotnet test tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj
 dotnet test tests/Porchlight.Multiplexer.HerdrCore.Tests/Porchlight.Multiplexer.HerdrCore.Tests.csproj
 ```
 
+## Terminal foundation
+
+Use the [Playground build prerequisites](../build-and-run.md#terminal-playground). The standalone C++ test target needs only MSBuild and the native toolchain: in a Visual Studio developer shell you can substitute `msbuild` for `dotnet msbuild`. It does not restore any managed projects. The second command runs the controller and dependency checks against the real DLLs without initializing XAML.
+
+```powershell
+dotnet msbuild src/Porchlight.Terminal/Porchlight.Terminal.proj -t:Test
+dotnet test tests/Porchlight.Terminal.WinUI.Tests/Porchlight.Terminal.WinUI.Tests.csproj
+```
+
+Both default to the host architecture. For cross-compilation, use `-t:BuildTests -p:Platform=ARM64` or `-t:BuildTests -p:Platform=x64` instead of `-t:Test` and run `SurfaceTests.exe` beside its DLLs on a compatible machine.
+
+On an interactive desktop, [build the Playground and set `$exe`](../build-and-run.md#terminal-playground), then run `.\tests\smoke\TerminalPlayground.ps1 -Exe $exe`. The script starts its own window, verifies the grid, cursor, modes, UTF-8 row and separate reply/input readouts through UI Automation, repeats after **Reset and replay**, then checks clean exit.
+
 ## Desktop smoke tests
 
 [Build Debug](../build-and-run.md#run-a-development-build) and set `$app` to the target `Porchlight.exe` under `bin\ARM64\Debug` or `bin\x64\Debug`. Run [MachineSpaces.ps1](smoke/MachineSpaces.ps1) on an unlocked, unobscured interactive Windows 11 desktop (with title-bar customization support, the target [.NET and Windows App runtimes](../build-and-run.md), and installed `Cascadia Code`, `Consolas`, and `Segoe MDL2 Assets` fonts; the native-caption fallback is not covered) while leaving the mouse and keyboard idle:

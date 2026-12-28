@@ -33,6 +33,20 @@ dotnet build Porchlight.slnx -c Debug -p:Platform=x64
 
 The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26100.0\win-arm64\` and `src\Porchlight.App\bin\x64\Debug\net10.0-windows10.0.26100.0\win-x64\`. Use the same platform in the `TargetDir` query to locate a cross-compiled EXE. The build compiles the native helper for that target. Run the unpackaged EXE in its output directory with its DLLs, manifest, and resources beside it. Debug and the installed copy share settings by default; use `& $app --browse --no-settings` to test without attaching to your active terminal or changing your preferences. See [Testing Porchlight](tests/TESTING.md) to run the unit and desktop smoke suites.
 
+## Terminal Playground
+
+Build the standalone replacement [terminal view and surface](docs/adr/0001-terminal-surface.md) without the daily app, a multiplexer, or a running shell. The window shows native state and captured replies, not rendered terminal cells yet.
+
+```powershell
+$playground = '.\src\Porchlight.Terminal.Playground\Porchlight.Terminal.Playground.csproj'
+dotnet build $playground
+$dir = dotnet msbuild $playground -nologo -getProperty:TargetDir
+$exe = Join-Path $dir 'Porchlight.Terminal.Playground.exe'
+& $exe
+```
+
+The first build per target downloads [libghostty-vt 1.1.0](https://release.files.ghostty.org/libghostty-vt/1.1.0/SHA256SUMS), verifies SHA-256 and caches it under `src/Porchlight.Terminal/obj/<Platform>`. To supply the archive offline, add `-p:GhosttyArchive=C:\cache\ghostty-vt-1.1.0-x86_64-windows-gnu.zip` (use `aarch64` instead of `x86_64` for ARM64). The digest check still applies; NuGet packages must also be available. Use the same platform override on build and the directory query when cross-compiling. See [terminal checks](tests/TESTING.md#terminal-foundation) for tests and automated replay.
+
 ## Choose a local core and terminal
 
 By default Porchlight opens the first live tab in the first space with live terminals on your local machine, shown under its Windows hostname. Use these launch options for a different starting point:
