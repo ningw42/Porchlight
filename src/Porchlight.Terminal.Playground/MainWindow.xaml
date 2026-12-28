@@ -3,40 +3,34 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:terminal="using:Porchlight.Terminal.WinUI"
     Title="Porchlight Terminal Playground">
-    <ScrollViewer Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-        <StackPanel MaxWidth="720" Padding="32" Spacing="20">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
-                <TextBlock Text="Terminal Playground" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
-                <Button Grid.Column="1" AutomationProperties.AutomationId="ResetSpecimen"
-                        Style="{ThemeResource AccentButtonStyle}" Click="Replay">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE72C;" FontSize="14" />
-                        <TextBlock Text="Reset and replay" />
-                    </StackPanel>
-                </Button>
-            </Grid>
-            <Grid CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                  BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                <terminal:TerminalView x:Name="View" />
-                <Grid Padding="20" RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="12" IsHitTestVisible="False">
-                    <TextBlock Text="Viewport row 2" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock x:Name="SpecimenRun" Grid.Column="1" AutomationProperties.AutomationId="SpecimenRun" />
-                    <TextBlock x:Name="RowPreview" Grid.Row="1" Grid.ColumnSpan="2" AutomationProperties.AutomationId="RowPreview"
-                               FontSize="24" FontFamily="Cascadia Mono, Consolas" />
-                </Grid>
-            </Grid>
-            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="32" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="14">
-                <TextBlock Text="Grid" />
-                <TextBlock Grid.Row="1" Text="Cursor (0-based)" />
-                <TextBlock Grid.Row="2" Text="Screen and modes" />
-                <TextBlock Grid.Row="3" Text="Protocol replies" />
-                <TextBlock Grid.Row="4" Text="User input" />
-                <TextBlock Grid.Column="1" x:Name="GridSize" AutomationProperties.AutomationId="GridSize" />
-                <TextBlock Grid.Column="1" Grid.Row="1" x:Name="CursorPosition" AutomationProperties.AutomationId="CursorPosition" />
-                <TextBlock Grid.Column="1" Grid.Row="2" x:Name="ScreenModes" AutomationProperties.AutomationId="ScreenModes" TextWrapping="Wrap" />
-                <TextBlock Grid.Column="1" Grid.Row="3" x:Name="ProtocolReplies" AutomationProperties.AutomationId="ProtocolReplies" FontFamily="Cascadia Mono, Consolas" />
-                <TextBlock Grid.Column="1" Grid.Row="4" x:Name="UserInput" AutomationProperties.AutomationId="UserInput" />
-            </Grid>
-        </StackPanel>
-    </ScrollViewer>
+    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="24" RowSpacing="16"
+          RowDefinitions="Auto,*,Auto">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
+            <TextBlock Text="Terminal Playground" Style="{ThemeResource TitleTextBlockStyle}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" x:Name="ToggleHidden" AutomationProperties.AutomationId="ToggleHidden"
+                    Content="Hide terminal" Click="ToggleVisibility" />
+            <Button Grid.Column="2" AutomationProperties.AutomationId="ResetSpecimen" Content="Reset and replay"
+                    Style="{ThemeResource AccentButtonStyle}" Click="Replay" />
+        </Grid>
+        <terminal:TerminalView Grid.Row="1" x:Name="View" AutomationProperties.AutomationId="TerminalViewport"
+                               AutomationProperties.Name="Terminal viewport" />
+        <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="20"
+              RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
+            <TextBlock Text="Viewport row 2" />
+            <TextBlock Grid.Row="1" Text="Screen and modes" />
+            <TextBlock Grid.Row="2" Text="Protocol replies" />
+            <TextBlock Grid.Row="3" Text="User input" />
+            <TextBlock Grid.Column="1" x:Name="RowPreview" AutomationProperties.AutomationId="RowPreview" FontFamily="Cascadia Mono, Consolas" />
+            <TextBlock Grid.Column="1" Grid.Row="1" x:Name="ScreenModes" AutomationProperties.AutomationId="ScreenModes" />
+            <TextBlock Grid.Column="1" Grid.Row="2" x:Name="ProtocolReplies" AutomationProperties.AutomationId="ProtocolReplies" FontFamily="Cascadia Mono, Consolas" />
+            <TextBlock Grid.Column="1" Grid.Row="3" x:Name="UserInput" AutomationProperties.AutomationId="UserInput" />
+            <TextBlock Grid.Column="2" Text="Grid" />
+            <TextBlock Grid.Column="2" Grid.Row="1" Text="Cell" />
+            <TextBlock Grid.Column="2" Grid.Row="2" Text="Cursor (0-based)" />
+            <TextBlock Grid.Column="3" x:Name="GridSize" AutomationProperties.AutomationId="GridSize" />
+            <TextBlock Grid.Column="3" Grid.Row="1" x:Name="CellSize" AutomationProperties.AutomationId="CellSize" />
+            <TextBlock Grid.Column="3" Grid.Row="2" x:Name="CursorPosition" AutomationProperties.AutomationId="CursorPosition" />
+            <TextBlock Grid.Column="3" Grid.Row="3" x:Name="SpecimenRun" AutomationProperties.AutomationId="SpecimenRun" />
+        </Grid>
+    </Grid>
 </Window>
