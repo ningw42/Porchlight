@@ -10,10 +10,19 @@
     <Project Path="src/Porchlight.Core/Porchlight.Core.csproj" />
     <Project Path="src/Porchlight.Multiplexer/Porchlight.Multiplexer.csproj" />
     <Project Path="src/Porchlight.Multiplexer.HerdrCore/Porchlight.Multiplexer.HerdrCore.csproj" />
+    <Project Path="src/Porchlight.Terminal.Playground/Porchlight.Terminal.Playground.csproj">
+      <Platform Project="*" />
+    </Project>
+    <Project Path="src/Porchlight.Terminal.WinUI/Porchlight.Terminal.WinUI.csproj">
+      <Platform Project="*" />
+    </Project>
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Porchlight.Core.Tests/Porchlight.Core.Tests.csproj" />
     <Project Path="tests/Porchlight.Multiplexer.Tests/Porchlight.Multiplexer.Tests.csproj" />
     <Project Path="tests/Porchlight.Multiplexer.HerdrCore.Tests/Porchlight.Multiplexer.HerdrCore.Tests.csproj" />
+    <Project Path="tests/Porchlight.Terminal.WinUI.Tests/Porchlight.Terminal.WinUI.Tests.csproj">
+      <Platform Project="*" />
+    </Project>
   </Folder>
 </Solution>
