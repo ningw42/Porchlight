@@ -55,25 +55,24 @@ Invoke-SmokeFixture -Instant -BeforeConnect {
     $original = (WaitForTerminalText PaneHost $root 'Fixture t74').DocumentRange.GetEnclosingElement()
     InvokeButton SpaceBackstage
     [void](WaitFor 'parent and child in space picker' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
-    $parent, $child = @(Results)
-    CheckPickerPaint $parent 0
-    CheckPickerPaint $child 1 -Untargeted -Last
-    SendFixtureKey $root DownArrow
-    CheckPickerPaint $parent 0 -Untargeted
-    CheckPickerPaint $child 1 -Last
-    if (!(FindId BackstageSearch).Current.HasKeyboardFocus -or (FindId BackstageCard)) { throw 'Browsing left search or opened a card' }
+    function CheckFamilyTargets([switch]$ChildOpen) {
+        $parent, $child = @(Results)
+        CheckPickerPaint $parent 0
+        CheckPickerPaint $child 1 -Untargeted -Last -Open:$ChildOpen
+        SendFixtureKey $root DownArrow
+        CheckPickerPaint $parent 0 -Untargeted
+        CheckPickerPaint $child 1 -Last -Open:$ChildOpen
+        if (!(FindId BackstageSearch).Current.HasKeyboardFocus) { throw 'Browsing took focus from search' }
+    }
+    CheckFamilyTargets
+    if (FindId BackstageCard) { throw 'Browsing opened a card' }
     $state.auxiliary = [hashtable]::Synchronized(@{nextTerminal='t86'; resizeCount=0})
     SendFixtureKey $root Enter
     CheckCard t86
 
     InvokeButton CardSwitcher
     [void](WaitFor 'switcher opens with search focused' { (FindId BackstageSearch).Current.HasKeyboardFocus -and @(Results).Count -eq 2 })
-    $parent, $child = @(Results)
-    CheckPickerPaint $parent 0
-    CheckPickerPaint $child 1 -Open -Untargeted -Last
-    SendFixtureKey $root DownArrow
-    CheckPickerPaint $parent 0 -Untargeted
-    CheckPickerPaint $child 1 -Open -Last
+    CheckFamilyTargets -ChildOpen
 
     $search = Pattern BackstageSearch ([ValuePattern]::Pattern)
     $search.SetValue('t85')

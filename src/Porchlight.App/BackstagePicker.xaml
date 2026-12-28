@@ -135,7 +135,7 @@
           <Border Width="3" Height="16" CornerRadius="1.5" Visibility="{x:Bind Current}"
                   HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
                   Background="{ThemeResource ListViewItemSelectionIndicatorBrush}">
-            <Border Background="{Binding Foreground, ElementName=TitleLabel}" Opacity="{ThemeResource ContrastMarkerOpacity}" />
+            <Border CornerRadius="1.5" Background="{Binding Foreground, ElementName=TitleLabel}" Opacity="{ThemeResource ContrastMarkerOpacity}" />
           </Border>
           <Grid Margin="12,0" Width="32" Opacity="{ThemeResource BranchOpacity}" HorizontalAlignment="Left" ColumnDefinitions="16,16" RowDefinitions="*,*"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">

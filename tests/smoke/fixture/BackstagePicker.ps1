@@ -46,7 +46,7 @@ function CheckSearchGlyph {
     })
 }
 
-# Sample the actual selection fill against its immediate surroundings, not a theme swatch.
+# Check the full-row fill, rail and focus ring against nearby pixels and the row's UIA state.
 function CheckPickerPaint($item, [int]$depth, [switch]$Last, [switch]$Open, [switch]$Untargeted) {
     $scale = [PorchlightChrome]::GetDpiForWindow($hwnd) / 96.0
     $targeted = !$Untargeted
@@ -89,7 +89,7 @@ function CheckPickerPaint($item, [int]$depth, [switch]$Last, [switch]$Open, [swi
         $capture.Last += ", painted edge deltas $edges"
         if ($item.GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -ne $targeted -or
             ($item.Current.Name -clike '*, Open in card') -ne $Open.IsPresent) { return }
-        if ($Untargeted) {
+        if (!$targeted) {
             # A neighboring target can touch the top or bottom but never the two side edges.
             if ($edges[0] -ge 5 -or $edges[1] -ge 5) { return }
         } elseif (($edges | Measure-Object -Minimum).Minimum -lt 5) { return }

@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Input;
 using Porchlight.Core;
 using Porchlight.Multiplexer;
 using Windows.Foundation;
+using Windows.Win32;
 using VirtualKey = Windows.System.VirtualKey;
 
 namespace Porchlight.App;
@@ -52,7 +53,7 @@ public sealed partial class BackstagePicker : Grid
     TerminalSessionId? current;
     BackstageProjection? projection;
     TerminalSessionId? choice;
-    Point? lastPointer;
+    (int X, int Y)? lastPointer;
     double rowHeight;
     double headingHeight;
     double pinnedHeight;
@@ -68,6 +69,7 @@ public sealed partial class BackstagePicker : Grid
         InitializeComponent();
         itemStyle = Results.ItemContainerStyle;
         AddHandler(PointerMovedEvent, new PointerEventHandler(PickerPointerMoved), handledEventsToo: true);
+        PointerExited += (_, e) => { if (!e.IsGenerated) lastPointer = null; };
         flyout.Content = this;
         flyout.Opened += (_, _) =>
         {
@@ -144,6 +146,8 @@ public sealed partial class BackstagePicker : Grid
             Setters = { new Setter(MaxHeightProperty, Math.Max(0, available)) }
         };
         flyout.Placement = resolved;
+        // Opening or repositioning the flyout under the cursor is not a pointer move.
+        lastPointer = PInvoke.GetCursorPos(out var cursor) ? (cursor.X, cursor.Y) : null;
         flyout.ShowAt(anchor);
         flyout.XamlRoot.Changed += RootChanged;
     }
@@ -244,12 +248,14 @@ public sealed partial class BackstagePicker : Grid
 
     void PickerPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        // Layout can move a different row under a parked pointer. Compare window
-        // positions, not row-relative coordinates, and leave touch scrolling alone.
+        // Compare the event's screen pixel: resizing can shift the window origin,
+        // and the live cursor can already be ahead of a queued move.
         if (e.IsGenerated) return;
         var point = e.GetCurrentPoint(null);
-        if (point.IsInContact || lastPointer == point.Position) return;
-        lastPointer = point.Position;
+        var pixel = XamlRoot.CoordinateConverter.ConvertLocalToScreen(point.Position);
+        if (lastPointer == (pixel.X, pixel.Y)) return;
+        lastPointer = (pixel.X, pixel.Y);
+        if (point.IsInContact) return;
         if (e.OriginalSource is not DependencyObject source || source.FindAscendantOrSelf<ListViewItem>() is not { } item) return;
         int index = Results.IndexFromContainer(item);
         if (index >= 0 && index != Results.SelectedIndex) Select(index, reveal: false);
