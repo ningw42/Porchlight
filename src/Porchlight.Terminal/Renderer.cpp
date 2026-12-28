@@ -147,8 +147,8 @@ namespace {
                 float base = std::min(y, r.bottom - 1.5f * t);
                 ComPtr<ID2D1PathGeometry> path;
                 ComPtr<ID2D1GeometrySink> sink;
-                checkHR(core.factory->CreatePathGeometry(&path));
-                checkHR(path->Open(&sink));
+                checkHR(core.factory->CreatePathGeometry(path.Put()));
+                checkHR(path->Open(sink.Put()));
                 sink->BeginFigure({r.left, base}, D2D1_FIGURE_BEGIN_HOLLOW);
                 sink->AddBezier({{(r.left + mid) / 2, base - 3 * t}, {(r.right + mid) / 2, base + 3 * t}, {r.right, base}});
                 sink->EndFigure(D2D1_FIGURE_END_OPEN);
@@ -253,27 +253,28 @@ namespace {
 
 RendererCore::RendererCore(D3D_DRIVER_TYPE type, uint64_t generation) : generation(generation), device(createDevice(type))
 {
-    device->GetImmediateContext(&immediate);
+    device->GetImmediateContext(immediate.Put());
     ComPtr<IDXGIDevice> dxgiDevice;
-    checkHR(device.As(&dxgiDevice));
+    checkHR(device->QueryInterface(IID_PPV_ARGS(dxgiDevice.Put())));
     ComPtr<IDXGIAdapter> adapter;
-    checkHR(dxgiDevice->GetAdapter(&adapter));
-    checkHR(adapter->GetParent(IID_PPV_ARGS(&dxgi)));
-    checkHR(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, factory.GetAddressOf()));
-    checkHR(factory->CreateDevice(dxgiDevice.Get(), &d2d));
-    checkHR(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context));
+    checkHR(dxgiDevice->GetAdapter(adapter.Put()));
+    checkHR(adapter->GetParent(IID_PPV_ARGS(dxgi.Put())));
+    checkHR(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, factory.Put()));
+    ComPtr<ID2D1Device> d2d;
+    checkHR(factory->CreateDevice(dxgiDevice.Get(), d2d.Put()));
+    checkHR(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.Put()));
     context->SetDpi(96, 96);
     context->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
     context->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-    checkHR(context->CreateSolidColorBrush(D2D1::ColorF(0u), &brush));
+    checkHR(context->CreateSolidColorBrush(D2D1::ColorF(0u), brush.Put()));
     auto props = D2D1::StrokeStyleProperties();
     props.dashStyle = D2D1_DASH_STYLE_DASH;
-    checkHR(factory->CreateStrokeStyle(props, nullptr, 0, &dashed));
+    checkHR(factory->CreateStrokeStyle(props, nullptr, 0, dashed.Put()));
     props.dashStyle = D2D1_DASH_STYLE_DOT;
     props.dashCap = D2D1_CAP_STYLE_SQUARE;
-    checkHR(factory->CreateStrokeStyle(props, nullptr, 0, &dotted));
+    checkHR(factory->CreateStrokeStyle(props, nullptr, 0, dotted.Put()));
     props = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND);
-    checkHR(factory->CreateStrokeStyle(props, nullptr, 0, &curly));
+    checkHR(factory->CreateStrokeStyle(props, nullptr, 0, curly.Put()));
 }
 
 void RendererCore::paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot)
@@ -300,7 +301,9 @@ void RendererCore::paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot)
         painter.text();
         painter.drawCursor(snapshot.focused);
     } catch (...) {
-        finish();
+        // EndDraw can report device loss even if CPU-side painting failed first.
+        auto hr = finish();
+        if (deviceLost(hr, device.Get())) throw hr;
         throw;
     }
     checkHR(finish());

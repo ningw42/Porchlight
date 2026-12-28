@@ -12,6 +12,14 @@ extern "C" {
 #include <utility>
 
 namespace {
+    constexpr uint32_t maxTargetDimension = 16384;
+
+    pt_changed_flags advance(pt_state& state)
+    {
+        ++state.revision;
+        return PT_CHANGED_STATE | (state.render_hold ? 0 : PT_CHANGED_FRAME);
+    }
+
     GhosttyMods modifiers(uint16_t bits)
     {
         if (bits & ~(PT_SHIFT | PT_CTRL | PT_ALT | PT_SUPER | PT_CAPS_LOCK | PT_NUM_LOCK |
@@ -145,10 +153,7 @@ struct pt_surface {
         auto scrollbar = get<GhosttyTerminalScrollbar>(GHOSTTY_TERMINAL_DATA_SCROLLBAR);
         next.total_rows = scrollbar.total;
         next.scroll_offset = scrollbar.offset;
-        ++next.revision;
-
-        pt_changed_flags changed = PT_CHANGED_STATE;
-        if (!next.render_hold) changed |= PT_CHANGED_FRAME;
+        auto changed = advance(next);
         if (state.cell_width_px != next.cell_width_px || state.cell_height_px != next.cell_height_px)
             changed |= PT_CHANGED_CELL_SIZE;
         if (state.cursor_col != next.cursor_col || state.cursor_row != next.cursor_row ||
@@ -294,26 +299,31 @@ pt_status __cdecl pt_surface_resize(pt_surface* s, uint32_t cols, uint32_t rows,
 {
     if (!s || !cols || !rows || cols > UINT16_MAX || rows > UINT16_MAX || !changed) return PT_INVALID_ARG;
     return boundary([&] {
-        // An explicit grid has no viewport DPI. Center its 1x face and
-        // decorations within the requested cell rather than reusing a prior scale.
-        auto geometry = width || height ? measure(1, 1, std::min(height, 16384u)) : CellGeometry{};
-        std::lock_guard lock(s->mutex);
-        if (s->faulted) throw PT_FAULTED;
-        if (!width && !height) {
-            geometry = s->geometry;
-        } else {
-            geometry.width = width;
+        const bool preserve = !width && !height;
+        for (;;) {
+            if (preserve) {
+                std::lock_guard lock(s->mutex);
+                height = s->geometry.height;
+            }
+            // Preserve the cell box, not the old viewport DPI. DirectWrite
+            // needs its height for centering, but must not block VT ingestion.
+            auto geometry = measure(1, 1, std::min(height, maxTargetDimension));
+            std::lock_guard lock(s->mutex);
+            if (s->faulted) throw PT_FAULTED;
+            if (preserve && height != s->geometry.height) continue; // Concurrent layout change.
+            geometry.width = preserve ? s->geometry.width : width;
             geometry.height = height;
+            s->resize(cols, rows, geometry);
+            s->viewport = {};
+            *changed = s->refresh();
+            return;
         }
-        s->resize(cols, rows, geometry);
-        s->viewport = {};
-        *changed = s->refresh();
     });
 }
 
 pt_status __cdecl pt_surface_set_viewport(pt_surface* s, const pt_viewport* vp, pt_changed_flags* changed)
 {
-    if (!s || !vp || !vp->width_px || vp->width_px > 16384 || !vp->height_px || vp->height_px > 16384 ||
+    if (!s || !vp || !vp->width_px || vp->width_px > maxTargetDimension || !vp->height_px || vp->height_px > maxTargetDimension ||
         !(vp->scale_x > 0 && vp->scale_x <= 16 && vp->scale_y > 0 && vp->scale_y <= 16)) return PT_INVALID_ARG;
     return boundary([&] {
         auto geometry = measure(vp->scale_x, vp->scale_y);
@@ -341,7 +351,7 @@ pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, pt_chan
         if (changed) *changed = 0;
         if (s->focused == bool(focused)) return;
         s->focused = focused != 0;
-        auto flags = s->refresh();
+        auto flags = advance(s->state);
         if (changed) *changed = flags | PT_CHANGED_CURSOR;
     });
 }
@@ -354,8 +364,8 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, FrameStamp displayed, pt_frame& fr
         frame.state = s->state;
         frame.viewport = s->viewport;
         if (!frame.viewport.width_px) {
-            if (!s->geometry.width || !s->geometry.height || s->geometry.width > 16384u / s->state.cols ||
-                s->geometry.height > 16384u / s->state.rows) throw PT_INVALID_ARG;
+            if (!s->geometry.width || !s->geometry.height || s->geometry.width > maxTargetDimension / s->state.cols ||
+                s->geometry.height > maxTargetDimension / s->state.rows) throw PT_INVALID_ARG;
             frame.viewport = {s->geometry.width * s->state.cols, s->geometry.height * s->state.rows, 1, 1};
         }
         if (s->held) {

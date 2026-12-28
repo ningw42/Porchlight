@@ -61,16 +61,16 @@ namespace {
 
     void readback()
     {
-        OffscreenFixture view;
-        auto target = view.target;
+        OffscreenFixture fixture;
+        auto target = fixture.target;
         size_t len;
         assert(pt_target_read_bgra(target, nullptr, 0, 0, &len) == PT_INVALID_ARG);
-        auto pixels = view.paint("\x1b[?25l");
+        auto pixels = fixture.paint("\x1b[?25l");
         assert(pixels.width == pixels.cw * 16 && pixels.height == pixels.ch * 4);
         assert(std::ranges::all_of(pixels.data, [](auto p) { return p == dark; }));
-        auto clean = view.draw(PT_FRAME_UNCHANGED);
+        auto clean = fixture.draw(PT_FRAME_UNCHANGED);
         assert(Pixels(target, clean).data == pixels.data);
-        view.draw(PT_FRAME_DRAWN, PT_DRAW_FORCE);
+        fixture.draw(PT_FRAME_DRAWN, PT_DRAW_FORCE);
         assert(pt_target_read_bgra(target, nullptr, 1, 0, &len) == PT_INVALID_ARG);
         assert(pt_target_read_bgra(target, nullptr, 0, 0, nullptr) == PT_INVALID_ARG);
         assert(pt_target_read_bgra(target, nullptr, 0, pixels.width * 4 - 1, &len) == PT_INVALID_ARG);
@@ -85,10 +85,10 @@ namespace {
 
     void specimen(uint32_t driver)
     {
-        OffscreenFixture view(PT_CURSOR_BLOCK, driver);
-        auto initial = stateOf(view.s);
+        OffscreenFixture fixture(PT_CURSOR_BLOCK, driver);
+        auto initial = stateOf(fixture.s);
         pt_viewport vp{initial.cell_width_px * 16 + 1, initial.cell_height_px * 4 + 1, 1, 1};
-        assert(pt_surface_set_viewport(view.s, &vp, nullptr) == PT_OK);
+        assert(pt_surface_set_viewport(fixture.s, &vp, nullptr) == PT_OK);
         wchar_t* exe;
         assert(!_get_wpgmptr(&exe));
         std::ifstream file(std::filesystem::path(exe).parent_path() / "TerminalSpecimen.vt", std::ios::binary);
@@ -98,15 +98,16 @@ namespace {
         auto split = data.find("界") + 1;
         pt_write_result reply;
         uint8_t buf[32];
-        assert(write(view.s, data.substr(0, split), &reply) == PT_OK && !reply.reply_remaining);
-        assert(write(view.s, data.substr(split), &reply, buf, sizeof buf) == PT_OK);
+        assert(write(fixture.s, data.substr(0, split), &reply) == PT_OK && !reply.reply_remaining);
+        assert(write(fixture.s, data.substr(split), &reply, buf, sizeof buf) == PT_OK);
         assert(std::string_view(reinterpret_cast<char*>(buf), reply.reply_len) == "\x1b[3;11R");
         size_t len;
-        assert(pt_surface_read_row_utf8(view.s, 2, buf, sizeof buf, &len) == PT_OK);
+        assert(pt_surface_read_row_utf8(fixture.s, 2, buf, sizeof buf, &len) == PT_OK);
         assert(std::string_view(reinterpret_cast<char*>(buf), len) == "Hello, 界!");
-        auto frame = view.draw();
+        auto frame = fixture.draw();
         assert(frame.state.cursor_col == 10 && frame.state.cursor_row == 2 && frame.state.input_modes == PT_BRACKETED_PASTE);
-        Pixels p(view.target, frame);
+        assert(frame.state.active_screen == PT_PRIMARY && !frame.state.kitty_keyboard_flags && !frame.state.render_hold);
+        Pixels p(fixture.target, frame);
         assert(p.solid(0, 0, rgb) && p.solid(1, 0, rgb) && p.solid(2, 0, dark));
         assert(p.solid(3, 0, 0xff81a2be) && p.solid(4, 0, 0xff81a2be));
         // Compare ink envelopes, not individual antialiased edge pixels.
@@ -130,8 +131,8 @@ namespace {
 
     void textStyles()
     {
-        OffscreenFixture view;
-        auto p = view.paint("\x1b[?25lM\x1b[1mM\x1b[0;3mM\x1b[0;2mM\x1b[0;1;3mM"
+        OffscreenFixture fixture;
+        auto p = fixture.paint("\x1b[?25lM\x1b[1mM\x1b[0;3mM\x1b[0;2mM\x1b[0;1;3mM"
             "\x1b[0;38;2;18;52;86;48;2;255;255;255;7m M\x1b[0;8;4;48;2;18;52;86mM\x1b[0;48;5;196m ");
         auto normal = p.cell(0, 0);
         assert(!p.solid(0, 0, dark));
@@ -149,8 +150,8 @@ namespace {
 
     void decorations()
     {
-        OffscreenFixture view;
-        auto p = view.paint("\x1b[?25l\x1b[4:1m \x1b[4:2m \x1b[4:3m \x1b[4:4m \x1b[4:5m \x1b[0;9m \x1b[0;53m ");
+        OffscreenFixture fixture;
+        auto p = fixture.paint("\x1b[?25l\x1b[4:1m \x1b[4:2m \x1b[4:3m \x1b[4:4m \x1b[4:5m \x1b[0;9m \x1b[0;53m ");
         for (uint32_t col = 0; col < 7; ++col) {
             assert(!p.solid(col, 0, dark));
             for (uint32_t prev = 0; prev < col; ++prev) assert(p.cell(col, 0) != p.cell(prev, 0));
@@ -170,8 +171,8 @@ namespace {
     void cursors()
     {
         for (uint8_t style = 0; style <= PT_CURSOR_BLOCK_HOLLOW; ++style) {
-            OffscreenFixture view(style);
-            Pixels p(view.target, view.draw());
+            OffscreenFixture fixture(style);
+            Pixels p(fixture.target, fixture.draw());
             for (uint32_t y = 0; y < p.ch; ++y) {
                 for (uint32_t x = 0; x < p.cw; ++x) {
                     bool on = style == PT_CURSOR_BLOCK || (style == PT_CURSOR_BAR && x < 2) ||
@@ -181,52 +182,52 @@ namespace {
                 }
             }
             assert(p.solid(1, 0, dark) && p.solid(0, 1, dark));
-            assert(view.paint("\x1b[?25l").solid(0, 0, dark));
+            assert(fixture.paint("\x1b[?25l").solid(0, 0, dark));
         }
-        OffscreenFixture view;
-        auto block = view.paint("M\r");
+        OffscreenFixture fixture;
+        auto block = fixture.paint("M\r");
         assert(block.at(0, 0) == white && !block.solid(0, 0, white));
         assert(std::ranges::any_of(block.cell(0, 0), [](auto p) { return (p & 255) < 128; }));
-        assert(pt_surface_set_focused(view.s, 0, nullptr) == PT_OK);
-        auto unfocused = view.paint("\x1b[2K");
+        assert(pt_surface_set_focused(fixture.s, 0, nullptr) == PT_OK);
+        auto unfocused = fixture.paint("\x1b[2K");
         assert(unfocused.at(0, 0) == white && unfocused.at(1, 1) == dark);
-        assert(pt_surface_set_focused(view.s, 1, nullptr) == PT_OK);
-        auto wide = view.paint(" 界\x1b[1;2H");
+        assert(pt_surface_set_focused(fixture.s, 1, nullptr) == PT_OK);
+        auto wide = fixture.paint(" 界\x1b[1;2H");
         assert(wide.at(wide.cw, 0) == white && wide.at(3 * wide.cw - 1, 0) == white);
         assert(wide.solid(0, 0, dark) && wide.solid(3, 0, dark));
-        assert(view.paint("\x1b[1;3H").data == wide.data);
-        auto bar = view.paint("\x1b[6 q");
+        assert(fixture.paint("\x1b[1;3H").data == wide.data);
+        auto bar = fixture.paint("\x1b[6 q");
         assert(bar.at(bar.cw, 0) == white && bar.at(bar.cw + 2, 0) != white);
-        auto wrapped = view.paint("\x1b[2J\x1b[1;16H界\x1b[1;16H\x1b[2 q");
+        auto wrapped = fixture.paint("\x1b[2J\x1b[1;16H界\x1b[1;16H\x1b[2 q");
         assert(wrapped.solid(15, 0, white));
     }
 
     void synchronizedOutput()
     {
-        OffscreenFixture view;
-        auto before = view.paint("\x1b[?25l\x1b[48;2;18;52;86m ");
+        OffscreenFixture fixture;
+        auto before = fixture.paint("\x1b[?25l\x1b[48;2;18;52;86m ");
         pt_changed_flags flags;
-        assert(write(view.s, "\x1b[?2026h\r\x1b[44m ", nullptr, nullptr, 0, &flags) == PT_OK);
+        assert(write(fixture.s, "\x1b[?2026h\r\x1b[44m ", nullptr, nullptr, 0, &flags) == PT_OK);
         assert((flags & PT_CHANGED_STATE) && !(flags & PT_CHANGED_FRAME));
-        auto held = view.draw(PT_FRAME_HELD, PT_DRAW_FORCE);
-        assert(Pixels(view.target, held).data == before.data);
+        auto held = fixture.draw(PT_FRAME_HELD, PT_DRAW_FORCE);
+        assert(Pixels(fixture.target, held).data == before.data);
         pt_viewport vp{before.width + 7, before.height + 3, 1.5f, 1.5f};
-        assert(pt_surface_set_viewport(view.s, &vp, &flags) == PT_OK && !(flags & PT_CHANGED_FRAME));
-        auto resized = view.draw(PT_FRAME_HELD);
+        assert(pt_surface_set_viewport(fixture.s, &vp, &flags) == PT_OK && !(flags & PT_CHANGED_FRAME));
+        auto resized = fixture.draw(PT_FRAME_HELD);
         assert(resized.viewport.width_px == vp.width_px && resized.viewport.height_px == vp.height_px);
         assert(resized.state.render_hold && resized.state.revision > held.state.revision);
         assert(resized.state.cell_height_px > before.ch && resized.state.cell_width_px > before.cw);
-        assert(Pixels(view.target, held).data == before.data);
-        assert(write(view.s, "\x1b[?2026l", nullptr, nullptr, 0, &flags) == PT_OK && (flags & PT_CHANGED_FRAME));
-        auto frame = view.draw();
-        Pixels after(view.target, frame);
+        assert(Pixels(fixture.target, held).data == before.data);
+        assert(write(fixture.s, "\x1b[?2026l", nullptr, nullptr, 0, &flags) == PT_OK && (flags & PT_CHANGED_FRAME));
+        auto frame = fixture.draw();
+        Pixels after(fixture.target, frame);
         assert(after.width == vp.width_px && after.height == vp.height_px && after.solid(0, 0, 0xff81a2be));
-        assert(pt_surface_resize(view.s, 8, 2, 0, 0, &flags) == PT_OK);
-        auto tight = view.draw();
+        assert(pt_surface_resize(fixture.s, 8, 2, 0, 0, &flags) == PT_OK);
+        auto tight = fixture.draw();
         assert(tight.viewport.scale_x == 1 && tight.viewport.scale_y == 1);
         assert(tight.viewport.width_px == 8 * after.cw && tight.viewport.height_px == 2 * after.ch);
-        assert(pt_surface_resize(view.s, 8, 2, 4096, 1, &flags) == PT_OK);
-        assert(pt_target_draw(view.target, view.s, 0, &frame) == PT_INVALID_ARG);
+        assert(pt_surface_resize(fixture.s, 8, 2, 4096, 1, &flags) == PT_OK);
+        assert(pt_target_draw(fixture.target, fixture.s, 0, &frame) == PT_INVALID_ARG);
     }
 
     void contracts()
@@ -240,19 +241,19 @@ namespace {
         assert(pt_target_create(2, 0, &t) == PT_INVALID_ARG && !t);
         assert(pt_target_create(PT_TARGET_OFFSCREEN, 2, &t) == PT_INVALID_ARG && !t);
         assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &t) == PT_RENDER_FAILED && !t);
-        OffscreenFixture view;
+        OffscreenFixture fixture;
         pt_frame frame{};
         frame.outcome = PT_FRAME_DRAWN;
         frame.graphics_hr = -1;
-        assert(pt_target_draw(nullptr, view.s, 0, &frame) == PT_INVALID_ARG && !frame.outcome && !frame.graphics_hr);
-        assert(pt_target_draw(view.target, nullptr, 0, &frame) == PT_INVALID_ARG);
-        assert(pt_target_draw(view.target, view.s, 0, nullptr) == PT_INVALID_ARG);
-        assert(pt_target_draw(view.target, view.s, 2, &frame) == PT_INVALID_ARG);
+        assert(pt_target_draw(nullptr, fixture.s, 0, &frame) == PT_INVALID_ARG && !frame.outcome && !frame.graphics_hr);
+        assert(pt_target_draw(fixture.target, nullptr, 0, &frame) == PT_INVALID_ARG);
+        assert(pt_target_draw(fixture.target, fixture.s, 0, nullptr) == PT_INVALID_ARG);
+        assert(pt_target_draw(fixture.target, fixture.s, 2, &frame) == PT_INVALID_ARG);
         size_t len;
         assert(pt_target_read_bgra(nullptr, nullptr, 0, 0, &len) == PT_INVALID_ARG);
         OffscreenFixture second;
-        view.draw();
-        assert(pt_target_draw(view.target, second.s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+        fixture.draw();
+        assert(pt_target_draw(fixture.target, second.s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
         assert(write(second.s, "\x1b[?2026h") == PT_OK);
         second.draw(PT_FRAME_HELD);
         assert(pt_target_read_bgra(second.target, nullptr, 0, 0, &len) == PT_INVALID_ARG);
@@ -267,8 +268,18 @@ namespace {
         auto initial = fixture.paint("\x1b[4mW!");
         pt_viewport scaled{initial.width * 2, initial.height * 2, 2, 2};
         assert(pt_surface_set_viewport(fixture.s, &scaled, nullptr) == PT_OK);
-        fixture.draw();
+        auto scaledState = fixture.draw().state;
         pt_changed_flags flags;
+        assert(pt_surface_resize(fixture.s, 16, 4, 0, 0, &flags) == PT_OK && !(flags & PT_CHANGED_CELL_SIZE));
+        auto tight = fixture.draw();
+        assert(tight.viewport.scale_x == 1 && tight.viewport.scale_y == 1);
+        assert(tight.state.cell_width_px == scaledState.cell_width_px && tight.state.cell_height_px == scaledState.cell_height_px);
+        auto preserved = fixture.paint("\x1b[H\x1b[4mW!");
+        assert(preserved.at(2 * preserved.cw + 1, 0) == white && preserved.at(2 * preserved.cw + 2, 0) == dark);
+        assert(pt_surface_resize(fixture.s, 16, 4, preserved.cw, preserved.ch, &flags) == PT_OK);
+        auto explicitSize = Pixels(fixture.target, fixture.draw());
+        assert(preserved.cell(0, 0) == explicitSize.cell(0, 0));
+        assert(pt_surface_set_viewport(fixture.s, &scaled, nullptr) == PT_OK);
         assert(pt_surface_resize(fixture.s, 16, 4, initial.cw, initial.ch, &flags) == PT_OK);
         auto after = fixture.paint("\x1b[H\x1b[4mW!");
         assert(after.cell(0, 0) == initial.cell(0, 0));

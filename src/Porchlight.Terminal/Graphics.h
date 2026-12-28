@@ -3,11 +3,32 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dwrite.h>
-#include <wrl/client.h>
+#include <unknwn.h>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
-using Microsoft::WRL::ComPtr;
+// Classic COM only: the SDK's WRL smart pointer also imports WinRT headers.
+template<class T>
+class ComPtr {
+    T* ptr{};
+public:
+    ComPtr() = default;
+    ComPtr(const ComPtr& other) noexcept : ptr(other.ptr) { if (ptr) ptr->AddRef(); }
+    ComPtr(ComPtr&& other) noexcept : ptr(std::exchange(other.ptr, nullptr)) {}
+    ComPtr& operator=(ComPtr other) noexcept
+    {
+        std::swap(ptr, other.ptr);
+        return *this;
+    }
+    ~ComPtr() { Reset(); }
+
+    T* Get() const noexcept { return ptr; }
+    T* operator->() const noexcept { return ptr; }
+    explicit operator bool() const noexcept { return ptr != nullptr; }
+    void Reset() noexcept { if (auto old = std::exchange(ptr, nullptr)) old->Release(); }
+    T** Put() noexcept { Reset(); return &ptr; }
+};
 
 inline void checkHR(HRESULT hr)
 {
@@ -33,7 +54,7 @@ struct Fonts {
 
 struct CellGeometry {
     uint32_t width, height;
-    float baseline, underline, underlineThickness, strike, strikeThickness;
+    float underline, underlineThickness, strike, strikeThickness;
     float barWidth, underlineHeight, hollowStroke;
     float scaleX, scaleY;
     std::shared_ptr<const Fonts> fonts;

@@ -20,9 +20,9 @@ namespace {
         FontMetricsCache()
         {
             checkHR(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                reinterpret_cast<IUnknown**>(factory.GetAddressOf())));
+                reinterpret_cast<IUnknown**>(factory.Put())));
             ComPtr<IDWriteFontCollection> collection;
-            checkHR(factory->GetSystemFontCollection(&collection));
+            checkHR(factory->GetSystemFontCollection(collection.Put()));
             for (auto name : {L"Cascadia Mono", L"Consolas", L"Courier New"}) {
                 UINT32 index;
                 BOOL exists;
@@ -32,10 +32,10 @@ namespace {
                 ComPtr<IDWriteFontFamily> fonts;
                 ComPtr<IDWriteFont> regular;
                 ComPtr<IDWriteFontFace> face;
-                checkHR(collection->GetFontFamily(index, &fonts));
+                checkHR(collection->GetFontFamily(index, fonts.Put()));
                 checkHR(fonts->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                    DWRITE_FONT_STYLE_NORMAL, &regular));
-                checkHR(regular->CreateFontFace(&face));
+                    DWRITE_FONT_STYLE_NORMAL, regular.Put()));
+                checkHR(regular->CreateFontFace(face.Put()));
                 face->GetMetrics(&metrics);
                 UINT32 zero = '0';
                 UINT16 glyph;
@@ -68,13 +68,13 @@ namespace {
                     checkHR(factory->CreateTextFormat(family, nullptr,
                         bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                         italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL, em * y, L"", &format));
+                        DWRITE_FONT_STRETCH_NORMAL, em * y, L"", format.Put()));
                     checkHR(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
                     checkHR(format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, height, baseline));
                 }
             }
             auto& entry = entries[next++ % entries.size()];
-            entry = {uint32_t(width), uint32_t(height), baseline,
+            entry = {uint32_t(width), uint32_t(height),
                 baseline - std::round(unit * metrics.underlinePosition), pixels(unit * metrics.underlineThickness),
                 baseline - std::round(unit * metrics.strikethroughPosition), pixels(unit * metrics.strikethroughThickness),
                 pixels(2 * x), pixels(2 * y), pixels(x), x, y, fonts};

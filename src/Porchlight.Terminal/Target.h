@@ -6,6 +6,13 @@
 #include <atomic>
 #include <mutex>
 
+inline bool deviceLost(HRESULT hr, ID3D11Device* device)
+{
+    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+        hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR ||
+        (hr == D2DERR_RECREATE_TARGET && device && FAILED(device->GetDeviceRemovedReason()));
+}
+
 struct RendererCore {
     std::mutex gpuMutex;
     std::atomic<HRESULT> lost{S_OK};
@@ -14,7 +21,6 @@ struct RendererCore {
     ComPtr<ID3D11DeviceContext> immediate;
     ComPtr<IDXGIFactory2> dxgi;
     ComPtr<ID2D1Factory1> factory;
-    ComPtr<ID2D1Device> d2d;
     ComPtr<ID2D1DeviceContext> context;
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<ID2D1StrokeStyle> dotted, dashed, curly;
@@ -24,19 +30,3 @@ struct RendererCore {
 };
 
 std::shared_ptr<RendererCore> renderer(uint32_t driver);
-
-struct pt_target {
-    GraphicsLifetime lifetime{GraphicsLifetime::Target};
-    std::mutex mutex;
-    uint32_t driver{};
-    std::shared_ptr<RendererCore> core;
-    FrameStamp displayed;
-    ComPtr<ID3D11Texture2D> texture, staging;
-    ComPtr<ID2D1Bitmap1> bitmap;
-
-    HRESULT lossReason() const { return core ? core->lost.load() : S_OK; }
-    [[noreturn]] void fail(HRESULT hr, pt_frame* frame);
-    void draw(const RenderSnapshot& snapshot, pt_frame& frame);
-    void releaseBuffers();
-    void resize(uint32_t width, uint32_t height);
-};
