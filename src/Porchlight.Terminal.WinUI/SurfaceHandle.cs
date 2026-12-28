@@ -64,9 +64,8 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
         ArgumentOutOfRangeException.ThrowIfNegative(row);
         var status = ReadRow(this, (uint)row, null, 0, out var length);
         if (status == Status.InvalidArgument) throw new ArgumentOutOfRangeException(nameof(row));
-        if (status != Status.BufferTooSmall) Check(status);
-        if (length == 0) return "";
-        var bytes = new byte[length];
+        var bytes = AllocateOutput(status, length);
+        if (bytes.Length == 0) return "";
         fixed (byte* buffer = bytes)
             Check(ReadRow(this, (uint)row, buffer, length, out length));
         return Encoding.UTF8.GetString(bytes, 0, checked((int)length));
@@ -110,9 +109,8 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
             key.TextLength = (nuint)text.Length;
             key.AllowWin32Input = (byte)(allowWin32 ? 1 : 0);
             var status = EncodeKey(this, &key, null, 0, out var length);
-            if (status != Status.BufferTooSmall) Check(status);
-            if (length == 0) return [];
-            var bytes = new byte[length];
+            var bytes = AllocateOutput(status, length);
+            if (bytes.Length == 0) return bytes;
             fixed (byte* buffer = bytes)
                 Check(EncodeKey(this, &key, buffer, length, out _));
             return bytes;
@@ -124,13 +122,18 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
         fixed (byte* data = text)
         {
             var status = EncodePaste(this, data, (nuint)text.Length, null, 0, out var length);
-            if (status != Status.BufferTooSmall) Check(status);
-            if (length == 0) return [];
-            var bytes = new byte[length];
+            var bytes = AllocateOutput(status, length);
+            if (bytes.Length == 0) return bytes;
             fixed (byte* buffer = bytes)
                 Check(EncodePaste(this, data, (nuint)text.Length, buffer, length, out _));
             return bytes;
         }
+    }
+
+    private static byte[] AllocateOutput(Status status, nuint length)
+    {
+        if (status != Status.BufferTooSmall) Check(status);
+        return length == 0 ? [] : new byte[checked((int)length)];
     }
 
     private static void Check(Status status)

@@ -66,6 +66,21 @@ public class AssemblyBoundaryTests
                 || name.StartsWith("api-ms-win-crt-", StringComparison.Ordinal), name);
     }
 
+    [TestMethod]
+    public void ManagedPhysicalKeysMatchThePublicCInterface()
+    {
+        using var header = new StreamReader(GetType().Assembly.GetManifestResourceStream("KeyCodes.inc")!);
+        var keys = Enum.GetValues<PhysicalKey>().ToDictionary(k => (uint)k, k => k.ToString());
+        while (header.ReadLine() is { } line)
+        {
+            if (!line.StartsWith("PT_KEY(", StringComparison.Ordinal)) continue;
+            var pair = line[7..^1].Split(',');
+            Assert.IsTrue(keys.Remove(uint.Parse(pair[1]), out var managed), line);
+            Assert.AreEqual(pair[0].Replace("_", ""), managed, ignoreCase: true);
+        }
+        Assert.IsEmpty(keys);
+    }
+
     private static void AssertAllowed(string name)
     {
         Assert.IsFalse(name is "Porchlight" or "Porchlight.App" or "Porchlight.Core" or "XamlToolkit.WinUI.Terminal"
