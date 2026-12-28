@@ -1,0 +1,57 @@
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <HostArchitecture>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)</HostArchitecture>
+    <Platform Condition="'$(Platform)' == '' and '$(HostArchitecture)' == 'Arm64'">ARM64</Platform>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <Work>$(MSBuildProjectDirectory)\obj\$(Platform)\$(Configuration)</Work>
+    <NativeBin>$(MSBuildProjectDirectory)\bin\$(Platform)\$(Configuration)</NativeBin>
+    <GhosttyVersion>1.1.0</GhosttyVersion>
+    <Cache>$(MSBuildProjectDirectory)\obj\$(Platform)\ghostty-vt-$(GhosttyVersion)</Cache>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Platform)' == 'x64'">
+    <ArchiveArch>x86_64</ArchiveArch>
+    <Digest>60682358c929102311e06f73581359bbf2f14deeb6aa146ceb56d013755a2d7c</Digest>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Platform)' == 'ARM64'">
+    <ArchiveArch>aarch64</ArchiveArch>
+    <Digest>23186ef7ae9984d3a490f576694b24f8519144fefc88b4dc56192356e7e04d3e</Digest>
+  </PropertyGroup>
+  <PropertyGroup>
+    <Ghostty>$(Cache)\ghostty-vt-$(GhosttyVersion)-$(ArchiveArch)-windows-gnu</Ghostty>
+    <Compile>"$(MSBuildProjectDirectory)\build.cmd" "$(Platform)" "$(HostArchitecture)" "$(Work)" "$(NativeBin)" "$(Ghostty)"</Compile>
+  </PropertyGroup>
+  <Target Name="Acquire">
+    <Error Condition="'$(ArchiveArch)' == ''" Text="Use ARM64 or x64." />
+    <DownloadFile Condition="'$(GhosttyArchive)' == '' and !Exists('$(Cache).zip')"
+                  SourceUrl="https://release.files.ghostty.org/libghostty-vt/$(GhosttyVersion)/ghostty-vt-$(GhosttyVersion)-$(ArchiveArch)-windows-gnu.zip"
+                  DestinationFolder="obj\$(Platform)" DestinationFileName="ghostty-vt-$(GhosttyVersion).zip" />
+    <PropertyGroup>
+      <GhosttyArchive Condition="'$(GhosttyArchive)' == ''">$(Cache).zip</GhosttyArchive>
+    </PropertyGroup>
+    <VerifyFileHash File="$(GhosttyArchive)" Hash="$(Digest)" Algorithm="SHA256" />
+  </Target>
+  <Target Name="Extract" DependsOnTargets="Acquire" Inputs="$(GhosttyArchive)" Outputs="$(Cache)\.verified">
+    <Unzip SourceFiles="$(GhosttyArchive)" DestinationFolder="$(Cache)" />
+    <Touch Files="$(Cache)\.verified" AlwaysCreate="true" />
+  </Target>
+  <Target Name="CompileSurface" DependsOnTargets="Extract"
+          Inputs="Porchlight.Terminal.h;KeyCodes.inc;Surface.cpp;build.cmd;$(MSBuildProjectFullPath);$(Cache)\.verified"
+          Outputs="$(NativeBin)\Porchlight.Terminal.dll;$(NativeBin)\Porchlight.Terminal.lib">
+    <MakeDir Directories="$(Work);$(NativeBin)" />
+    <Exec Command="$(Compile) surface" />
+    <!-- LINK retains an unchanged import library's timestamp. -->
+    <Touch Files="$(NativeBin)\Porchlight.Terminal.lib" />
+  </Target>
+  <Target Name="Build" DependsOnTargets="CompileSurface">
+    <Copy SourceFiles="$(Ghostty)\bin\ghostty-vt.dll" DestinationFolder="$(NativeBin)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="BuildTests" DependsOnTargets="Build"
+          Inputs="..\..\tests\Porchlight.Terminal.Tests\SurfaceTests.cpp;Porchlight.Terminal.h;build.cmd;$(NativeBin)\Porchlight.Terminal.lib"
+          Outputs="$(NativeBin)\SurfaceTests.exe">
+    <Exec Command="$(Compile) tests" />
+  </Target>
+  <Target Name="Test" DependsOnTargets="BuildTests">
+    <Exec Command="&quot;$(NativeBin)\SurfaceTests.exe&quot;" />
+  </Target>
+</Project>

@@ -1,0 +1,24 @@
+@echo off
+setlocal
+set "target=%~1"
+set "host=x64"
+set "component=Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+if /i "%target%"=="ARM64" set "component=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+set "install="
+for /f "usebackq delims=" %%v in (`"%vswhere%" -latest -products * -requires %component% -property installationPath`) do set "install=%%v"
+if not defined install (
+  echo Install the Visual Studio MSVC %target% desktop tools and Windows SDK.
+  exit /b 1
+)
+set /p "toolsVersion="<"%install%\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" || exit /b 1
+if /i "%~2"=="ARM64" if exist "%install%\VC\Tools\MSVC\%toolsVersion%\bin\HostARM64\%target%\cl.exe" set "host=arm64"
+call "%install%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=%target% -host_arch=%host% >nul || exit /b 1
+pushd "%~3" || exit /b 1
+set "options=/nologo /O2 /MT /EHsc /std:c++20 /utf-8 /W4 /WX"
+if "%~6"=="tests" (
+  cl %options% /I"%~dp0." "%~dp0..\..\tests\Porchlight.Terminal.Tests\SurfaceTests.cpp" "%~4\Porchlight.Terminal.lib" /Fe:"%~4\SurfaceTests.exe"
+) else (
+  cl %options% /LD /I"%~5\include" "%~dp0Surface.cpp" "%~5\lib\ghostty-vt.lib" /link /IMPLIB:"%~4\Porchlight.Terminal.lib" /OUT:"%~4\Porchlight.Terminal.dll"
+)
+exit /b %errorlevel%
