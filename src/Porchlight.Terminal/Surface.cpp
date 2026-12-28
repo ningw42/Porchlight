@@ -24,6 +24,24 @@ namespace {
         }
     }
 
+    GhosttyMods modifiers(uint16_t bits)
+    {
+        if (bits & ~(PT_SHIFT | PT_CTRL | PT_ALT | PT_SUPER | PT_CAPS_LOCK | PT_NUM_LOCK |
+                     PT_RIGHT_SHIFT | PT_RIGHT_CTRL | PT_RIGHT_ALT | PT_RIGHT_SUPER)) throw PT_INVALID_ARG;
+        GhosttyMods mods = 0;
+        if (bits & PT_SHIFT) mods |= GHOSTTY_MODS_SHIFT;
+        if (bits & PT_CTRL) mods |= GHOSTTY_MODS_CTRL;
+        if (bits & PT_ALT) mods |= GHOSTTY_MODS_ALT;
+        if (bits & PT_SUPER) mods |= GHOSTTY_MODS_SUPER;
+        if (bits & PT_CAPS_LOCK) mods |= GHOSTTY_MODS_CAPS_LOCK;
+        if (bits & PT_NUM_LOCK) mods |= GHOSTTY_MODS_NUM_LOCK;
+        if (bits & PT_RIGHT_SHIFT) mods |= GHOSTTY_MODS_SHIFT_SIDE;
+        if (bits & PT_RIGHT_CTRL) mods |= GHOSTTY_MODS_CTRL_SIDE;
+        if (bits & PT_RIGHT_ALT) mods |= GHOSTTY_MODS_ALT_SIDE;
+        if (bits & PT_RIGHT_SUPER) mods |= GHOSTTY_MODS_SUPER_SIDE;
+        return mods;
+    }
+
     template<typename F>
     pt_status boundary(F operation) noexcept
     {
@@ -276,6 +294,7 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
         if (s->faulted) throw PT_FAULTED;
         auto before = s->state;
         ghostty_terminal_reset(s->terminal);
+        s->replies.clear();
         *changed = s->refresh(before);
     });
 }
@@ -307,8 +326,8 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         std::unique_ptr<GhosttyKeyEventImpl, decltype(&ghostty_key_event_free)> lifetime(event, ghostty_key_event_free);
         check(ghostty_key_event_set_key(event, physical));
         check(ghostty_key_event_set_action(event, action));
-        check(ghostty_key_event_set_mods(event, key->mods));
-        check(ghostty_key_event_set_consumed_mods(event, key->consumed_mods));
+        check(ghostty_key_event_set_mods(event, modifiers(key->mods)));
+        check(ghostty_key_event_set_consumed_mods(event, modifiers(key->consumed_mods)));
         check(ghostty_key_event_set_composing(event, key->composing != 0));
         check(ghostty_key_event_set_unshifted_codepoint(event, key->unshifted_codepoint));
         check(ghostty_key_event_set_utf8(event, {key->utf8, key->utf8_len}));

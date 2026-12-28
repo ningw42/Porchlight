@@ -67,6 +67,7 @@ PT_API pt_status __cdecl pt_surface_drain_replies(pt_surface* surface,
 
 PT_API pt_status __cdecl pt_surface_resize(pt_surface* surface, uint32_t cols, uint32_t rows,
     uint32_t cell_width_px, uint32_t cell_height_px, pt_changed_flags* changed);
+// Reset retires undrained replies as well as the old emulator state.
 PT_API pt_status __cdecl pt_surface_reset(pt_surface* surface, pt_changed_flags* changed);
 
 enum {

@@ -169,9 +169,21 @@ static void userInput()
     assert(encode(s, key) == "\x1b[38;72;0;1;256;1_");
     assert(write(s, "\x1b[>1u") == PT_OK && stateOf(s).kitty_keyboard_flags == 1);
     assert(encode(s, key) == "\x1b[A");
+    pt_key_event escape{};
+    escape.code = PT_KEY_ESCAPE;
+    escape.action = PT_PRESS;
+    escape.virtual_key = 27;
+    escape.scan_code = 1;
+    escape.allow_win32_input = true;
+    assert(encode(s, escape) == "\x1b[27u");
+    escape.mods = PT_SHIFT | PT_CTRL;
+    assert(encode(s, escape) == "\x1b[27;6u");
     assert(write(s, "\x1b[<u") == PT_OK && encode(s, key) == "\x1b[38;72;0;1;256;1_");
     assert(write(s, "\x1b[?9001l") == PT_OK && encode(s, key) == "\x1b[A");
     size_t len{};
+    key.consumed_mods = 0x8000;
+    assert(pt_surface_encode_key(s, &key, nullptr, 0, &len) == PT_INVALID_ARG);
+    key.consumed_mods = 0;
     key.code = 0xffff;
     assert(pt_surface_encode_key(s, &key, nullptr, 0, &len) == PT_INVALID_ARG);
     pt_surface_destroy(&s);
@@ -203,6 +215,18 @@ static void paste()
     pt_surface_destroy(&s);
 }
 
+static void resetReplies()
+{
+    pt_surface* s{};
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    pt_write_result out{};
+    assert(write(s, "\x1b[6n", &out) == PT_OK && out.reply_remaining == 6);
+    pt_changed_flags changed{};
+    assert(pt_surface_reset(s, &changed) == PT_OK);
+    assert(pt_surface_drain_replies(s, nullptr, 0, &out) == PT_OK && !out.reply_remaining);
+    pt_surface_destroy(&s);
+}
+
 int main()
 {
     lifecycle();
@@ -211,5 +235,6 @@ int main()
     gridAndModes();
     userInput();
     paste();
+    resetReplies();
     puts("Terminal surface tests passed.");
 }
