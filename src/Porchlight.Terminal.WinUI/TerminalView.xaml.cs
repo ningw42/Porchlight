@@ -51,8 +51,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
         get => controller.IsHidden;
         set
         {
-            controller.IsHidden = value;
             Visibility = value ? Visibility.Collapsed : Visibility.Visible;
+            controller.IsHidden = value;
         }
     }
 
@@ -61,8 +61,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
         get => controller.IsInputEnabled;
         set
         {
-            controller.IsInputEnabled = value;
             IsHitTestVisible = IsTabStop = AllowFocusOnInteraction = value;
+            controller.IsInputEnabled = value;
         }
     }
 

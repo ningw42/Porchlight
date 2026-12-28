@@ -123,44 +123,45 @@ struct pt_surface {
         return config.value;
     }
 
-    pt_changed_flags refresh(const pt_state& before) try
+    pt_changed_flags refresh() try
     {
-        state.render_hold = held;
-        state.cols = get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS);
-        state.rows = get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS);
-        state.cursor_col = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_X);
-        state.cursor_row = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_Y);
-        state.cursor_visible = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE);
-        state.cursor_pending_wrap = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
-        state.active_screen = get<GhosttyTerminalScreen>(GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN) ==
+        pt_state next = state;
+        next.render_hold = held;
+        next.cols = get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS);
+        next.rows = get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS);
+        next.cursor_col = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_X);
+        next.cursor_row = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_Y);
+        next.cursor_visible = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE);
+        next.cursor_pending_wrap = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
+        next.active_screen = get<GhosttyTerminalScreen>(GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN) ==
             GHOSTTY_TERMINAL_SCREEN_ALTERNATE ? uint8_t(PT_ALTERNATE) : uint8_t(PT_PRIMARY);
-        state.kitty_keyboard_flags = get<uint8_t>(GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS);
-        state.input_modes = 0;
-        if (mode(GHOSTTY_MODE_CURSOR_KEYS)) state.input_modes |= PT_DECCKM;
-        if (mode(GHOSTTY_MODE_KEYPAD_KEYS)) state.input_modes |= PT_DECKPAM;
-        if (mode(GHOSTTY_MODE_BRACKETED_PASTE)) state.input_modes |= PT_BRACKETED_PASTE;
-        if (mode(GHOSTTY_MODE_FOCUS_EVENT)) state.input_modes |= PT_FOCUS_REPORTING;
-        if (get<bool>(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)) state.input_modes |= PT_MOUSE_TRACKING;
-        if (mode(GHOSTTY_MODE_WIN32_INPUT)) state.input_modes |= PT_WIN32_INPUT;
+        next.kitty_keyboard_flags = get<uint8_t>(GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS);
+        next.input_modes = 0;
+        if (mode(GHOSTTY_MODE_CURSOR_KEYS)) next.input_modes |= PT_DECCKM;
+        if (mode(GHOSTTY_MODE_KEYPAD_KEYS)) next.input_modes |= PT_DECKPAM;
+        if (mode(GHOSTTY_MODE_BRACKETED_PASTE)) next.input_modes |= PT_BRACKETED_PASTE;
+        if (mode(GHOSTTY_MODE_FOCUS_EVENT)) next.input_modes |= PT_FOCUS_REPORTING;
+        if (get<bool>(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)) next.input_modes |= PT_MOUSE_TRACKING;
+        if (mode(GHOSTTY_MODE_WIN32_INPUT)) next.input_modes |= PT_WIN32_INPUT;
         auto scrollbar = get<GhosttyTerminalScrollbar>(GHOSTTY_TERMINAL_DATA_SCROLLBAR);
-        state.total_rows = scrollbar.total;
-        state.scroll_offset = scrollbar.offset;
-        ++state.revision;
+        next.total_rows = scrollbar.total;
+        next.scroll_offset = scrollbar.offset;
+        ++next.revision;
 
         pt_changed_flags changed = PT_CHANGED_FRAME;
-        if (before.cursor_col != state.cursor_col || before.cursor_row != state.cursor_row ||
-            before.cursor_visible != state.cursor_visible || before.cursor_pending_wrap != state.cursor_pending_wrap)
+        if (state.cursor_col != next.cursor_col || state.cursor_row != next.cursor_row ||
+            state.cursor_visible != next.cursor_visible || state.cursor_pending_wrap != next.cursor_pending_wrap)
             changed |= PT_CHANGED_CURSOR;
-        if (before.cols != state.cols || before.rows != state.rows) changed |= PT_CHANGED_GRID_SIZE;
-        if (before.total_rows != state.total_rows || before.scroll_offset != state.scroll_offset)
+        if (state.cols != next.cols || state.rows != next.rows) changed |= PT_CHANGED_GRID_SIZE;
+        if (state.total_rows != next.total_rows || state.scroll_offset != next.scroll_offset)
             changed |= PT_CHANGED_SCROLLBAR;
-        if (before.input_modes != state.input_modes || before.kitty_keyboard_flags != state.kitty_keyboard_flags ||
-            before.active_screen != state.active_screen || before.render_hold != state.render_hold)
+        if (state.input_modes != next.input_modes || state.kitty_keyboard_flags != next.kitty_keyboard_flags ||
+            state.active_screen != next.active_screen || state.render_hold != next.render_hold)
             changed |= PT_CHANGED_MODES;
+        state = next;
         return changed;
     } catch (...) {
         // A failed snapshot must never make consumed VT look retryable.
-        state = before;
         faulted = true;
         throw PT_FAULTED;
     }
@@ -202,7 +203,7 @@ pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface** out)
         check(ghostty_terminal_set(s->terminal, GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
             reinterpret_cast<const void*>(&pt_surface::renderHold)));
         check(ghostty_key_encoder_new(nullptr, &s->encoder));
-        s->refresh({});
+        s->refresh();
         *out = s.release();
     });
 }
@@ -231,11 +232,10 @@ pt_status __cdecl pt_surface_write(pt_surface* s, const uint8_t* data, size_t le
         if (out) *out = {0, s->replies.size()};
         if (changed) *changed = 0;
         if (!len) return;
-        auto before = s->state;
         s->retainReplies = out != nullptr;
         ghostty_terminal_vt_write(s->terminal, data, len);
         s->retainReplies = false;
-        auto flags = s->refresh(before);
+        auto flags = s->refresh();
         if (s->faulted) throw PT_FAULTED;
         if (changed) *changed = flags;
         if (out) s->drain(reply_buf, reply_cap, *out);
@@ -265,7 +265,6 @@ pt_status __cdecl pt_surface_drain_replies(pt_surface* s, uint8_t* buf, size_t c
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
-        *out = {};
         s->drain(buf, cap, *out);
     });
 }
@@ -278,11 +277,10 @@ pt_status __cdecl pt_surface_resize(pt_surface* s, uint32_t cols, uint32_t rows,
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
-        auto before = s->state;
         check(ghostty_terminal_resize(s->terminal, uint16_t(cols), uint16_t(rows), width, height));
+        *changed = s->refresh();
         s->state.cell_width_px = width;
         s->state.cell_height_px = height;
-        *changed = s->refresh(before);
     });
 }
 
@@ -292,10 +290,9 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
-        auto before = s->state;
         ghostty_terminal_reset(s->terminal);
         s->replies.clear();
-        *changed = s->refresh(before);
+        *changed = s->refresh();
     });
 }
 

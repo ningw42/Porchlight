@@ -1,9 +1,17 @@
 @echo off
 setlocal
-set "target=%~1"
 set "host=x64"
-set "component=Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
-if /i "%target%"=="ARM64" set "component=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+rem VsDevCmd's Windows SDK validation is case-sensitive.
+if /i "%~1"=="arm64" (
+  set "target=arm64"
+  set "component=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+) else if /i "%~1"=="x64" (
+  set "target=x64"
+  set "component=Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+) else (
+  echo Unsupported MSVC target "%~1".
+  exit /b 1
+)
 set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "install="
 for /f "usebackq delims=" %%v in (`"%vswhere%" -latest -products * -requires %component% -property installationPath`) do set "install=%%v"
@@ -13,7 +21,7 @@ if not defined install (
 )
 set /p "toolsVersion="<"%install%\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" || exit /b 1
 if /i "%~2"=="ARM64" if exist "%install%\VC\Tools\MSVC\%toolsVersion%\bin\HostARM64\%target%\cl.exe" set "host=arm64"
-call "%install%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=%target% -host_arch=%host% >nul || exit /b 1
+call "%install%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=%target% -host_arch=%host% || exit /b 1
 pushd "%~3" || exit /b 1
 set "options=/nologo /O2 /MT /EHsc /std:c++20 /utf-8 /W4 /WX"
 if "%~6"=="tests" (

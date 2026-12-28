@@ -36,8 +36,11 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
             throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
     }
 
-    internal SurfaceHandle() : base(true)
+    private readonly Action onFault;
+
+    internal SurfaceHandle(Action onFault) : base(true)
     {
+        this.onFault = onFault;
         Check(Create(0, out var value));
         SetHandle(value);
     }
@@ -130,14 +133,17 @@ internal sealed unsafe partial class SurfaceHandle : SafeHandleZeroOrMinusOneIsI
         }
     }
 
-    private static byte[] AllocateOutput(Status status, nuint length)
+    private byte[] AllocateOutput(Status status, nuint length)
     {
         if (status != Status.BufferTooSmall) Check(status);
         return length == 0 ? [] : new byte[checked((int)length)];
     }
 
-    private static void Check(Status status)
+    private void Check(Status status)
     {
+        // The native call has returned. Retire every path that saw PT_FAULTED,
+        // including direct writes and view-owned grid changes, before throwing.
+        if (status == Status.Faulted) onFault();
         if (status != Status.Ok) throw new InvalidOperationException(Marshal.PtrToStringUTF8(ResultString(status)));
     }
 

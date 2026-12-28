@@ -1,18 +1,27 @@
 namespace Porchlight.Terminal.WinUI;
 
-internal sealed class SurfaceController(Action<Action> post) : IDisposable
+internal sealed class SurfaceController : IDisposable
 {
-    private readonly SurfaceHandle surface = new();
+    private enum Source { Unclaimed, Direct, Opening, OpeningDetached, Attached, Detached, OpenFailed }
+
+    private readonly Action<Action> post;
+    private readonly SurfaceHandle surface;
     private readonly object gate = new();
     private readonly int uiThread = Environment.CurrentManagedThreadId;
     private TerminalGridSize reportedGrid;
     private bool reportedFocus;
     private int pending;
     private volatile bool disposed;
-    private bool written, connected, faulted;
-    private int openingThread, writerThread;
-    private Binding? binding;
+    private Source source;
+    private bool faulted;
+    private int streamThread;
     private ITerminalByteSink? sink;
+
+    internal SurfaceController(Action<Action> post)
+    {
+        this.post = post;
+        surface = new SurfaceHandle(Fault);
+    }
 
     internal event EventHandler? StateChanged;
     internal event EventHandler? Faulted;
@@ -43,9 +52,11 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (connected) throw new InvalidOperationException("Use the connected binding.");
+            ThrowIfFaulted();
+            if (source is not (Source.Unclaimed or Source.Direct))
+                throw new InvalidOperationException("Use the connected binding.");
             if (bytes.IsEmpty) return;
-            written = true;
+            source = Source.Direct;
             surface.Write(bytes, default, out var changed);
             Changed(changed);
         }
@@ -53,64 +64,64 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
 
     internal T Connect<T>(Func<TerminalState, ITerminalViewBinding, T> open) where T : class, ITerminalByteSink
     {
-        Binding inbound;
         TerminalState initial;
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             ArgumentNullException.ThrowIfNull(open);
-            if (written || connected) throw new InvalidOperationException("The terminal already has a byte source.");
+            ThrowIfFaulted();
+            if (source != Source.Unclaimed) throw new InvalidOperationException("The terminal already has a byte source.");
             initial = surface.State;
-            connected = true;
-            openingThread = Environment.CurrentManagedThreadId;
-            binding = inbound = new Binding(this);
+            source = Source.Opening;
+            streamThread = Environment.CurrentManagedThreadId;
         }
         T result;
         try
         {
-            result = open(initial, inbound) ?? throw new InvalidOperationException("Missing terminal sink.");
+            result = open(initial, new Binding(this)) ?? throw new InvalidOperationException("Missing terminal sink.");
             lock (gate)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
                 reportedGrid = initial.GridSize;
-                if (binding == inbound) sink = result;
+                if (source == Source.OpeningDetached) source = Source.Detached;
+                else
+                {
+                    sink = result;
+                    source = Source.Attached;
+                }
             }
         }
         catch
         {
-            lock (gate) Fault();
-            throw;
-        }
-        finally
-        {
             lock (gate)
             {
-                openingThread = 0;
-                Monitor.PulseAll(gate);
+                source = Source.OpenFailed;
+                Fault();
             }
+            throw;
         }
+        finally { ReleaseStream(); }
         ReportViewState();
         return result;
     }
 
     private sealed class Binding(SurfaceController owner) : ITerminalViewBinding
     {
-        public void WriteVt(ReadOnlySpan<byte> bytes) => owner.Accept(this, bytes, false);
-        public void Reset() => owner.Accept(this, default, true);
+        public void WriteVt(ReadOnlySpan<byte> bytes) => owner.Accept(bytes, false);
+        public void Reset() => owner.Accept(default, true);
         public void Dispose() => owner.Detach();
     }
 
-    private void Accept(Binding source, ReadOnlySpan<byte> bytes, bool reset)
+    private void Accept(ReadOnlySpan<byte> bytes, bool reset)
     {
         // Reserve the stream across all drains, but release the gate before
         // calling the host. State reads and teardown never wait on host code.
-        int thread = Environment.CurrentManagedThreadId;
         lock (gate)
         {
-            WaitForStream(source);
-            if (binding != source) return;
+            WaitForStream();
+            if (source == Source.Detached) return;
             ThrowIfFaulted();
-            writerThread = thread;
+            streamThread = Environment.CurrentManagedThreadId;
         }
         try
         {
@@ -122,7 +133,7 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
                 ITerminalByteSink target;
                 lock (gate)
                 {
-                    if (binding != source) return;
+                    if (source == Source.Detached) return;
                     if (reset)
                     {
                         Changed(surface.Reset());
@@ -145,22 +156,23 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
             lock (gate) Fault();
             throw;
         }
-        finally
+        finally { ReleaseStream(); }
+    }
+
+    private void ReleaseStream()
+    {
+        lock (gate)
         {
-            lock (gate)
-            {
-                writerThread = 0;
-                Monitor.PulseAll(gate);
-            }
+            streamThread = 0;
+            Monitor.PulseAll(gate);
         }
     }
 
-    private void WaitForStream(Binding source)
+    private void WaitForStream()
     {
-        while (binding == source && (openingThread != 0 || writerThread != 0))
+        while (source != Source.Detached && streamThread != 0)
         {
-            int thread = Environment.CurrentManagedThreadId;
-            if (openingThread == thread || writerThread == thread)
+            if (streamThread == Environment.CurrentManagedThreadId)
                 throw new InvalidOperationException("Cannot re-enter the terminal stream.");
             Monitor.Wait(gate);
         }
@@ -170,7 +182,8 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
     {
         lock (gate)
         {
-            if (binding != null) WaitForStream(binding);
+            ObjectDisposedException.ThrowIf(disposed, this);
+            WaitForStream();
             ObjectDisposedException.ThrowIf(disposed, this);
             ThrowIfFaulted();
             Changed(surface.Reset());
@@ -266,7 +279,10 @@ internal sealed class SurfaceController(Action<Action> post) : IDisposable
     {
         lock (gate)
         {
-            binding = null;
+            // Keep early writers waiting for the factory outcome. A failed open
+            // stays failed even when disposal wins the race to reacquire gate.
+            if (source == Source.Opening) source = Source.OpeningDetached;
+            if (source == Source.Attached) source = Source.Detached;
             sink = null;
             Monitor.PulseAll(gate);
         }

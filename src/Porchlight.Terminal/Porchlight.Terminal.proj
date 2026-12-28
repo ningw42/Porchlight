@@ -19,7 +19,7 @@
   </PropertyGroup>
   <PropertyGroup>
     <Ghostty>$(Cache)\ghostty-vt-$(GhosttyVersion)-$(ArchiveArch)-windows-gnu</Ghostty>
-    <Compile>"$(MSBuildProjectDirectory)\build.cmd" "$(Platform)" "$(HostArchitecture)" "$(Work)" "$(NativeBin)" "$(Ghostty)"</Compile>
+    <Compile>"$(MSBuildProjectDirectory)\build.cmd" "$(Platform.ToLowerInvariant())" "$(HostArchitecture)" "$(Work)" "$(NativeBin)" "$(Ghostty)"</Compile>
   </PropertyGroup>
   <Target Name="Acquire">
     <Error Condition="'$(ArchiveArch)' == ''" Text="Use ARM64 or x64." />
