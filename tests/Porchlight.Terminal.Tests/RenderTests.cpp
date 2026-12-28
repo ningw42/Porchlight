@@ -1,5 +1,7 @@
 #include "Test.h"
 #include <algorithm>
+#define NOMINMAX
+#include <dxgi1_3.h>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -230,6 +232,55 @@ namespace {
         assert(pt_target_draw(fixture.target, fixture.s, 0, &frame) == PT_INVALID_ARG);
     }
 
+    void composition()
+    {
+        pt_surface* s;
+        pt_target* target;
+        pt_frame frame;
+        assert(pt_surface_create(nullptr, &s) == PT_OK);
+        assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &target) == PT_OK);
+        assert(pt_target_draw(target, s, 0, &frame) == PT_INVALID_ARG);
+        pt_viewport vp{400, 180, 1.25f, 2};
+        assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+        assert(write(s, "\x1b[?2026hhello") == PT_OK);
+        assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_OK);
+        assert(frame.outcome == PT_FRAME_HELD && !frame.bind_swap_chain);
+        assert(write(s, "\x1b[?2026l") == PT_OK);
+        assert(pt_target_draw(target, s, 0, &frame) == PT_OK);
+        assert(frame.outcome == PT_FRAME_DRAWN && frame.bind_swap_chain);
+        auto chain = static_cast<IDXGISwapChain2*>(frame.bind_swap_chain);
+        DXGI_SWAP_CHAIN_DESC1 desc;
+        DXGI_MATRIX_3X2_F matrix;
+        UINT presents;
+        assert(SUCCEEDED(chain->GetLastPresentCount(&presents)) && presents == 1);
+        assert(SUCCEEDED(chain->GetDesc1(&desc)) && desc.Width == 400 && desc.Height == 180);
+        assert(desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM && desc.BufferCount == 2);
+        assert(desc.AlphaMode == DXGI_ALPHA_MODE_PREMULTIPLIED && desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
+        assert(SUCCEEDED(chain->GetMatrixTransform(&matrix)) && matrix._11 == 0.8f && matrix._22 == 0.5f);
+        size_t len;
+        assert(pt_target_read_bgra(target, nullptr, 0, 0, &len) == PT_INVALID_ARG);
+        assert(pt_target_draw(target, s, 0, &frame) == PT_OK && !frame.bind_swap_chain && frame.outcome == PT_FRAME_UNCHANGED);
+        assert(write(s, "\x1b[?2026h") == PT_OK);
+        vp = {500, 200, 2, 1};
+        assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+        assert(pt_target_draw(target, s, 0, &frame) == PT_OK && !frame.bind_swap_chain && frame.outcome == PT_FRAME_HELD);
+        assert(SUCCEEDED(chain->GetDesc1(&desc)) && desc.Width == 400 && desc.Height == 180);
+        assert(SUCCEEDED(chain->GetLastPresentCount(&presents)) && presents == 1);
+        assert(write(s, "\x1b[?2026l") == PT_OK);
+        assert(pt_target_draw(target, s, 0, &frame) == PT_OK && !frame.bind_swap_chain && frame.outcome == PT_FRAME_DRAWN);
+        assert(SUCCEEDED(chain->GetDesc1(&desc)) && desc.Width == 500 && desc.Height == 200);
+        assert(SUCCEEDED(chain->GetMatrixTransform(&matrix)) && matrix._11 == 0.5f && matrix._22 == 1);
+        vp.scale_x = 1;
+        assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+        assert(pt_target_draw(target, s, 0, &frame) == PT_OK && !frame.bind_swap_chain);
+        assert(SUCCEEDED(chain->GetMatrixTransform(&matrix)) && matrix._11 == 1 && matrix._22 == 1);
+        pt_changed_flags changed;
+        assert(pt_surface_resize(s, 10, 4, 0, 0, &changed) == PT_OK);
+        assert(pt_target_draw(target, s, 0, &frame) == PT_INVALID_ARG);
+        pt_target_destroy(&target);
+        pt_surface_destroy(&s);
+    }
+
     void contracts()
     {
         static_assert(PT_DEVICE_LOST == 6 && PT_RENDER_FAILED == 7 && PT_CHANGED_CELL_SIZE == 128 && PT_CHANGED_STATE == 256);
@@ -240,7 +291,6 @@ namespace {
         pt_target* t = reinterpret_cast<pt_target*>(1);
         assert(pt_target_create(2, 0, &t) == PT_INVALID_ARG && !t);
         assert(pt_target_create(PT_TARGET_OFFSCREEN, 2, &t) == PT_INVALID_ARG && !t);
-        assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &t) == PT_RENDER_FAILED && !t);
         OffscreenFixture fixture;
         pt_frame frame{};
         frame.outcome = PT_FRAME_DRAWN;
@@ -294,6 +344,7 @@ namespace {
 
 void renderTests()
 {
+    composition();
     explicitGrid();
     synchronizedOutput();
     cursors();

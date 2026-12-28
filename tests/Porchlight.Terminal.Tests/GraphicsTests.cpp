@@ -188,8 +188,11 @@ int main()
     pt_target_destroy(&a);
     assert(devices == 1 && !hardware);
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &a) == PT_OK);
-    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &b) == PT_OK);
-    assert(pt_target_draw(a, s, 0, &frame) == PT_OK && pt_target_draw(b, s, 0, &frame) == PT_OK);
+    pt_viewport vp{200, 100, 1, 1};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &b) == PT_OK);
+    assert(pt_target_draw(a, s, 0, &frame) == PT_OK);
+    assert(pt_target_draw(b, s, 0, &frame) == PT_OK && frame.bind_swap_chain);
     assert(created == 1 && !hardware);
     failure = E_FAIL;
     assert(pt_target_draw(a, s, PT_DRAW_FORCE, &frame) == PT_RENDER_FAILED && frame.graphics_hr == E_FAIL);
@@ -204,7 +207,7 @@ int main()
     pt_target_destroy(&a);
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &a) == PT_OK);
     assert(pt_target_draw(a, s, 0, &frame) == PT_OK && created == 2);
-    assert(pt_target_draw(b, s, PT_DRAW_FORCE, &frame) == PT_DEVICE_LOST);
+    assert(pt_target_draw(b, s, PT_DRAW_FORCE, &frame) == PT_DEVICE_LOST && !frame.bind_swap_chain);
     pt_target_destroy(&b);
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_AUTO, &b) == PT_OK);
     assert(pt_target_draw(b, s, 0, &frame) == PT_OK && hardware == 1 && created == 3);
