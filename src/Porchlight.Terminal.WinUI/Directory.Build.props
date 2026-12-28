@@ -1,0 +1,17 @@
+<Project>
+  <!-- Imported before SDK defaults by the view, Playground and managed tests. -->
+  <PropertyGroup>
+    <Platform Condition="'$(Platform)' == '' and '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64'">ARM64</Platform>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <Platforms>ARM64;x64</Platforms>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <MSBuildProjectExtensionsPath>obj\$(Platform)\$(Configuration)\</MSBuildProjectExtensionsPath>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RuntimeIdentifier>win-$(Platform.ToLowerInvariant())</RuntimeIdentifier>
+    <WindowsPackageType>None</WindowsPackageType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>

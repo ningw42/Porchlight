@@ -1,0 +1,3 @@
+<Project>
+  <Import Project="../../src/Porchlight.Terminal.WinUI/Directory.Build.props" />
+</Project>
