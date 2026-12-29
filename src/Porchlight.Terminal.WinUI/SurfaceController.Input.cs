@@ -19,6 +19,10 @@ internal sealed partial class SurfaceController
         && surface.State.Phase == TerminalPhase.Live;
 
     private bool CanType => CanPaste && HasFocus && IsWindowActive;
+    private bool CanSend(long? generation) => generation is long expected
+        ? expected == inputGeneration && CanType
+        : CanPaste;
+
     internal event EventHandler<TerminalPasteRequestedEventArgs>? PasteRequested;
 
     private void InvalidateInput()
@@ -37,7 +41,7 @@ internal sealed partial class SurfaceController
         TerminalPasteRequestedEventArgs args;
         lock (gate)
         {
-            if (generation != inputGeneration || !CanType) return false;
+            if (!CanSend(generation)) return false;
             args = new(this, inputGeneration, shift);
         }
         PasteRequested?.Invoke(this, args);
@@ -79,8 +83,7 @@ internal sealed partial class SurfaceController
         byte[] encoded;
         lock (gate)
         {
-            if (!CanPaste) return false;
-            if (generation.HasValue && (generation != inputGeneration || !HasFocus || !IsWindowActive)) return false;
+            if (!CanSend(generation)) return false;
             target = sink!;
             encoded = key.HasValue
                 ? surface.EncodeKey(key.Value, text, InputMode == TerminalInputMode.Win32WhenRequested)

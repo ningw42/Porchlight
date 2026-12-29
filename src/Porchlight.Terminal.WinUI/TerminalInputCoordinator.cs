@@ -63,7 +63,8 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             (>= VirtualKey.PageUp and <= VirtualKey.Down or VirtualKey.Insert or VirtualKey.Delete or VirtualKey.Clear);
         if (keypad && !numeric) code = PhysicalKeys.Navigation(code);
         bool printable = code is >= Backquote and <= Slash or Space or Unidentified
-            || (keypad && numeric && code != NumpadEnter && !modes.HasFlag(TerminalInputModes.ApplicationKeypad));
+            || (code is >= Numpad0 and <= NumpadSeparator and not NumpadEnter
+                && !modes.HasFlag(TerminalInputModes.ApplicationKeypad));
         bool deferred = translation.IsDeadKey || translation.IsAltGr || (printable && !command);
         var consumed = mods & (Shift | RightShift);
         if (translation.IsAltGr) consumed |= Ctrl | Alt | RightAlt;
@@ -109,8 +110,6 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
     internal bool CharacterReceived(char character, byte scanCode, bool extended, ushort repeatCount)
     {
         int id = KeyStroke.ScanId(scanCode, extended);
-        var previous = surrogate;
-        surrogate = default;
         Press? press = null;
         // Windows can attribute the final WM_CHAR to Alt itself, after its release.
         if (composingAltNumber && scanCode is 0 or AltScanCode)
@@ -120,6 +119,8 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             if (!pressed.TryGetValue(id, out press)) return false;
             if (!press.Deferred || character is < ' ' or '\x7f') return true;
         }
+        var previous = surrogate;
+        surrogate = default;
         if (char.IsHighSurrogate(character))
         {
             surrogate = (character, id);
@@ -127,12 +128,16 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         }
         if (!Rune.TryCreate(character, out var scalar) &&
             (previous.Id != id || !Rune.TryCreate(previous.High, character, out scalar))) return true;
+        var key = press?.Key ?? default;
         if (press is not null)
         {
-            press.ReleaseEligible = true;
+            // Ghostty expands supplementary Win32 text only with a matching UTF-16
+            // unit on the press. Don't leave an isolated surrogate on the release.
+            key.UnicodeChar = character;
             press.Key.UnicodeChar = scalar.IsBmp ? character : (ushort)0;
+            press.ReleaseEligible = true;
         }
-        Send(press?.Key ?? default, scalar, repeatCount);
+        Send(key, scalar, repeatCount);
         return true;
     }
 

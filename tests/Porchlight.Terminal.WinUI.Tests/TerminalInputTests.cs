@@ -428,6 +428,70 @@ public class TerminalInputTests
         Assert.AreEqual(0UL, view.State.Scrollbar.Offset);
     }
 
+    [TestMethod]
+    public void UnrelatedCharacterMessagesDoNotInterruptAStandaloneSurrogatePair()
+    {
+        using var view = Open(out var sink);
+        view.KeyDown(new(VirtualKey.Tab, 15));
+        view.KeyDown(new(VirtualKey.A, 0x1e));
+        view.CharacterReceived('\ud83d', 0);
+        Assert.IsFalse(view.CharacterReceived('x', 0x2d));
+        Assert.IsTrue(view.CharacterReceived('\t', 15));
+        Assert.IsTrue(view.CharacterReceived('\x7f', 0x1e));
+        view.CharacterReceived('\ude00', 0);
+        Assert.AreEqual("\t😀", string.Concat(sink.Input.Select(x => x.Bytes)));
+    }
+
+    [TestMethod]
+    public void Win32ExpandsAPhysicalSupplementaryCommitIntoTwoUtf16Records()
+    {
+        using var view = Open(out var sink);
+        view.InputMode = TerminalInputMode.Win32WhenRequested;
+        sink.Binding.Write("\x1b[?9001h"u8);
+        view.KeyDown(new(VirtualKey.B, 0x30));
+        view.CharacterReceived('\ud83d', 0x30);
+        Assert.IsEmpty(sink.Input);
+        view.CharacterReceived('\ude00', 0x30);
+        Assert.AreEqual("\x1b[66;48;55357;1;0;1_\x1b[66;48;56832;1;0;1_", sink.Input.Single().Bytes);
+    }
+
+    [TestMethod]
+    public void KeypadDecimalKeepsLayoutTextInVtAndPhysicalIdentityInWin32AndKitty()
+    {
+        using var view = Open(out var sink);
+        view.InputMode = TerminalInputMode.Win32WhenRequested;
+        layout.Modifiers = KeyModifiers.NumLock;
+        void Decimal(char separator)
+        {
+            view.KeyDown(new(VirtualKey.Decimal, 0x53));
+            view.CharacterReceived(separator, 0x53);
+        }
+        Decimal('.');
+        Decimal(',');
+        Decimal('٫');
+        sink.Binding.Write("\x1b[?9001h"u8);
+        Decimal(',');
+        sink.Binding.Write("\x1b[>8u"u8);
+        Decimal(',');
+        CollectionAssert.AreEqual(new[] { ".", ",", "٫", "\x1b[110;83;44;1;32;1_", "\x1b[57409;129u" },
+            sink.Input.Select(x => x.Bytes).ToArray());
+    }
+
+    [TestMethod]
+    public void NumLockOffRemapsNavigationButNotIndependentKeypadText()
+    {
+        using var view = Open(out var sink);
+        view.KeyDown(new((VirtualKey)0x92, 0x59)); // VK_OEM_NEC_EQUAL
+        view.CharacterReceived('=', 0x59);
+        view.KeyDown(new((VirtualKey)0xc2, 0x7e)); // Brazilian keypad comma
+        view.CharacterReceived(',', 0x7e);
+        view.KeyDown(new(VirtualKey.Separator, 0x7f));
+        view.CharacterReceived(';', 0x7f);
+        view.KeyDown(new(VirtualKey.Up, 0x48));
+        view.KeyDown(new(VirtualKey.Delete, 0x53));
+        Assert.AreEqual("=,;\x1b[A\x1b[3~", string.Concat(sink.Input.Select(x => x.Bytes)));
+    }
+
     private sealed class Sink(ITerminalViewBinding binding) : ITerminalByteSink
     {
         public ITerminalViewBinding Binding => binding;

@@ -163,7 +163,13 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
             key.Text = data;
             key.TextLength = (nuint)text.Length;
             key.AllowWin32Input = (byte)(allowWin32 ? 1 : 0);
-            return Encode(&key, data, key.TextLength);
+            var encoded = Encode(&key, data, key.TextLength);
+            // Ghostty 1.1.0 substitutes a literal period for a committed keypad
+            // decimal in legacy VT. Match that result, not a racy mode snapshot;
+            // Win32 and Kitty records must retain the physical key.
+            if (key.Code == PhysicalKey.NumpadDecimal && encoded is [(byte)'.']
+                && !text.IsEmpty && !text.SequenceEqual("."u8)) return text.ToArray();
+            return encoded;
         }
     }
 

@@ -19,11 +19,11 @@ internal sealed unsafe partial class Win32KeyboardLayout : IKeyboardLayout
         if (GetKeyboardState(state) == 0) return default;
         bool Down(VirtualKey vk) => (state[(int)vk] & 0x80) != 0;
         KeyModifiers mods = 0;
-        if (Down(VirtualKey.LeftShift)) mods |= Shift;
+        if (Down(VirtualKey.Shift) || Down(VirtualKey.LeftShift)) mods |= Shift;
         if (Down(VirtualKey.RightShift)) mods |= Shift | RightShift;
-        if (Down(VirtualKey.LeftControl)) mods |= Ctrl;
+        if (Down(VirtualKey.Control) || Down(VirtualKey.LeftControl)) mods |= Ctrl;
         if (Down(VirtualKey.RightControl)) mods |= Ctrl | RightCtrl;
-        if (Down(VirtualKey.LeftMenu)) mods |= Alt;
+        if (Down(VirtualKey.Menu) || Down(VirtualKey.LeftMenu)) mods |= Alt;
         if (Down(VirtualKey.RightMenu)) mods |= Alt | RightAlt;
         if (Down(VirtualKey.LeftWindows)) mods |= Super;
         if (Down(VirtualKey.RightWindows)) mods |= Super | RightSuper;
