@@ -8,18 +8,31 @@ internal sealed partial class SurfaceController
     private readonly IPresentation? presentation;
     private IPresentationLease? lease;
     private IDisposable? tick;
-    private bool forceRedraw;
     private bool recovering;
+    private bool presentationFailed;
     private int presentationEpoch;
 
-    private void UpdatePresentation()
+    internal event EventHandler? FrameCommitted;
+    internal TerminalState? PresentedState { get; private set; }
+
+    private bool Eligible => !disposed && !faulted && !IsHidden && viewport is not null && !priming
+        && State is { IsMeasured: true, Phase: TerminalPhase.Live or TerminalPhase.Ended, RenderHold: false } state
+        && state.Revision != PresentedState?.Revision;
+
+    private void UpdatePresentation(bool layoutChanged = false)
     {
+        if (presentation is null) return;
+        if (layoutChanged) presentationFailed = false;
         if (disposed || faulted || IsHidden || viewport is null)
         {
-            recovering = false;
+            recovering = presentationFailed = false;
             ReleasePresentation();
         }
-        else if (lease is null && !recovering && presentation is not null && OpenLease())
+        else if (!Eligible)
+        {
+            if (tick is not null) CancelFrame();
+        }
+        else if (tick is null && !presentationFailed && (lease is not null || recovering || OpenLease()))
         {
             RequestFrame();
         }
@@ -30,7 +43,6 @@ internal sealed partial class SurfaceController
         try
         {
             lease = presentation!.Open();
-            forceRedraw = true;
             return true;
         }
         catch (Exception error)
@@ -52,18 +64,12 @@ internal sealed partial class SurfaceController
         CancelFrame();
         var previous = lease;
         lease = null;
+        PresentedState = null;
         previous?.Dispose();
     }
 
     private void RequestFrame()
     {
-        if ((lease is null && !recovering) || faulted) return;
-        if (State.RenderHold)
-        {
-            CancelFrame();
-            return;
-        }
-        if (tick is not null) return;
         var epoch = presentationEpoch;
         tick = presentation!.RequestFrame(() =>
         {
@@ -71,17 +77,17 @@ internal sealed partial class SurfaceController
             tick = null;
             lock (gate)
             {
-                if (disposed || faulted || surface.State.RenderHold) return;
+                if (!Eligible) return;
                 // A write queued before this tick is included in the coming snapshot.
                 pending &= ~ChangedFlags.Frame;
             }
             if (lease is null && !OpenLease()) return;
-            var result = lease!.Present(surface, forceRedraw);
+            var result = lease!.Present(surface, PresentedState is null);
             if (epoch != presentationEpoch) return;
             if (result.Status == Status.Faulted)
             {
                 // A worker can retire the stream between the precheck and native snapshot.
-                lock (gate) Fault();
+                Fault();
             }
             else if (result.Status != Status.Ok)
             {
@@ -89,7 +95,9 @@ internal sealed partial class SurfaceController
             }
             else if (result.Outcome == FrameOutcome.Drawn)
             {
-                forceRedraw = recovering = false;
+                recovering = false;
+                PresentedState = result.State;
+                FrameCommitted?.Invoke(this, EventArgs.Empty);
             }
         });
     }
@@ -100,9 +108,10 @@ internal sealed partial class SurfaceController
         if (status == Status.DeviceLost && !recovering)
         {
             recovering = true;
-            RequestFrame();
+            UpdatePresentation();
             return;
         }
+        presentationFailed = true;
         var lost = recovering;
         recovering = false;
         PresentationFailed?.Invoke(this, new(lost, hresult));

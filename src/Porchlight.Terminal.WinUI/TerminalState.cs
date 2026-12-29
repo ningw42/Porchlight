@@ -19,6 +19,8 @@ public readonly record struct TerminalGridSize
 public readonly record struct TerminalCellSize(uint WidthPx, uint HeightPx);
 public readonly record struct TerminalCursor(int Column, int Row, bool IsVisible, bool IsPendingWrap);
 public enum TerminalActiveScreen : byte { Primary, Alternate }
+public enum TerminalStreamKind : uint { Empty, VtRepaint, Snapshot }
+public enum TerminalPhase : uint { Unopened, PrimingVt, ReadingSnapshot, Ready, Live, Ended, Cancelled }
 public enum TerminalInputMode { Disabled, Vt, Win32WhenRequested }
 
 [Flags]
@@ -28,7 +30,18 @@ public enum TerminalInputModes : uint
     FocusReporting = 8, MouseTracking = 16, Win32Input = 32
 }
 
+public readonly record struct TerminalScrollbar(ulong TotalRows, ulong VisibleRows, ulong Offset, bool IsPinnedToBottom)
+{
+    public ulong Maximum => TotalRows > VisibleRows ? TotalRows - VisibleRows : 0;
+}
+
+public readonly record struct TerminalRestoreProgress(TerminalPhase Phase, ulong SnapshotBytes, ulong RestoredPrimaryRows);
+
 public readonly record struct TerminalState(
     TerminalGridSize GridSize, TerminalCursor Cursor, TerminalActiveScreen ActiveScreen,
     bool RenderHold, uint KittyKeyboardFlags, TerminalInputModes InputModes,
-    ulong TotalRows, ulong ScrollOffset, TerminalCellSize CellSize, ulong Revision);
+    TerminalScrollbar Scrollbar, TerminalCellSize CellSize, ulong Revision,
+    TerminalRestoreProgress Restoration, bool IsMeasured, bool UsedFontFallback)
+{
+    public TerminalPhase Phase => Restoration.Phase;
+}

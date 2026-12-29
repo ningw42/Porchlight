@@ -14,7 +14,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
     {
         InitializeComponent();
         var queue = DispatcherQueue;
-        controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel));
+        controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel, VerticalScrollBar));
+        controller.FrameCommitted += (_, _) => FrameCommitted?.Invoke(this, EventArgs.Empty);
         controller.StateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         controller.Faulted += (_, _) => Faulted?.Invoke(this, EventArgs.Empty);
         controller.PresentationFailed += (_, e) => PresentationFailed?.Invoke(this, e);
@@ -36,24 +37,50 @@ public sealed partial class TerminalView : UserControl, IDisposable
         LostFocus += (_, _) => controller.HasFocus = false;
     }
 
+    public TerminalState? PresentedState => controller.PresentedState;
+    public event EventHandler? FrameCommitted;
     public event EventHandler? StateChanged;
     public event EventHandler? Faulted;
     public event EventHandler<TerminalPresentationFailedEventArgs>? PresentationFailed;
+    public TerminalScrollbarVisibility ScrollbarVisibility
+    {
+        get => VerticalScrollBar.Visibility == Visibility.Visible ? TerminalScrollbarVisibility.Visible : TerminalScrollbarVisibility.Hidden;
+        set => VerticalScrollBar.Visibility = value switch
+        {
+            TerminalScrollbarVisibility.Visible => Visibility.Visible,
+            TerminalScrollbarVisibility.Hidden => Visibility.Collapsed,
+            _ => throw new ArgumentOutOfRangeException(nameof(value))
+        };
+    }
+
+    public void ScrollTo(ulong firstRow) => controller.ScrollTo(firstRow);
+    public void ScrollToTop() => controller.ScrollToTop();
+    public void ScrollToBottom() => controller.ScrollToBottom();
+    public void ScrollBy(long delta) => controller.ScrollBy(delta);
+
+    public TerminalAppearance Appearance
+    {
+        get => controller.Appearance;
+        set => TrySetAppearance(value);
+    }
+
+    public bool TrySetAppearance(TerminalAppearance appearance) => controller.TrySetAppearance(appearance);
     public TerminalState State => controller.State;
     public TerminalGridSize GridSize => State.GridSize;
     public TerminalCellSize CellSize => State.CellSize;
     public TerminalCursor Cursor => State.Cursor;
 
-    public void Write(ReadOnlySpan<byte> bytes) => controller.Write(bytes);
-    public void Reset() => controller.Reset();
+    public ITerminalViewBinding OpenReadOnly(TerminalStreamKind kind = TerminalStreamKind.VtRepaint)
+        => controller.OpenReadOnly(kind);
+
     public string ReadViewportRow(int row) => controller.ReadViewportRow(row);
 
     /// <summary>
     /// Connect once, before writing. Workers may start during open, but must
     /// not be awaited there: their writes wait for the returned sink.
     /// </summary>
-    public T Connect<T>(Func<TerminalState, ITerminalViewBinding, T> open) where T : class, ITerminalByteSink
-        => controller.Connect(open);
+    public T Connect<T>(TerminalStreamKind kind, Func<TerminalState, ITerminalViewBinding, T> open) where T : class, ITerminalByteSink
+        => controller.Connect(kind, open);
 
     public TerminalInputMode InputMode
     {

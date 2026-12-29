@@ -6,8 +6,16 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 . "$PSScriptRoot/fixture/ScreenPixels.ps1"
 if (!('PorchlightSmoke.PlaygroundWindow' -as [type])) {
     Add-Type -Namespace PorchlightSmoke -Name PlaygroundWindow -MemberDefinition @'
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
 '@
+}
+
+function Assert-PlaygroundWindow {
+    [uint32]$owner = 0
+    if ($app.HasExited -or ![PorchlightSmoke.PlaygroundWindow]::GetWindowThreadProcessId($hwnd, [ref]$owner) -or $owner -ne $app.Id) {
+        throw 'Playground HWND ownership changed.'
+    }
 }
 
 function Find-Control([string]$id) {
@@ -26,13 +34,33 @@ function Wait-For([string]$description, [scriptblock]$probe) {
 }
 
 function Invoke-Button([string]$id) {
+    Assert-PlaygroundWindow
     (Find-Control $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+
+function Resize-PlaygroundWindow([int]$widthDelta, [int]$heightDelta) {
+    $window = SaveWindowRect $hwnd
+    WithPerMonitorDpi {
+        Assert-PlaygroundWindow
+        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, 0, 0, 0,
+                ($window.Width + $widthDelta), ($window.Height + $heightDelta), 0x0006)) {
+            throw 'Could not resize the Playground.'
+        }
+    }
+}
+
+function Panel-Bounds {
+    $view = (Find-Control 'TerminalViewport').Current.BoundingRectangle
+    $bar = (Find-Control 'TerminalScrollBar').Current.BoundingRectangle
+    if (!$view -or $view.IsEmpty -or !$bar -or $bar.IsEmpty) { return }
+    # SwapChainPanel has no automation peer. Its column ends at the reserved scrollbar.
+    NewScreenRect $view.Left $view.Top ($bar.Left - $view.Left) $view.Height
 }
 
 function Assert-Specimen([int]$run, [string]$previousGrid = '') {
     $layout = Wait-For "run $run with measured cells and a matching grid" {
         if ((Find-Control 'SpecimenRun').Current.Name -cne "Run $run") { return }
-        $bounds = (Find-Control 'TerminalViewport').Current.BoundingRectangle
+        $bounds = Panel-Bounds
         if (!$bounds -or $bounds.IsEmpty) { return }
         if ((Find-Control 'CellSize').Current.Name -notmatch '^([1-9]\d*) × ([1-9]\d*) px$') { return }
         $cw = [int]$Matches[1]; $ch = [int]$Matches[2]
@@ -58,36 +86,212 @@ function Assert-Specimen([int]$run, [string]$previousGrid = '') {
     return $layout
 }
 
+function Read-PanelPixels($bounds, [scriptblock]$sample) {
+    WithPerMonitorDpi {
+        # PW_RENDERFULLCONTENT captures the composed HWND, not a screen DC.
+        $window = SaveWindowRect $hwnd
+        $left = [int]($bounds.Left - $window.Left)
+        $top = [int]($bounds.Top - $window.Top)
+        $bitmap = [Drawing.Bitmap]::new($window.Width, $window.Height)
+        try {
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            $dc = $graphics.GetHdc()
+            try {
+                Assert-PlaygroundWindow
+                if (![PorchlightSmoke.PlaygroundWindow]::PrintWindow($hwnd, $dc, 2)) { throw 'PrintWindow failed.' }
+            } finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+            Assert-PlaygroundWindow
+            & $sample
+        } finally { $bitmap.Dispose() }
+    }
+}
+
 function Assert-Pixels($layout) {
     $cw = $layout.CellWidth; $ch = $layout.CellHeight
     $null = Wait-For 'the RGB swatch, cyan text and white cursor in the terminal' {
-        WithPerMonitorDpi {
-            # PW_RENDERFULLCONTENT captures the live, composed HWND (not a screen DC or an offscreen target).
-            $window = SaveWindowRect $hwnd
-            $left = [int]($layout.Bounds.Left - $window.Left)
-            $top = [int]($layout.Bounds.Top - $window.Top)
-            $bitmap = [Drawing.Bitmap]::new($window.Width, $window.Height)
-            try {
-                $graphics = [Drawing.Graphics]::FromImage($bitmap)
-                $dc = $graphics.GetHdc()
-                try {
-                    if (![PorchlightSmoke.PlaygroundWindow]::PrintWindow($hwnd, $dc, 2)) { throw 'PrintWindow failed.' }
-                } finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
-                $swatch = $bitmap.GetPixel($left + $cw, $top + [int]($ch / 2)).ToArgb() -band 0xffffff
-                $cursor = $bitmap.GetPixel($left + 10 * $cw, $top + 2 * $ch).ToArgb() -band 0xffffff
-                $cyan = 0
-                for ($y = 2 * $ch; $y -lt 3 * $ch; $y++) {
-                    for ($x = 0; $x -lt 5 * $cw; $x++) {
-                        $p = $bitmap.GetPixel($left + $x, $top + $y)
-                        if ($p.G -gt 130 -and $p.B -gt 120 -and $p.G -gt $p.R + 20 -and $p.B -gt $p.R + 15) { $cyan++ }
-                    }
+        Read-PanelPixels $layout.Bounds {
+            $swatch = $bitmap.GetPixel($left + $cw, $top + [int]($ch / 2)).ToArgb() -band 0xffffff
+            $cursor = $bitmap.GetPixel($left + 10 * $cw, $top + 2 * $ch).ToArgb() -band 0xffffff
+            $cyan = 0
+            for ($y = 2 * $ch; $y -lt 3 * $ch; $y++) {
+                for ($x = 0; $x -lt 5 * $cw; $x++) {
+                    $p = $bitmap.GetPixel($left + $x, $top + $y)
+                    if ($p.G -gt 130 -and $p.B -gt 120 -and $p.G -gt $p.R + 20 -and $p.B -gt $p.R + 15) { $cyan++ }
                 }
-                Write-Verbose ('Swatch #{0:X6}, cursor #{1:X6}, cyan pixels {2}' -f $swatch,$cursor,$cyan)
-                $swatch -eq 0x123456 -and $cursor -eq 0xffffff -and $cyan -gt 3
-            } finally { $bitmap.Dispose() }
+            }
+            Write-Verbose ('Swatch #{0:X6}, cursor #{1:X6}, cyan pixels {2}' -f $swatch,$cursor,$cyan)
+            $swatch -eq 0x123456 -and $cursor -eq 0xffffff -and $cyan -gt 3
         }
     }
     Write-Host 'Live pixels passed: #123456 swatch, cyan text and cursor.'
+}
+
+function Get-InkHeight($panel) {
+    Read-PanelPixels $panel {
+        $rows = 0
+        # The first four digits stay on row 0, even when soft wraps move underneath them.
+        $null = (Find-Control 'CellSize').Current.Name -match '^(\d+) × (\d+) px$'
+        for ($y = 0; $y -lt [int]$Matches[2]; $y++) {
+            for ($x = 0; $x -lt 4 * [int]$Matches[1]; $x++) {
+                if ($bitmap.GetPixel($left + $x, $top + $y).B -lt 150) { $rows++; break }
+            }
+        }
+        $rows
+    }
+}
+
+function Assert-Appearance {
+    Invoke-Button 'AppearanceSample'
+    $null = Wait-For 'numbered history' { (Find-Control 'FirstRow').Current.Name -like '0001*' }
+    $panel = Panel-Bounds
+    $initialCell = (Find-Control 'CellSize').Current.Name
+    $initialGrid = (Find-Control 'GridSize').Current.Name
+    $null = Wait-For 'dark indexed background' {
+        Read-PanelPixels $panel { ($bitmap.GetPixel($left, $top).ToArgb() -band 0xffffff) -eq 0x1a4470 }
+    }
+    Invoke-Button 'Palette'
+    $null = Wait-For 'recolored existing cells' {
+        Read-PanelPixels $panel { ($bitmap.GetPixel($left, $top).ToArgb() -band 0xffffff) -eq 0xa6d2f8 }
+    }
+    $ink = Get-InkHeight $panel
+    if (!$ink) { throw 'No numbered glyphs in the light specimen.' }
+    Invoke-Button 'ChangeFont'
+    $null = Wait-For 'font remeasurement and reflow' {
+        (Find-Control 'CellSize').Current.Name -ne $initialCell -and (Find-Control 'GridSize').Current.Name -ne $initialGrid
+    }
+    Invoke-Button 'ScrollTop'
+    $null = Wait-For 'preserved first line' { (Find-Control 'FirstRow').Current.Name -like '0001*' }
+    $null = Wait-For 'larger glyph pixels' { (Get-InkHeight $panel) -gt $ink }
+    $line = (Find-Control 'FirstRow').Current.Name
+    Resize-PlaygroundWindow -100 0
+    $null = Wait-For 'narrower soft-wrapped first line after resize' {
+        $new = (Find-Control 'FirstRow').Current.Name
+        $new -like '0001 wrapped*' -and $new.Length -lt $line.Length
+    }
+    $panel = Panel-Bounds
+    Invoke-Button 'VerticalSmallIncrease'
+    $null = Wait-For 'one physical row per arrow' { (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 1 / *' }
+    Invoke-Button 'VerticalSmallDecrease'
+    $null = Wait-For 'first row after arrow up' { (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 0 / *' }
+    Invoke-Button 'Release'
+    $null = Wait-For 'synchronized hold' { (Find-Control 'ScreenModes').Current.Name -like '*Hold on' }
+    $range = (Find-Control 'TerminalScrollBar').GetCurrentPattern([RangeValuePattern]::Pattern)
+    $expectedOffset = 2 * $range.Current.LargeChange + 2
+    Invoke-Button 'VerticalLargeIncrease'
+    Invoke-Button 'VerticalLargeIncrease'
+    Invoke-Button 'VerticalSmallIncrease'
+    Invoke-Button 'VerticalSmallIncrease'
+    $null = Wait-For 'page request during hold' { (Find-Control 'FirstRow').Current.Name -notlike '0001*' }
+    if ($range.Current.Value -ne 0) { throw 'Thumb moved ahead of the held frame.' }
+    Invoke-Button 'Release'
+    $null = Wait-For 'two pages plus two rows after release' {
+        (Find-Control 'ScrollInfo').Current.Name -like "Scroll $expectedOffset / *" -and $range.Current.Value -eq $expectedOffset
+    }
+    Invoke-Button 'ChangeFont'
+    $null = Wait-For 'missing font fallback' { (Find-Control 'Revisions').Current.Name -like '*Fallback' }
+    Invoke-Button 'ToggleBar'
+    $null = Wait-For 'collapsed scrollbar' { !(Find-Control 'TerminalScrollBar') }
+    Invoke-Button 'ToggleBar'
+    $null = Wait-For 'restored reserved column' { (Panel-Bounds).Width -eq $panel.Width }
+    Invoke-Button 'ResetSpecimen'
+    $replay = Assert-Specimen 4
+    Invoke-Button 'Palette'
+    $null = Wait-For 'first palette change after replay selects light' {
+        Read-PanelPixels $replay.Bounds { ($bitmap.GetPixel($left + 3 * $replay.CellWidth, $top).ToArgb() -band 0xffffff) -eq 0xa6d2f8 }
+    }
+    Invoke-Button 'ChangeFont'
+    $null = Wait-For 'first font change after replay selects Consolas' {
+        (Find-Control 'CellSize').Current.Name -ne $initialCell -and (Find-Control 'Revisions').Current.Name -like '*Requested font'
+    }
+    Write-Host 'Appearance, reflow, preset replay and held scrollbar gestures passed.'
+}
+
+function Assert-Snapshot([bool]$cold) {
+    $null = Wait-For 'partial prefix' { (Find-Control 'Phase').Current.Name -eq 'ReadingSnapshot' }
+    Invoke-Button 'NextChunk'
+    $null = Wait-For 'READY checkpoint' {
+        (Find-Control 'Phase').Current.Name -eq 'Ready' -and (Find-Control 'ScrollInfo').Current.Name -eq 'Not presented'
+    }
+    Invoke-Button 'NextChunk'
+    $null = Wait-For 'delayed history' {
+        (Find-Control 'Phase').Current.Name -eq 'Ready' -and (Find-Control 'Progress').Current.Name -match '· [1-9]\d* restored rows'
+    }
+    if ((Find-Control 'ProtocolReplies').Current.Name -or (Find-Control 'ScrollInfo').Current.Name -ne 'Not presented') {
+        throw 'Snapshot decode emitted a reply or presented prematurely.'
+    }
+    Invoke-Button 'NextChunk'
+    $null = Wait-For 'FINISH plus ordered live markers and exactly one reply' {
+        if ((Find-Control 'Phase').Current.Name -ne 'Live') { return }
+        $row = (Find-Control 'FirstRow').Current.Name
+        $reply = (Find-Control 'ProtocolReplies').Current.Name
+        if ($cold) {
+            $row -ceq '    ALT A B' -and $reply -ceq 'ESC[1;12R' -and
+                (Find-Control 'ScreenModes').Current.Name -like 'Alternate*Hold on' -and
+                (Find-Control 'ScrollInfo').Current.Name -eq 'Not presented'
+        } else {
+            $row -ceq 'READY  A B' -and $reply -ceq 'ESC[1;11R' -and (Find-Control 'ScrollInfo').Current.Name -like 'Scroll *'
+        }
+    }
+}
+
+function Read-Transition([string]$expected, [long]$notBefore = 0) {
+    $line = $camera.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+    Write-Verbose "WGC: $line"
+    if ($line -notmatch "^$expected (\d+)" -or [long]$Matches[1] -lt $notBefore) {
+        throw "Expected WGC transition '$expected' no earlier than $notBefore, got '$line'."
+    }
+}
+
+function Invoke-Captured([string]$id, [string]$expected) {
+    # SystemRelativeTime and QPC share the same monotonic origin (100 ns vs. counter ticks).
+    $start = [long]([Diagnostics.Stopwatch]::GetTimestamp() * 1e7 / [Diagnostics.Stopwatch]::Frequency)
+    Invoke-Button $id
+    Read-Transition $expected $start
+}
+
+function Assert-ColdCapture($layout) {
+    $dir = [IO.Directory]::CreateTempSubdirectory()
+    $camera = $null
+    try {
+        & "$PSScriptRoot/fixture/Build-TerminalCapture.cmd" $dir.FullName
+        if ($LASTEXITCODE) { throw 'WGC helper build failed.' }
+        $view = (Find-Control 'TerminalViewport').Current.BoundingRectangle
+        $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $dir.FullName 'TerminalCapture.exe'))
+        $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+        foreach ($value in @($hwnd, $app.Id, $view.Left, $view.Top, $view.Width, $view.Height,
+                $layout.Bounds.Width, $layout.CellWidth, $layout.CellHeight)) {
+            $start.ArgumentList.Add("$value")
+        }
+        $camera = [Diagnostics.Process]::Start($start)
+        Read-Transition 'baseline'
+        Invoke-Captured 'Cold' 'waiting'
+        Assert-Snapshot $true
+        Invoke-Captured 'Release' 'alternate'
+        $null = Wait-For 'non-scrollable alternate frame' {
+            (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 0 / 0 *' -and !(Find-Control 'TerminalScrollBar').Current.IsEnabled
+        }
+        Invoke-Captured 'ExitAlt' 'primary'
+        $null = Wait-For 'preserved primary scroll range' {
+            (Find-Control 'ScrollInfo').Current.Name -match '^Scroll (\d+) / (\d+)' -and
+                $Matches[1] -eq $Matches[2] -and [int]$Matches[2] -ge 2100
+        }
+        Invoke-Captured 'ScrollTop' 'top'
+        $null = Wait-For 'line 0001 at offset zero' {
+            (Find-Control 'FirstRow').Current.Name -like '0001 wrapped*' -and
+                (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 0 / *' -and
+                (Find-Control 'ProtocolReplies').Current.Name -ceq 'ESC[1;12R'
+        }
+        $camera.StandardInput.Close()
+        Read-Transition 'stopped'
+        if (!$camera.WaitForExit(5000) -or $camera.ExitCode) { throw 'Capture failed to exit cleanly.' }
+        Write-Host 'WGC: waiting → synchronized alternate → primary → line 0001, including the matching thumb.'
+    } finally {
+        if ($camera) {
+            if (!$camera.HasExited) { $camera.Kill(); $camera.WaitForExit() }
+            $camera.Dispose()
+        }
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    }
 }
 
 $app = Start-Process -FilePath (Get-Item -LiteralPath $Exe).FullName -PassThru
@@ -101,12 +305,7 @@ try {
     Assert-Pixels $layout
     Invoke-Button 'ResetSpecimen'
     $layout = Assert-Specimen 2
-    $window = SaveWindowRect $hwnd
-    WithPerMonitorDpi {
-        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, 0, 0, 0, ($window.Width + 100), ($window.Height + 60), 0x0006)) {
-            throw 'Could not resize the Playground.'
-        }
-    }
+    Resize-PlaygroundWindow 100 60
     $layout = Assert-Specimen 2 $layout.Grid
     Assert-Pixels $layout
     Invoke-Button 'ToggleHidden'
@@ -126,6 +325,10 @@ try {
     $null = Wait-For 'visible view' { (Find-Control 'ToggleHidden').Current.Name -ceq 'Hide terminal' }
     $layout = Assert-Specimen 3
     Assert-Pixels $layout
+    Assert-ColdCapture $layout
+    Assert-Appearance
+    Invoke-Button 'Incremental'
+    Assert-Snapshot $false
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) {
         throw 'Playground did not exit cleanly.'
     }

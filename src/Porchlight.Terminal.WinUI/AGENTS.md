@@ -3,6 +3,7 @@
 ## Stream and input
 
 - Detaching the [replacement view](../../docs/adr/0001-terminal-surface.md) stops delivery, not the session. Hidden and covered views still process VT and reply, but reject user input. Hidden views cannot claim grid size.
+- Claim one source explicitly. A repaint needs a commit, a snapshot needs FINISH, and neither overrides synchronized output. Disabling terminal input still permits scrolling.
 - Keep workers independent of XAML and UI progress. Host callbacks, presentation and teardown must run outside the stream lock so protocol replies can finish.
 
 ## Presentation
@@ -18,5 +19,6 @@
 
 ## WinUI composition
 
-- A loaded, visible, nonempty panel gets one UI-thread lease. Bind the borrowed DXGI swap chain to `SwapChainPanel` only after the first successful `Present`.
-- Cancel the pending tick and detach the panel before releasing the target. Retry device loss once on a fresh lease, not a new stream.
+- Reserve the scrollbar column before measurement. Open a lease only for an eligible frame. Update the bar and PresentedState from the successful draw, never a later emulator query.
+- Alternate two targets within each visible lease. Presenting to an already bound chain can reach the compositor before the XAML thumb. Bind the newly drawn chain in the same pass as the scrollbar update; the target owns the borrowed pointer.
+- Cancel the pending tick and detach the panel before releasing either target. Retry device loss once on a fresh lease, not a new stream.

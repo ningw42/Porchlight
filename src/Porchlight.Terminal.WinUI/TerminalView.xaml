@@ -3,5 +3,10 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     IsTabStop="True">
-    <SwapChainPanel x:Name="Panel" />
+    <Grid ColumnDefinitions="*,Auto">
+        <SwapChainPanel x:Name="Panel" />
+        <ScrollBar x:Name="VerticalScrollBar" Grid.Column="1" Orientation="Vertical" SmallChange="1" IndicatorMode="MouseIndicator"
+                   AutomationProperties.AutomationId="TerminalScrollBar" AutomationProperties.Name="Scrollback"
+                   Opacity="0" IsEnabled="False" IsHitTestVisible="False" IsTabStop="False" />
+    </Grid>
 </UserControl>
