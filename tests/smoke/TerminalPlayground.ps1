@@ -7,6 +7,21 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 if (!('PorchlightSmoke.PlaygroundWindow' -as [type])) {
     Add-Type -Namespace PorchlightSmoke -Name PlaygroundWindow -MemberDefinition @'
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+    public int size, flags;
+    public IntPtr active, focus, capture, menuOwner, moveSize, caret;
+    public int left, top, right, bottom;
+}
+[DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint id, ref GuiThreadInfo info);
+public static IntPtr FocusedWindow() {
+    var info = new GuiThreadInfo { size = Marshal.SizeOf<GuiThreadInfo>() };
+    return GetGUIThreadInfo(0, ref info) ? info.focus : IntPtr.Zero;
+}
+[DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr child);
+[DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
 '@
 }
@@ -22,20 +37,31 @@ function Find-Control([string]$id) {
     $root.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id))
 }
 
-function Wait-For([string]$description, [scriptblock]$probe) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+function Wait-For([string]$description, [scriptblock]$probe, [int]$seconds = 10) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
     do {
         if ($app.HasExited) { throw "Playground exited early: $($app.ExitCode)" }
+        if ($guardForeground) { Assert-ActiveWindow }
         $result = & $probe
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
+    if ($guardForeground) {
+        throw "Timed out waiting for $description. Phase: $((Find-Control 'Phase').Current.Name); first row: $((Find-Control 'FirstRow').Current.Name); $((Find-Control 'Traffic').Current.Name); $((Find-Control 'Progress').Current.Name)"
+    }
     throw "Timed out waiting for $description"
 }
 
-function Invoke-Button([string]$id) {
+function Assert-ActiveWindow {
     Assert-PlaygroundWindow
-    (Find-Control $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    if ([PorchlightSmoke.PlaygroundWindow]::GetForegroundWindow() -ne $hwnd) { throw 'Playground lost foreground.' }
+}
+
+function Invoke-Button([string]$id) {
+    $button = Find-Control $id
+    if ($button.Current.ProcessId -ne $app.Id) { throw "Missing Playground button: $id" }
+    Assert-ActiveWindow
+    $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }
 
 function Resize-PlaygroundWindow([int]$widthDelta, [int]$heightDelta) {
@@ -294,13 +320,154 @@ function Assert-ColdCapture($layout) {
     }
 }
 
+function Send-ProbeKey([char]$key) {
+    Assert-ActiveWindow
+    $terminal = Find-Control 'TerminalViewport'
+    if ($terminal.Current.ProcessId -ne $app.Id) { throw 'Missing terminal view.' }
+    if (!$terminal.Current.HasKeyboardFocus) { $terminal.SetFocus() }
+    $site = $root.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ClassNameProperty, 'InputSiteWindowClass'))
+    $child = [IntPtr]$site.Current.NativeWindowHandle
+    foreach ($modifier in 0x10,0x11,0x12,0x5B,0x5C) {
+        if ([PorchlightSmoke.PlaygroundWindow]::GetAsyncKeyState($modifier) -lt 0) { throw 'Release desktop modifiers.' }
+    }
+    # WM_CHAR is a single committed character, not a physical keyboard or layout simulation.
+    [uint32]$owner = 0
+    Assert-ActiveWindow
+    if (!$terminal.Current.HasKeyboardFocus -or $site.Current.ProcessId -ne $app.Id -or
+        [PorchlightSmoke.PlaygroundWindow]::FocusedWindow() -ne $child -or ![PorchlightSmoke.PlaygroundWindow]::IsChild($hwnd, $child) -or
+        ![PorchlightSmoke.PlaygroundWindow]::GetWindowThreadProcessId($child, [ref]$owner) -or $owner -ne $app.Id -or
+        ![PorchlightSmoke.PlaygroundWindow]::PostMessage($child, 0x102, [int]$key, 1)) {
+        throw "Cannot address $key to the focused Playground input site."
+    }
+}
+
+function Wait-Probe([string]$marker, [string]$traffic = '') {
+    $null = Wait-For $marker {
+        (Find-Control 'FirstRow').Current.Name -ceq $marker -and
+            (!$traffic -or (Find-Control 'Traffic').Current.Name -ceq $traffic)
+    }
+    Write-Verbose "Probe: $marker · $((Find-Control 'Traffic').Current.Name)"
+}
+
+function Start-Probe([switch]$Descendant) {
+    Invoke-Button 'StartProbe'
+    $null = Wait-For 'probe startup' { (Find-Control 'FirstRow').Current.Name -like 'READY *' }
+    $grid = (Find-Control 'GridSize').Current.Name
+    Wait-Probe "READY $($grid.Replace(' × ', 'x'))" 'Keyboard 0 · Paste 0 · Replies 0'
+    if ((Find-Control 'Progress').Current.Name -ne "ConPTY $grid · 0 resizes" -or
+        (Find-Control 'Release').Current.IsEnabled -or (Find-Control 'Alternate').Current.IsEnabled) {
+        throw 'Unexpected initial resize or specimen injection enabled.'
+    }
+    if ($Descendant) {
+        Send-ProbeKey d
+        $tree = Wait-For 'independent grandchild' {
+            $row = (Find-Control 'FirstRow').Current.Name
+            if ($row -cmatch '^TREE (\d+) (\d+) END$') { $row.Split(' ') }
+        }
+    }
+    # Pin process identities while live, including the headless console host.
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)")
+    $consoleHosts = 'conhost.exe', 'OpenConsole.exe'
+    $hosts = @($children | Where-Object Name -in $consoleHosts)
+    $roots = @($children | Where-Object Name -eq 'powershell.exe')
+    if (!$hosts.Count -or $roots.Count -ne 1) { throw 'Cannot identify the Playground console and probe.' }
+    $rootId = $roots[0].ProcessId
+    $members = @($hosts + $roots)
+    if ($Descendant) {
+        $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$rootId AND ProcessId=$($tree[2])"
+        if ($rootId -ne $tree[1] -or $child.Name -ne 'powershell.exe') { throw 'Probe tree changed.' }
+        $members += $child
+        $members += @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($child.ProcessId)" |
+            Where-Object Name -in $consoleHosts)
+    }
+    foreach ($member in $members) {
+        $process = Get-Process -Id $member.ProcessId
+        if (!$process.Handle -or $process.StartTime -lt $app.StartTime -or $process.HasExited) { throw 'Uncertain process identity.' }
+        $process
+    }
+}
+
+function Assert-Reaped($processes) {
+    foreach ($process in $processes) {
+        if (!$process.WaitForExit(5000)) { throw "Leaked $($process.ProcessName) PID $($process.Id)." }
+        $process.Dispose()
+    }
+}
+
+function Assert-LocalShell {
+    $processes = Start-Probe
+    Send-ProbeKey k
+    Wait-Probe 'KEY k' 'Keyboard 1 · Paste 0 · Replies 5'
+    Invoke-Button 'PasteSample'
+    Wait-Probe 'PASTE plain' 'Keyboard 1 · Paste 10 · Replies 5'
+    Invoke-Button 'PasteSample'
+    Wait-Probe 'PASTE bracketed' 'Keyboard 1 · Paste 32 · Replies 5'
+    $grid = (Find-Control 'GridSize').Current.Name
+    $history = (Find-Control 'ScrollInfo').Current.Name
+    $cursor = (Find-Control 'CursorPosition').Current.Name
+    Send-ProbeKey a
+    Wait-Probe "ALT $($grid.Replace(' × ', 'x'))"
+    $null = Wait-For 'alternate screen' {
+        (Find-Control 'ScreenModes').Current.Name -like 'Alternate*' -and (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 0 / 0 *'
+    }
+    Resize-PlaygroundWindow 90 0
+    $larger = Wait-For 'ConPTY resize' {
+        $size = (Find-Control 'GridSize').Current.Name
+        if ($size -ne $grid -and (Find-Control 'Progress').Current.Name -like "ConPTY $size · *") { $size }
+    }
+    Send-ProbeKey r
+    Wait-Probe "RESIZED $($larger.Replace(' × ', 'x'))"
+    Send-ProbeKey b
+    Wait-Probe 'PASTE bracketed'
+    $null = Wait-For 'original primary, cursor and history' {
+        (Find-Control 'ScreenModes').Current.Name -like 'Primary*' -and
+            (Find-Control 'RowPreview').Current.Name -ceq 'PRIMARY sentinel' -and
+            (Find-Control 'CursorPosition').Current.Name -eq $cursor -and (Find-Control 'ScrollInfo').Current.Name -eq $history
+    }
+    Send-ProbeKey q
+    Wait-Probe 'DONE' 'Keyboard 5 · Paste 32 · Replies 5'
+    $null = Wait-For 'ended shell' {
+        (Find-Control 'Phase').Current.Name -eq 'Ended' -and (Find-Control 'Progress').Current.Name -eq 'Exited 23'
+    }
+    Assert-Reaped $processes
+    Invoke-Button 'ScrollTop'
+    Wait-Probe '0001 history'
+    Invoke-Button 'ScrollBottom'
+    Wait-Probe 'DONE'
+    Write-Host 'ConPTY typing, automatic reply, plain/bracketed paste, TUI resize, primary return and scrollable exit passed.'
+
+    $processes = Start-Probe -Descendant
+    Invoke-Button 'CloseShell'
+    $null = Wait-For 'specimen after pane close' { (Find-Control 'RowPreview').Current.Name -ceq 'Hello, 界!' }
+    Assert-Reaped $processes
+    Write-Host 'Pane teardown reaped probe, independent descendant and console host.'
+}
+
+$guardForeground = $false
 $app = Start-Process -FilePath (Get-Item -LiteralPath $Exe).FullName -PassThru
 try {
     $hwnd = Wait-For 'Playground window' {
         $app.Refresh()
         if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle }
     }
+    Assert-PlaygroundWindow
     $root = [AutomationElement]::FromHandle($hwnd)
+    # Request activation only for the freshly launched, verified fixture. Never
+    # reclaim focus if the user switches away during the run.
+    Assert-PlaygroundWindow
+    if ([PorchlightSmoke.PlaygroundWindow]::GetForegroundWindow() -ne $hwnd) {
+        $target = Wait-For 'Playground activation target' { Find-Control 'ResetSpecimen' }
+        Assert-PlaygroundWindow
+        if ($target.Current.ProcessId -ne $app.Id) { throw 'Uncertain activation target.' }
+        $target.SetFocus()
+        Assert-PlaygroundWindow
+        [void][PorchlightSmoke.PlaygroundWindow]::SetForegroundWindow($hwnd)
+        $null = Wait-For 'Playground activation' {
+            Assert-PlaygroundWindow
+            [PorchlightSmoke.PlaygroundWindow]::GetForegroundWindow() -eq $hwnd
+        } 30
+    }
+    $guardForeground = $true
     $layout = Assert-Specimen 1
     Assert-Pixels $layout
     Invoke-Button 'ResetSpecimen'
@@ -329,10 +496,14 @@ try {
     Assert-Appearance
     Invoke-Button 'Incremental'
     Assert-Snapshot $false
+    Assert-LocalShell
+    $processes = Start-Probe -Descendant
+    Assert-ActiveWindow
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) {
         throw 'Playground did not exit cleanly.'
     }
-    Write-Host 'Playground exited cleanly.'
+    Assert-Reaped $processes
+    Write-Host 'Playground exited cleanly with no remaining probe or console host.'
 } finally {
     if (!$app.HasExited) { $app.Kill() }
     $app.Dispose()

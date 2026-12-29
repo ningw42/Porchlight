@@ -1,0 +1,103 @@
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Terminal.Playground;
+
+namespace Porchlight.Terminal.WinUI.Tests;
+
+[TestClass]
+public class ConPtyTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
+
+    [TestMethod]
+    [DataRow(40000, 80, typeof(ArgumentOutOfRangeException))]
+    [DataRow(24, 40000, typeof(ArgumentOutOfRangeException))]
+    [DataRow(24, 80, typeof(System.ComponentModel.Win32Exception))]
+    public async Task InvalidSizeOrFailedLaunchRetiresTheBinding(int rows, int columns, Type expectedError)
+    {
+        using var surface = new SurfaceController(_ => { });
+        await using var session = surface.Connect(TerminalStreamKind.Empty, (_, binding) =>
+            new LocalShellSession(new(rows, columns), binding, () => $"{Guid.NewGuid():N}.exe"));
+        var result = await session.Completion.WaitAsync(Limit);
+        Assert.AreEqual(LocalShellExitKind.Faulted, result.Kind);
+        Assert.IsInstanceOfType(result.Error, expectedError);
+        Assert.AreEqual(TerminalPhase.Ended, surface.State.Phase);
+    }
+
+    [TestMethod]
+    public async Task StopReapsRootAndIndependentDescendant()
+    {
+        using var surface = new SurfaceController(_ => { });
+        await using var session = surface.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, ShellCommand.Probe));
+        var grid = surface.State.GridSize;
+        WaitForRow(surface, session, $"READY {grid.Columns}x{grid.Rows}");
+        session.SendUserInput("d"u8, TerminalUserInputKind.Keyboard);
+        int rootId = 0, childId = 0;
+        Assert.IsTrue(SpinWait.SpinUntil(() =>
+            surface.ReadViewportRow(0).Split(' ') is ["TREE", var parent, var descendant, "END"] &&
+            int.TryParse(parent, out rootId) && int.TryParse(descendant, out childId), Limit));
+        using var root = System.Diagnostics.Process.GetProcessById(rootId);
+        using var child = System.Diagnostics.Process.GetProcessById(childId);
+        Assert.IsFalse(root.HasExited || child.HasExited);
+        await session.DisposeAsync().AsTask().WaitAsync(Limit);
+        Assert.AreEqual(LocalShellExitKind.Stopped, (await session.Completion).Kind);
+        Assert.IsTrue(root.HasExited && child.HasExited, "Disposal must join the job tree.");
+    }
+
+    [TestMethod]
+    public async Task ProbeRoundTripsEncodedInputResizeAndAlternateScreenBeforeNaturalExit()
+    {
+        using var surface = new SurfaceController(_ => { });
+        surface.InputMode = TerminalInputMode.Vt;
+        surface.HasFocus = surface.IsWindowActive = true;
+        surface.SetViewport(new(800, 480, 1, 1));
+        var grid = surface.State.GridSize;
+        await using var session = surface.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, ShellCommand.Probe));
+        WaitForRow(surface, session, $"READY {grid.Columns}x{grid.Rows}");
+        Assert.IsTrue(surface.CharacterReceived('k', 0));
+        WaitForRow(surface, session, "KEY k");
+        Assert.AreEqual(5L, session.Telemetry.ReplyBytes);
+        Assert.AreEqual(1L, session.Telemetry.KeyboardBytes);
+        Assert.IsTrue(surface.TryPaste("Porchlight"));
+        WaitForRow(surface, session, "PASTE plain");
+        Assert.AreEqual(10L, session.Telemetry.PasteBytes);
+        Assert.IsTrue(surface.TryPaste("Porchlight"));
+        WaitForRow(surface, session, "PASTE bracketed");
+        Assert.AreEqual(32L, session.Telemetry.PasteBytes);
+        Assert.AreEqual(5L, session.Telemetry.ReplyBytes);
+        Assert.IsTrue(surface.CharacterReceived('a', 0));
+        WaitForRow(surface, session, $"ALT {grid.Columns}x{grid.Rows}");
+        Assert.AreEqual(TerminalActiveScreen.Alternate, surface.State.ActiveScreen);
+        surface.SetViewport(new(900, 480, 1, 1));
+        var larger = surface.State.GridSize;
+        Assert.AreNotEqual(grid, larger);
+        Assert.IsTrue(SpinWait.SpinUntil(() => session.Telemetry.LastGridSize == larger, Limit));
+        Assert.IsTrue(surface.CharacterReceived('r', 0));
+        WaitForRow(surface, session, $"RESIZED {larger.Columns}x{larger.Rows}");
+        Assert.IsTrue(surface.CharacterReceived('b', 0));
+        WaitForRow(surface, session, "PASTE bracketed");
+        Assert.AreEqual(TerminalActiveScreen.Primary, surface.State.ActiveScreen);
+        Assert.AreEqual("PRIMARY sentinel", surface.ReadViewportRow(2));
+        Assert.IsTrue(surface.CharacterReceived('q', 0));
+        Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 23), await session.Completion.WaitAsync(Limit));
+        Assert.AreEqual(TerminalPhase.Ended, surface.State.Phase);
+        Assert.AreEqual("DONE", surface.ReadViewportRow(0));
+        surface.ScrollToTop();
+        Assert.AreEqual("0001 history", surface.ReadViewportRow(0));
+    }
+
+    private static void WaitForRow(SurfaceController surface, LocalShellSession session, string expected)
+    {
+        // Keep the test on the controller's UI thread until the last input.
+        var until = DateTime.UtcNow + Limit;
+        while (DateTime.UtcNow < until && !session.Completion.IsCompleted)
+        {
+            if (surface.ReadViewportRow(0) == expected) return;
+            Thread.Sleep(15);
+        }
+        var rows = Enumerable.Range(0, surface.State.GridSize.Rows).Select(surface.ReadViewportRow);
+        Assert.Fail($"Expected {expected}; {session.Telemetry}; {surface.State}; " +
+            (session.Completion.IsCompleted ? session.Completion.Result.ToString() : "running") + "\n" + string.Join("\n", rows));
+    }
+}

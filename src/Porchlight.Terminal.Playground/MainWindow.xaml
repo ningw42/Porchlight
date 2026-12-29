@@ -11,24 +11,28 @@
             <SolidColorBrush x:Key="ScrollBarThumbBackground" Color="#ED32C7" />
             <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#ED32C7" />
         </Grid.Resources>
-        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
-            <TextBlock Text="Terminal Playground" Style="{ThemeResource TitleTextBlockStyle}" VerticalAlignment="Center" />
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button AutomationProperties.AutomationId="StartShell" Content="Local shell" Click="StartShell" />
+                <Button AutomationProperties.AutomationId="StartProbe" Content="TUI probe" Click="StartProbe" />
+                <Button x:Name="CloseShell" AutomationProperties.AutomationId="CloseShell" Content="Close shell" Click="StartSpecimen" IsEnabled="False" />
+            </StackPanel>
             <Button Grid.Column="1" x:Name="PasteSample" AutomationProperties.AutomationId="PasteSample"
                     Content="Paste sample" Click="PasteFixedText" />
             <Button Grid.Column="2" x:Name="ToggleHidden" AutomationProperties.AutomationId="ToggleHidden"
                     Content="Hide terminal" Click="ToggleVisibility" />
             <Button Grid.Column="3" AutomationProperties.AutomationId="ResetSpecimen" Content="Reset and replay"
-                    Style="{ThemeResource AccentButtonStyle}" Click="Replay" />
+                    Style="{ThemeResource AccentButtonStyle}" Click="StartSpecimen" />
         </Grid>
         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
-            <Button AutomationProperties.AutomationId="AppearanceSample" Content="Appearance" Click="ShowAppearance" />
-            <Button AutomationProperties.AutomationId="ChangeFont" Content="Font" Click="ChangeFont" />
-            <Button AutomationProperties.AutomationId="Palette" Content="Palette" Click="ChangePalette" />
-            <Button AutomationProperties.AutomationId="ChangeCursor" Content="Cursor" Click="ChangeCursor" />
+            <Button AutomationProperties.AutomationId="AppearanceSample" Content="Appearance" Click="StartAppearance" />
+            <Button x:Name="ChangeFontButton" AutomationProperties.AutomationId="ChangeFont" Content="Font" Click="ChangeFont" />
+            <Button x:Name="PaletteButton" AutomationProperties.AutomationId="Palette" Content="Palette" Click="ChangePalette" />
+            <Button x:Name="ChangeCursorButton" AutomationProperties.AutomationId="ChangeCursor" Content="Cursor" Click="ChangeCursor" />
             <Button AutomationProperties.AutomationId="ToggleBar" Content="Scrollbar" Click="ToggleBar" />
-            <Button AutomationProperties.AutomationId="ScrollTop" Content="Top" Click="ScrollTop" />
-            <Button AutomationProperties.AutomationId="ScrollBottom" Content="Bottom" Click="ScrollBottom" />
-            <Button AutomationProperties.AutomationId="Alternate" Content="Alternate" Click="ToggleAlternate" />
+            <Button x:Name="ScrollTopButton" AutomationProperties.AutomationId="ScrollTop" Content="Top" Click="ScrollTop" />
+            <Button x:Name="ScrollBottomButton" AutomationProperties.AutomationId="ScrollBottom" Content="Bottom" Click="ScrollBottom" />
+            <Button x:Name="Alternate" AutomationProperties.AutomationId="Alternate" Content="Alternate" Click="ToggleAlternate" />
         </StackPanel>
         <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
             <Button AutomationProperties.AutomationId="Incremental" Content="Snapshot" Click="StartIncremental" />

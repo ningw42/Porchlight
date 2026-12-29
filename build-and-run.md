@@ -39,6 +39,8 @@ Build the standalone replacement [terminal view and surface](docs/adr/0001-termi
 
 Click the initial specimen to type. Watch the keyboard, paste and reply byte counts; the specimen does not echo input. **Paste sample** sends fixed text without touching the clipboard. Ctrl+V and Ctrl+Shift+V request clipboard text from the Playground.
 
+**Local shell** starts PowerShell 7, Windows PowerShell or Command Prompt, in that order of availability. Type `exit` to leave the final screen scrollable. **Close shell**, changing specimens or closing the window stops the local process tree. **TUI probe** runs the [deterministic console check](tests/TESTING.md#terminal-foundation).
+
 Choose **Appearance** to try the font, palette, cursor and scrollbar controls on numbered history. **Snapshot** and **Cold attach** mount a fresh view. Press **Next chunk** three times to inspect READY, partial history and FINISH with live output. For cold attachment, press **Release sync** to reveal the alternate screen, then **Exit alternate** and **Top** to inspect line 0001.
 
 ```powershell
