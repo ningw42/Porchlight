@@ -140,18 +140,18 @@ void __cdecl pt_target_destroy(pt_target** target)
 pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, uint32_t flags, pt_frame* out)
 {
     if (out) *out = {};
-    if (!target || !surface || !out || (flags & ~PT_DRAW_FORCE)) return PT_INVALID_ARG;
+    if (!target || !surface || !out || (flags & ~(PT_DRAW_FORCE | PT_DRAW_INSPECT))) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lease(target->mutex);
         // A lease never switches generations, even on a forced draw.
         target->checkGeneration(out);
-        RenderSnapshot snapshot(surface, target->kind, flags & PT_DRAW_FORCE ? FrameStamp{} : target->displayed, *out);
+        RenderSnapshot snapshot(surface, target->kind, flags, target->displayed, *out);
         // A sibling may have invalidated the generation while we waited
         // for the surface, including on a held or unchanged frame.
         target->checkGeneration(out);
         if (!snapshot.render) return;
         target->draw(snapshot, *out);
-        check(ghostty_render_state_clean(snapshot.render));
+        if (!snapshot.checkpoint) check(ghostty_render_state_clean(snapshot.render));
         if (target->chain && !target->submitted) {
             out->bind_swap_chain = target->chain.Get();
             target->submitted = true;

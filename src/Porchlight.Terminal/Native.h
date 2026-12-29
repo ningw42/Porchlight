@@ -5,6 +5,8 @@
 #include <ghostty/vt/render.h>
 #include <mutex>
 
+struct Checkpoint;
+
 struct FrameStamp {
     uint64_t surfaceId{}, revision{};
     bool operator==(const FrameStamp&) const = default;
@@ -13,12 +15,13 @@ struct FrameStamp {
 // Keeps Ghostty's render state stable through submission, not the VT stream.
 struct RenderSnapshot {
     std::unique_lock<std::mutex> rendering;
+    std::shared_ptr<const Checkpoint> checkpoint;
     FrameStamp stamp;
     GhosttyRenderState render{}; // null for held and unchanged frames
     CellGeometry geometry{};
     bool focused{};
 
-    RenderSnapshot(pt_surface* surface, uint32_t kind, FrameStamp displayed, pt_frame& frame);
+    RenderSnapshot(pt_surface* surface, uint32_t kind, uint32_t flags, FrameStamp displayed, pt_frame& frame);
 };
 
 inline void check(GhosttyResult result)

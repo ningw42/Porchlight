@@ -24,6 +24,7 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         this.measureViewport = measureViewport;
         Check(Create(null, out var value));
         SetHandle(value);
+        Check(Begin(this, SourceKind.Empty, out _));
     }
 
     protected override bool ReleaseHandle()

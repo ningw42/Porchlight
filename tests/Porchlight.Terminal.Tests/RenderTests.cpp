@@ -40,7 +40,7 @@ namespace {
         {
             pt_appearance appearance{.default_cursor_style = cursor};
             pt_config config{16, 4, &appearance};
-            assert(pt_surface_create(&config, &s) == PT_OK);
+            s = openSurface(&config);
             assert(pt_target_create(PT_TARGET_OFFSCREEN, driver, &target) == PT_OK);
         }
 
@@ -327,7 +327,7 @@ namespace {
         pt_surface* s;
         pt_target* target;
         pt_frame frame;
-        assert(pt_surface_create(nullptr, &s) == PT_OK);
+        s = openSurface();
         assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &target) == PT_OK);
         assert(pt_target_draw(target, s, 0, &frame) == PT_INVALID_ARG);
         pt_viewport vp{400, 180, 1.25f, 2};

@@ -125,6 +125,9 @@ internal static unsafe partial class NativeMethods
     // The generated SafeHandle marshaller brackets every call with
     // DangerousAddRef/DangerousRelease, including exceptions and sizing calls.
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_begin")]
+    internal static partial Status Begin(SurfaceHandle surface, SourceKind kind, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_get_state")]
     internal static partial Status GetState(SurfaceHandle surface, out Snapshot state);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

@@ -95,7 +95,7 @@ typedef struct pt_viewport {
 
 enum { PT_TARGET_COMPOSITION, PT_TARGET_OFFSCREEN };
 enum { PT_DRIVER_AUTO, PT_DRIVER_WARP };
-// INSPECT and WAITING reserve the snapshot ABI; only FORCE is accepted for now.
+// INSPECT allows offscreen READY draws only. Neither flag bypasses synchronized output.
 enum { PT_DRAW_FORCE = 1, PT_DRAW_INSPECT = 2 };
 enum { PT_FRAME_UNCHANGED, PT_FRAME_DRAWN, PT_FRAME_HELD, PT_FRAME_WAITING };
 
@@ -125,6 +125,17 @@ PT_API pt_status __cdecl pt_surface_set_focused(pt_surface* surface, uint8_t foc
 typedef struct pt_write_result {
     size_t reply_len, reply_remaining;
 } pt_write_result;
+
+// Probe with NULL/0 for total_len. On success ready_len is the exact READY prefix.
+PT_API pt_status __cdecl pt_snapshot_from_vt(const pt_config* config, const uint8_t* vt, size_t vt_len,
+    uint8_t* out_buf, size_t cap, pt_snapshot_info* out);
+
+// Claim once before writing. A repaint stays hidden until committed.
+PT_API pt_status __cdecl pt_surface_begin(pt_surface* surface, uint32_t source_kind, pt_changed_flags* changed);
+PT_API pt_status __cdecl pt_surface_commit_initial_vt(pt_surface* surface, pt_changed_flags* changed);
+// EOF faults an incomplete snapshot. CANCEL may interrupt an active write;
+// join all callers before destroying the handle.
+PT_API pt_status __cdecl pt_surface_end(pt_surface* surface, uint32_t reason, pt_changed_flags* changed);
 
 // Accept bytes synchronously. NULL out discards new replies; otherwise drain
 // reply_remaining before yielding the stream. Retire on PT_FAULTED, never retry.
