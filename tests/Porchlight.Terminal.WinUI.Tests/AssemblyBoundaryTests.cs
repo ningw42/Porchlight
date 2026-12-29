@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -17,6 +18,16 @@ public class AssemblyBoundaryTests
     {
         var root = Assembly.Load(assembly);
         foreach (var reference in root.GetReferencedAssemblies()) AssertAllowed(reference.Name!);
+
+        using var image = new PEReader(File.OpenRead(root.Location));
+        var metadata = image.GetMetadataReader();
+        foreach (var method in metadata.MethodDefinitions)
+        {
+            var import = metadata.GetMethodDefinition(method).GetImport();
+            if (import.Module.IsNil) continue;
+            var library = metadata.GetString(metadata.GetModuleReference(import.Module).Name);
+            Assert.IsFalse(library.Contains("ghostty", StringComparison.OrdinalIgnoreCase), library);
+        }
 
         // Follow the resolved runtime graph too: unused project references and
         // transitive packages may not appear in the compiler's assembly refs.
@@ -71,9 +82,13 @@ public class AssemblyBoundaryTests
     [TestMethod]
     public void StreamAndDrawOrdinalsMatchAbiV3()
     {
-        Assert.AreEqual(0u, (uint)SourceKind.Empty);
-        Assert.AreEqual(1u, (uint)SourceKind.VtRepaint);
-        Assert.AreEqual(2u, (uint)SourceKind.Snapshot);
+        Assert.AreEqual(0u, (uint)TerminalStreamKind.Empty);
+        Assert.AreEqual(1u, (uint)TerminalStreamKind.VtRepaint);
+        Assert.AreEqual(2u, (uint)TerminalStreamKind.Snapshot);
+        Assert.AreEqual(3u, (uint)TerminalPhase.Ready);
+        Assert.AreEqual(4u, (uint)TerminalPhase.Live);
+        Assert.AreEqual(6u, (uint)TerminalPhase.Cancelled);
+        CollectionAssert.AreEqual(new byte[] { 0, 1, 2, 3 }, Enum.GetValues<TerminalCursorStyle>().Select(x => (byte)x).ToArray());
         Assert.AreEqual(0u, (uint)EndReason.Eof);
         Assert.AreEqual(1u, (uint)EndReason.Cancel);
         Assert.AreEqual(1u, DrawForce);
@@ -93,7 +108,9 @@ public class AssemblyBoundaryTests
                 Assert.AreEqual(offset, Marshal.OffsetOf<T>(field).ToInt32(), $"{typeof(T).Name}.{field}");
         }
 
-        Layout<Rgb>(3, ("R", 0), ("G", 1), ("B", 2));
+        Layout<TerminalRgb>(3);
+        TerminalRgb rgb = new(12, 34, 56);
+        Assert.IsTrue(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref rgb, 1)).SequenceEqual(new byte[] { 12, 34, 56 }));
         Layout<Appearance>(56, ("FontFamilyUtf8", 0), ("FontFamilyLength", 8), ("Palette", 16), ("FontSizeDip", 24),
             ("ScrollbackRows", 28), ("FontWeight", 32), ("PaletteCount", 34), ("DefaultCursorStyle", 36),
             ("DisableScrollback", 37), ("CustomColors", 38), ("Reserved0", 39), ("Foreground", 40), ("Reserved1", 43),
@@ -135,6 +152,11 @@ public class AssemblyBoundaryTests
     private static void AssertAllowed(string name)
     {
         Assert.IsFalse(name is "Porchlight" or "Porchlight.App" or "Porchlight.Core" or "XamlToolkit.WinUI.Terminal"
+            || name.Contains("Win2D", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Microsoft.Graphics.Canvas", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Herdr", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Rex", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Porchlight.Rex", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("Porchlight.Multiplexer", StringComparison.OrdinalIgnoreCase), name);
     }
 }

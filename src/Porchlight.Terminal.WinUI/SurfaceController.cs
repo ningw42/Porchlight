@@ -2,7 +2,7 @@ namespace Porchlight.Terminal.WinUI;
 
 internal sealed partial class SurfaceController : IDisposable
 {
-    private enum Source { Unclaimed, Direct, Opening, OpeningDetached, Attached, Detached, OpenFailed }
+    private enum Source { Unclaimed, Opening, OpeningDetached, Attached, Detached, OpenFailed }
 
     private readonly Action<Action> post;
     private readonly SurfaceHandle surface;
@@ -15,17 +15,21 @@ internal sealed partial class SurfaceController : IDisposable
     private Viewport? viewport;
     private volatile bool disposed;
     private Source source;
+    // Ended alone does not distinguish a committed repaint from EOF during priming.
+    private volatile bool priming;
     private volatile bool faulted;
     private int streamThread;
     private ITerminalByteSink? sink;
 
     internal SurfaceController(Action<Action> post, IPresentation? presentation = null,
-        SurfaceHandle.MeasureViewport? measureViewport = null)
+        SurfaceHandle.MeasureViewport? measureViewport = null, SurfaceHandle.MeasureAppearance? measureAppearance = null)
     {
         this.post = post;
         this.presentation = presentation;
-        surface = new SurfaceHandle(Fault, measureViewport ?? NativeMethods.SetViewport);
+        surface = new SurfaceHandle(Fault, measureViewport ?? NativeMethods.SetViewport,
+            measureAppearance ?? NativeMethods.SetAppearance);
         surface.SetFocused(false);
+        if (presentation is not null) presentation.ScrollRequested += OnScrollRequested;
     }
 
     internal event EventHandler? StateChanged;
@@ -53,30 +57,36 @@ internal sealed partial class SurfaceController : IDisposable
         }
     }
 
-    internal void Write(ReadOnlySpan<byte> bytes)
+    internal ITerminalViewBinding OpenReadOnly(TerminalStreamKind kind = TerminalStreamKind.VtRepaint)
     {
         lock (gate)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            ThrowIfFaulted();
-            if (source is not (Source.Unclaimed or Source.Direct))
-                throw new InvalidOperationException("Use the connected binding.");
-            if (bytes.IsEmpty) return;
-            source = Source.Direct;
-            surface.Write(bytes, default, out var changed);
+            var changed = Claim(kind);
+            source = Source.Attached;
             Changed(changed);
+            return new Binding(this);
         }
     }
 
-    internal T Connect<T>(Func<TerminalState, ITerminalViewBinding, T> open) where T : class, ITerminalByteSink
+    private ChangedFlags Claim(TerminalStreamKind kind)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ThrowIfFaulted();
+        if (source != Source.Unclaimed) throw new InvalidOperationException("The terminal already has a byte source.");
+        var changed = surface.Begin(kind);
+        priming = kind == TerminalStreamKind.VtRepaint;
+        return changed;
+    }
+
+    internal T Connect<T>(TerminalStreamKind kind, Func<TerminalState, ITerminalViewBinding, T> open)
+        where T : class, ITerminalByteSink
+    {
+        ArgumentNullException.ThrowIfNull(open);
         TerminalState initial;
+        ChangedFlags changed;
         lock (gate)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            ArgumentNullException.ThrowIfNull(open);
-            ThrowIfFaulted();
-            if (source != Source.Unclaimed) throw new InvalidOperationException("The terminal already has a byte source.");
+            changed = Claim(kind);
             initial = surface.State;
             source = Source.Opening;
             streamThread = Environment.CurrentManagedThreadId;
@@ -95,15 +105,14 @@ internal sealed partial class SurfaceController : IDisposable
                     sink = result;
                     source = Source.Attached;
                 }
+                Changed(changed);
             }
         }
         catch
         {
-            lock (gate)
-            {
-                source = Source.OpenFailed;
-                Fault();
-            }
+            Detach();
+            lock (gate) source = Source.OpenFailed;
+            Fault();
             throw;
         }
         finally { ReleaseStream(); }
@@ -111,58 +120,85 @@ internal sealed partial class SurfaceController : IDisposable
         return result;
     }
 
+    private enum Operation { Write, Commit, Complete, Reset }
+
     private sealed class Binding(SurfaceController owner) : ITerminalViewBinding
     {
-        public void WriteVt(ReadOnlySpan<byte> bytes) => owner.Accept(bytes, false);
-        public void Reset() => owner.Accept(default, true);
+        public void Write(ReadOnlySpan<byte> bytes) => owner.Accept(Operation.Write, bytes);
+        public void CommitInitialVt() => owner.Accept(Operation.Commit);
+        public void Complete() => owner.Accept(Operation.Complete);
+        public void Reset() => owner.Accept(Operation.Reset);
         public void Dispose() => owner.Detach();
     }
 
-    private void Accept(ReadOnlySpan<byte> bytes, bool reset)
+    private void Accept(Operation operation, ReadOnlySpan<byte> bytes = default)
     {
-        // Reserve the stream across all drains, but release the gate before
-        // calling the host. State reads and teardown never wait on host code.
+        // Reserve delivery through the last synchronous reply. Pin across the gap
+        // between dropping gate and entering each generated SafeHandle marshaller.
+        ITerminalByteSink? target;
+        bool pinned = false;
         lock (gate)
         {
             WaitForStream();
             if (source == Source.Detached) return;
             ThrowIfFaulted();
+            surface.DangerousAddRef(ref pinned);
             streamThread = Environment.CurrentManagedThreadId;
+            target = sink;
         }
         try
         {
-            Span<byte> replies = stackalloc byte[256];
-            bool drain = false;
-            do
+            Span<byte> replies = target is null ? default : stackalloc byte[256];
+            SurfaceHandle.WriteResult result = default;
+            ChangedFlags changed;
+            try
             {
-                SurfaceHandle.WriteResult result;
-                ITerminalByteSink target;
-                lock (gate)
+                switch (operation)
                 {
-                    if (source == Source.Detached) return;
-                    if (reset)
-                    {
-                        Changed(surface.Reset());
-                        return;
-                    }
-                    target = sink!;
-                    if (drain) result = surface.Drain(replies);
-                    else
-                    {
-                        result = surface.Write(bytes, replies, out var changed);
-                        Changed(changed);
-                    }
+                    case Operation.Commit:
+                        changed = surface.CommitInitialVt();
+                        priming = false;
+                        break;
+                    case Operation.Complete:
+                        changed = surface.End(NativeMethods.EndReason.Eof);
+                        break;
+                    case Operation.Reset:
+                        changed = surface.Reset();
+                        if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
+                        break;
+                    default:
+                        result = surface.Write(bytes, replies, out changed);
+                        break;
                 }
-                if (result.Length != 0) target.SendProtocolReply(replies[..(int)result.Length]);
-                drain = result.Remaining != 0;
-            } while (drain);
+            }
+            catch (InvalidOperationException) when (IsDetached())
+            {
+                // Cancellation can win just before native entry or interrupt a restore.
+                return;
+            }
+            lock (gate) Changed(changed);
+            while (result.Length != 0 && !IsDetached())
+            {
+                try { target!.SendProtocolReply(replies[..(int)result.Length]); }
+                catch
+                {
+                    Fault();
+                    throw;
+                }
+                if (result.Remaining == 0) break;
+                result = surface.Drain(replies);
+            }
         }
-        catch
+        finally
         {
-            lock (gate) Fault();
-            throw;
+            surface.DangerousRelease();
+            ReleaseStream();
         }
-        finally { ReleaseStream(); }
+    }
+
+    private bool IsDetached()
+    {
+        lock (gate) return source == Source.Detached;
     }
 
     private void ReleaseStream()
@@ -184,16 +220,47 @@ internal sealed partial class SurfaceController : IDisposable
         }
     }
 
-    internal void Reset()
+    private void OnScrollRequested(ulong firstRow)
+    {
+        if (disposed || faulted || PresentedState is null || !IsInputEnabled) return;
+        try { ScrollTo(firstRow); }
+        catch (InvalidOperationException) when (faulted) { } // A writer retired the stream before the UI teardown ran.
+    }
+
+    internal void ScrollTo(ulong firstRow)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            WaitForStream();
-            ObjectDisposedException.ThrowIf(disposed, this);
             ThrowIfFaulted();
-            Changed(surface.Reset());
+            Changed(surface.ScrollTo(firstRow));
         }
+    }
+
+    internal void ScrollToTop() => ScrollTo(0);
+    internal void ScrollToBottom() => ScrollTo(ulong.MaxValue);
+    internal void ScrollBy(long delta)
+    {
+        var bar = State.Scrollbar;
+        var row = (Int128)bar.Offset + delta;
+        ScrollTo(row <= 0 ? 0 : row >= bar.Maximum ? ulong.MaxValue : (ulong)row);
+    }
+
+    internal TerminalAppearance Appearance { get; private set; } = new();
+
+    internal bool TrySetAppearance(TerminalAppearance appearance)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ThrowIfFaulted();
+        if (!surface.TrySetAppearance(appearance, out var result))
+        {
+            PresentationFailed?.Invoke(this, new(false, result.GraphicsHR));
+            return false;
+        }
+        Appearance = appearance;
+        lock (gate) Changed(result.Changed);
+        ReportViewState();
+        return true;
     }
 
     internal void SetViewport(Viewport? viewport)
@@ -212,7 +279,7 @@ internal sealed partial class SurfaceController : IDisposable
             }
             this.viewport = measurementFailure.HasValue ? null : viewport;
         }
-        UpdatePresentation();
+        UpdatePresentation(layoutChanged: true);
         if (measurementFailure is int hr)
         {
             PresentationFailed?.Invoke(this, new(false, hr));
@@ -221,7 +288,7 @@ internal sealed partial class SurfaceController : IDisposable
         ReportViewState();
     }
 
-    internal TerminalInputMode InputMode { get; set; } = TerminalInputMode.Vt;
+    internal TerminalInputMode InputMode { get; set; } = TerminalInputMode.Disabled;
     internal bool IsHidden
     {
         get;
@@ -259,7 +326,8 @@ internal sealed partial class SurfaceController : IDisposable
                 // A collapsed panel has no current measurement until the reveal layout settles.
                 bool visible = !IsHidden && (presentation is null || viewport is not null);
                 var state = surface.State;
-                if (visible && state.CellSize != reportedCell)
+                if (state.Phase is TerminalPhase.ReadingSnapshot or TerminalPhase.Ready) return;
+                if (visible && state.IsMeasured && state.CellSize != reportedCell)
                 {
                     var cell = reportedCell = state.CellSize;
                     notify = () => target.OnCellMeasured(cell);
@@ -308,8 +376,11 @@ internal sealed partial class SurfaceController : IDisposable
 
     private void Fault()
     {
-        if (faulted) return;
-        faulted = true;
+        lock (gate)
+        {
+            if (faulted) return;
+            faulted = true;
+        }
         post(() =>
         {
             if (disposed) return;
@@ -320,7 +391,7 @@ internal sealed partial class SurfaceController : IDisposable
 
     private void Changed(ChangedFlags flags)
     {
-        if (flags == 0) return;
+        if (disposed || flags == 0) return;
         bool queued = pending != 0;
         pending |= flags;
         if (!queued) post(DispatchChanges);
@@ -335,22 +406,30 @@ internal sealed partial class SurfaceController : IDisposable
             flags = pending;
             pending = 0;
         }
-        if ((flags & ChangedFlags.Frame) != 0) RequestFrame();
+        if ((flags & (ChangedFlags.GridSize | ChangedFlags.CellSize | ChangedFlags.Stream)) != 0) ReportViewState();
+        if ((flags & ChangedFlags.Frame) != 0) UpdatePresentation();
         else if (tick is not null && State.RenderHold) CancelFrame();
         if ((flags & ChangedFlags.State) != 0) StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void Detach()
     {
+        bool pinned = false;
         lock (gate)
         {
-            // Keep early writers waiting for the factory outcome. A failed open
-            // stays failed even when disposal wins the race to reacquire gate.
-            if (source == Source.Opening) source = Source.OpeningDetached;
-            if (source == Source.Attached) source = Source.Detached;
+            // Opening writers must still wait for the factory outcome.
+            if (source is not (Source.Opening or Source.Attached)) return;
+            surface.DangerousAddRef(ref pinned);
+            source = source == Source.Opening ? Source.OpeningDetached : Source.Detached;
             sink = null;
             Monitor.PulseAll(gate);
         }
+        try
+        {
+            var changed = surface.End(NativeMethods.EndReason.Cancel);
+            lock (gate) Changed(changed);
+        }
+        finally { surface.DangerousRelease(); }
     }
 
     public void Dispose()
@@ -359,9 +438,10 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (disposed) return;
             disposed = true;
-            Detach();
-            surface.Dispose();
         }
+        Detach();
+        if (presentation is not null) presentation.ScrollRequested -= OnScrollRequested;
         ReleasePresentation();
+        surface.Dispose();
     }
 }

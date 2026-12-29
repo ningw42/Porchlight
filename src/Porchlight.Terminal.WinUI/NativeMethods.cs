@@ -19,9 +19,6 @@ internal static unsafe partial class NativeMethods
 {
     private const string Library = "Porchlight.Terminal.dll";
     internal enum Status { Ok, InvalidArgument, OutOfMemory, BufferTooSmall, Faulted, Internal, DeviceLost, RenderFailed, InvalidState, Cancelled }
-    internal enum CursorStyle : byte { Block, Bar, Underline, BlockHollow }
-    internal enum SourceKind : uint { Empty, VtRepaint, Snapshot }
-    internal enum StreamPhase : uint { Unopened, PrimingVt, ReadingSnapshot, Ready, Live, Ended, Cancelled }
     internal enum EndReason : uint { Eof, Cancel }
 
     internal enum TargetKind : uint { Composition, Offscreen }
@@ -30,27 +27,21 @@ internal static unsafe partial class NativeMethods
     internal const uint DrawForce = 1, DrawInspect = 2;
 
     [StructLayout(LayoutKind.Sequential)]
-    internal struct Rgb
-    {
-        public byte R, G, B;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
     internal struct Appearance
     {
         public byte* FontFamilyUtf8;
         public nuint FontFamilyLength;
-        public Rgb* Palette;
+        public TerminalRgb* Palette;
         public float FontSizeDip;
         public uint ScrollbackRows;
         public ushort FontWeight, PaletteCount;
-        public CursorStyle DefaultCursorStyle;
+        public TerminalCursorStyle DefaultCursorStyle;
         public byte DisableScrollback, CustomColors, Reserved0;
-        public Rgb Foreground;
+        public TerminalRgb Foreground;
         public byte Reserved1;
-        public Rgb Background;
+        public TerminalRgb Background;
         public byte Reserved2;
-        public Rgb Cursor;
+        public TerminalRgb Cursor;
         public fixed byte Reserved3[5];
     }
 
@@ -100,13 +91,15 @@ internal static unsafe partial class NativeMethods
         public uint KittyFlags;
         public TerminalInputModes Modes;
         public uint CellWidth, CellHeight;
-        public StreamPhase Phase;
+        public TerminalPhase Phase;
         public uint Reserved1;
         public ulong TotalRows, ScrollOffset, VisibleRows, Revision, SnapshotBytes, RestoredPrimaryRows;
 
         internal readonly TerminalState ToState() => new(new(Rows, Columns),
             new(CursorColumn, CursorRow, Visible != 0, PendingWrap != 0), Screen, RenderHold != 0,
-            KittyFlags, Modes, TotalRows, ScrollOffset, new(CellWidth, CellHeight), Revision);
+            KittyFlags, Modes, new(TotalRows, VisibleRows, ScrollOffset, ViewportActive != 0),
+            new(CellWidth, CellHeight), Revision, new(Phase, SnapshotBytes, RestoredPrimaryRows),
+            Measured != 0, FontFallback != 0);
     }
 
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -126,7 +119,13 @@ internal static unsafe partial class NativeMethods
     // DangerousAddRef/DangerousRelease, including exceptions and sizing calls.
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_begin")]
-    internal static partial Status Begin(SurfaceHandle surface, SourceKind kind, out ChangedFlags changed);
+    internal static partial Status Begin(SurfaceHandle surface, TerminalStreamKind kind, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_commit_initial_vt")]
+    internal static partial Status CommitInitialVt(SurfaceHandle surface, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_end")]
+    internal static partial Status End(SurfaceHandle surface, EndReason reason, out ChangedFlags changed);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_get_state")]
     internal static partial Status GetState(SurfaceHandle surface, out Snapshot state);
@@ -135,10 +134,19 @@ internal static unsafe partial class NativeMethods
     internal static partial Status ReadRow(SurfaceHandle surface, uint row, byte* buffer, nuint cap, out nuint length);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_write")]
-    internal static partial Status WriteVt(SurfaceHandle surface, byte* data, nuint len, byte* buffer, nuint cap, SurfaceHandle.WriteResult* result, out ChangedFlags changed);
+    internal static partial Status Write(SurfaceHandle surface, byte* data, nuint len, byte* buffer, nuint cap, SurfaceHandle.WriteResult* result, out ChangedFlags changed);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_drain_replies")]
     internal static partial Status DrainReplies(SurfaceHandle surface, byte* buffer, nuint cap, out SurfaceHandle.WriteResult result);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_snapshot_from_vt")]
+    internal static partial Status SnapshotFromVt(Config* config, byte* vt, nuint length, byte* output, nuint cap, out SnapshotInfo info);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_scroll_to")]
+    internal static partial Status ScrollTo(SurfaceHandle surface, ulong firstRow, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_set_appearance")]
+    internal static partial Status SetAppearance(SurfaceHandle surface, in Appearance appearance, out LayoutResult result);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_set_viewport")]
     internal static partial Status SetViewport(SurfaceHandle surface, in Viewport viewport, out LayoutResult result);

@@ -19,6 +19,7 @@ public sealed class TerminalPresentationFailedEventArgs : EventArgs
 
 internal interface IPresentation
 {
+    event Action<ulong>? ScrollRequested;
     IDisposable RequestFrame(Action render);
     IPresentationLease Open();
 }

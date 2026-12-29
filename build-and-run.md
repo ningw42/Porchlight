@@ -37,6 +37,8 @@ The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26
 
 Build the standalone replacement [terminal view and surface](docs/adr/0001-terminal-surface.md) without the daily app, a multiplexer, or a running shell. Resize the window to see the measured cell and grid sizes alongside the rendered specimen. **Hide terminal** releases its swap chain and asks for another cursor reply; **Reset and replay** works while hidden too.
 
+Choose **Appearance** to try the font, palette, cursor and scrollbar controls on numbered history. **Snapshot** and **Cold attach** mount a fresh view. Press **Next chunk** three times to inspect READY, partial history and FINISH with live output. For cold attachment, press **Release sync** to reveal the alternate screen, then **Exit alternate** and **Top** to inspect line 0001.
+
 ```powershell
 $playground = '.\src\Porchlight.Terminal.Playground\Porchlight.Terminal.Playground.csproj'
 dotnet build $playground

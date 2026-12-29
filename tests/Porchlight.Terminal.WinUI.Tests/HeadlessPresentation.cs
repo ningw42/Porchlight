@@ -5,11 +5,14 @@ namespace Porchlight.Terminal.WinUI.Tests;
 
 internal sealed class HeadlessPresentation : IPresentation
 {
+    public event Action<ulong>? ScrollRequested;
+    public void Scroll(ulong offset) => ScrollRequested?.Invoke(offset);
     private Action? pending;
     public int ActiveLeases { get; private set; }
     public int Requests { get; private set; }
     public int Presents { get; private set; }
-    public Action? OnPresent, OnDispose;
+    public Action? OnPresent, AfterDraw, OnDispose;
+    public List<(uint[] Pixels, TerminalState State, TerminalScrollbar Scrollbar)> Frames { get; } = [];
     public Queue<Status> Failures { get; } = new();
     public Action? Pending => pending;
     public bool Forced { get; private set; }
@@ -62,6 +65,8 @@ internal sealed class HeadlessPresentation : IPresentation
                 owner.Pixels = new uint[size / 4];
                 fixed (uint* p = owner.Pixels)
                     Assert.AreEqual(Status.Ok, ReadBgra(target, (byte*)p, size, 0, out _));
+                owner.Frames.Add((owner.Pixels, owner.Last.State, owner.Last.State.Scrollbar));
+                owner.AfterDraw?.Invoke();
             }
             return owner.Last;
         }
