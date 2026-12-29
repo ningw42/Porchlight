@@ -26,7 +26,7 @@ namespace {
             const size_t first = font.family.empty() ? 1 : 0;
             for (size_t i = first; i < std::size(candidates); ++i) {
                 auto name = candidates[i];
-                if (i != first && CompareStringOrdinal(candidates[first], -1, name, -1, TRUE) == CSTR_EQUAL) continue;
+                if (i != first && sameFamily(candidates[first], name)) continue;
                 UINT32 index;
                 BOOL exists;
                 checkHR(collection->FindFamilyName(name, &index, &exists));

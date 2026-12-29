@@ -48,14 +48,18 @@ struct GraphicsLifetime {
     uint64_t identity;
 };
 
+inline bool sameFamily(const wchar_t* left, const wchar_t* right)
+{
+    return CompareStringOrdinal(left, -1, right, -1, TRUE) == CSTR_EQUAL;
+}
+
 struct FontSpec {
     std::wstring family;
     float sizeDip{14};
     uint16_t weight{400};
     bool operator==(const FontSpec& other) const
     {
-        return sizeDip == other.sizeDip && weight == other.weight &&
-            CompareStringOrdinal(family.c_str(), -1, other.family.c_str(), -1, TRUE) == CSTR_EQUAL;
+        return sizeDip == other.sizeDip && weight == other.weight && sameFamily(family.c_str(), other.family.c_str());
     }
 };
 

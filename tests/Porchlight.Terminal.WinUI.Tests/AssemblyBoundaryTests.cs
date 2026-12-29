@@ -69,6 +69,20 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
+    public void StreamAndDrawOrdinalsMatchAbiV3()
+    {
+        Assert.AreEqual(0u, (uint)SourceKind.Empty);
+        Assert.AreEqual(1u, (uint)SourceKind.VtRepaint);
+        Assert.AreEqual(2u, (uint)SourceKind.Snapshot);
+        Assert.AreEqual(0u, (uint)EndReason.Eof);
+        Assert.AreEqual(1u, (uint)EndReason.Cancel);
+        Assert.AreEqual(1u, DrawForce);
+        Assert.AreEqual(2u, DrawInspect);
+        Assert.AreEqual(3u, (uint)FrameOutcome.Waiting);
+        Assert.AreEqual(512u, (uint)ChangedFlags.Stream);
+    }
+
+    [TestMethod]
     public void NativeLayoutsMatchAbiV3()
     {
         Assert.AreEqual(3u, AbiVersion());

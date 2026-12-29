@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <semaphore>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -20,12 +21,12 @@ namespace {
     HRESULT factoryFailure, collectionFailure;
     const wchar_t* onlyFamily;
     bool pauseDraw, pauseMeasurement, allowHardware, hardwareAvailable;
-    std::promise<void> paused, resume;
+    std::binary_semaphore paused{0}, resume{0};
 
     void pausePlatformCall()
     {
-        paused.set_value();
-        assert(resume.get_future().wait_for(10s) == std::future_status::ready);
+        paused.release();
+        assert(resume.try_acquire_for(10s));
     }
 
     struct Marker final : IUnknown {
@@ -142,7 +143,7 @@ static void concurrentWrite(pt_target* target, pt_surface* s)
     pauseDraw = true;
     pt_frame frame;
     auto draw = std::async(std::launch::async, [&] { return pt_target_draw(target, s, PT_DRAW_FORCE, &frame); });
-    assert(paused.get_future().wait_for(10s) == std::future_status::ready);
+    assert(paused.try_acquire_for(10s));
     pt_write_result reply;
     assert(write(s, "\rX\x1b[6n", &reply) == PT_OK && reply.reply_remaining == 6);
     uint8_t bytes[8];
@@ -150,7 +151,7 @@ static void concurrentWrite(pt_target* target, pt_surface* s)
     assert(std::string_view(reinterpret_cast<char*>(bytes), reply.reply_len) == "\x1b[1;2R");
     auto after = stateOf(s);
     assert(after.revision > before.revision);
-    resume.set_value();
+    resume.release();
     assert(draw.get() == PT_OK && frame.state.revision == before.revision);
     pauseDraw = false;
     assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN && frame.state.revision == after.revision);
@@ -160,13 +161,11 @@ static void lossWhileWaiting(pt_target* first, pt_target* waiting, pt_surface* s
 {
     // Pause the first target after snapshotting. The second target would
     // otherwise return HELD or UNCHANGED without ever entering the GPU lock.
-    paused = {};
-    resume = {};
     pauseDraw = true;
     failure = DXGI_ERROR_DEVICE_RESET;
     pt_frame firstFrame, secondFrame;
     auto draw = std::async(std::launch::async, [&] { return pt_target_draw(first, s, PT_DRAW_FORCE, &firstFrame); });
-    assert(paused.get_future().wait_for(10s) == std::future_status::ready);
+    assert(paused.try_acquire_for(10s));
     if (hold) assert(write(s, "\x1b[?2026h") == PT_OK);
     std::promise<void> started;
     auto second = std::async(std::launch::async, [&] {
@@ -175,7 +174,7 @@ static void lossWhileWaiting(pt_target* first, pt_target* waiting, pt_surface* s
     });
     assert(started.get_future().wait_for(10s) == std::future_status::ready);
     assert(second.wait_for(50ms) == std::future_status::timeout);
-    resume.set_value();
+    resume.release();
     assert(draw.get() == PT_DEVICE_LOST && firstFrame.graphics_hr == failure);
     assert(second.get() == PT_DEVICE_LOST && secondFrame.graphics_hr == failure);
     assert(secondFrame.outcome == PT_FRAME_UNCHANGED && !secondFrame.bind_swap_chain);
@@ -250,20 +249,32 @@ static void writeDuringMeasurement()
     pt_surface* s;
     assert(pt_surface_create(nullptr, &s) == PT_OK);
     auto before = stateOf(s);
-    paused = {};
-    resume = {};
     pauseMeasurement = true;
     pt_appearance appearance{.font_size_dip = 25};
     pt_layout_result layout;
     auto change = std::async(std::launch::async, [&] { return pt_surface_set_appearance(s, &appearance, &layout); });
-    assert(paused.get_future().wait_for(10s) == std::future_status::ready);
+    assert(paused.try_acquire_for(10s));
     pt_write_result result;
     assert(write(s, "\x1b[?2026hX\x1b[6n", &result) == PT_OK && result.reply_remaining == 6);
     assert(stateOf(s).cell_height_px == before.cell_height_px);
-    resume.set_value();
+    resume.release();
     assert(change.get() == PT_OK && !(layout.changed & PT_CHANGED_FRAME));
     assert(stateOf(s).render_hold && stateOf(s).cell_height_px > before.cell_height_px);
     pauseMeasurement = false;
+    pt_surface_destroy(&s);
+}
+
+static void resizeUnmeasuredGrid()
+{
+    factoryFailure = E_ACCESSDENIED;
+    pt_surface* s;
+    assert(pt_surface_create(nullptr, &s) == PT_OK && !stateOf(s).measured);
+    factoryFailure = S_OK;
+    pt_changed_flags changed;
+    assert(pt_surface_resize(s, 16, 4, 0, 0, &changed) == PT_OK && (changed & PT_CHANGED_CELL_SIZE));
+    auto recovered = stateOf(s);
+    assert(recovered.measured && recovered.cell_width_px && recovered.cell_height_px);
+    assert(recovered.cols == 16 && recovered.rows == 4);
     pt_surface_destroy(&s);
 }
 
@@ -398,6 +409,7 @@ int main()
     lossAfterSubmission(true);
     lossAfterSubmission(false);
     measurementFailure();
+    resizeUnmeasuredGrid();
     missingFamily();
     writeDuringMeasurement();
     puts("Terminal graphics tests passed.");

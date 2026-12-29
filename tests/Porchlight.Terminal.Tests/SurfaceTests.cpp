@@ -320,6 +320,11 @@ static void enableScrollbackDuringReflow()
     assert(after.total_rows > after.visible_rows);
     pt_changed_flags flags;
     assert(pt_surface_scroll_to(s, 0, &flags) == PT_OK && rowText(s, 0).starts_with("FIRST"));
+    assert(pt_surface_scroll_to(s, UINT64_MAX, &flags) == PT_OK);
+    // Growing the grid can bring history back into view before the new cap prunes it.
+    assert(pt_surface_set_appearance(s, &disabled, &layout) == PT_OK);
+    auto restored = stateOf(s);
+    assert(restored.total_rows == restored.visible_rows && rowText(s, 0) == "FIRST---89abcdef");
     pt_surface_destroy(&s);
 }
 

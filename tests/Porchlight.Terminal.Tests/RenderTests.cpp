@@ -181,11 +181,18 @@ namespace {
         assert(stateOf(fixture.s).font_fallback && fallback.data == initial.data);
         uint8_t family[] = "Consolas";
         pt_appearance appearance{family, sizeof family - 1};
+        // Compare the glyph ink, not the amount of background in each cell box.
+        auto ink = [](const Pixels& pixels) {
+            auto glyph = pixels.cell(0, 0);
+            std::erase(glyph, dark);
+            assert(!glyph.empty() && glyph.size() < pixels.cw * pixels.ch);
+            return glyph;
+        };
         auto regular = change(appearance);
         assert(!stateOf(fixture.s).font_fallback);
         const uint8_t courier[] = "Courier New";
         auto other = change({courier, sizeof courier - 1});
-        assert(!stateOf(fixture.s).font_fallback && regular.cell(0, 0) != other.cell(0, 0));
+        assert(!stateOf(fixture.s).font_fallback && ink(regular) != ink(other));
         assert(change(appearance).data == regular.data);
         appearance.font_weight = 700;
         auto bold = change(appearance);
@@ -197,6 +204,7 @@ namespace {
         appearance.font_size_dip = 24;
         auto larger = change(appearance);
         assert(larger.cw > bold.cw && larger.ch > bold.ch && (layout.changed & PT_CHANGED_CELL_SIZE));
+        assert(ink(larger).size() > ink(bold).size());
         family[0] = '!'; // The next measurement must use our own copy.
         pt_viewport vp{larger.width, larger.height, 1.5f, 1.5f};
         assert(pt_surface_set_viewport(fixture.s, &vp, &layout) == PT_OK);
@@ -454,9 +462,11 @@ namespace {
         assert(after.cell(0, 0) == initial.cell(0, 0));
         assert(after.cell(2, 0) == initial.cell(2, 0));
         assert(pt_surface_resize(fixture.s, 16, 4, 0, initial.ch, &flags) == PT_OK);
+        assert(!stateOf(fixture.s).cell_width_px && stateOf(fixture.s).cell_height_px == initial.ch);
         pt_frame frame;
         assert(pt_target_draw(fixture.target, fixture.s, 0, &frame) == PT_INVALID_ARG);
         assert(pt_surface_resize(fixture.s, 16, 4, initial.cw, 0, &flags) == PT_OK);
+        assert(stateOf(fixture.s).cell_width_px == initial.cw && !stateOf(fixture.s).cell_height_px);
         assert(pt_target_draw(fixture.target, fixture.s, 0, &frame) == PT_INVALID_ARG);
     }
 }

@@ -57,13 +57,17 @@ namespace {
             if (a->disable_scrollback) scrollback = 0;
         }
 
-        void apply(GhosttyTerminal terminal) const
+        void applyColorsAndCursor(GhosttyTerminal terminal) const
         {
             check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette));
             check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background));
             check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground));
             check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor));
             check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &cursorStyle));
+        }
+
+        void applyScrollback(GhosttyTerminal terminal) const
+        {
             // The default 10,000-byte cap would prune history before the line limit.
             size_t bytes = scrollback ? SIZE_MAX : 0;
             check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes));
@@ -142,7 +146,8 @@ struct pt_surface {
 
     void installHostOptions()
     {
-        appearance.apply(terminal);
+        appearance.applyColorsAndCursor(terminal);
+        appearance.applyScrollback(terminal);
         check(ghostty_formatter_terminal_new(nullptr, &formatter, terminal));
         check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, this));
         check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void*>(&renderHold)));
@@ -234,17 +239,22 @@ struct pt_surface {
                 }
                 validateGrid(cols, rows, next);
             }
-            // Reflow can push rows into history. Install the new retention policy
-            // first, but only after measurement and validation have succeeded.
+            // Let reflow retain newly wrapped rows, but never evict history before
+            // a successful resize: a larger grid may bring those rows back into view.
+            const bool raising = replacement && replacement->scrollback > appearance.scrollback;
             try {
-                if (replacement) replacement->apply(terminal);
+                if (raising) replacement->applyScrollback(terminal);
                 if (next.fonts) resize(cols, rows, next);
             } catch (...) {
-                if (replacement) appearance.apply(terminal);
+                if (raising) appearance.applyScrollback(terminal);
                 throw;
             }
+            if (replacement) {
+                replacement->applyColorsAndCursor(terminal);
+                if (replacement->scrollback < appearance.scrollback) replacement->applyScrollback(terminal);
+                appearance = std::move(*replacement);
+            }
             viewport = vp;
-            if (replacement) appearance = std::move(*replacement);
             return refresh();
         }
     }
@@ -424,11 +434,11 @@ pt_status __cdecl pt_surface_resize(pt_surface* s, uint32_t cols, uint32_t rows,
             std::unique_lock lock(s->mutex);
             if (s->faulted) throw PT_FAULTED;
             // Preserve the cell box, not the old viewport DPI.
-            bool keepBox = preserve && s->state.measured;
-            auto boxHeight = keepBox ? s->geometry.height : height;
+            const auto boxWidth = preserve ? s->geometry.width : width;
+            const auto boxHeight = preserve ? s->geometry.height : height;
             if (!s->tryMeasure(lock, {s->appearance.font, 1, 1, std::min(boxHeight, maxTargetDimension)}, geometry)) continue;
-            if (keepBox || !preserve) {
-                geometry.width = keepBox ? s->geometry.width : width;
+            if (boxWidth || boxHeight) {
+                geometry.width = boxWidth;
                 geometry.height = boxHeight;
             }
             s->validateGrid(cols, rows, geometry);
@@ -469,7 +479,6 @@ pt_status __cdecl pt_surface_scroll_to(pt_surface* s, uint64_t first_row, pt_cha
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
-        if (s->state.phase == PT_PHASE_READING_SNAPSHOT || s->state.phase == PT_PHASE_READY) throw PT_INVALID_STATE;
         GhosttyTerminalScrollViewport scroll{};
         if (first_row == UINT64_MAX) scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
         else {
