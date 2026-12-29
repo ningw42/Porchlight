@@ -492,6 +492,23 @@ public class TerminalInputTests
         Assert.AreEqual("=,;\x1b[A\x1b[3~", string.Concat(sink.Input.Select(x => x.Bytes)));
     }
 
+    [TestMethod]
+    [DataRow(VirtualKey.Clear, 12)]
+    [DataRow((VirtualKey)0xfe, 254)] // VK_OEM_CLEAR
+    public void Win32ReportsSyntheticKeypadClearWithoutACharacterMessage(VirtualKey key, int vk)
+    {
+        using var view = Open(out var sink);
+        view.InputMode = TerminalInputMode.Win32WhenRequested;
+        sink.Binding.Write("\x1b[?9001h"u8);
+        KeyStroke clear = new(key, 0);
+        Assert.IsTrue(view.KeyDown(clear));
+        Assert.HasCount(1, sink.Input);
+        Assert.AreEqual($"\x1b[{vk};0;0;1;0;1_", sink.Input[0].Bytes);
+        Assert.IsTrue(view.KeyUp(clear));
+        Assert.HasCount(2, sink.Input);
+        Assert.AreEqual($"\x1b[{vk};0;0;0;0;1_", sink.Input[1].Bytes);
+    }
+
     private sealed class Sink(ITerminalViewBinding binding) : ITerminalByteSink
     {
         public ITerminalViewBinding Binding => binding;

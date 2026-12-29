@@ -63,7 +63,7 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             (>= VirtualKey.PageUp and <= VirtualKey.Down or VirtualKey.Insert or VirtualKey.Delete or VirtualKey.Clear);
         if (keypad && !numeric) code = PhysicalKeys.Navigation(code);
         bool printable = code is >= Backquote and <= Slash or Space or Unidentified
-            || (code is >= Numpad0 and <= NumpadSeparator and not NumpadEnter
+            || (code is >= Numpad0 and <= NumpadSeparator and not (NumpadEnter or NumpadClear or NumpadClearEntry)
                 && !modes.HasFlag(TerminalInputModes.ApplicationKeypad));
         bool deferred = translation.IsDeadKey || translation.IsAltGr || (printable && !command);
         var consumed = mods & (Shift | RightShift);
