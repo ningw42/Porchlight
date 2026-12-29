@@ -191,7 +191,7 @@ static void lossAfterSubmission(bool recoveryFirst)
     pt_target *panel, *sibling;
     pt_viewport vp{200, 100, 1, 1};
     pt_frame frame;
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    s = openSurface();
     assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
     assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &panel) == PT_OK);
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &sibling) == PT_OK);
@@ -223,8 +223,7 @@ static void missingFamily()
     for (std::string_view ascii : {"Consolas", "Courier New"}) {
         std::wstring family(ascii.begin(), ascii.end());
         onlyFamily = family.c_str();
-        pt_surface* s;
-        assert(pt_surface_create(nullptr, &s) == PT_OK);
+        auto s = openSurface();
         auto fallback = stateOf(s);
         assert(fallback.measured && fallback.font_fallback);
         pt_appearance exact{reinterpret_cast<const uint8_t*>(ascii.data()), ascii.size()};
@@ -234,8 +233,8 @@ static void missingFamily()
         pt_surface_destroy(&s);
     }
     onlyFamily = L"No installed fonts";
-    pt_surface* s;
-    assert(pt_surface_create(nullptr, &s) == PT_OK && !stateOf(s).measured);
+    auto s = openSurface();
+    assert(!stateOf(s).measured);
     pt_viewport vp{300, 200, 1, 1};
     pt_layout_result layout;
     assert(pt_surface_set_viewport(s, &vp, &layout) == PT_RENDER_FAILED && layout.graphics_hr == DWRITE_E_NOFONT);
@@ -246,8 +245,7 @@ static void missingFamily()
 
 static void writeDuringMeasurement()
 {
-    pt_surface* s;
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     auto before = stateOf(s);
     pauseMeasurement = true;
     pt_appearance appearance{.font_size_dip = 25};
@@ -267,8 +265,8 @@ static void writeDuringMeasurement()
 static void resizeUnmeasuredGrid()
 {
     factoryFailure = E_ACCESSDENIED;
-    pt_surface* s;
-    assert(pt_surface_create(nullptr, &s) == PT_OK && !stateOf(s).measured);
+    auto s = openSurface();
+    assert(!stateOf(s).measured);
     factoryFailure = S_OK;
     pt_changed_flags changed;
     assert(pt_surface_resize(s, 16, 4, 0, 0, &changed) == PT_OK && (changed & PT_CHANGED_CELL_SIZE));
@@ -283,7 +281,7 @@ static void measurementFailure()
     factoryFailure = E_ACCESSDENIED;
     pt_surface* s;
     pt_config config{10, 3};
-    assert(pt_surface_create(&config, &s) == PT_OK);
+    s = openSurface(&config);
     auto initial = stateOf(s);
     assert(!initial.measured && !initial.cell_width_px && !initial.cell_height_px && initial.cols == 10 && initial.rows == 3);
     auto reply = [&] {
@@ -326,13 +324,184 @@ static void measurementFailure()
     assert(!devices);
 }
 
+static void unmeasuredCheckpoint()
+{
+    Snapshot snapshot("initial", {16, 4});
+    factoryFailure = E_ACCESSDENIED;
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+    assert(stateOf(s).phase == PT_PHASE_READY && !stateOf(s).measured);
+    factoryFailure = S_OK;
+    pt_appearance next{.font_size_dip = 22, .custom_colors = 1, .background = {17, 34, 51}};
+    assert(pt_surface_set_appearance(s, &next, nullptr) == PT_OK && stateOf(s).measured);
+    pt_target* target;
+    pt_frame frame;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_draw(target, s, PT_DRAW_INSPECT, &frame) == PT_RENDER_FAILED);
+    assert(!frame.state.measured && frame.graphics_hr == E_ACCESSDENIED && !devices);
+    assert(write(s, snapshot.bytes.substr(snapshot.ready)) == PT_OK);
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(frame.state.measured && readPixels(target, frame).back() == 0xff112233);
+    pt_target_destroy(&target);
+    pt_surface_destroy(&s);
+    assert(!devices);
+}
+
+static void invalidateResizeDuringMeasurement(pt_surface* s, auto changeStream)
+{
+    pauseMeasurement = true;
+    auto resize = std::async(std::launch::async, [&] {
+        pt_changed_flags flags;
+        return pt_surface_resize(s, 24, 8, 16, 32, &flags);
+    });
+    assert(paused.try_acquire_for(10s));
+    changeStream();
+    auto before = stateOf(s);
+    resume.release();
+    assert(resize.get() == PT_INVALID_STATE);
+    pauseMeasurement = false;
+    auto after = stateOf(s);
+    assert(after.cols == before.cols && after.rows == before.rows && after.revision == before.revision);
+}
+
+static void streamChangeDuringMeasurement()
+{
+    auto s = openSurface();
+    invalidateResizeDuringMeasurement(s, [&] { assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK); });
+    pt_surface_destroy(&s);
+
+    Snapshot snapshot("original", {16, 4});
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    invalidateResizeDuringMeasurement(s, [&] {
+        assert(pt_surface_begin(s, PT_SOURCE_SNAPSHOT, nullptr) == PT_OK);
+        assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+    });
+    assert(stateOf(s).cols == 16 && stateOf(s).rows == 4 && rowText(s, 0) == "original");
+    pt_surface_destroy(&s);
+}
+
+static void delayedSnapshot()
+{
+    Snapshot snapshot(numberedHistory(68) + "\x1b[Hcheckpoint", {80, 4});
+    auto bytes = std::string_view(snapshot.bytes);
+    const size_t middle = snapshot.ready + (bytes.size() - snapshot.ready) / 2;
+    for (size_t length : {size_t(0), snapshot.ready - 1, snapshot.ready, middle}) {
+        auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+        pt_target *target, *panel;
+        assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+        assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &panel) == PT_OK);
+        auto delivery = std::async(std::launch::async, [&] { return write(s, bytes.substr(0, length)); });
+        assert(delivery.wait_for(10s) == std::future_status::ready && delivery.get() == PT_OK);
+        auto inspect = std::async(std::launch::async, [&] {
+            auto state = stateOf(s);
+            pt_frame frame;
+            pt_viewport viewport{500, 200, 1, 1};
+            assert(pt_surface_set_viewport(s, &viewport, nullptr) == PT_OK);
+            assert(pt_surface_set_appearance(s, nullptr, nullptr) == PT_OK);
+            assert(pt_target_draw(panel, s, PT_DRAW_INSPECT, &frame) == PT_OK);
+            assert(frame.outcome == PT_FRAME_WAITING && !frame.bind_swap_chain && !devices);
+            assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_OK && frame.outcome == PT_FRAME_WAITING);
+            assert(!devices);
+            if (length >= snapshot.ready) {
+                assert(state.phase == PT_PHASE_READY && rowText(s, 0).starts_with("checkpoint"));
+                if (length == middle) {
+                    // Delivery is partway through the next page, not parked at a record boundary.
+                    assert(state.restored_primary_rows > 0 && state.snapshot_bytes < length);
+                } else {
+                    assert(!state.restored_primary_rows && state.snapshot_bytes == snapshot.ready);
+                }
+                assert(pt_target_draw(target, s, PT_DRAW_INSPECT, &frame) == PT_OK);
+                assert(frame.outcome == PT_FRAME_DRAWN && devices == 1);
+            }
+        });
+        assert(inspect.wait_for(10s) == std::future_status::ready);
+        inspect.get();
+        auto cancel = std::async(std::launch::async, [&] {
+            auto before = stateOf(s);
+            pt_changed_flags flags;
+            assert(pt_surface_end(s, PT_END_CANCEL, &flags) == PT_OK && (flags & PT_CHANGED_STREAM));
+            assert(pt_surface_end(s, PT_END_CANCEL, &flags) == PT_OK && !flags);
+            assert(pt_surface_end(s, PT_END_EOF, &flags) == PT_INVALID_STATE && !flags);
+            auto after = stateOf(s);
+            assert(after.phase == PT_PHASE_CANCELLED && after.snapshot_bytes == before.snapshot_bytes);
+            if (length >= snapshot.ready) assert(rowText(s, 0).starts_with("checkpoint"));
+            assert(write(s, "late") == PT_INVALID_STATE);
+        });
+        assert(cancel.wait_for(10s) == std::future_status::ready);
+        cancel.get();
+        pt_target_destroy(&panel);
+        pt_target_destroy(&target);
+        pt_surface_destroy(&s);
+        assert(!devices);
+    }
+
+    // Pin an inspected checkpoint inside a real draw while the stream replaces
+    // it and retires the decoder. No GPU dependency may delay FINISH.
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(write(s, bytes.substr(0, snapshot.ready)) == PT_OK);
+    pt_target* target;
+    pt_frame frame;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    pauseDraw = true;
+    auto draw = std::async(std::launch::async, [&] { return pt_target_draw(target, s, PT_DRAW_INSPECT, &frame); });
+    assert(paused.try_acquire_for(10s));
+    assert(write(s, bytes.substr(snapshot.ready)) == PT_OK && stateOf(s).phase == PT_PHASE_LIVE);
+    resume.release();
+    assert(draw.get() == PT_OK && frame.state.phase == PT_PHASE_READY && frame.state.snapshot_bytes == snapshot.ready);
+    pauseDraw = false;
+    pt_target_destroy(&target);
+    auto live = stateOf(s);
+    pt_viewport vp{live.cols * live.cell_width_px, live.rows * live.cell_height_px, 1, 1};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &target) == PT_OK);
+    failure = DXGI_ERROR_DEVICE_REMOVED;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_DEVICE_LOST && !frame.bind_swap_chain);
+    pt_target_destroy(&target);
+    failure = S_OK;
+    assert(pt_target_create(PT_TARGET_COMPOSITION, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.bind_swap_chain);
+    assert(frame.state.phase == PT_PHASE_LIVE && rowText(s, 0).starts_with("checkpoint"));
+    pt_target_destroy(&target);
+    pt_surface_destroy(&s);
+    assert(!devices);
+}
+
+static void interruptRestore()
+{
+    Snapshot snapshot(numberedHistory(68) + numberedHistory(68), {80, 128});
+    // READY proves the writer has entered the real decoder. Whichever call
+    // wins the surface lock determines the only valid result for the writer.
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    auto delivery = std::async(std::launch::async, [&] { return write(s, snapshot.bytes); });
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (stateOf(s).phase == PT_PHASE_READING_SNAPSHOT) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::yield();
+    }
+    assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK);
+    assert(delivery.wait_for(10s) == std::future_status::ready);
+    auto after = stateOf(s);
+    if (after.phase == PT_PHASE_CANCELLED) {
+        assert(after.snapshot_bytes < snapshot.bytes.size() && delivery.get() == PT_CANCELLED);
+    } else {
+        assert(after.phase == PT_PHASE_ENDED && after.snapshot_bytes == snapshot.bytes.size());
+        assert(delivery.get() == PT_OK);
+    }
+    pt_surface_destroy(&s);
+
+    // Destroy also owns teardown when a source disappears without explicit EOF.
+    s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+    pt_surface_destroy(&s);
+}
+
 static void hardwareIfAvailable()
 {
     allowHardware = true;
     pt_surface* s;
     pt_target* target;
     pt_config config{10, 1};
-    assert(pt_surface_create(&config, &s) == PT_OK);
+    s = openSurface(&config);
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_AUTO, &target) == PT_OK);
     assert(write(s, "\x1b[?25l\x1b[38;2;255;255;255;48;2;0;0;0mWMXabgIIt7") == PT_OK);
     coverage(target, s, DWRITE_PIXEL_GEOMETRY_FLAT, 1, false);
@@ -349,7 +518,7 @@ int main()
     pt_target *a, *b;
     pt_frame frame;
     pt_config config{10, 1};
-    assert(pt_surface_create(&config, &s) == PT_OK);
+    s = openSurface(&config);
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &a) == PT_OK);
     assert(write(s, "\x1b[?25l\x1b[?2026h\x1b[38;2;255;255;255;48;2;0;0;0mWMXabgIIt7") == PT_OK);
     assert(pt_target_draw(a, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_HELD);
@@ -412,5 +581,9 @@ int main()
     resizeUnmeasuredGrid();
     missingFamily();
     writeDuringMeasurement();
+    unmeasuredCheckpoint();
+    streamChangeDuringMeasurement();
+    delayedSnapshot();
+    interruptRestore();
     puts("Terminal graphics tests passed.");
 }

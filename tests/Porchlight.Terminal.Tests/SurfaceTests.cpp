@@ -2,6 +2,14 @@
 
 void renderTests();
 
+static pt_frame draw(pt_target* target, pt_surface* s, uint32_t flags, uint32_t expected)
+{
+    pt_frame frame;
+    assert(pt_target_draw(target, s, flags, &frame) == PT_OK);
+    assert(!frame.bind_swap_chain && frame.outcome == expected);
+    return frame;
+}
+
 static void lifecycle()
 {
     assert(pt_abi_version() == 3);
@@ -9,6 +17,43 @@ static void lifecycle()
     assert(pt_surface_create(nullptr, &surface) == PT_OK);
     pt_state state{};
     assert(pt_surface_get_state(surface, &state) == PT_OK);
+    assert(state.phase == PT_PHASE_UNOPENED);
+    pt_changed_flags flags;
+    assert(write(surface, "early") == PT_INVALID_STATE);
+    assert(pt_surface_commit_initial_vt(surface, &flags) == PT_INVALID_STATE);
+    assert(pt_surface_begin(surface, 3, &flags) == PT_INVALID_ARG);
+    pt_target* target;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_surface_end(surface, PT_END_EOF, nullptr) == PT_INVALID_STATE);
+    draw(target, surface, PT_DRAW_FORCE | PT_DRAW_INSPECT, PT_FRAME_WAITING);
+    assert(pt_surface_begin(surface, PT_SOURCE_VT_REPAINT, &flags) == PT_OK && (flags & PT_CHANGED_STREAM));
+    assert(pt_surface_begin(surface, PT_SOURCE_EMPTY, &flags) == PT_INVALID_STATE);
+    assert(write(surface, "preview") == PT_OK && stateOf(surface).phase == PT_PHASE_PRIMING_VT);
+    draw(target, surface, PT_DRAW_FORCE | PT_DRAW_INSPECT, PT_FRAME_WAITING);
+    assert(pt_surface_reset(surface, &flags) == PT_OK && stateOf(surface).phase == PT_PHASE_PRIMING_VT);
+    assert(write(surface, "\x1b[?2026hheld") == PT_OK);
+    assert(pt_surface_commit_initial_vt(surface, &flags) == PT_OK && flags == (PT_CHANGED_STREAM | PT_CHANGED_STATE));
+    draw(target, surface, PT_DRAW_FORCE | PT_DRAW_INSPECT, PT_FRAME_HELD);
+    assert(pt_surface_commit_initial_vt(surface, nullptr) == PT_INVALID_STATE);
+    assert(write(surface, "\x1b[?2026l") == PT_OK);
+    draw(target, surface, PT_DRAW_FORCE | PT_DRAW_INSPECT, PT_FRAME_DRAWN);
+    assert(pt_surface_end(surface, PT_END_EOF, &flags) == PT_OK && stateOf(surface).phase == PT_PHASE_ENDED);
+    assert(write(surface, "late") == PT_INVALID_STATE);
+    draw(target, surface, PT_DRAW_FORCE | PT_DRAW_INSPECT, PT_FRAME_DRAWN);
+    assert(pt_surface_reset(surface, &flags) == PT_OK && stateOf(surface).phase == PT_PHASE_LIVE);
+    assert(pt_surface_end(surface, PT_END_CANCEL, &flags) == PT_OK && stateOf(surface).phase == PT_PHASE_ENDED);
+    assert(pt_surface_end(surface, PT_END_CANCEL, &flags) == PT_OK && !flags);
+    assert(write(surface, "late") == PT_INVALID_STATE);
+    draw(target, surface, PT_DRAW_FORCE, PT_FRAME_DRAWN);
+    assert(pt_surface_scroll_to(surface, 0, &flags) == PT_OK);
+    assert(pt_surface_reset(surface, &flags) == PT_OK && (flags & PT_CHANGED_STREAM));
+    pt_surface_destroy(&surface);
+    surface = openSurface(nullptr, PT_SOURCE_VT_REPAINT);
+    assert(write(surface, "partial") == PT_OK);
+    assert(pt_surface_end(surface, PT_END_EOF, &flags) == PT_OK && !(flags & PT_CHANGED_FRAME));
+    assert(stateOf(surface).phase == PT_PHASE_ENDED);
+    draw(target, surface, PT_DRAW_FORCE, PT_FRAME_WAITING);
+    pt_target_destroy(&target);
     assert(state.cols == 80 && state.rows == 30 && state.cursor_visible);
     assert(state.measured && state.cell_width_px && state.cell_height_px);
     assert(state.viewport_active && state.visible_rows == 30 && state.total_rows == 30);
@@ -18,10 +63,18 @@ static void lifecycle()
     pt_surface_destroy(nullptr);
 }
 
+static void snapshotEncoding()
+{
+    pt_snapshot_info info;
+    pt_config invalid{UINT16_MAX + 1u, 1};
+    assert(pt_snapshot_from_vt(&invalid, nullptr, 0, nullptr, 0, &info) == PT_INVALID_ARG);
+    assert(pt_snapshot_from_vt(nullptr, nullptr, 1, nullptr, 0, &info) == PT_INVALID_ARG);
+    for (auto partial : {"", "prefix\xe7\x95", "\x1b[2;", "\x1b]2;title"}) Snapshot snapshot(partial, {16, 4});
+}
+
 static void splitStream()
 {
-    pt_surface* s{};
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     auto initial = stateOf(s);
     assert(write(s, {}) == PT_OK && stateOf(s).revision == initial.revision);
     for (char c : std::string_view("\x1b[2;1Hé界e\u0301"))
@@ -42,8 +95,7 @@ static void splitStream()
 
 static void orderedReplies()
 {
-    pt_surface* s{};
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     pt_write_result out{};
     uint8_t buf[4];
     assert(write(s, "x", &out, nullptr, 1) == PT_INVALID_ARG);
@@ -89,7 +141,7 @@ static void gridAndModes()
     pt_config config{65536, 1, 0};
     assert(pt_surface_create(&config, &s) == PT_INVALID_ARG && !s);
     config = {8, 3, 0};
-    assert(pt_surface_create(&config, &s) == PT_OK);
+    s = openSurface(&config);
     assert(stateOf(s).cols == 8 && stateOf(s).rows == 3);
     pt_changed_flags changed{};
     assert(pt_surface_resize(s, 0, 1, 0, 0, &changed) == PT_INVALID_ARG);
@@ -109,24 +161,58 @@ static void gridAndModes()
     pt_surface_destroy(&s);
     pt_appearance disabled{.disable_scrollback = 1};
     config = {0, 0, &disabled};
-    assert(pt_surface_create(&config, &s) == PT_OK);
+    s = openSurface(&config);
     assert(write(s, "3H") == PT_OK && !stateOf(s).input_modes && stateOf(s).cursor_col == 2);
     assert(write(s, std::string(60, '\n')) == PT_OK && stateOf(s).total_rows == 30);
     pt_surface_destroy(&s);
 }
 
-static std::string rowText(pt_surface* s, uint32_t row)
+static void snapshotHandoff()
 {
-    uint8_t bytes[256];
-    size_t len;
-    assert(pt_surface_read_row_utf8(s, row, bytes, sizeof bytes, &len) == PT_OK);
-    return {reinterpret_cast<char*>(bytes), len};
+    Snapshot snapshot("\x1b[?2048;2004h\x1b[6n\x1b[48;2;18;52;86m X\xe7\x95", {16, 4});
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    pt_target* target;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    auto before = stateOf(s);
+    pt_changed_flags flags;
+    assert(before.phase == PT_PHASE_READING_SNAPSHOT && pt_surface_reset(s, &flags) == PT_INVALID_STATE);
+    pt_write_result result;
+    assert(write(s, snapshot.bytes.substr(0, snapshot.ready - 1), &result) == PT_OK && !result.reply_remaining);
+    assert(write(s, {}) == PT_OK && stateOf(s).phase == PT_PHASE_READING_SNAPSHOT);
+    draw(target, s, PT_DRAW_INSPECT | PT_DRAW_FORCE, PT_FRAME_WAITING);
+    assert(write(s, snapshot.bytes.substr(snapshot.ready - 1, 1), &result, nullptr, 0, &flags) == PT_OK);
+    auto ready = stateOf(s);
+    assert(ready.phase == PT_PHASE_READY && ready.snapshot_bytes == snapshot.ready && ready.revision > before.revision);
+    assert(ready.cols == 16 && ready.rows == 4 && ready.cursor_col == 2 && ready.input_modes == PT_BRACKETED_PASTE);
+    assert(!result.reply_remaining && (flags & PT_CHANGED_STREAM) && !(flags & PT_CHANGED_FRAME));
+    assert(rowText(s, 0) == " X" && pt_surface_scroll_to(s, 0, &flags) == PT_INVALID_STATE);
+    assert(pt_surface_reset(s, &flags) == PT_INVALID_STATE);
+    draw(target, s, PT_DRAW_FORCE, PT_FRAME_WAITING);
+    auto frame = draw(target, s, PT_DRAW_INSPECT, PT_FRAME_DRAWN);
+    assert(frame.state.revision == ready.revision && readPixels(target, frame)[0] == 0xff123456);
+    // A host appearance update must not combine a frozen palette and newer
+    // metrics in the same inspected frame. FINISH adopts the whole update.
+    pt_appearance updated{.font_size_dip = 24, .custom_colors = 1, .background = {17, 34, 51}};
+    assert(pt_surface_set_appearance(s, &updated, nullptr) == PT_OK);
+    auto inspected = draw(target, s, PT_DRAW_FORCE | PT_DRAW_INSPECT, PT_FRAME_DRAWN);
+    assert(inspected.state.cell_height_px == ready.cell_height_px && readPixels(target, inspected).back() == 0xff0c0c0c);
+    uint8_t reply[32];
+    assert(write(s, snapshot.bytes.substr(snapshot.ready) + "\x8c!\x1b[6n", &result, reply, sizeof reply, &flags) == PT_OK);
+    auto live = stateOf(s);
+    assert(live.phase == PT_PHASE_LIVE && live.snapshot_bytes == snapshot.bytes.size() && live.revision > ready.revision);
+    assert((flags & PT_CHANGED_STREAM) && (flags & PT_CHANGED_FRAME) && rowText(s, 0) == " X界!");
+    assert(!result.reply_remaining && std::string_view(reinterpret_cast<char*>(reply), result.reply_len) == "\x1b[1;6R");
+    auto presented = draw(target, s, 0, PT_FRAME_DRAWN);
+    assert(presented.state.cell_height_px > ready.cell_height_px && readPixels(target, presented).back() == 0xff112233);
+    assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK && stateOf(s).phase == PT_PHASE_ENDED);
+    draw(target, s, PT_DRAW_FORCE, PT_FRAME_DRAWN);
+    pt_target_destroy(&target);
+    pt_surface_destroy(&s);
 }
 
 static void validateAppearance()
 {
-    pt_surface* s;
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     auto before = stateOf(s);
     auto reject = [&](pt_appearance appearance) {
         pt_layout_result layout{1, -1};
@@ -157,17 +243,158 @@ static void validateAppearance()
     pt_surface_destroy(&s);
 }
 
+static void snapshotChunkBoundaries()
+{
+    Snapshot snapshot("\x1b[6n\x1b[3;", {12, 4});
+    for (size_t step : {size_t(1), size_t(113), snapshot.bytes.size()}) {
+        auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+        pt_write_result out;
+        size_t offset = 0;
+        while (offset + step < snapshot.bytes.size()) {
+            assert(write(s, snapshot.bytes.substr(offset, step), &out) == PT_OK && !out.reply_remaining);
+            offset += step;
+        }
+        assert(write(s, snapshot.bytes.substr(offset) + "1Honce\x1b[6n", &out) == PT_OK && out.reply_remaining == 6);
+        assert(stateOf(s).snapshot_bytes == snapshot.bytes.size() && rowText(s, 2) == "once");
+        uint8_t reply[8];
+        assert(pt_surface_drain_replies(s, reply, sizeof reply, &out) == PT_OK && !out.reply_remaining);
+        assert(std::string_view(reinterpret_cast<char*>(reply), out.reply_len) == "\x1b[3;5R");
+        pt_surface_destroy(&s);
+    }
+}
+
+static void snapshotReflow()
+{
+    Snapshot snapshot(numberedHistory(68) + "\x1b[?1049h\x1b[?2026h\x1b[Halt\x1b[2;", {80, 4});
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    auto state = stateOf(s);
+    pt_viewport vp{8 * state.cell_width_px, 5 * state.cell_height_px, 1, 1};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    auto bytes = std::string_view(snapshot.bytes);
+    assert(write(s, bytes.substr(0, snapshot.ready)) == PT_OK);
+    auto ready = stateOf(s);
+    assert(ready.cols == 80 && ready.rows == 4 && ready.render_hold && ready.active_screen == PT_ALTERNATE);
+    assert(rowText(s, 0) == "alt" && !ready.restored_primary_rows);
+    pt_target* target;
+    pt_frame frame;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_draw(target, s, PT_DRAW_FORCE | PT_DRAW_INSPECT, &frame) == PT_OK && frame.outcome == PT_FRAME_HELD);
+
+    pt_appearance appearance{.font_size_dip = 18, .custom_colors = 1, .background = {24, 48, 72}};
+    assert(pt_surface_set_appearance(s, &appearance, nullptr) == PT_OK);
+    auto measured = stateOf(s);
+    vp = {96 * measured.cell_width_px, 6 * measured.cell_height_px, 1, 1};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(stateOf(s).cols == 80 && stateOf(s).render_hold && rowText(s, 0) == "alt");
+    auto middle = snapshot.ready + (bytes.size() - snapshot.ready) / 2;
+    assert(write(s, bytes.substr(snapshot.ready, middle - snapshot.ready)) == PT_OK);
+    auto partial = stateOf(s);
+    assert(partial.phase == PT_PHASE_READY && partial.cols == 80 && partial.restored_primary_rows > 0);
+    assert(partial.snapshot_bytes > snapshot.ready && partial.snapshot_bytes <= middle && rowText(s, 0) == "alt");
+    pt_changed_flags flags;
+    pt_write_result out;
+    assert(write(s, snapshot.bytes.substr(middle) + "1Hlive\x1b[6n", &out, nullptr, 0, &flags) == PT_OK);
+    assert(out.reply_remaining == 6 && !(flags & PT_CHANGED_FRAME) && (flags & PT_CHANGED_GRID_SIZE));
+    auto live = stateOf(s);
+    assert(live.phase == PT_PHASE_LIVE && live.cols == 96 && live.rows == 6 && live.render_hold);
+    assert(live.restored_primary_rows > partial.restored_primary_rows && live.snapshot_bytes == bytes.size());
+    assert(rowText(s, 0) == "alt" && rowText(s, 1) == "live");
+    assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_OK && frame.outcome == PT_FRAME_HELD);
+    assert(write(s, "\x1b[?2026l") == PT_OK);
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(readPixels(target, frame).back() == 0xff183048);
+    assert(write(s, "\x1b[?1049l") == PT_OK && stateOf(s).total_rows >= 2101);
+    for (unsigned row = 0; row < 2100; row += 6) {
+        assert(pt_surface_scroll_to(s, row, &flags) == PT_OK);
+        for (unsigned i = 0; i < 6; ++i) {
+            char line[32];
+            std::snprintf(line, sizeof line, "%04u-abcdefgWRAPPED", row + i + 1);
+            assert(rowText(s, i) == std::string(line).insert(5, 68, 'x'));
+        }
+    }
+    pt_target_destroy(&target);
+    pt_surface_destroy(&s);
+}
+
+static void snapshotScrollbackPolicy()
+{
+    Snapshot snapshot(numberedHistory(68), {80, 4});
+    auto prefix = std::string_view(snapshot.bytes).substr(0, snapshot.bytes.size() - 1);
+    for (uint8_t disabled : {uint8_t(0), uint8_t(1)}) {
+        pt_appearance policy{.scrollback_rows = 50, .disable_scrollback = disabled};
+        pt_config config{80, 4, &policy};
+        auto s = openSurface(&config, PT_SOURCE_SNAPSHOT);
+        assert(write(s, prefix) == PT_OK);
+        auto partial = stateOf(s);
+        assert(partial.phase == PT_PHASE_READY && partial.total_rows < 500);
+        if (disabled) assert(partial.total_rows == partial.visible_rows);
+        else assert(partial.total_rows > partial.visible_rows);
+        assert(write(s, snapshot.bytes.substr(prefix.size())) == PT_OK);
+        assert(stateOf(s).total_rows == partial.total_rows);
+        pt_surface_destroy(&s);
+    }
+    for (bool raiseBeforeReady : {false, true}) {
+        pt_appearance policy{.scrollback_rows = raiseBeforeReady ? 50u : 10000u};
+        pt_config config{80, 4, &policy};
+        auto s = openSurface(&config, PT_SOURCE_SNAPSHOT);
+        // READY installs the current policy. Pages pruned by an earlier cap cannot be recovered.
+        if (raiseBeforeReady) assert(pt_surface_set_appearance(s, nullptr, nullptr) == PT_OK);
+        assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+        auto ready = stateOf(s);
+        // 4,200 encoded physical rows fit the final 2,200-row limit only
+        // after reflow. A lower limit requested after READY must not prune them first.
+        policy.scrollback_rows = 2200;
+        pt_viewport vp{96 * ready.cell_width_px, 6 * ready.cell_height_px, 1, 1};
+        assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+        assert(pt_surface_set_appearance(s, &policy, nullptr) == PT_OK);
+        assert(write(s, snapshot.bytes.substr(snapshot.ready)) == PT_OK);
+        assert(stateOf(s).total_rows == 2101);
+        pt_changed_flags flags;
+        assert(pt_surface_scroll_to(s, 0, &flags) == PT_OK && rowText(s, 0).starts_with("0001-"));
+        assert(write(s, std::string(500, '\n')) == PT_OK && stateOf(s).total_rows < 2601);
+        pt_surface_destroy(&s);
+    }
+}
+
+static void snapshotFailures()
+{
+    Snapshot snapshot("evidence", {12, 4});
+    auto corrupt = snapshot.bytes;
+    corrupt.front() ^= 1;
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(write(s, corrupt) == PT_FAULTED);
+    assert(pt_surface_begin(s, PT_SOURCE_SNAPSHOT, nullptr) == PT_FAULTED);
+    assert(stateOf(s).phase == PT_PHASE_READING_SNAPSHOT && !stateOf(s).snapshot_bytes);
+    assert(write(s, {}) == PT_FAULTED && !stateOf(s).snapshot_bytes);
+    assert(write(s, snapshot.bytes) == PT_FAULTED);
+    pt_surface_destroy(&s);
+
+    for (size_t length : {snapshot.ready - 1, snapshot.ready, snapshot.bytes.size() - 1}) {
+        s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+        assert(write(s, snapshot.bytes.substr(0, length)) == PT_OK);
+        auto before = stateOf(s);
+        assert(pt_surface_end(s, PT_END_EOF, nullptr) == PT_FAULTED);
+        assert(write(s, snapshot.bytes.substr(length) + "bad") == PT_FAULTED);
+        assert(stateOf(s).revision == before.revision);
+        assert(rowText(s, 0) == (length < snapshot.ready ? "" : "evidence"));
+        pt_surface_destroy(&s);
+    }
+
+    s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+    auto suffix = snapshot.bytes.substr(snapshot.ready);
+    suffix.back() ^= 1;
+    assert(write(s, suffix + "BAD\x1b[6n") == PT_FAULTED);
+    assert(rowText(s, 0) == "evidence" && stateOf(s).phase == PT_PHASE_READY);
+    pt_surface_destroy(&s);
+}
+
 static void scrollback()
 {
     pt_surface* s;
     pt_config config{12, 4};
-    assert(pt_surface_create(&config, &s) == PT_OK);
-    std::string history;
-    for (int i = 1; i <= 2100; ++i) {
-        char line[32];
-        std::snprintf(line, sizeof line, "%04d-abcdefgWRAPPED\r\n", i);
-        history += line;
-    }
+    s = openSurface(&config);
+    auto history = numberedHistory();
     assert(write(s, history) == PT_OK);
     auto bottom = stateOf(s);
     assert(bottom.viewport_active && bottom.total_rows == 4201 && bottom.visible_rows == 4 && bottom.scroll_offset == 4197);
@@ -196,7 +423,7 @@ static void scrollback()
     for (uint32_t limit : {0u, 1000u}) {
         pt_appearance appearance{.scrollback_rows = limit};
         pt_config bounded{80, 30, &appearance};
-        assert(pt_surface_create(&bounded, &s) == PT_OK);
+        s = openSurface(&bounded);
         auto rows = limit ? limit : 10000u;
         assert(write(s, std::string(rows + 29, '\n')) == PT_OK && stateOf(s).scroll_offset == rows);
         // Ghostty evicts whole history pages, not individual lines.
@@ -221,8 +448,7 @@ static std::string encode(pt_surface* s, const pt_key_event& key)
 
 static void userInput()
 {
-    pt_surface* s{};
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     pt_key_event key{};
     key.code = PT_KEY_ARROW_UP;
     key.action = PT_PRESS;
@@ -266,8 +492,7 @@ static void userInput()
 
 static void paste()
 {
-    pt_surface* s{};
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     pt_write_result out{};
     assert(write(s, "\x1b[6n", &out) == PT_OK && out.reply_remaining == 6);
     auto checkPaste = [&](std::string_view expected) {
@@ -292,8 +517,7 @@ static void paste()
 
 static void resetReplies()
 {
-    pt_surface* s{};
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     pt_write_result out{};
     assert(write(s, "\x1b[6n", &out) == PT_OK && out.reply_remaining == 6);
     pt_changed_flags changed{};
@@ -307,7 +531,7 @@ static void enableScrollbackDuringReflow()
     pt_surface* s;
     pt_appearance disabled{.disable_scrollback = 1};
     pt_config config{16, 8, &disabled};
-    assert(pt_surface_create(&config, &s) == PT_OK);
+    s = openSurface(&config);
     auto initial = stateOf(s);
     pt_viewport vp{16 * initial.cell_width_px, 8 * initial.cell_height_px, 1, 1};
     assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
@@ -330,8 +554,7 @@ static void enableScrollbackDuringReflow()
 
 static void reflow()
 {
-    pt_surface* s;
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     auto initial = stateOf(s);
     pt_viewport vp{initial.cell_width_px * 8, initial.cell_height_px * 12, 1, 1};
     pt_layout_result layout;
@@ -370,8 +593,7 @@ static void reflow()
 
 static void layout()
 {
-    pt_surface* s{};
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto s = openSurface();
     auto before = stateOf(s);
     pt_layout_result layout{};
     auto& flags = layout.changed;
@@ -421,6 +643,12 @@ int wmain()
     enableScrollbackDuringReflow();
     renderTests();
     lifecycle();
+    snapshotEncoding();
+    snapshotHandoff();
+    snapshotChunkBoundaries();
+    snapshotReflow();
+    snapshotScrollbackPolicy();
+    snapshotFailures();
     splitStream();
     orderedReplies();
     gridAndModes();

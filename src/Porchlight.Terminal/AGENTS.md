@@ -12,6 +12,14 @@
 - Change host defaults without replaying VT, resetting the parser or replacing program color and cursor overrides.
 - Size the grid and draw cells from the same geometry. During synchronized output, commit layout changes without revealing a partial frame.
 
+## Stream and restore
+
+- Claim a source once. Reveal empty starts immediately, repaints on explicit commit and snapshots on FINISH. EOF alone never commits a repaint. Offscreen inspection may draw READY; synchronized output still blocks every draw.
+- Keep inspection and layout independent of byte delivery. Only the restore worker may access Ghostty’s borrowed terminal until FINISH or abort. Free the decoder before transferring or freeing that terminal.
+- At READY apply the host scrollback policy and cell pixels at the encoded grid. At FINISH reflow before applying a lower row cap requested during restore. Previously pruned history cannot be recovered.
+- Publish the latest host layout and the exact live suffix starting at SOURCE_OFFSET together. Enable replies only after the adoption resize.
+- Only explicit EOF signals truncation. Cancellation stops writes without faulting: preserve the last checkpoint for an incomplete restore and keep a completed screen drawable and scrollable.
+
 ## Rendering
 
 - Presentation memory should scale with visible views, not retained panes. Mark a snapshot clean only after successful submission.
@@ -23,6 +31,12 @@
 
 - Scroll offsets and limits count physical rows. Remove Ghostty’s byte cap when limiting by rows; pruning evicts complete history pages.
 - Ghostty ends synchronized output on resize. Preserve the hold across host layout changes until the program releases it.
+
+## Incremental restoration
+
+- Adapt ordered writes to Ghostty’s blocking reader with one borrowed chunk. Acknowledge it at the next read wait or worker exit, never just because the last byte was copied.
+- Publish copied viewport rows and detached render state at READY and after each record. Pin the checkpoint through inspection so decoding can continue during a draw.
+- Keep the input rendezvous and worker join outside the rendering locks. Cancel bypasses writer serialization so it can wake a blocked reader.
 
 ## Windows renderer
 

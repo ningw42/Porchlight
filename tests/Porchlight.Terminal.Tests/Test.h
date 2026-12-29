@@ -22,11 +22,58 @@ inline std::vector<uint32_t> readPixels(pt_target* target, const pt_frame& frame
     return pixels;
 }
 
+inline std::string numberedHistory(size_t padding = 0)
+{
+    std::string history;
+    for (int i = 1; i <= 2100; ++i) {
+        char line[32];
+        std::snprintf(line, sizeof line, "%04d-", i);
+        history += line;
+        history.append(padding, 'x');
+        history += "abcdefgWRAPPED\r\n";
+    }
+    return history;
+}
+
+struct Snapshot {
+    std::string bytes;
+    size_t ready;
+
+    explicit Snapshot(std::string_view vt, const pt_config& config = {})
+    {
+        auto data = reinterpret_cast<const uint8_t*>(vt.data());
+        pt_snapshot_info info{};
+        assert(pt_snapshot_from_vt(&config, data, vt.size(), nullptr, 0, &info) == PT_BUFFER_TOO_SMALL);
+        assert(info.total_len && !info.ready_len);
+        bytes.resize(info.total_len);
+        auto buffer = reinterpret_cast<uint8_t*>(bytes.data());
+        assert(pt_snapshot_from_vt(&config, data, vt.size(), buffer, bytes.size(), &info) == PT_OK);
+        assert(info.total_len == bytes.size() && info.ready_len && info.ready_len < info.total_len);
+        ready = info.ready_len;
+    }
+};
+
+inline pt_surface* openSurface(const pt_config* config = nullptr, uint32_t source = PT_SOURCE_EMPTY)
+{
+    pt_surface* surface;
+    assert(pt_surface_create(config, &surface) == PT_OK);
+    assert(pt_surface_begin(surface, source, nullptr) == PT_OK);
+    return surface;
+}
+
 inline pt_state stateOf(pt_surface* s)
 {
     pt_state state{};
     assert(pt_surface_get_state(s, &state) == PT_OK);
     return state;
+}
+
+inline std::string rowText(pt_surface* s, uint32_t row)
+{
+    uint8_t bytes[256];
+    size_t len;
+    assert(pt_surface_read_row_utf8(s, row, bytes, sizeof bytes, &len) == PT_OK);
+    return {reinterpret_cast<char*>(bytes), len};
 }
 
 inline pt_status write(pt_surface* s, std::string_view bytes, pt_write_result* result = nullptr,

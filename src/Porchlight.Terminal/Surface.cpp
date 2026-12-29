@@ -1,5 +1,4 @@
-#include "Native.h"
-#include <ghostty/vt/formatter.h>
+#include "Snapshot.h"
 extern "C" {
 #include <ghostty/vt/key.h>
 #include <ghostty/vt/paste.h>
@@ -10,6 +9,7 @@ extern "C" {
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
     constexpr uint32_t maxTargetDimension = 16384;
@@ -75,10 +75,14 @@ namespace {
         }
     };
 
-    pt_changed_flags advance(pt_state& state)
+    GhosttyTerminal newTerminal(const pt_config* config)
     {
-        ++state.revision;
-        return PT_CHANGED_STATE | (state.render_hold ? 0 : PT_CHANGED_FRAME);
+        auto cols = config && config->cols ? config->cols : 80;
+        auto rows = config && config->rows ? config->rows : 30;
+        if (cols > UINT16_MAX || rows > UINT16_MAX) throw PT_INVALID_ARG;
+        GhosttyTerminal terminal{};
+        check(ghostty_terminal_new(nullptr, &terminal, uint16_t(cols), uint16_t(rows)));
+        return terminal;
     }
 
     GhosttyMods modifiers(uint16_t bits)
@@ -100,6 +104,93 @@ namespace {
     }
 }
 
+struct TerminalReader {
+    GhosttyTerminal terminal;
+    GhosttyFormatter formatter;
+
+    template<typename T>
+    T get(GhosttyTerminalData key) const
+    {
+        T value{};
+        check(ghostty_terminal_get(terminal, key, &value));
+        return value;
+    }
+
+    bool mode(GhosttyMode key) const
+    {
+        GhosttyTerminalModeConfig config{key, false};
+        check(ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &config));
+        return config.value;
+    }
+
+    void readScrollbar(pt_state& next) const
+    {
+        auto scrollbar = get<GhosttyTerminalScrollbar>(GHOSTTY_TERMINAL_DATA_SCROLLBAR);
+        next.viewport_active = get<bool>(GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE);
+        next.visible_rows = scrollbar.len;
+        next.total_rows = scrollbar.total;
+        next.scroll_offset = scrollbar.offset;
+    }
+
+    void readState(pt_state& next) const
+    {
+        readScrollbar(next);
+        next.cols = get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS);
+        next.rows = get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS);
+        next.cursor_col = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_X);
+        next.cursor_row = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_Y);
+        next.cursor_visible = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE);
+        next.cursor_pending_wrap = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
+        next.active_screen = get<GhosttyTerminalScreen>(GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN) ==
+            GHOSTTY_TERMINAL_SCREEN_ALTERNATE ? uint8_t(PT_ALTERNATE) : uint8_t(PT_PRIMARY);
+        next.kitty_keyboard_flags = get<uint8_t>(GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS);
+        next.input_modes = 0;
+        if (mode(GHOSTTY_MODE_CURSOR_KEYS)) next.input_modes |= PT_DECCKM;
+        if (mode(GHOSTTY_MODE_KEYPAD_KEYS)) next.input_modes |= PT_DECKPAM;
+        if (mode(GHOSTTY_MODE_BRACKETED_PASTE)) next.input_modes |= PT_BRACKETED_PASTE;
+        if (mode(GHOSTTY_MODE_FOCUS_EVENT)) next.input_modes |= PT_FOCUS_REPORTING;
+        if (get<bool>(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)) next.input_modes |= PT_MOUSE_TRACKING;
+        if (mode(GHOSTTY_MODE_WIN32_INPUT)) next.input_modes |= PT_WIN32_INPUT;
+    }
+
+    void selectRow(uint32_t row, uint16_t cols) const
+    {
+        GhosttyPoint point{GHOSTTY_POINT_TAG_VIEWPORT, {{0, row}}};
+        GhosttySelection selection{};
+        check(ghostty_terminal_grid_ref(terminal, point, &selection.start));
+        point.value.coordinate.x = cols - 1;
+        check(ghostty_terminal_grid_ref(terminal, point, &selection.end));
+        check(ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection));
+    }
+};
+
+struct Checkpoint {
+    CellGeometry geometry{};
+    HRESULT measurementFailure{};
+    std::vector<std::string> rows;
+    GhosttyRenderState render{};
+
+    ~Checkpoint() { ghostty_render_state_free(render); }
+
+    void capture(TerminalReader reader, const pt_state& state)
+    {
+        rows.resize(state.rows);
+        for (uint32_t i = 0; i < state.rows; ++i) {
+            auto& row = rows[i];
+            size_t length;
+            reader.selectRow(i, state.cols);
+            auto result = ghostty_formatter_format_buf(reader.formatter, nullptr, 0, &length);
+            if (result != GHOSTTY_OUT_OF_SPACE) check(result);
+            if (!length) continue;
+            row.resize(length);
+            check(ghostty_formatter_format_buf(reader.formatter, reinterpret_cast<uint8_t*>(row.data()), length, &length));
+        }
+        check(ghostty_render_state_new(nullptr, &render));
+        check(ghostty_render_state_begin_update(render, reader.terminal));
+        check(ghostty_render_state_end_update(render));
+    }
+};
+
 struct pt_surface {
     GraphicsLifetime lifetime{GraphicsLifetime::Surface};
     Appearance appearance;
@@ -113,6 +204,9 @@ struct pt_surface {
     std::mutex renderMutex;
     GhosttyRenderState render{};
     mutable std::mutex mutex;
+    std::mutex writer;
+    std::shared_ptr<SnapshotRestore> restore;
+    std::shared_ptr<const Checkpoint> checkpoint;
     GhosttyTerminal terminal{};
     pt_state state{};
 
@@ -122,6 +216,7 @@ struct pt_surface {
     bool held{};
     bool retainReplies{};
     bool faulted{};
+    bool endedBeforeCommit{};
 
     // Ghostty invokes both effects synchronously under the caller's lock.
     static void writePty(GhosttyTerminal, void* data, const uint8_t* bytes, size_t len) noexcept
@@ -144,13 +239,43 @@ struct pt_surface {
         static_cast<pt_surface*>(data)->held = held;
     }
 
-    void installHostOptions()
+    void installHostOptions(GhosttyTerminal dest, GhosttyFormatter& format)
     {
-        appearance.applyColorsAndCursor(terminal);
-        appearance.applyScrollback(terminal);
-        check(ghostty_formatter_terminal_new(nullptr, &formatter, terminal));
-        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, this));
-        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void*>(&renderHold)));
+        appearance.applyColorsAndCursor(dest);
+        appearance.applyScrollback(dest);
+        check(ghostty_formatter_terminal_new(nullptr, &format, dest));
+        check(ghostty_terminal_set(dest, GHOSTTY_TERMINAL_OPT_USERDATA, this));
+        check(ghostty_terminal_set(dest, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void*>(&renderHold)));
+    }
+
+    bool eligible() const
+    {
+        return state.phase == PT_PHASE_LIVE || (state.phase == PT_PHASE_ENDED && !endedBeforeCommit);
+    }
+
+    bool acceptsVt() const { return state.phase == PT_PHASE_LIVE || state.phase == PT_PHASE_PRIMING_VT; }
+
+    bool canUpdateTerminal() const
+    {
+        return state.phase != PT_PHASE_READING_SNAPSHOT && state.phase != PT_PHASE_READY && state.phase != PT_PHASE_CANCELLED;
+    }
+
+    pt_changed_flags revisionFlags() const
+    {
+        return PT_CHANGED_STATE | (eligible() && !state.render_hold ? PT_CHANGED_FRAME : 0);
+    }
+
+    pt_changed_flags advance()
+    {
+        ++state.revision;
+        return revisionFlags();
+    }
+
+    void transition(uint32_t phase, pt_changed_flags* changed)
+    {
+        state.phase = phase;
+        auto flags = advance() | PT_CHANGED_STREAM;
+        if (changed) *changed = flags;
     }
 
     void drain(uint8_t* buf, size_t cap, pt_write_result& out)
@@ -165,48 +290,83 @@ struct pt_surface {
 
     ~pt_surface()
     {
+        if (restore) restore->end(SnapshotRestore::End::Cancel);
         ghostty_render_state_free(render);
         ghostty_key_encoder_free(encoder);
         ghostty_formatter_free(formatter);
         ghostty_terminal_free(terminal);
     }
 
-    template<typename T>
-    T get(GhosttyTerminalData key) const
-    {
-        T value{};
-        check(ghostty_terminal_get(terminal, key, &value));
-        return value;
-    }
-
-    bool mode(GhosttyMode key) const
-    {
-        GhosttyTerminalModeConfig config{key, false};
-        check(ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &config));
-        return config.value;
-    }
+    TerminalReader reader() const { return {terminal, formatter}; }
 
     static void validateGrid(uint32_t cols, uint32_t rows, const CellGeometry& cell)
     {
         if (cell.width > UINT32_MAX / cols || cell.height > UINT32_MAX / rows) throw PT_INVALID_ARG;
     }
 
-    void resize(uint32_t cols, uint32_t rows, CellGeometry& next)
+    void resizeTerminal(TerminalReader dest, uint32_t cols, uint32_t rows, const CellGeometry& next)
     {
-        if (cols != state.cols || rows != state.rows || next.width != geometry.width || next.height != geometry.height) {
-            const bool synchronized = mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT);
-            check(ghostty_terminal_resize(terminal, uint16_t(cols), uint16_t(rows), next.width, next.height));
-            // Ghostty ends synchronized output on resize. A host layout change
-            // must not publish a partial frame or swallow the eventual DECRST.
-            if (synchronized) {
-                GhosttyTerminalModeConfig hold{GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, true};
-                check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &hold));
-            }
-            held = synchronized;
+        const bool synchronized = dest.mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT);
+        check(ghostty_terminal_resize(dest.terminal, uint16_t(cols), uint16_t(rows), next.width, next.height));
+        // Ghostty ends synchronized output on resize. A host layout change
+        // must not publish a partial frame or swallow the eventual DECRST.
+        if (synchronized) {
+            GhosttyTerminalModeConfig hold{GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, true};
+            check(ghostty_terminal_set(dest.terminal, GHOSTTY_TERMINAL_OPT_MODE, &hold));
         }
+        held = synchronized;
+    }
+
+    static void fitViewport(const pt_viewport& vp, const CellGeometry& cell, uint32_t& cols, uint32_t& rows)
+    {
+        if (!vp.width_px) return;
+        cols = std::max(1u, vp.width_px / cell.width);
+        rows = std::max(1u, vp.height_px / cell.height);
+    }
+
+    void configureGridAndReplies()
+    {
+        if (geometry.fonts) {
+            uint32_t cols = reader().get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS);
+            uint32_t rows = reader().get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS);
+            fitViewport(viewport, geometry, cols, rows);
+            resizeTerminal(reader(), cols, rows, geometry);
+        } else {
+            held = reader().mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT);
+        }
+        // Mode 2048 may report a resize. Only live VT may produce replies.
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(&writePty)));
+    }
+
+    void adopt(DecodedSnapshot& snapshot) try
+    {
+        // The worker has exited and released the decoder. Retire the old
+        // handles with the snapshot, after the writer releases the state lock.
+        std::swap(terminal, snapshot.terminal);
+        std::swap(formatter, snapshot.formatter);
+        appearance.applyColorsAndCursor(terminal);
+        configureGridAndReplies();
+        appearance.applyScrollback(terminal);
+        ++layoutGeneration;
+        state.phase = PT_PHASE_LIVE;
+        state.snapshot_bytes = snapshot.offset;
+    } catch (...) {
+        faulted = true;
+        throw PT_FAULTED;
+    }
+
+    void commitGeometry(CellGeometry& next)
+    {
         measurementFailure = S_OK;
         ++layoutGeneration;
         std::swap(geometry, next); // Release the previous formats outside the state lock.
+    }
+
+    void resize(uint32_t cols, uint32_t rows, CellGeometry& next)
+    {
+        if (cols != state.cols || rows != state.rows || next.width != geometry.width || next.height != geometry.height)
+            resizeTerminal(reader(), cols, rows, next);
+        commitGeometry(next);
     }
 
     bool tryMeasure(std::unique_lock<std::mutex>& lock, FontRequest request, CellGeometry& next)
@@ -233,11 +393,18 @@ struct pt_surface {
             if (!state.measured || bounds || requested != appearance.font) {
                 FontRequest request{requested, vp.width_px ? vp.scale_x : 1, vp.width_px ? vp.scale_y : 1};
                 if (!tryMeasure(lock, std::move(request), next)) continue;
-                if (vp.width_px) {
-                    cols = std::max(1u, vp.width_px / next.width);
-                    rows = std::max(1u, vp.height_px / next.height);
-                }
+                fitViewport(vp, next, cols, rows);
                 validateGrid(cols, rows, next);
+            }
+            if (!canUpdateTerminal()) {
+                // Ghostty validates history against the encoded grid. Retain the
+                // latest host intent, not a resize of either terminal, until FINISH.
+                if (next.fonts) commitGeometry(next);
+                if (replacement) appearance = std::move(*replacement);
+                viewport = vp;
+                auto before = state;
+                publish(state);
+                return changes(before);
             }
             // Let reflow retain newly wrapped rows, but never evict history before
             // a successful resize: a larger grid may bring those rows back into view.
@@ -259,60 +426,107 @@ struct pt_surface {
         }
     }
 
-    bool readScrollbar(pt_state& next) const
+    static bool scrollbarChanged(const pt_state& state, const pt_state& next)
     {
-        auto scrollbar = get<GhosttyTerminalScrollbar>(GHOSTTY_TERMINAL_DATA_SCROLLBAR);
-        next.viewport_active = get<bool>(GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE);
-        next.visible_rows = scrollbar.len;
-        next.total_rows = scrollbar.total;
-        next.scroll_offset = scrollbar.offset;
         return state.total_rows != next.total_rows || state.scroll_offset != next.scroll_offset ||
             state.visible_rows != next.visible_rows || state.viewport_active != next.viewport_active;
     }
 
-    pt_changed_flags refresh() try
+    pt_changed_flags changes(const pt_state& before) const
     {
-        pt_state next = state;
-        next.render_hold = held;
-        next.cell_width_px = geometry.width;
-        next.cell_height_px = geometry.height;
-        next.cols = get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS);
-        next.rows = get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS);
-        next.cursor_col = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_X);
-        next.cursor_row = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_Y);
-        next.cursor_visible = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE);
-        next.cursor_pending_wrap = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
-        next.active_screen = get<GhosttyTerminalScreen>(GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN) ==
-            GHOSTTY_TERMINAL_SCREEN_ALTERNATE ? uint8_t(PT_ALTERNATE) : uint8_t(PT_PRIMARY);
-        next.kitty_keyboard_flags = get<uint8_t>(GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS);
-        next.input_modes = 0;
-        if (mode(GHOSTTY_MODE_CURSOR_KEYS)) next.input_modes |= PT_DECCKM;
-        if (mode(GHOSTTY_MODE_KEYPAD_KEYS)) next.input_modes |= PT_DECKPAM;
-        if (mode(GHOSTTY_MODE_BRACKETED_PASTE)) next.input_modes |= PT_BRACKETED_PASTE;
-        if (mode(GHOSTTY_MODE_FOCUS_EVENT)) next.input_modes |= PT_FOCUS_REPORTING;
-        if (get<bool>(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)) next.input_modes |= PT_MOUSE_TRACKING;
-        if (mode(GHOSTTY_MODE_WIN32_INPUT)) next.input_modes |= PT_WIN32_INPUT;
-        next.measured = bool(geometry.fonts);
-        next.font_fallback = geometry.fallback;
-        auto changed = advance(next);
-        if (readScrollbar(next)) changed |= PT_CHANGED_SCROLLBAR;
-        if (state.cell_width_px != next.cell_width_px || state.cell_height_px != next.cell_height_px)
+        if (before.revision == state.revision) return 0;
+        auto changed = revisionFlags();
+        if (before.phase != state.phase || before.snapshot_bytes != state.snapshot_bytes) changed |= PT_CHANGED_STREAM;
+        if (scrollbarChanged(before, state)) changed |= PT_CHANGED_SCROLLBAR;
+        if (before.cell_width_px != state.cell_width_px || before.cell_height_px != state.cell_height_px)
             changed |= PT_CHANGED_CELL_SIZE;
-        if (state.cursor_col != next.cursor_col || state.cursor_row != next.cursor_row ||
-            state.cursor_visible != next.cursor_visible || state.cursor_pending_wrap != next.cursor_pending_wrap)
+        if (before.cursor_col != state.cursor_col || before.cursor_row != state.cursor_row ||
+            before.cursor_visible != state.cursor_visible || before.cursor_pending_wrap != state.cursor_pending_wrap)
             changed |= PT_CHANGED_CURSOR;
-        if (state.cols != next.cols || state.rows != next.rows) changed |= PT_CHANGED_GRID_SIZE;
-        if (state.input_modes != next.input_modes || state.kitty_keyboard_flags != next.kitty_keyboard_flags ||
-            state.active_screen != next.active_screen || state.render_hold != next.render_hold)
+        if (before.cols != state.cols || before.rows != state.rows) changed |= PT_CHANGED_GRID_SIZE;
+        if (before.input_modes != state.input_modes || before.kitty_keyboard_flags != state.kitty_keyboard_flags ||
+            before.active_screen != state.active_screen || before.render_hold != state.render_hold)
             changed |= PT_CHANGED_MODES;
-        state = next;
         return changed;
+    }
+
+    void publishCheckpoint(DecodedSnapshot& snapshot);
+
+    static void describeGeometry(pt_state& next, const CellGeometry& cell)
+    {
+        next.cell_width_px = cell.width;
+        next.cell_height_px = cell.height;
+        next.measured = bool(cell.fonts);
+        next.font_fallback = cell.fallback;
+    }
+
+    void publish(pt_state next)
+    {
+        next.revision = state.revision + 1;
+        describeGeometry(next, geometry);
+        state = next;
+    }
+
+    pt_changed_flags refresh() { return refresh(state); }
+
+    pt_changed_flags refresh(pt_state before) try
+    {
+        auto next = state;
+        next.render_hold = held;
+        reader().readState(next);
+        publish(next);
+        return changes(before);
     } catch (...) {
         // A failed snapshot must never make consumed VT look retryable.
         faulted = true;
         throw PT_FAULTED;
     }
 };
+
+void restoreSnapshot(pt_surface& surface, DecodedSnapshot& snapshot)
+{
+    snapshot.ready();
+    do {
+        surface.publishCheckpoint(snapshot);
+    } while (snapshot.next());
+}
+
+void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
+{
+    auto captured = std::make_shared<Checkpoint>();
+    TerminalReader source{snapshot.terminal, snapshot.formatter};
+    {
+        std::lock_guard lock(mutex);
+        if (state.phase == PT_PHASE_CANCELLED) throw PT_CANCELLED;
+        if (!snapshot.formatter) {
+            installHostOptions(snapshot.terminal, snapshot.formatter);
+            source.formatter = snapshot.formatter;
+            // Set pixel dimensions without changing the encoded grid. WRITE_PTY
+            // stays disconnected until after the final viewport resize.
+            if (geometry.fonts) {
+                resizeTerminal(source, source.get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS),
+                    source.get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS), geometry);
+            }
+        } else {
+            appearance.applyColorsAndCursor(snapshot.terminal);
+        }
+        captured->geometry = geometry;
+        captured->measurementFailure = measurementFailure;
+    }
+    // Only the worker touches the decoder's terminal, strictly between calls.
+    pt_state next{};
+    next.phase = PT_PHASE_READY;
+    next.snapshot_bytes = snapshot.offset;
+    next.restored_primary_rows = snapshot.primaryRows;
+    next.render_hold = source.mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT);
+    source.readState(next);
+    captured->capture(source, next);
+    std::shared_ptr<const Checkpoint> previous;
+    std::lock_guard lock(mutex);
+    if (state.phase == PT_PHASE_CANCELLED) throw PT_CANCELLED;
+    previous = std::exchange(checkpoint, std::move(captured));
+    publish(next);
+}
 
 uint32_t __cdecl pt_abi_version() { return 3; }
 
@@ -333,17 +547,34 @@ const char* __cdecl pt_result_string(pt_status status)
     }
 }
 
+pt_status __cdecl pt_snapshot_from_vt(const pt_config* config, const uint8_t* vt, size_t vt_len,
+    uint8_t* out_buf, size_t cap, pt_snapshot_info* out)
+{
+    if (!out || (!vt && vt_len) || (!out_buf && cap)) return PT_INVALID_ARG;
+    *out = {};
+    return boundary([&] {
+        Appearance appearance(config ? config->appearance : nullptr);
+        std::unique_ptr<GhosttyTerminalImpl, decltype(&ghostty_terminal_free)> terminal(newTerminal(config), ghostty_terminal_free);
+        appearance.applyScrollback(terminal.get());
+        constexpr size_t continuation = 65 * 1024 * 1024;
+        check(ghostty_terminal_set(terminal.get(), GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &continuation));
+        if (vt_len) ghostty_terminal_vt_write(terminal.get(), vt, vt_len);
+        check(ghostty_snapshot_encode_buf(terminal.get(), out_buf, cap, &out->total_len));
+        DecodedSnapshot probe;
+        check(ghostty_snapshot_decoder_new_buf(nullptr, &probe.decoder, out_buf, out->total_len));
+        probe.ready();
+        out->ready_len = probe.offset;
+    });
+}
+
 pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface** out)
 {
     if (!out) return PT_INVALID_ARG;
     *out = nullptr;
-    auto cols = config && config->cols ? config->cols : 80;
-    auto rows = config && config->rows ? config->rows : 30;
-    if (cols > UINT16_MAX || rows > UINT16_MAX) return PT_INVALID_ARG;
     return boundary([&] {
         auto s = std::make_unique<pt_surface>(config ? config->appearance : nullptr);
-        check(ghostty_terminal_new(nullptr, &s->terminal, uint16_t(cols), uint16_t(rows)));
-        s->installHostOptions();
+        s->terminal = newTerminal(config);
+        s->installHostOptions(s->terminal, s->formatter);
         ghostty_terminal_reset(s->terminal);
         try {
             s->geometry = measure({s->appearance.font});
@@ -351,10 +582,7 @@ pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface** out)
             // The initial grid can ingest VT without a presentation device or font.
             s->measurementFailure = hr;
         }
-        if (s->geometry.fonts)
-            check(ghostty_terminal_resize(s->terminal, uint16_t(cols), uint16_t(rows), s->geometry.width, s->geometry.height));
-        check(ghostty_terminal_set(s->terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
-            reinterpret_cast<const void*>(&pt_surface::writePty)));
+        s->configureGridAndReplies();
         check(ghostty_key_encoder_new(nullptr, &s->encoder));
         check(ghostty_render_state_new(nullptr, &s->render));
         s->refresh();
@@ -376,20 +604,105 @@ pt_status __cdecl pt_surface_get_state(const pt_surface* s, pt_state* out)
     });
 }
 
+pt_status __cdecl pt_surface_begin(pt_surface* s, uint32_t source, pt_changed_flags* changed)
+{
+    if (!s || source > PT_SOURCE_SNAPSHOT) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
+        if (s->state.phase != PT_PHASE_UNOPENED) throw PT_INVALID_STATE;
+        if (source == PT_SOURCE_SNAPSHOT) {
+            s->restore = std::make_shared<SnapshotRestore>(*s);
+            s->transition(PT_PHASE_READING_SNAPSHOT, changed);
+        } else {
+            s->transition(source == PT_SOURCE_EMPTY ? PT_PHASE_LIVE : PT_PHASE_PRIMING_VT, changed);
+        }
+    });
+}
+
+pt_status __cdecl pt_surface_commit_initial_vt(pt_surface* s, pt_changed_flags* changed)
+{
+    if (!s) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
+        if (s->state.phase != PT_PHASE_PRIMING_VT) throw PT_INVALID_STATE;
+        s->transition(PT_PHASE_LIVE, changed);
+    });
+}
+
+pt_status __cdecl pt_surface_end(pt_surface* s, uint32_t reason, pt_changed_flags* changed)
+{
+    if (!s || reason > PT_END_CANCEL) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::unique_lock writer(s->writer, std::defer_lock);
+        if (reason == PT_END_EOF) writer.lock();
+        std::shared_ptr<SnapshotRestore> restore;
+        std::unique_lock lock(s->mutex);
+        if (changed) *changed = 0;
+        if (s->faulted) throw PT_FAULTED;
+        auto phase = s->state.phase;
+        if (reason == PT_END_EOF && (phase == PT_PHASE_UNOPENED || phase == PT_PHASE_CANCELLED)) throw PT_INVALID_STATE;
+        if (phase == PT_PHASE_CANCELLED || phase == PT_PHASE_ENDED) return;
+        if (s->restore) {
+            restore = std::move(s->restore);
+            if (reason == PT_END_CANCEL) s->transition(PT_PHASE_CANCELLED, changed);
+            else s->faulted = true;
+            lock.unlock();
+            restore->end(reason == PT_END_CANCEL ? SnapshotRestore::End::Cancel : SnapshotRestore::End::Eof);
+            if (reason == PT_END_EOF) throw PT_FAULTED;
+            return;
+        }
+        // Detaching a committed stream stops writes but leaves its last screen usable.
+        // Neither EOF nor cancellation can commit an unfinished repaint.
+        s->endedBeforeCommit = phase == PT_PHASE_PRIMING_VT;
+        s->transition(reason == PT_END_CANCEL && phase != PT_PHASE_LIVE ? PT_PHASE_CANCELLED : PT_PHASE_ENDED, changed);
+    });
+}
+
 pt_status __cdecl pt_surface_write(pt_surface* s, const uint8_t* data, size_t len,
     uint8_t* reply_buf, size_t reply_cap, pt_write_result* out, pt_changed_flags* changed)
 {
     if (!s || (!data && len) || (out && !reply_buf && reply_cap)) return PT_INVALID_ARG;
     return boundary([&] {
-        std::lock_guard lock(s->mutex);
-        if (s->faulted) throw PT_FAULTED;
+        std::lock_guard writer(s->writer);
+        // Keep the old handles alive until after releasing the state lock.
+        std::shared_ptr<SnapshotRestore> restore;
+        std::shared_ptr<const Checkpoint> retired;
+        std::unique_lock lock(s->mutex);
         if (out) *out = {0, s->replies.size()};
         if (changed) *changed = 0;
+        if (s->faulted) throw PT_FAULTED;
         if (!len) return;
-        s->retainReplies = out != nullptr;
-        ghostty_terminal_vt_write(s->terminal, data, len);
-        s->retainReplies = false;
-        auto flags = s->refresh();
+        std::span<const uint8_t> bytes(data, len);
+        auto before = s->state;
+        if (s->restore) {
+            restore = s->restore;
+            lock.unlock();
+            auto result = restore->feed(bytes);
+            lock.lock();
+            if (s->state.phase == PT_PHASE_CANCELLED) throw PT_CANCELLED;
+            if (result == SnapshotRestore::Result::Failed) {
+                s->restore.reset();
+                s->faulted = true;
+                throw PT_FAULTED;
+            }
+            if (result == SnapshotRestore::Result::Waiting) {
+                if (changed) *changed = s->changes(before);
+                return;
+            }
+            s->restore.reset();
+            s->adopt(restore->snapshot);
+            retired = std::move(s->checkpoint);
+        } else if (!s->acceptsVt()) {
+            throw PT_INVALID_STATE;
+        }
+        if (!bytes.empty()) {
+            s->retainReplies = out != nullptr;
+            ghostty_terminal_vt_write(s->terminal, bytes.data(), bytes.size());
+            s->retainReplies = false;
+        }
+        auto flags = s->refresh(before);
         if (s->faulted) throw PT_FAULTED;
         if (changed) *changed = flags;
         if (out) s->drain(reply_buf, reply_cap, *out);
@@ -403,12 +716,14 @@ pt_status __cdecl pt_surface_read_row_utf8(const pt_surface* s, uint32_t row,
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (row >= s->state.rows) throw PT_INVALID_ARG;
-        GhosttyPoint point{GHOSTTY_POINT_TAG_VIEWPORT, {{0, row}}};
-        GhosttySelection selection{};
-        check(ghostty_terminal_grid_ref(s->terminal, point, &selection.start));
-        point.value.coordinate.x = s->state.cols - 1;
-        check(ghostty_terminal_grid_ref(s->terminal, point, &selection.end));
-        check(ghostty_formatter_set(s->formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection));
+        if (s->checkpoint) {
+            auto& text = s->checkpoint->rows[row];
+            *out_len = text.size();
+            if (cap < text.size()) throw PT_BUFFER_TOO_SMALL;
+            if (!text.empty()) memcpy(out_buf, text.data(), text.size());
+            return;
+        }
+        s->reader().selectRow(row, s->state.cols);
         check(ghostty_formatter_format_buf(s->formatter, out_buf, cap, out_len));
     });
 }
@@ -433,10 +748,15 @@ pt_status __cdecl pt_surface_resize(pt_surface* s, uint32_t cols, uint32_t rows,
             CellGeometry geometry;
             std::unique_lock lock(s->mutex);
             if (s->faulted) throw PT_FAULTED;
+            if (!s->canUpdateTerminal()) throw PT_INVALID_STATE;
             // Preserve the cell box, not the old viewport DPI.
             const auto boxWidth = preserve ? s->geometry.width : width;
             const auto boxHeight = preserve ? s->geometry.height : height;
-            if (!s->tryMeasure(lock, {s->appearance.font, 1, 1, std::min(boxHeight, maxTargetDimension)}, geometry)) continue;
+            auto phase = s->state.phase;
+            bool measured = s->tryMeasure(lock, {s->appearance.font, 1, 1, std::min(boxHeight, maxTargetDimension)}, geometry);
+            // Reject an outstanding resize across detach even if the final screen remains scrollable.
+            if (!s->canUpdateTerminal() || (phase != PT_PHASE_ENDED && s->state.phase == PT_PHASE_ENDED)) throw PT_INVALID_STATE;
+            if (!measured) continue;
             if (boxWidth || boxHeight) {
                 geometry.width = boxWidth;
                 geometry.height = boxHeight;
@@ -479,6 +799,7 @@ pt_status __cdecl pt_surface_scroll_to(pt_surface* s, uint64_t first_row, pt_cha
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
+        if (!s->canUpdateTerminal()) throw PT_INVALID_STATE;
         GhosttyTerminalScrollViewport scroll{};
         if (first_row == UINT64_MAX) scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
         else {
@@ -487,9 +808,10 @@ pt_status __cdecl pt_surface_scroll_to(pt_surface* s, uint64_t first_row, pt_cha
         }
         check(ghostty_terminal_scroll_viewport(s->terminal, scroll));
         pt_state next = s->state;
-        if (!s->readScrollbar(next)) return;
-        *changed = advance(next) | PT_CHANGED_SCROLLBAR;
+        s->reader().readScrollbar(next);
+        if (!pt_surface::scrollbarChanged(s->state, next)) return;
         s->state = next;
+        *changed = s->advance() | PT_CHANGED_SCROLLBAR;
     });
 }
 
@@ -502,37 +824,53 @@ pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, pt_chan
         if (changed) *changed = 0;
         if (s->focused == bool(focused)) return;
         s->focused = focused != 0;
-        auto flags = advance(s->state);
+        auto flags = s->advance();
         if (changed) *changed = flags | PT_CHANGED_CURSOR;
     });
 }
 
-RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, FrameStamp displayed, pt_frame& frame) : rendering(s->renderMutex)
+RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, FrameStamp displayed, pt_frame& frame) : rendering(s->renderMutex)
 {
     {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
         frame.state = s->state;
         frame.viewport = s->viewport;
-        if (!s->state.measured) {
-            frame.graphics_hr = s->measurementFailure;
+        const auto phase = frame.state.phase;
+        const bool inspect = phase == PT_PHASE_READY && kind == PT_TARGET_OFFSCREEN && (flags & PT_DRAW_INSPECT);
+        if (!inspect && !s->eligible()) {
+            frame.outcome = PT_FRAME_WAITING;
+            return;
+        }
+        geometry = s->geometry;
+        if (inspect) {
+            checkpoint = s->checkpoint;
+            // The detached colors and the measured font are one appearance.
+            geometry = checkpoint->geometry;
+            pt_surface::describeGeometry(frame.state, geometry);
+        }
+        if (!frame.state.measured) {
+            frame.graphics_hr = checkpoint ? checkpoint->measurementFailure : s->measurementFailure;
             throw PT_RENDER_FAILED;
         }
         if (!frame.viewport.width_px) {
             if (kind == PT_TARGET_COMPOSITION) throw PT_INVALID_ARG;
-            if (!s->geometry.width || !s->geometry.height || s->geometry.width > maxTargetDimension / s->state.cols ||
-                s->geometry.height > maxTargetDimension / s->state.rows) throw PT_INVALID_ARG;
-            frame.viewport = {s->geometry.width * s->state.cols, s->geometry.height * s->state.rows, 1, 1};
+            if (!geometry.width || !geometry.height || geometry.width > maxTargetDimension / s->state.cols ||
+                geometry.height > maxTargetDimension / s->state.rows) throw PT_INVALID_ARG;
+            frame.viewport = {geometry.width * s->state.cols, geometry.height * s->state.rows, 1, 1};
         }
-        if (s->held) {
+        if (frame.state.render_hold) {
             frame.outcome = PT_FRAME_HELD;
             return;
         }
         // Layout and focus changes both advance revision.
         stamp = {s->lifetime.identity, s->state.revision};
-        if (stamp == displayed) return;
-        geometry = s->geometry;
+        if (!(flags & PT_DRAW_FORCE) && stamp == displayed) return;
         focused = s->focused;
+        if (checkpoint) {
+            render = checkpoint->render;
+            return;
+        }
         render = s->render;
         check(ghostty_render_state_begin_update(render, s->terminal));
     }
@@ -545,9 +883,15 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
+        auto before = s->state;
+        if (!s->acceptsVt() && before.phase != PT_PHASE_ENDED) throw PT_INVALID_STATE;
         ghostty_terminal_reset(s->terminal);
         s->replies.clear();
-        *changed = s->refresh();
+        if (before.phase == PT_PHASE_ENDED) {
+            s->state.phase = PT_PHASE_LIVE;
+            s->endedBeforeCommit = false;
+        }
+        *changed = s->refresh(before);
     });
 }
 
@@ -589,7 +933,7 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         // 1.1.0 clears Win32 on refresh. Opt in for capable transports only;
         // the encoder itself gives Kitty precedence while its flags are set.
         check(ghostty_key_encoder_set_from_terminal(s->encoder, s->terminal));
-        bool win32 = key->allow_win32_input && s->mode(GHOSTTY_MODE_WIN32_INPUT);
+        bool win32 = key->allow_win32_input && s->reader().mode(GHOSTTY_MODE_WIN32_INPUT);
         check(ghostty_key_encoder_set(s->encoder, GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT, &win32));
         check(ghostty_key_encoder_encode(s->encoder, event, out_buf, cap, out_len));
     });
@@ -604,6 +948,6 @@ pt_status __cdecl pt_surface_encode_paste(const pt_surface* s, const uint8_t* ut
         // Ghostty normalizes the paste in place; the caller lends immutable bytes.
         std::string text;
         if (len) text.assign(reinterpret_cast<const char*>(utf8), len);
-        check(ghostty_paste_encode(text.data(), len, s->mode(GHOSTTY_MODE_BRACKETED_PASTE), out_buf, cap, out_len));
+        check(ghostty_paste_encode(text.data(), len, s->reader().mode(GHOSTTY_MODE_BRACKETED_PASTE), out_buf, cap, out_len));
     });
 }
