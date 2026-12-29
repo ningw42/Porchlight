@@ -1,4 +1,5 @@
 using System.Text;
+using Windows.ApplicationModel.DataTransfer;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Porchlight.Terminal.WinUI;
@@ -57,11 +58,43 @@ public sealed partial class MainWindow : Window
                 PrepareSnapshot(sample == Sample.Cold);
             }
         }
-        else specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding));
+        else
+        {
+            specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding));
+            specimen.InputSent += RefreshTraffic;
+            view.InputMode = TerminalInputMode.Vt;
+            view.PasteRequested += PasteFromClipboard;
+        }
         view.StateChanged += (_, _) => Refresh();
         view.FrameCommitted += (_, _) => Refresh();
         view.PresentationFailed += (_, e) => Phase.Text = e.Message;
         Host.Children.Add(view);
+    }
+
+    private static async void PasteFromClipboard(object? sender, TerminalPasteRequestedEventArgs args)
+    {
+        string text;
+        try
+        {
+            var data = Clipboard.GetContent();
+            if (!data.Contains(StandardDataFormats.Text)) return;
+            args.Handled = true;
+            text = await data.GetTextAsync();
+        }
+        catch (Exception)
+        {
+            // The clipboard owner can disappear before the delayed read finishes.
+            return;
+        }
+        args.TryPaste(text);
+    }
+
+    private void PasteFixedText(object sender, RoutedEventArgs args) => view.TryPaste("Porchlight");
+
+    private void RefreshTraffic()
+    {
+        UserInput.Text = $"{specimen.KeyboardBytes + specimen.PasteBytes} bytes";
+        Traffic.Text = $"Keyboard {specimen.KeyboardBytes} · Paste {specimen.PasteBytes} · Replies {specimen.ReplyBytes}";
     }
 
     private void ToggleVisibility(object sender, RoutedEventArgs args)
@@ -196,7 +229,8 @@ public sealed partial class MainWindow : Window
         RowPreview.Text = state.GridSize.Rows > 2 ? view.ReadViewportRow(2) : "";
         FirstRow.Text = view.ReadViewportRow(0);
         ProtocolReplies.Text = specimen.Replies.ToString().Replace("\u001b", "ESC");
-        UserInput.Text = $"{specimen.InputBytes} bytes";
+        RefreshTraffic();
+        PasteSample.IsEnabled = view.InputMode != TerminalInputMode.Disabled && !view.IsHidden && state.Phase == TerminalPhase.Live;
         SpecimenRun.Text = $"Run {run}";
         Phase.Text = state.Phase.ToString();
         Progress.Text = $"{state.Restoration.SnapshotBytes} snapshot bytes · {state.Restoration.RestoredPrimaryRows} restored rows";

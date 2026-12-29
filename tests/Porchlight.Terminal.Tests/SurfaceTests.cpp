@@ -490,6 +490,42 @@ static void userInput()
     pt_surface_destroy(&s);
 }
 
+static void altGr()
+{
+    auto s = openSurface();
+    pt_key_event key{};
+    key.code = PT_KEY_Q;
+    key.action = PT_PRESS;
+    key.virtual_key = 'Q';
+    key.scan_code = 0x10;
+    key.unshifted_codepoint = 'q';
+    key.mods = PT_CTRL | PT_ALT | PT_RIGHT_ALT;
+    key.consumed_mods = key.mods;
+    key.utf8 = reinterpret_cast<const uint8_t*>("@");
+    key.utf8_len = 1;
+    key.has_unicode_char = true;
+    key.unicode_char = '@';
+    assert(encode(s, key) == "@");
+    assert(write(s, "\x1b[?9001h") == PT_OK && encode(s, key) == "@");
+    key.allow_win32_input = true;
+    assert(encode(s, key) == "\x1b[81;16;64;1;9;1_");
+    assert(write(s, "\x1b[>8u") == PT_OK);
+    assert(encode(s, key) == "\x1b[113;7u");
+    assert(write(s, "\x1b[?9001l") == PT_OK && encode(s, key) == "\x1b[113;7u");
+    assert(write(s, "\x1b[<u") == PT_OK);
+    key.code = PT_KEY_E;
+    key.unshifted_codepoint = 'e';
+    key.utf8 = reinterpret_cast<const uint8_t*>("€");
+    key.utf8_len = 3;
+    assert(encode(s, key) == "€");
+    key.mods = PT_CTRL | PT_ALT;
+    key.consumed_mods = 0;
+    key.utf8 = reinterpret_cast<const uint8_t*>("e");
+    key.utf8_len = 1;
+    assert(encode(s, key) == "\x1b\x05");
+    pt_surface_destroy(&s);
+}
+
 static void paste()
 {
     auto s = openSurface();
@@ -655,6 +691,7 @@ int wmain()
     scrollback();
     validateAppearance();
     userInput();
+    altGr();
     paste();
     resetReplies();
     puts("Terminal surface tests passed.");
