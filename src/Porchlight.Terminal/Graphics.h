@@ -6,6 +6,7 @@
 #include <unknwn.h>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 
 // Classic COM only: the SDK's WRL smart pointer also imports WinRT headers.
@@ -47,6 +48,24 @@ struct GraphicsLifetime {
     uint64_t identity;
 };
 
+struct FontSpec {
+    std::wstring family;
+    float sizeDip{14};
+    uint16_t weight{400};
+    bool operator==(const FontSpec& other) const
+    {
+        return sizeDip == other.sizeDip && weight == other.weight &&
+            CompareStringOrdinal(family.c_str(), -1, other.family.c_str(), -1, TRUE) == CSTR_EQUAL;
+    }
+};
+
+struct FontRequest {
+    FontSpec font;
+    float scaleX{1}, scaleY{1};
+    uint32_t explicitHeight{};
+    bool operator==(const FontRequest&) const = default;
+};
+
 struct Fonts {
     ComPtr<IDWriteFactory> factory;
     ComPtr<IDWriteTextFormat> faces[2][2]; // bold, italic
@@ -58,6 +77,7 @@ struct CellGeometry {
     float barWidth, underlineHeight, hollowStroke;
     float scaleX, scaleY;
     std::shared_ptr<const Fonts> fonts;
+    bool fallback;
 };
 
-CellGeometry measure(float scaleX, float scaleY, uint32_t explicitHeight = 0);
+CellGeometry measure(FontRequest request);

@@ -1,5 +1,20 @@
 #include "Platform.h"
 
+ComPtr<IDWriteFactory> createWriteFactory()
+{
+    ComPtr<IDWriteFactory> factory;
+    checkHR(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(factory.Put())));
+    return factory;
+}
+
+ComPtr<IDWriteFontCollection> systemFontCollection(IDWriteFactory* factory)
+{
+    ComPtr<IDWriteFontCollection> collection;
+    checkHR(factory->GetSystemFontCollection(collection.Put()));
+    return collection;
+}
+
 ComPtr<ID3D11Device> createDevice(D3D_DRIVER_TYPE type)
 {
     ComPtr<ID3D11Device> device;

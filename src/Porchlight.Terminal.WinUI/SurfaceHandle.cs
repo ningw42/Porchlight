@@ -13,7 +13,7 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         public nuint Length, Remaining;
     }
 
-    internal delegate Status MeasureViewport(SurfaceHandle surface, in Viewport viewport, out ChangedFlags changed);
+    internal delegate Status MeasureViewport(SurfaceHandle surface, in Viewport viewport, out LayoutResult result);
 
     private readonly MeasureViewport measureViewport;
     private readonly Action onFault;
@@ -22,7 +22,7 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
     {
         this.onFault = onFault;
         this.measureViewport = measureViewport;
-        Check(Create(0, out var value));
+        Check(Create(null, out var value));
         SetHandle(value);
     }
 
@@ -71,9 +71,9 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         }
     }
 
-    internal bool TrySetViewport(Viewport viewport, out ChangedFlags changed)
+    internal bool TrySetViewport(Viewport viewport, out LayoutResult result)
     {
-        var status = measureViewport(this, in viewport, out changed);
+        var status = measureViewport(this, in viewport, out result);
         if (status == Status.RenderFailed) return false;
         if (status == Status.InvalidArgument) throw new ArgumentOutOfRangeException(nameof(viewport));
         Check(status);

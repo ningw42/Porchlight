@@ -4,13 +4,14 @@ void renderTests();
 
 static void lifecycle()
 {
-    assert(pt_abi_version() == 2);
+    assert(pt_abi_version() == 3);
     pt_surface* surface = nullptr;
     assert(pt_surface_create(nullptr, &surface) == PT_OK);
     pt_state state{};
     assert(pt_surface_get_state(surface, &state) == PT_OK);
     assert(state.cols == 80 && state.rows == 30 && state.cursor_visible);
-    assert(state.cell_width_px && state.cell_height_px);
+    assert(state.measured && state.cell_width_px && state.cell_height_px);
+    assert(state.viewport_active && state.visible_rows == 30 && state.total_rows == 30);
     pt_surface_destroy(&surface);
     assert(surface == nullptr);
     pt_surface_destroy(&surface);
@@ -106,18 +107,103 @@ static void gridAndModes()
     assert(!stateOf(s).render_hold && !stateOf(s).input_modes && stateOf(s).active_screen == PT_PRIMARY);
     assert(write(s, "\x1b[?1h\x1b[4;") == PT_OK);
     pt_surface_destroy(&s);
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
-    assert(write(s, std::string(2029, '\n')) == PT_OK);
-    state = stateOf(s);
-    assert(state.scroll_offset == 2000 && state.total_rows == 2030);
-    // The first over-limit line evicts a whole history page.
-    assert(write(s, "\n") == PT_OK && stateOf(s).scroll_offset < 2000);
-    pt_surface_destroy(&s);
-    config = {0, 0, 1};
+    pt_appearance disabled{.disable_scrollback = 1};
+    config = {0, 0, &disabled};
     assert(pt_surface_create(&config, &s) == PT_OK);
     assert(write(s, "3H") == PT_OK && !stateOf(s).input_modes && stateOf(s).cursor_col == 2);
     assert(write(s, std::string(60, '\n')) == PT_OK && stateOf(s).total_rows == 30);
     pt_surface_destroy(&s);
+}
+
+static std::string rowText(pt_surface* s, uint32_t row)
+{
+    uint8_t bytes[256];
+    size_t len;
+    assert(pt_surface_read_row_utf8(s, row, bytes, sizeof bytes, &len) == PT_OK);
+    return {reinterpret_cast<char*>(bytes), len};
+}
+
+static void validateAppearance()
+{
+    pt_surface* s;
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto before = stateOf(s);
+    auto reject = [&](pt_appearance appearance) {
+        pt_layout_result layout{1, -1};
+        assert(pt_surface_set_appearance(s, &appearance, &layout) == PT_INVALID_ARG);
+        assert(!layout.changed && !layout.graphics_hr && stateOf(s).revision == before.revision);
+        pt_config config{10, 1, &appearance};
+        pt_surface* failed;
+        assert(pt_surface_create(&config, &failed) == PT_INVALID_ARG && !failed);
+    };
+    for (float size : {-1.f, 257.f, INFINITY, NAN}) reject({.font_size_dip = size});
+    reject({.font_weight = 1001});
+    const uint8_t malformed[]{0xc0, 0x80};
+    reject({malformed, sizeof malformed});
+    reject({malformed, SIZE_MAX});
+    pt_rgb palette[16]{};
+    reject({.palette = palette});
+    reject({.palette = palette, .palette_count = 15});
+    reject({.palette_count = 16});
+    reject({.palette_count = 256});
+    reject({.default_cursor_style = 4});
+    reject({.disable_scrollback = 2});
+    reject({.custom_colors = 2});
+    reject({._reserved0 = 1});
+    reject({._reserved1 = 1});
+    reject({._reserved2 = 1});
+    reject({._reserved3 = {0, 0, 0, 0, 1}});
+    assert(write(s, "ok") == PT_OK && rowText(s, 0) == "ok");
+    pt_surface_destroy(&s);
+}
+
+static void scrollback()
+{
+    pt_surface* s;
+    pt_config config{12, 4};
+    assert(pt_surface_create(&config, &s) == PT_OK);
+    std::string history;
+    for (int i = 1; i <= 2100; ++i) {
+        char line[32];
+        std::snprintf(line, sizeof line, "%04d-abcdefgWRAPPED\r\n", i);
+        history += line;
+    }
+    assert(write(s, history) == PT_OK);
+    auto bottom = stateOf(s);
+    assert(bottom.viewport_active && bottom.total_rows == 4201 && bottom.visible_rows == 4 && bottom.scroll_offset == 4197);
+    pt_changed_flags flags;
+    assert(pt_surface_scroll_to(s, 0, &flags) == PT_OK && flags == (PT_CHANGED_SCROLLBAR | PT_CHANGED_STATE | PT_CHANGED_FRAME));
+    auto top = stateOf(s);
+    assert(!top.viewport_active && !top.scroll_offset && rowText(s, 0) == "0001-abcdefg" && rowText(s, 1) == "WRAPPED");
+    assert(pt_surface_scroll_to(s, 0, &flags) == PT_OK && !flags && stateOf(s).revision == top.revision);
+    assert(pt_surface_scroll_to(s, 2, &flags) == PT_OK && rowText(s, 0) == "0002-abcdefg");
+    assert(pt_surface_scroll_to(s, UINT64_MAX - 1, &flags) == PT_OK && stateOf(s).scroll_offset == bottom.scroll_offset);
+    assert(pt_surface_scroll_to(s, 0, &flags) == PT_OK);
+    assert(pt_surface_scroll_to(s, UINT64_MAX, &flags) == PT_OK && stateOf(s).viewport_active);
+    assert(write(s, "\x1b[?1049h") == PT_OK);
+    auto alt = stateOf(s);
+    assert(alt.total_rows == alt.visible_rows && pt_surface_scroll_to(s, 0, &flags) == PT_OK && !flags);
+    assert(stateOf(s).revision == alt.revision);
+    assert(write(s, "\x1b[?1049l") == PT_OK);
+    pt_layout_result layout;
+    pt_appearance disabled{.disable_scrollback = 1};
+    assert(pt_surface_set_appearance(s, &disabled, &layout) == PT_OK && (layout.changed & PT_CHANGED_SCROLLBAR));
+    assert(write(s, "\n\n\n\n") == PT_OK && stateOf(s).total_rows == 4);
+    assert(pt_surface_set_appearance(s, nullptr, &layout) == PT_OK);
+    assert(write(s, "\n\n\n\n") == PT_OK && stateOf(s).total_rows == 8);
+    pt_surface_destroy(&s);
+
+    for (uint32_t limit : {0u, 1000u}) {
+        pt_appearance appearance{.scrollback_rows = limit};
+        pt_config bounded{80, 30, &appearance};
+        assert(pt_surface_create(&bounded, &s) == PT_OK);
+        auto rows = limit ? limit : 10000u;
+        assert(write(s, std::string(rows + 29, '\n')) == PT_OK && stateOf(s).scroll_offset == rows);
+        // Ghostty evicts whole history pages, not individual lines.
+        assert(write(s, "\n") == PT_OK);
+        assert(stateOf(s).scroll_offset < rows);
+        pt_surface_destroy(&s);
+    }
 }
 
 static std::string encode(pt_surface* s, const pt_key_event& key)
@@ -216,14 +302,74 @@ static void resetReplies()
     pt_surface_destroy(&s);
 }
 
+static void enableScrollbackDuringReflow()
+{
+    pt_surface* s;
+    pt_appearance disabled{.disable_scrollback = 1};
+    pt_config config{16, 8, &disabled};
+    assert(pt_surface_create(&config, &s) == PT_OK);
+    auto initial = stateOf(s);
+    pt_viewport vp{16 * initial.cell_width_px, 8 * initial.cell_height_px, 1, 1};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(write(s, "FIRST---89abcdef" + std::string(96, 'x')) == PT_OK);
+    // Shrinking the grid must retain the newly wrapped rows under the new policy.
+    pt_appearance larger{.font_size_dip = 28};
+    pt_layout_result layout;
+    assert(pt_surface_set_appearance(s, &larger, &layout) == PT_OK);
+    auto after = stateOf(s);
+    assert(after.total_rows > after.visible_rows);
+    pt_changed_flags flags;
+    assert(pt_surface_scroll_to(s, 0, &flags) == PT_OK && rowText(s, 0).starts_with("FIRST"));
+    pt_surface_destroy(&s);
+}
+
+static void reflow()
+{
+    pt_surface* s;
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    auto initial = stateOf(s);
+    pt_viewport vp{initial.cell_width_px * 8, initial.cell_height_px * 12, 1, 1};
+    pt_layout_result layout;
+    assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK);
+    assert(write(s, "abcdefghijkl\x1b[?2026h") == PT_OK);
+    assert(rowText(s, 0) == "abcdefgh" && rowText(s, 1) == "ijkl");
+    vp.width_px *= 2;
+    assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && !(layout.changed & PT_CHANGED_FRAME));
+    assert(stateOf(s).render_hold && rowText(s, 0) == "abcdefghijkl" && rowText(s, 1).empty());
+    pt_appearance font{.font_size_dip = 28};
+    assert(pt_surface_set_appearance(s, &font, &layout) == PT_OK && (layout.changed & PT_CHANGED_GRID_SIZE));
+    auto large = stateOf(s);
+    assert(large.render_hold && !(layout.changed & PT_CHANGED_FRAME) && large.cols < 12);
+    assert(rowText(s, 0) + rowText(s, 1) == "abcdefghijkl");
+    assert(pt_surface_set_appearance(s, nullptr, &layout) == PT_OK);
+    auto previous = stateOf(s);
+    for (float dpi : {1.25f, 1.5f, 2.f}) {
+        vp.scale_x = vp.scale_y = dpi;
+        assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && (layout.changed & PT_CHANGED_CELL_SIZE));
+        auto scaled = stateOf(s);
+        assert(scaled.render_hold && !(layout.changed & PT_CHANGED_FRAME));
+        assert(scaled.cell_width_px > previous.cell_width_px && scaled.cell_height_px > previous.cell_height_px);
+        assert(scaled.cols == vp.width_px / scaled.cell_width_px && scaled.rows == vp.height_px / scaled.cell_height_px);
+        previous = scaled;
+    }
+    assert(write(s, "\x1b[?1049h\x1b[HABCDEFGHIJKL") == PT_OK);
+    auto first = rowText(s, 0), second = rowText(s, 1);
+    assert(!second.empty() && first + second == "ABCDEFGHIJKL");
+    vp.scale_x = vp.scale_y = 1;
+    assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && !(layout.changed & PT_CHANGED_FRAME));
+    assert(stateOf(s).render_hold && rowText(s, 0) == first && rowText(s, 1) == second);
+    assert(write(s, "\x1b[?1049l\x1b[?2026l") == PT_OK);
+    assert(!stateOf(s).render_hold && rowText(s, 0) == "abcdefghijkl");
+    pt_surface_destroy(&s);
+}
+
 static void layout()
 {
     pt_surface* s{};
-    pt_config config{0, 0, 0, 4};
-    assert(pt_surface_create(&config, &s) == PT_INVALID_ARG && !s);
     assert(pt_surface_create(nullptr, &s) == PT_OK);
     auto before = stateOf(s);
-    pt_changed_flags flags{};
+    pt_layout_result layout{};
+    auto& flags = layout.changed;
     pt_viewport vp{before.cell_width_px * 11 + 1, before.cell_height_px * 4 + 1, 1, 1};
     assert(pt_surface_set_viewport(nullptr, &vp, nullptr) == PT_INVALID_ARG);
     assert(pt_surface_set_viewport(s, nullptr, nullptr) == PT_INVALID_ARG);
@@ -231,10 +377,10 @@ static void layout()
                          {1, 1, NAN, 1}, {1, 1, 1, INFINITY}, {1, 1, 0, 1}, {1, 1, 1, -1}, {1, 1, 17, 1}})
         assert(pt_surface_set_viewport(s, &invalid, nullptr) == PT_INVALID_ARG);
     assert(stateOf(s).revision == before.revision);
-    assert(pt_surface_set_viewport(s, &vp, &flags) == PT_OK && (flags & PT_CHANGED_GRID_SIZE));
+    assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && (flags & PT_CHANGED_GRID_SIZE));
     auto first = stateOf(s);
     assert(first.cols == 11 && first.rows == 4 && first.revision > before.revision);
-    assert(pt_surface_set_viewport(s, &vp, &flags) == PT_OK && !flags && stateOf(s).revision == first.revision);
+    assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && !flags && stateOf(s).revision == first.revision);
     assert(pt_surface_set_focused(nullptr, 1, nullptr) == PT_INVALID_ARG);
     assert(pt_surface_set_focused(s, 2, nullptr) == PT_INVALID_ARG);
     assert(pt_surface_set_focused(s, 1, &flags) == PT_OK && !flags);
@@ -245,7 +391,7 @@ static void layout()
     assert((flags & PT_CHANGED_STATE) && !(flags & PT_CHANGED_FRAME));
     assert(pt_surface_set_focused(s, 1, &flags) == PT_OK && flags == (PT_CHANGED_CURSOR | PT_CHANGED_STATE));
     vp.scale_x = 2;
-    assert(pt_surface_set_viewport(s, &vp, &flags) == PT_OK && (flags & PT_CHANGED_CELL_SIZE));
+    assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && (flags & PT_CHANGED_CELL_SIZE));
     auto scaled = stateOf(s);
     assert(scaled.cell_width_px > first.cell_width_px && scaled.cell_height_px == first.cell_height_px);
     assert(scaled.cols == vp.width_px / scaled.cell_width_px && scaled.rows == first.rows);
@@ -266,11 +412,15 @@ static void layout()
 int wmain()
 {
     layout();
+    reflow();
+    enableScrollbackDuringReflow();
     renderTests();
     lifecycle();
     splitStream();
     orderedReplies();
     gridAndModes();
+    scrollback();
+    validateAppearance();
     userInput();
     paste();
     resetReplies();

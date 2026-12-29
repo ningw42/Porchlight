@@ -38,7 +38,8 @@ namespace {
 
         explicit OffscreenFixture(uint8_t cursor = PT_CURSOR_BLOCK, uint32_t driver = PT_DRIVER_WARP)
         {
-            pt_config config{16, 4, 0, cursor};
+            pt_appearance appearance{.default_cursor_style = cursor};
+            pt_config config{16, 4, &appearance};
             assert(pt_surface_create(&config, &s) == PT_OK);
             assert(pt_target_create(PT_TARGET_OFFSCREEN, driver, &target) == PT_OK);
         }
@@ -131,6 +132,83 @@ namespace {
         for (uint32_t x = 0; x < vp.width_px; ++x) assert(p.at(x, vp.height_px - 1) == dark);
     }
 
+    void recolor()
+    {
+        OffscreenFixture fixture;
+        auto before = fixture.paint("\x1b[44m \x1b[48;5;196m \x1b[0;7m \x1b[0m \x1b[6");
+        assert(before.solid(0, 0, 0xff81a2be) && before.solid(1, 0, 0xffff0000));
+        pt_rgb palette[256]{};
+        palette[4] = {18, 52, 86};
+        pt_appearance appearance{.palette = palette, .palette_count = 16, .custom_colors = 1,
+            .foreground = {1, 2, 3}, .background = {4, 5, 6}, .cursor = {7, 8, 9}};
+        pt_layout_result layout;
+        assert(pt_surface_set_appearance(fixture.s, &appearance, &layout) == PT_OK);
+        assert(layout.changed == (PT_CHANGED_STATE | PT_CHANGED_FRAME) && !layout.graphics_hr);
+        palette[4] = {};
+        Pixels ansi(fixture.target, fixture.draw());
+        assert(ansi.solid(0, 0, rgb) && ansi.solid(1, 0, 0xffff0000));
+        assert(ansi.solid(2, 0, 0xff010203) && ansi.solid(3, 0, 0xff040506) && ansi.solid(4, 0, 0xff070809));
+        // The unfinished DECSCUSR crosses an appearance change, not a VT reset.
+        auto bar = fixture.paint(" q\x1b]4;4;#654321\x07\x1b]11;#abcdef\x07");
+        assert(bar.solid(0, 0, 0xff654321) && bar.solid(3, 0, 0xffabcdef));
+        palette[196] = {18, 52, 86};
+        appearance.palette_count = 256;
+        appearance.default_cursor_style = PT_CURSOR_UNDERLINE;
+        assert(pt_surface_set_appearance(fixture.s, &appearance, &layout) == PT_OK);
+        Pixels full(fixture.target, fixture.draw());
+        assert(full.solid(0, 0, 0xff654321) && full.solid(1, 0, rgb) && full.solid(3, 0, 0xffabcdef));
+        assert(full.cell(4, 0) == bar.cell(4, 0));
+        auto reset = fixture.paint("\x1b[0 q\x1b]104\x07\x1b]111\x07");
+        assert(reset.solid(0, 0, 0xff000000) && reset.solid(3, 0, 0xff040506));
+        assert(reset.at(4 * reset.cw, 0) == 0xff040506 && reset.at(4 * reset.cw, reset.ch - 1) == 0xff070809);
+        assert(pt_surface_set_appearance(fixture.s, nullptr, &layout) == PT_OK);
+        auto defaults = fixture.paint("\x1b[0 q");
+        assert(defaults.data == before.data);
+    }
+
+    void fonts()
+    {
+        OffscreenFixture fixture;
+        auto initial = fixture.paint("\x1b[?25lM\x1b[1mM\x1b[0;3mM\x1b[1mM");
+        pt_layout_result layout;
+        auto change = [&](const pt_appearance& appearance) {
+            assert(pt_surface_set_appearance(fixture.s, &appearance, &layout) == PT_OK);
+            assert((layout.changed & PT_CHANGED_FRAME) && !layout.graphics_hr);
+            return Pixels(fixture.target, fixture.draw());
+        };
+        const uint8_t missing[] = "Porchlight No Such Font";
+        auto fallback = change({missing, sizeof missing - 1});
+        assert(stateOf(fixture.s).font_fallback && fallback.data == initial.data);
+        uint8_t family[] = "Consolas";
+        pt_appearance appearance{family, sizeof family - 1};
+        auto regular = change(appearance);
+        assert(!stateOf(fixture.s).font_fallback);
+        const uint8_t courier[] = "Courier New";
+        auto other = change({courier, sizeof courier - 1});
+        assert(!stateOf(fixture.s).font_fallback && regular.cell(0, 0) != other.cell(0, 0));
+        assert(change(appearance).data == regular.data);
+        appearance.font_weight = 700;
+        auto bold = change(appearance);
+        assert(regular.cw == bold.cw && regular.ch == bold.ch && !(layout.changed & PT_CHANGED_CELL_SIZE));
+        assert(bold.cell(0, 0) != regular.cell(0, 0) && bold.cell(0, 0) == regular.cell(1, 0));
+        assert(bold.cell(2, 0) == regular.cell(3, 0));
+        pt_appearance maximum{.font_size_dip = 256, .font_weight = 1000};
+        assert(pt_surface_set_appearance(fixture.s, &maximum, &layout) == PT_OK);
+        appearance.font_size_dip = 24;
+        auto larger = change(appearance);
+        assert(larger.cw > bold.cw && larger.ch > bold.ch && (layout.changed & PT_CHANGED_CELL_SIZE));
+        family[0] = '!'; // The next measurement must use our own copy.
+        pt_viewport vp{larger.width, larger.height, 1.5f, 1.5f};
+        assert(pt_surface_set_viewport(fixture.s, &vp, &layout) == PT_OK);
+        auto scaled = fixture.draw().state;
+        assert(!scaled.font_fallback && scaled.cell_height_px > larger.ch && scaled.cell_width_px > larger.cw);
+        assert(scaled.cols == vp.width_px / scaled.cell_width_px && scaled.rows == vp.height_px / scaled.cell_height_px);
+        auto restored = change({});
+        assert(restored.cw < scaled.cell_width_px && restored.ch < scaled.cell_height_px);
+        assert(stateOf(fixture.s).cols == vp.width_px / restored.cw);
+        assert(stateOf(fixture.s).rows == vp.height_px / restored.ch);
+    }
+
     void textStyles()
     {
         OffscreenFixture fixture;
@@ -184,6 +262,9 @@ namespace {
                 }
             }
             assert(p.solid(1, 0, dark) && p.solid(0, 1, dark));
+            auto overrideStyle = style == PT_CURSOR_BAR ? "\x1b[2 q" : "\x1b[6 q";
+            assert(fixture.paint(overrideStyle).data != p.data);
+            assert(fixture.paint("\x1b[0 q").data == p.data);
             assert(fixture.paint("\x1b[?25l").solid(0, 0, dark));
         }
         OffscreenFixture fixture;
@@ -214,7 +295,8 @@ namespace {
         auto held = fixture.draw(PT_FRAME_HELD, PT_DRAW_FORCE);
         assert(Pixels(fixture.target, held).data == before.data);
         pt_viewport vp{before.width + 7, before.height + 3, 1.5f, 1.5f};
-        assert(pt_surface_set_viewport(fixture.s, &vp, &flags) == PT_OK && !(flags & PT_CHANGED_FRAME));
+        pt_layout_result layout;
+        assert(pt_surface_set_viewport(fixture.s, &vp, &layout) == PT_OK && !(layout.changed & PT_CHANGED_FRAME));
         auto resized = fixture.draw(PT_FRAME_HELD);
         assert(resized.viewport.width_px == vp.width_px && resized.viewport.height_px == vp.height_px);
         assert(resized.state.render_hold && resized.state.revision > held.state.revision);
@@ -284,9 +366,46 @@ namespace {
     void contracts()
     {
         static_assert(PT_DEVICE_LOST == 6 && PT_RENDER_FAILED == 7 && PT_CHANGED_CELL_SIZE == 128 && PT_CHANGED_STATE == 256);
-        static_assert(sizeof(pt_config) == 12 && offsetof(pt_config, default_cursor_style) == 9);
-        static_assert(sizeof(pt_state) == 56 && sizeof(pt_viewport) == 16 && sizeof(pt_frame) == 88);
-        static_assert(offsetof(pt_frame, bind_swap_chain) == 72 && offsetof(pt_frame, graphics_hr) == 84);
+        static_assert(PT_INVALID_STATE == 8 && PT_CANCELLED == 9 && PT_CHANGED_STREAM == 512);
+        static_assert(PT_SOURCE_SNAPSHOT == 2 && PT_PHASE_CANCELLED == 6 && PT_END_CANCEL == 1);
+        static_assert(PT_DRAW_INSPECT == 2 && PT_FRAME_WAITING == 3);
+        static_assert(sizeof(pt_rgb) == 3 && alignof(pt_rgb) == 1);
+        static_assert(offsetof(pt_rgb, r) == 0 && offsetof(pt_rgb, g) == 1 && offsetof(pt_rgb, b) == 2);
+        static_assert(sizeof(pt_appearance) == 56 && alignof(pt_appearance) == 8);
+        static_assert(offsetof(pt_appearance, font_family_utf8) == 0 && offsetof(pt_appearance, font_family_len) == 8);
+        static_assert(offsetof(pt_appearance, palette) == 16 && offsetof(pt_appearance, font_size_dip) == 24);
+        static_assert(offsetof(pt_appearance, scrollback_rows) == 28 && offsetof(pt_appearance, font_weight) == 32);
+        static_assert(offsetof(pt_appearance, palette_count) == 34 && offsetof(pt_appearance, default_cursor_style) == 36);
+        static_assert(offsetof(pt_appearance, disable_scrollback) == 37 && offsetof(pt_appearance, custom_colors) == 38);
+        static_assert(offsetof(pt_appearance, _reserved0) == 39 && offsetof(pt_appearance, foreground) == 40);
+        static_assert(offsetof(pt_appearance, _reserved1) == 43 && offsetof(pt_appearance, background) == 44);
+        static_assert(offsetof(pt_appearance, _reserved2) == 47);
+        static_assert(offsetof(pt_appearance, cursor) == 48 && offsetof(pt_appearance, _reserved3) == 51);
+        static_assert(sizeof(pt_config) == 16 && alignof(pt_config) == 8 && offsetof(pt_config, appearance) == 8);
+        static_assert(offsetof(pt_config, cols) == 0 && offsetof(pt_config, rows) == 4);
+        static_assert(sizeof(pt_layout_result) == 8 && alignof(pt_layout_result) == 4);
+        static_assert(offsetof(pt_layout_result, changed) == 0 && offsetof(pt_layout_result, graphics_hr) == 4);
+        static_assert(sizeof(pt_state) == 88 && alignof(pt_state) == 8 && offsetof(pt_state, viewport_active) == 12);
+        static_assert(offsetof(pt_state, cols) == 0 && offsetof(pt_state, rows) == 2);
+        static_assert(offsetof(pt_state, cursor_col) == 4 && offsetof(pt_state, cursor_row) == 6);
+        static_assert(offsetof(pt_state, cursor_visible) == 8 && offsetof(pt_state, cursor_pending_wrap) == 9);
+        static_assert(offsetof(pt_state, active_screen) == 10 && offsetof(pt_state, render_hold) == 11);
+        static_assert(offsetof(pt_state, measured) == 13 && offsetof(pt_state, font_fallback) == 14);
+        static_assert(offsetof(pt_state, _reserved0) == 15 && offsetof(pt_state, _reserved1) == 36);
+        static_assert(offsetof(pt_state, input_modes) == 20 && offsetof(pt_state, cell_height_px) == 28);
+        static_assert(offsetof(pt_state, kitty_keyboard_flags) == 16 && offsetof(pt_state, cell_width_px) == 24);
+        static_assert(offsetof(pt_state, phase) == 32 && offsetof(pt_state, total_rows) == 40);
+        static_assert(offsetof(pt_state, scroll_offset) == 48 && offsetof(pt_state, visible_rows) == 56);
+        static_assert(offsetof(pt_state, revision) == 64 && offsetof(pt_state, snapshot_bytes) == 72);
+        static_assert(offsetof(pt_state, restored_primary_rows) == 80);
+        static_assert(sizeof(pt_viewport) == 16 && alignof(pt_viewport) == 4);
+        static_assert(offsetof(pt_viewport, width_px) == 0 && offsetof(pt_viewport, height_px) == 4);
+        static_assert(offsetof(pt_viewport, scale_x) == 8 && offsetof(pt_viewport, scale_y) == 12);
+        static_assert(offsetof(pt_frame, state) == 0 && offsetof(pt_snapshot_info, total_len) == 0);
+        static_assert(sizeof(pt_frame) == 120 && alignof(pt_frame) == 8 && offsetof(pt_frame, viewport) == 88);
+        static_assert(offsetof(pt_frame, bind_swap_chain) == 104 && offsetof(pt_frame, outcome) == 112);
+        static_assert(offsetof(pt_frame, graphics_hr) == 116);
+        static_assert(sizeof(pt_snapshot_info) == 16 && alignof(pt_snapshot_info) == 8 && offsetof(pt_snapshot_info, ready_len) == 8);
         assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_AUTO, nullptr) == PT_INVALID_ARG);
         pt_target* t = reinterpret_cast<pt_target*>(1);
         assert(pt_target_create(2, 0, &t) == PT_INVALID_ARG && !t);
@@ -298,7 +417,7 @@ namespace {
         assert(pt_target_draw(nullptr, fixture.s, 0, &frame) == PT_INVALID_ARG && !frame.outcome && !frame.graphics_hr);
         assert(pt_target_draw(fixture.target, nullptr, 0, &frame) == PT_INVALID_ARG);
         assert(pt_target_draw(fixture.target, fixture.s, 0, nullptr) == PT_INVALID_ARG);
-        assert(pt_target_draw(fixture.target, fixture.s, 2, &frame) == PT_INVALID_ARG);
+        assert(pt_target_draw(fixture.target, fixture.s, 4, &frame) == PT_INVALID_ARG);
         size_t len;
         assert(pt_target_read_bgra(nullptr, nullptr, 0, 0, &len) == PT_INVALID_ARG);
         OffscreenFixture second;
@@ -350,6 +469,8 @@ void renderTests()
     cursors();
     decorations();
     textStyles();
+    recolor();
+    fonts();
     specimen(PT_DRIVER_WARP);
     specimen(PT_DRIVER_AUTO);
     contracts();

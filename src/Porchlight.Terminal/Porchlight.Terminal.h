@@ -16,15 +16,38 @@ typedef struct pt_surface pt_surface;
 typedef struct pt_target pt_target;
 typedef int32_t pt_status;
 enum { PT_OK, PT_INVALID_ARG, PT_OUT_OF_MEMORY, PT_BUFFER_TOO_SMALL, PT_FAULTED, PT_INTERNAL,
-       PT_DEVICE_LOST, PT_RENDER_FAILED };
+       PT_DEVICE_LOST, PT_RENDER_FAILED, PT_INVALID_STATE, PT_CANCELLED };
 enum { PT_CURSOR_BLOCK, PT_CURSOR_BAR, PT_CURSOR_UNDERLINE, PT_CURSOR_BLOCK_HOLLOW };
+
+// All-zero selects the built-in defaults. Buffers are borrowed for the call.
+typedef struct pt_rgb { uint8_t r, g, b; } pt_rgb;
+typedef struct pt_appearance {
+    const uint8_t* font_family_utf8;
+    size_t font_family_len;
+    const pt_rgb* palette;
+    float font_size_dip; // Default 14; otherwise (0, 256].
+    uint32_t scrollback_rows; // Physical rows. Default 10,000 unless disabled.
+    uint16_t font_weight; // Default 400; otherwise 1..1000.
+    uint16_t palette_count; // 0 (NULL palette), 16 or 256.
+    uint8_t default_cursor_style, disable_scrollback, custom_colors, _reserved0;
+    pt_rgb foreground;
+    uint8_t _reserved1;
+    pt_rgb background;
+    uint8_t _reserved2;
+    pt_rgb cursor;
+    uint8_t _reserved3[5];
+} pt_appearance;
 
 typedef struct pt_config {
     uint32_t cols, rows; // Zero defaults to 80 columns, 30 rows.
-    uint8_t disable_scrollback, default_cursor_style;
+    const pt_appearance* appearance;
 } pt_config;
 
 enum { PT_PRIMARY, PT_ALTERNATE };
+enum { PT_SOURCE_EMPTY, PT_SOURCE_VT_REPAINT, PT_SOURCE_SNAPSHOT };
+enum { PT_PHASE_UNOPENED, PT_PHASE_PRIMING_VT, PT_PHASE_READING_SNAPSHOT, PT_PHASE_READY,
+       PT_PHASE_LIVE, PT_PHASE_ENDED, PT_PHASE_CANCELLED };
+enum { PT_END_EOF, PT_END_CANCEL };
 enum {
     PT_DECCKM = 1, PT_DECKPAM = 2, PT_BRACKETED_PASTE = 4,
     PT_FOCUS_REPORTING = 8, PT_MOUSE_TRACKING = 16, PT_WIN32_INPUT = 32
@@ -33,9 +56,12 @@ enum {
 typedef struct pt_state {
     uint16_t cols, rows, cursor_col, cursor_row;
     uint8_t cursor_visible, cursor_pending_wrap, active_screen, render_hold;
+    uint8_t viewport_active; // Following live output, not scrolled into history.
+    uint8_t measured, font_fallback, _reserved0;
     uint32_t kitty_keyboard_flags, input_modes;
     uint32_t cell_width_px, cell_height_px;
-    uint64_t total_rows, scroll_offset, revision;
+    uint32_t phase, _reserved1;
+    uint64_t total_rows, scroll_offset, visible_rows, revision, snapshot_bytes, restored_primary_rows;
 } pt_state;
 
 PT_API uint32_t __cdecl pt_abi_version(void);
@@ -50,8 +76,17 @@ enum {
     PT_CHANGED_FRAME = 1, PT_CHANGED_CURSOR = 2, PT_CHANGED_GRID_SIZE = 4,
     PT_CHANGED_SCROLLBAR = 8, PT_CHANGED_MODES = 16,
     PT_CHANGED_EVENTS = 32, PT_CHANGED_CLIPBOARD_WRITE = 64,
-    PT_CHANGED_CELL_SIZE = 128, PT_CHANGED_STATE = 256
+    PT_CHANGED_CELL_SIZE = 128, PT_CHANGED_STATE = 256, PT_CHANGED_STREAM = 512
 };
+
+typedef struct pt_layout_result {
+    pt_changed_flags changed;
+    int32_t graphics_hr;
+} pt_layout_result;
+
+typedef struct pt_snapshot_info {
+    size_t total_len, ready_len;
+} pt_snapshot_info;
 
 typedef struct pt_viewport {
     uint32_t width_px, height_px;
@@ -60,8 +95,9 @@ typedef struct pt_viewport {
 
 enum { PT_TARGET_COMPOSITION, PT_TARGET_OFFSCREEN };
 enum { PT_DRIVER_AUTO, PT_DRIVER_WARP };
-enum { PT_DRAW_FORCE = 1 };
-enum { PT_FRAME_UNCHANGED, PT_FRAME_DRAWN, PT_FRAME_HELD };
+// INSPECT and WAITING reserve the snapshot ABI; only FORCE is accepted for now.
+enum { PT_DRAW_FORCE = 1, PT_DRAW_INSPECT = 2 };
+enum { PT_FRAME_UNCHANGED, PT_FRAME_DRAWN, PT_FRAME_HELD, PT_FRAME_WAITING };
 
 typedef struct pt_frame {
     pt_state state;
@@ -78,7 +114,12 @@ PT_API pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, 
 PT_API pt_status __cdecl pt_target_read_bgra(pt_target* target, uint8_t* out_buf, size_t cap,
     uint32_t stride_bytes, size_t* out_len);
 
-PT_API pt_status __cdecl pt_surface_set_viewport(pt_surface* surface, const pt_viewport* viewport, pt_changed_flags* changed);
+PT_API pt_status __cdecl pt_surface_set_viewport(pt_surface* surface, const pt_viewport* viewport, pt_layout_result* out);
+// NULL appearance restores the built-in defaults. On measurement failure the
+// previous layout remains committed; out->graphics_hr reports the HRESULT.
+PT_API pt_status __cdecl pt_surface_set_appearance(pt_surface* surface, const pt_appearance* appearance, pt_layout_result* out);
+// first_row is an absolute history offset; UINT64_MAX follows live output.
+PT_API pt_status __cdecl pt_surface_scroll_to(pt_surface* surface, uint64_t first_row, pt_changed_flags* changed);
 PT_API pt_status __cdecl pt_surface_set_focused(pt_surface* surface, uint8_t focused, pt_changed_flags* changed);
 
 typedef struct pt_write_result {
