@@ -12,18 +12,67 @@ internal readonly record struct Viewport(uint WidthPx, uint HeightPx, float Scal
 internal enum ChangedFlags : uint
 {
     Frame = 1, Cursor = 2, GridSize = 4, Scrollbar = 8, Modes = 16,
-    Events = 32, ClipboardWrite = 64, CellSize = 128, State = 256
+    Events = 32, ClipboardWrite = 64, CellSize = 128, State = 256, Stream = 512
 }
 
 internal static unsafe partial class NativeMethods
 {
     private const string Library = "Porchlight.Terminal.dll";
-    internal enum Status { Ok, InvalidArgument, OutOfMemory, BufferTooSmall, Faulted, Internal, DeviceLost, RenderFailed }
+    internal enum Status { Ok, InvalidArgument, OutOfMemory, BufferTooSmall, Faulted, Internal, DeviceLost, RenderFailed, InvalidState, Cancelled }
+    internal enum CursorStyle : byte { Block, Bar, Underline, BlockHollow }
+    internal enum SourceKind : uint { Empty, VtRepaint, Snapshot }
+    internal enum StreamPhase : uint { Unopened, PrimingVt, ReadingSnapshot, Ready, Live, Ended, Cancelled }
+    internal enum EndReason : uint { Eof, Cancel }
 
     internal enum TargetKind : uint { Composition, Offscreen }
     internal enum Driver : uint { Auto, Warp }
-    internal enum FrameOutcome : uint { Unchanged, Drawn, Held }
-    internal const uint DrawForce = 1;
+    internal enum FrameOutcome : uint { Unchanged, Drawn, Held, Waiting }
+    internal const uint DrawForce = 1, DrawInspect = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Rgb
+    {
+        public byte R, G, B;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Appearance
+    {
+        public byte* FontFamilyUtf8;
+        public nuint FontFamilyLength;
+        public Rgb* Palette;
+        public float FontSizeDip;
+        public uint ScrollbackRows;
+        public ushort FontWeight, PaletteCount;
+        public CursorStyle DefaultCursorStyle;
+        public byte DisableScrollback, CustomColors, Reserved0;
+        public Rgb Foreground;
+        public byte Reserved1;
+        public Rgb Background;
+        public byte Reserved2;
+        public Rgb Cursor;
+        public fixed byte Reserved3[5];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Config
+    {
+        public uint Columns, Rows;
+        public Appearance* Appearance;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct LayoutResult
+    {
+        public ChangedFlags Changed;
+        public int GraphicsHR;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct SnapshotInfo
+    {
+        public nuint TotalLength, ReadyLength;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct Frame
@@ -37,7 +86,7 @@ internal static unsafe partial class NativeMethods
 
     static NativeMethods()
     {
-        if (AbiVersion() != 2)
+        if (AbiVersion() != 3)
             throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
     }
 
@@ -47,11 +96,13 @@ internal static unsafe partial class NativeMethods
         public ushort Columns, Rows, CursorColumn, CursorRow;
         public byte Visible, PendingWrap;
         public TerminalActiveScreen Screen;
-        public byte RenderHold;
+        public byte RenderHold, ViewportActive, Measured, FontFallback, Reserved0;
         public uint KittyFlags;
         public TerminalInputModes Modes;
         public uint CellWidth, CellHeight;
-        public ulong TotalRows, ScrollOffset, Revision;
+        public StreamPhase Phase;
+        public uint Reserved1;
+        public ulong TotalRows, ScrollOffset, VisibleRows, Revision, SnapshotBytes, RestoredPrimaryRows;
 
         internal readonly TerminalState ToState() => new(new(Rows, Columns),
             new(CursorColumn, CursorRow, Visible != 0, PendingWrap != 0), Screen, RenderHold != 0,
@@ -66,7 +117,7 @@ internal static unsafe partial class NativeMethods
     internal static partial nint ResultString(Status status);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_create")]
-    internal static partial Status Create(nint config, out nint surface);
+    internal static partial Status Create(Config* config, out nint surface);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_destroy")]
     internal static partial void Destroy(ref nint surface);
@@ -87,7 +138,7 @@ internal static unsafe partial class NativeMethods
     internal static partial Status DrainReplies(SurfaceHandle surface, byte* buffer, nuint cap, out SurfaceHandle.WriteResult result);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_set_viewport")]
-    internal static partial Status SetViewport(SurfaceHandle surface, in Viewport viewport, out ChangedFlags changed);
+    internal static partial Status SetViewport(SurfaceHandle surface, in Viewport viewport, out LayoutResult result);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_encode_key")]
     internal static partial Status EncodeKey(SurfaceHandle surface, KeyEvent* key, byte* buffer, nuint cap, out nuint length);

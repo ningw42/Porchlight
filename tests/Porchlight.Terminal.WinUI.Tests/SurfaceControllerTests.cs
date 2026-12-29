@@ -263,10 +263,10 @@ public class SurfaceControllerTests
     public void MeasurementFailureReleasesTheLeaseAndLeavesTheStreamReadyForLayoutRetry()
     {
         bool fail = false;
-        NativeMethods.Status Measure(SurfaceHandle surface, in Viewport viewport, out ChangedFlags changed)
+        NativeMethods.Status Measure(SurfaceHandle surface, in Viewport viewport, out NativeMethods.LayoutResult result)
         {
-            if (!fail) return NativeMethods.SetViewport(surface, in viewport, out changed);
-            changed = 0;
+            if (!fail) return NativeMethods.SetViewport(surface, in viewport, out result);
+            result = new() { GraphicsHR = unchecked((int)0x88985002) };
             return NativeMethods.Status.RenderFailed;
         }
 
@@ -283,6 +283,7 @@ public class SurfaceControllerTests
         controller.SetViewport(new(300, 200, 2, 2));
         Assert.AreEqual(0, display.ActiveLeases);
         Assert.IsFalse(failures.Single().IsDeviceLost);
+        Assert.AreEqual(unchecked((int)0x88985002), failures.Single().HResult);
         Assert.AreEqual(before, controller.State);
         sink.Binding.WriteVt("X\x1b[6n"u8);
         Dispatch();

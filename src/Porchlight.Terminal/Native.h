@@ -33,14 +33,15 @@ inline void check(GhosttyResult result)
 }
 
 template<typename F>
-pt_status boundary(F operation) noexcept
+pt_status boundary(F operation, pt_layout_result* layout = nullptr) noexcept
 {
     try {
         operation();
         return PT_OK;
     } catch (decltype(PT_OK) status) {
         return status;
-    } catch (HRESULT) {
+    } catch (HRESULT hr) {
+        if (layout) layout->graphics_hr = hr;
         return PT_RENDER_FAILED;
     } catch (const std::bad_alloc&) {
         return PT_OUT_OF_MEMORY;

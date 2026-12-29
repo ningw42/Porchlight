@@ -198,7 +198,7 @@ internal sealed partial class SurfaceController : IDisposable
 
     internal void SetViewport(Viewport? viewport)
     {
-        bool measurementFailed = false;
+        int? measurementFailure = null;
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -207,16 +207,15 @@ internal sealed partial class SurfaceController : IDisposable
             if (this.viewport == viewport) return;
             if (viewport is { } vp)
             {
-                if (surface.TrySetViewport(vp, out var changed)) Changed(changed);
-                else measurementFailed = true;
+                if (surface.TrySetViewport(vp, out var result)) Changed(result.Changed);
+                else measurementFailure = result.GraphicsHR;
             }
-            this.viewport = measurementFailed ? null : viewport;
+            this.viewport = measurementFailure.HasValue ? null : viewport;
         }
         UpdatePresentation();
-        if (measurementFailed)
+        if (measurementFailure is int hr)
         {
-            // ABI v2 returns a status, not the DirectWrite HRESULT, for CPU measurement.
-            PresentationFailed?.Invoke(this, new(false, unchecked((int)0x80004005))); // E_FAIL
+            PresentationFailed?.Invoke(this, new(false, hr));
             return;
         }
         ReportViewState();

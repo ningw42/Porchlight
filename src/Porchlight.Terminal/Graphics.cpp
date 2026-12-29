@@ -1,63 +1,71 @@
 #include "Target.h"
+#include "Platform.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <mutex>
 
 namespace {
-    constexpr float em = 14;
-
     struct FontMetricsCache {
-        ComPtr<IDWriteFactory> factory;
-        const wchar_t* family{};
-        DWRITE_FONT_METRICS metrics{};
-        float advance = 0.5f;
-        // Share formats across simultaneous DPI scales without retaining
-        // every fractional scale or explicit height ever requested.
-        std::array<CellGeometry, 8> entries{};
+        struct Entry {
+            FontRequest key;
+            CellGeometry geometry{};
+        };
+
+        ComPtr<IDWriteFactory> factory = createWriteFactory();
+        std::array<Entry, 8> entries{};
         size_t next{};
 
-        FontMetricsCache()
+        CellGeometry at(FontRequest& request)
         {
-            checkHR(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                reinterpret_cast<IUnknown**>(factory.Put())));
-            ComPtr<IDWriteFontCollection> collection;
-            checkHR(factory->GetSystemFontCollection(collection.Put()));
-            for (auto name : {L"Cascadia Mono", L"Consolas", L"Courier New"}) {
+            auto& font = request.font;
+            // ABI v3 accepts 1000; DirectWrite rejects weights outside 1..999.
+            font.weight = std::min<uint16_t>(font.weight, 999);
+            auto collection = systemFontCollection(factory.Get());
+            const wchar_t* candidates[]{font.family.c_str(), L"Cascadia Mono", L"Consolas", L"Courier New"};
+            const size_t first = font.family.empty() ? 1 : 0;
+            for (size_t i = first; i < std::size(candidates); ++i) {
+                auto name = candidates[i];
+                if (i != first && sameFamily(candidates[first], name)) continue;
                 UINT32 index;
                 BOOL exists;
                 checkHR(collection->FindFamilyName(name, &index, &exists));
                 if (!exists) continue;
-                family = name;
-                ComPtr<IDWriteFontFamily> fonts;
-                ComPtr<IDWriteFont> regular;
-                ComPtr<IDWriteFontFace> face;
-                checkHR(collection->GetFontFamily(index, fonts.Put()));
-                checkHR(fonts->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                    DWRITE_FONT_STYLE_NORMAL, regular.Put()));
-                checkHR(regular->CreateFontFace(face.Put()));
-                face->GetMetrics(&metrics);
-                UINT32 zero = '0';
-                UINT16 glyph;
-                checkHR(face->GetGlyphIndices(&zero, 1, &glyph));
-                if (glyph) {
-                    DWRITE_GLYPH_METRICS gm;
-                    checkHR(face->GetDesignGlyphMetrics(&glyph, 1, &gm));
-                    advance = float(gm.advanceWidth) / metrics.designUnitsPerEm;
-                }
-                return;
+                if (i != 0) font.family = name;
+                auto result = getOrMeasure(request, collection.Get(), index);
+                // A cached face may be an exact match for a different request.
+                result.fallback = i != first;
+                return result;
             }
-            throw PT_RENDER_FAILED;
+            throw HRESULT(DWRITE_E_NOFONT);
         }
 
-        CellGeometry at(float x, float y, uint32_t explicitHeight)
+        CellGeometry getOrMeasure(const FontRequest& request, IDWriteFontCollection* collection, UINT32 index)
         {
-            const float unit = em * y / metrics.designUnitsPerEm;
-            const float width = std::max(1.f, std::ceil(em * x * advance));
+            for (const auto& entry : entries)
+                if (entry.geometry.fonts && entry.key == request) return entry.geometry;
+
+            const auto& [font, scaleX, scaleY, explicitHeight] = request;
+            ComPtr<IDWriteFontFamily> family;
+            ComPtr<IDWriteFont> regular;
+            ComPtr<IDWriteFontFace> face;
+            checkHR(collection->GetFontFamily(index, family.Put()));
+            checkHR(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT(font.weight), DWRITE_FONT_STRETCH_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL, regular.Put()));
+            checkHR(regular->CreateFontFace(face.Put()));
+            DWRITE_FONT_METRICS metrics;
+            face->GetMetrics(&metrics);
+            UINT32 zero = '0';
+            UINT16 glyph;
+            checkHR(face->GetGlyphIndices(&zero, 1, &glyph));
+            DWRITE_GLYPH_METRICS gm;
+            checkHR(face->GetDesignGlyphMetrics(&glyph, 1, &gm));
+            const float advance = float(gm.advanceWidth) / metrics.designUnitsPerEm;
+            const float em = font.sizeDip;
+            const float unit = em * scaleY / metrics.designUnitsPerEm;
+            const float width = std::max(1.f, std::ceil(em * scaleX * advance));
             const float height = explicitHeight ? float(explicitHeight) :
                 std::max(1.f, std::ceil(unit * (metrics.ascent + metrics.descent + metrics.lineGap)));
-            for (const auto& entry : entries)
-                if (entry.scaleX == x && entry.scaleY == y && float(entry.height) == height) return entry;
             const float baseline = std::round((height + unit * (metrics.ascent - metrics.descent)) / 2);
             auto pixels = [](float value) { return std::max(1.f, std::round(value)); };
             auto fonts = std::make_shared<Fonts>();
@@ -65,20 +73,20 @@ namespace {
             for (int bold : {0, 1}) {
                 for (int italic : {0, 1}) {
                     auto& format = fonts->faces[bold][italic];
-                    checkHR(factory->CreateTextFormat(family, nullptr,
-                        bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                    auto weight = bold ? std::max<int>(700, font.weight) : font.weight;
+                    checkHR(factory->CreateTextFormat(font.family.c_str(), collection, DWRITE_FONT_WEIGHT(weight),
                         italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL, em * y, L"", format.Put()));
+                        DWRITE_FONT_STRETCH_NORMAL, em * scaleY, L"", format.Put()));
                     checkHR(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
                     checkHR(format->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, height, baseline));
                 }
             }
-            auto& entry = entries[next++ % entries.size()];
-            entry = {uint32_t(width), uint32_t(height),
+            CellGeometry geometry{uint32_t(width), uint32_t(height),
                 baseline - std::round(unit * metrics.underlinePosition), pixels(unit * metrics.underlineThickness),
                 baseline - std::round(unit * metrics.strikethroughPosition), pixels(unit * metrics.strikethroughThickness),
-                pixels(2 * x), pixels(2 * y), pixels(x), x, y, fonts};
-            return entry;
+                pixels(2 * scaleX), pixels(2 * scaleY), pixels(scaleX), scaleX, scaleY, fonts};
+            entries[next++ % entries.size()] = {request, geometry};
+            return geometry;
         }
     };
 
@@ -121,9 +129,9 @@ std::shared_ptr<RendererCore> renderer(uint32_t driver)
     return slot = std::make_shared<RendererCore>(D3D_DRIVER_TYPE_WARP, ++generation);
 }
 
-CellGeometry measure(float scaleX, float scaleY, uint32_t explicitHeight)
+CellGeometry measure(FontRequest request)
 {
     std::lock_guard lock(resources);
     if (!cache) cache = std::make_unique<FontMetricsCache>();
-    return cache->at(scaleX, scaleY, explicitHeight);
+    return cache->at(request);
 }
