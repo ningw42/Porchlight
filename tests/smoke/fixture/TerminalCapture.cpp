@@ -24,17 +24,22 @@ struct Region {
     std::string classify(D3D11_MAPPED_SUBRESOURCE const& image) const
     {
         int host = 0, original = 0, alternate = 0, primary = 0, first = 0, liveA = 0, liveB = 0;
-        int thumbTop = 0, thumbBottom = 0, thumbMiddle = 0;
+        int thumbFirst = height, thumbLast = -1, thumbPixels = 0;
+        int hidden = 0, disabled = 0;
         for (int y = 0; y < height; ++y) {
             auto row = reinterpret_cast<uint32_t const*>(static_cast<BYTE*>(image.pData) + image.RowPitch * y);
             for (int x = 0; x < width; ++x) {
                 auto color = row[x] & 0xffffff;
                 if (x >= panelWidth) {
-                    // WinUI can composite the enabled thumb at partial opacity during a state transition.
-                    if ((color >> 16) > 80 && ((color >> 8) & 255) < 80 && (color & 255) > 120) {
-                        if (y < height / 3) ++thumbTop;
-                        else if (y >= height * 2 / 3) ++thumbBottom;
-                        else ++thumbMiddle;
+                    if (color == 0x234568) ++hidden;
+                    // Disabled template: #23E568 at half opacity over the blue host.
+                    int red = color >> 16, green = (color >> 8) & 255, blue = color & 255;
+                    if (abs(red - 35) <= 1 && abs(green - 149) <= 1 && abs(blue - 104) <= 1) ++disabled;
+                    // The magenta thumb may be blended over either track during the transition.
+                    if (red > 80 && green < 140 && blue > 120) {
+                        thumbFirst = (std::min)(thumbFirst, y);
+                        thumbLast = y;
+                        ++thumbPixels;
                     }
                     continue;
                 }
@@ -63,22 +68,35 @@ struct Region {
                 }
             }
         }
-        const bool thumb = thumbTop || thumbBottom || thumbMiddle;
         const int area = panelWidth * height;
-        if (!thumb && !primary && !first) {
+        const int barWidth = width - panelWidth;
+        const int column = barWidth * height;
+        if (!thumbPixels && !primary && !first) {
             if (original && !alternate && !host) return "baseline";
-            if (host == area) return "waiting";
+            if (host == area && hidden == column) return "waiting";
             const int cellArea = cellWidth * cellHeight;
-            if (alternate && liveA >= cellArea && liveB >= cellArea && !original && !host) return "alternate";
+            if (alternate && liveA >= cellArea && liveB >= cellArea && !original && !host && disabled > column * 9 / 10)
+                return "alternate";
         }
-        if (primary > area / 4 && !alternate && !host && !thumbMiddle) {
-            if (thumbBottom && !thumbTop && !first) return "primary";
-            if (thumbTop && !thumbBottom && first) return "top";
+        if (primary > area / 4 && !alternate && !host && thumbPixels >= barWidth) {
+            // WinUI's 12-DIP track buttons bracket a 30-DIP minimum thumb.
+            // Half the 6-DIP transparent stroke lies inside the thumb at each end.
+            const int inset = barWidth * 3 / 12;
+            const int start = barWidth + inset;
+            const int end = barWidth + barWidth * 30 / 12 - inset;
+            // Allow two pixels of rounding and anti-aliasing on the rounded ends.
+            auto atEndpoint = [&](int from, int to) {
+                return abs(thumbFirst - from) <= 2 && abs(thumbLast + 1 - to) <= 2;
+            };
+            if (!first && atEndpoint(height - end, height - start)) return "primary";
+            if (first && atEndpoint(start, end)) return "top";
         }
         std::ostringstream error;
         error << "invalid frame: host=" << host << '/' << area << " original=" << original
               << " alt/A/B=" << alternate << '/' << liveA << '/' << liveB << " primary/first=" << primary << '/' << first
-              << " thumb(top/mid/bottom)=" << thumbTop << '/' << thumbMiddle << '/' << thumbBottom;
+              << " thumb(first/last/pixels)=" << thumbFirst << '/' << thumbLast << '/' << thumbPixels
+              << " column(hidden/disabled/total)=" << hidden << '/' << disabled << '/' << column
+              << " size=" << barWidth << 'x' << height;
         throw std::runtime_error(error.str());
     }
 };

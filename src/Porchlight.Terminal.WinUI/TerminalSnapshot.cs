@@ -9,7 +9,12 @@ public static class TerminalSnapshot
     public static unsafe (byte[] Bytes, int ReadyLength) FromVt(TerminalGridSize grid, uint scrollbackRows, ReadOnlySpan<byte> vt)
     {
         if (grid == default) throw new ArgumentOutOfRangeException(nameof(grid));
-        Appearance appearance = new() { ScrollbackRows = scrollbackRows };
+        // This is an explicit row budget. ABI v3 needs a separate flag for zero.
+        Appearance appearance = new()
+        {
+            ScrollbackRows = scrollbackRows,
+            DisableScrollback = (byte)(scrollbackRows == 0 ? 1 : 0)
+        };
         Config config = new() { Rows = (uint)grid.Rows, Columns = (uint)grid.Columns, Appearance = &appearance };
         fixed (byte* input = vt)
         {

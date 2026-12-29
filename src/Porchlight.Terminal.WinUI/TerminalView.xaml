@@ -7,6 +7,6 @@
         <SwapChainPanel x:Name="Panel" />
         <ScrollBar x:Name="VerticalScrollBar" Grid.Column="1" Orientation="Vertical" SmallChange="1" IndicatorMode="MouseIndicator"
                    AutomationProperties.AutomationId="TerminalScrollBar" AutomationProperties.Name="Scrollback"
-                   Opacity="0" IsHitTestVisible="False" IsTabStop="False" />
+                   Opacity="0" IsEnabled="False" IsHitTestVisible="False" IsTabStop="False" />
     </Grid>
 </UserControl>

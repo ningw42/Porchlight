@@ -6,7 +6,8 @@
     <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="16" RowSpacing="8"
           RowDefinitions="Auto,Auto,Auto,*,Auto,Auto">
         <Grid.Resources>
-            <!-- Opaque thumb ink makes real compositor timing measurable in both themes. -->
+            <!-- Capture the actual disabled track and enabled thumb in either theme. -->
+            <SolidColorBrush x:Key="ScrollBarBackgroundDisabled" Color="#23E568" />
             <SolidColorBrush x:Key="ScrollBarThumbBackground" Color="#ED32C7" />
             <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#ED32C7" />
         </Grid.Resources>

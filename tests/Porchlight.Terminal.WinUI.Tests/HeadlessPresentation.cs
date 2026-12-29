@@ -12,7 +12,7 @@ internal sealed class HeadlessPresentation : IPresentation
     public int Requests { get; private set; }
     public int Presents { get; private set; }
     public Action? OnPresent, AfterDraw, OnDispose;
-    public List<(uint[] Pixels, TerminalState State, TerminalScrollbar Scrollbar)> Frames { get; } = [];
+    public List<(uint[] Pixels, TerminalState State)> Frames { get; } = [];
     public Queue<Status> Failures { get; } = new();
     public Action? Pending => pending;
     public bool Forced { get; private set; }
@@ -65,7 +65,7 @@ internal sealed class HeadlessPresentation : IPresentation
                 owner.Pixels = new uint[size / 4];
                 fixed (uint* p = owner.Pixels)
                     Assert.AreEqual(Status.Ok, ReadBgra(target, (byte*)p, size, 0, out _));
-                owner.Frames.Add((owner.Pixels, owner.Last.State, owner.Last.State.Scrollbar));
+                owner.Frames.Add((owner.Pixels, owner.Last.State));
                 owner.AfterDraw?.Invoke();
             }
             return owner.Last;

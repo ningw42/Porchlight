@@ -81,6 +81,8 @@ public sealed partial class MainWindow : Window
         else
         {
             Stream.Reset();
+            font = 0;
+            light = false;
             view.Appearance = new();
             view.ScrollbarVisibility = TerminalScrollbarVisibility.Visible;
         }

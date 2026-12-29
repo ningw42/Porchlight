@@ -183,7 +183,7 @@ public class SurfaceControllerTests
         var alt = display.Frames.Single();
         AssertFirstCells(alt.Pixels, 8, "\x1b[48;2;18;52;86m ALT\x1b[0m A B"u8);
         Assert.AreEqual(TerminalActiveScreen.Alternate, alt.State.ActiveScreen);
-        Assert.AreEqual(0UL, alt.Scrollbar.Maximum);
+        Assert.AreEqual(0UL, alt.State.Scrollbar.Maximum);
         Assert.AreEqual(" ALT A B", controller.ReadViewportRow(0));
         Assert.AreEqual("\x1b[1;9R", sink.Replies);
         stream.Write("\x1b[?1049l"u8);
@@ -191,14 +191,14 @@ public class SurfaceControllerTests
         display.Tick();
         var primary = display.Frames[1];
         Assert.AreEqual(TerminalActiveScreen.Primary, primary.State.ActiveScreen);
-        Assert.IsGreaterThanOrEqualTo(2100UL, primary.Scrollbar.Maximum);
-        Assert.IsTrue(primary.Scrollbar.IsPinnedToBottom);
+        Assert.IsGreaterThanOrEqualTo(2100UL, primary.State.Scrollbar.Maximum);
+        Assert.IsTrue(primary.State.Scrollbar.IsPinnedToBottom);
         Assert.Contains(0xff0b1621u, primary.Pixels);
         Assert.AreEqual(TerminalInputMode.Disabled, controller.InputMode);
         display.Scroll(0);
         Dispatch();
         display.Tick();
-        Assert.AreEqual(0UL, display.Frames[2].Scrollbar.Offset);
+        Assert.AreEqual(0UL, display.Frames[2].State.Scrollbar.Offset);
         Assert.StartsWith("0001", controller.ReadViewportRow(0));
         AssertFirstCells(display.Frames[2].Pixels, 4, "\x1b[48;2;11;22;33m0001"u8);
         Assert.HasCount(3, display.Frames);
@@ -322,6 +322,119 @@ public class SurfaceControllerTests
         display.Scroll(0);
         Dispatch();
         Assert.IsNull(controller.PresentedState);
+    }
+
+    [TestMethod]
+    public void LayoutRacingAWorkerFaultRetiresOnlyTheStream()
+    {
+        ITerminalViewBinding? writer = null;
+        NativeMethods.Status Measure(SurfaceHandle handle, in Viewport viewport, out NativeMethods.LayoutResult result)
+        {
+            if (writer is not null)
+            {
+                var flood = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
+                Task.Run(() => Assert.ThrowsExactly<InvalidOperationException>(() => writer.Write(flood)))
+                    .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            }
+            return NativeMethods.SetViewport(handle, in viewport, out result);
+        }
+
+        using var controller = new SurfaceController(ui.Enqueue, display, Measure);
+        var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        int faults = 0;
+        controller.Faulted += (_, _) => faults++;
+        controller.PresentationFailed += (_, _) => Assert.Fail("Not a graphics failure");
+        controller.SetViewport(new(200, 100, 1, 1));
+        Dispatch();
+        display.Tick();
+        writer = sink.Binding;
+        controller.SetViewport(new(300, 200, 2, 2));
+        controller.HasFocus = controller.IsWindowActive = true;
+        Dispatch();
+        Assert.AreEqual(1, faults);
+        Assert.AreEqual(0, display.ActiveLeases);
+        Assert.IsNull(controller.PresentedState);
+    }
+
+    [TestMethod]
+    public async Task DetachPreservesTheScreenWhenResetIsWaitingForDelivery()
+    {
+        using var controller = new SurfaceController(ui.Enqueue);
+        var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        sink.OnReply = () =>
+        {
+            entered.Set();
+            Assert.IsTrue(release.Wait(TimeSpan.FromSeconds(5)));
+        };
+        var write = Task.Run(() => sink.Binding.Write("keep\x1b[6n"u8));
+        try
+        {
+            Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+            var reset = StartWaitingDelivery(sink.Binding.Reset);
+            sink.Binding.Dispose();
+            await reset.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            release.Set();
+            await write.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.AreEqual(TerminalPhase.Ended, controller.State.Phase);
+        Assert.AreEqual("keep", controller.ReadViewportRow(0));
+    }
+
+    [TestMethod]
+    public void DisposingDuringSnapshotNotificationStopsDispatch()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display);
+        controller.SetViewport(Grid(controller, 5, 20));
+        var sink = controller.Connect(TerminalStreamKind.Snapshot, (_, b) => new Sink(b));
+        Dispatch();
+        sink.OnMeasure = controller.Dispose;
+        controller.StateChanged += (_, _) => Assert.Fail("State is not readable after disposal");
+        var snapshot = TerminalSnapshot.FromVt(new(5, 20), 20, "ready"u8);
+        sink.Binding.Write(snapshot.Bytes);
+        Dispatch();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => _ = controller.State);
+        Assert.AreEqual(0, display.Requests);
+    }
+
+    [TestMethod]
+    public void HidingDuringDeviceLossTeardownPreservesRetryForFreshLease()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display);
+        using var stream = controller.OpenReadOnly(TerminalStreamKind.Empty);
+        controller.PresentationFailed += (_, _) => Assert.Fail("A fresh lease still has one device retry");
+        controller.SetViewport(new(200, 100, 1, 1));
+        Dispatch();
+        display.OnDispose = () => controller.IsHidden = true;
+        display.Failures.Enqueue(NativeMethods.Status.DeviceLost);
+        display.Tick();
+        Assert.IsNull(display.Pending);
+        display.OnDispose = null;
+        controller.IsHidden = false;
+        display.Failures.Enqueue(NativeMethods.Status.DeviceLost);
+        display.Tick();
+        display.Tick();
+        Assert.IsTrue(display.Forced);
+        Assert.AreEqual(controller.State, controller.PresentedState);
+    }
+
+    [TestMethod]
+    public void SnapshotWithZeroScrollbackRetainsOnlyVisibleRows()
+    {
+        var grid = new TerminalGridSize(2, 20);
+        var snapshot = TerminalSnapshot.FromVt(grid, 0, "older\r\nold\r\nfirst\r\nlast"u8);
+        using var controller = new SurfaceController(ui.Enqueue);
+        using var source = controller.OpenReadOnly(TerminalStreamKind.Snapshot);
+        source.Write(snapshot.Bytes);
+        controller.ScrollToTop();
+        Assert.AreEqual(0UL, controller.State.Scrollbar.Maximum);
+        Assert.AreEqual(0UL, controller.State.Restoration.RestoredPrimaryRows);
+        Assert.AreEqual("first", controller.ReadViewportRow(0));
+        Assert.AreEqual("last", controller.ReadViewportRow(1));
     }
 
     [TestMethod]
@@ -710,21 +823,23 @@ public class SurfaceControllerTests
         public void SendUserInput(ReadOnlySpan<byte> bytes) => Input += Encoding.UTF8.GetString(bytes);
     }
 
-    private static Task<int> StartWaitingWriter(ITerminalViewBinding binding, byte[] bytes)
+    private static Task<int> StartWaitingWriter(ITerminalViewBinding binding, byte[] bytes) =>
+        StartWaitingDelivery(() => binding.Write(bytes));
+
+    private static Task<int> StartWaitingDelivery(Action deliver)
     {
         var done = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
             try
             {
-                binding.Write(bytes);
+                deliver();
                 done.SetResult(Environment.CurrentManagedThreadId);
             }
             catch (Exception error) { done.SetException(error); }
         }) { IsBackground = true };
         thread.Start();
-        // Observe a dedicated worker blocked inside Write, not just scheduled
-        // to call it. The factory must not publish or fail until then.
+        // Observe the worker waiting for the stream, not just scheduled to run.
         Assert.IsTrue(SpinWait.SpinUntil(() => done.Task.IsCompleted ||
             thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(5)));
         Assert.IsFalse(done.Task.IsCompleted);

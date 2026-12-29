@@ -8,7 +8,6 @@ internal sealed partial class SurfaceController
     private readonly IPresentation? presentation;
     private IPresentationLease? lease;
     private IDisposable? tick;
-    private bool forceRedraw;
     private bool recovering;
     private bool presentationFailed;
     private int presentationEpoch;
@@ -18,10 +17,11 @@ internal sealed partial class SurfaceController
 
     private bool Eligible => !disposed && !faulted && !IsHidden && viewport is not null && !priming
         && State is { IsMeasured: true, Phase: TerminalPhase.Live or TerminalPhase.Ended, RenderHold: false } state
-        && (forceRedraw || state.Revision != PresentedState?.Revision);
+        && state.Revision != PresentedState?.Revision;
 
     private void UpdatePresentation(bool layoutChanged = false)
     {
+        if (presentation is null) return;
         if (layoutChanged) presentationFailed = false;
         if (disposed || faulted || IsHidden || viewport is null)
         {
@@ -32,7 +32,7 @@ internal sealed partial class SurfaceController
         {
             if (tick is not null) CancelFrame();
         }
-        else if (presentation is not null && !presentationFailed && (lease is not null || recovering || OpenLease()))
+        else if (tick is null && !presentationFailed && (lease is not null || recovering || OpenLease()))
         {
             RequestFrame();
         }
@@ -43,7 +43,6 @@ internal sealed partial class SurfaceController
         try
         {
             lease = presentation!.Open();
-            forceRedraw = true;
             return true;
         }
         catch (Exception error)
@@ -71,13 +70,6 @@ internal sealed partial class SurfaceController
 
     private void RequestFrame()
     {
-        if ((lease is null && !recovering) || faulted) return;
-        if (!Eligible)
-        {
-            CancelFrame();
-            return;
-        }
-        if (tick is not null) return;
         var epoch = presentationEpoch;
         tick = presentation!.RequestFrame(() =>
         {
@@ -90,7 +82,7 @@ internal sealed partial class SurfaceController
                 pending &= ~ChangedFlags.Frame;
             }
             if (lease is null && !OpenLease()) return;
-            var result = lease!.Present(surface, forceRedraw);
+            var result = lease!.Present(surface, PresentedState is null);
             if (epoch != presentationEpoch) return;
             if (result.Status == Status.Faulted)
             {
@@ -103,7 +95,7 @@ internal sealed partial class SurfaceController
             }
             else if (result.Outcome == FrameOutcome.Drawn)
             {
-                forceRedraw = recovering = false;
+                recovering = false;
                 PresentedState = result.State;
                 FrameCommitted?.Invoke(this, EventArgs.Empty);
             }
@@ -116,7 +108,7 @@ internal sealed partial class SurfaceController
         if (status == Status.DeviceLost && !recovering)
         {
             recovering = true;
-            RequestFrame();
+            UpdatePresentation();
             return;
         }
         presentationFailed = true;

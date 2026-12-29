@@ -142,6 +142,14 @@ internal sealed partial class SurfaceController : IDisposable
             WaitForStream();
             if (source == Source.Detached) return;
             ThrowIfFaulted();
+            // Reset can reopen an ended native stream, so it must not race detach.
+            // It rejects incomplete snapshots immediately and never waits for bytes.
+            if (operation == Operation.Reset)
+            {
+                Changed(surface.Reset());
+                if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
+                return;
+            }
             surface.DangerousAddRef(ref pinned);
             streamThread = Environment.CurrentManagedThreadId;
             target = sink;
@@ -161,10 +169,6 @@ internal sealed partial class SurfaceController : IDisposable
                         break;
                     case Operation.Complete:
                         changed = surface.End(NativeMethods.EndReason.Eof);
-                        break;
-                    case Operation.Reset:
-                        changed = surface.Reset();
-                        if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
                         break;
                     default:
                         result = surface.Write(bytes, replies, out changed);
@@ -265,20 +269,24 @@ internal sealed partial class SurfaceController : IDisposable
 
     internal void SetViewport(Viewport? viewport)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        // Layout is UI-owned. A worker can retire the stream during DirectWrite measurement.
+        if (faulted || viewport is not { WidthPx: > 0, HeightPx: > 0 }) viewport = null;
+        if (this.viewport == viewport) return;
         int? measurementFailure = null;
-        lock (gate)
+        if (viewport is { } vp)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            // Layout events continue after the stream is retired. They may still need to tear down a lease.
-            if (faulted || viewport is not { WidthPx: > 0, HeightPx: > 0 }) viewport = null;
-            if (this.viewport == viewport) return;
-            if (viewport is { } vp)
+            try
             {
-                if (surface.TrySetViewport(vp, out var result)) Changed(result.Changed);
+                if (surface.TrySetViewport(vp, out var result))
+                {
+                    lock (gate) Changed(result.Changed);
+                }
                 else measurementFailure = result.GraphicsHR;
             }
-            this.viewport = measurementFailure.HasValue ? null : viewport;
+            catch (InvalidOperationException) when (faulted) { viewport = null; }
         }
+        this.viewport = measurementFailure.HasValue ? null : viewport;
         UpdatePresentation(layoutChanged: true);
         if (measurementFailure is int hr)
         {
@@ -309,7 +317,8 @@ internal sealed partial class SurfaceController : IDisposable
         lock (gate)
         {
             if (disposed || faulted) return;
-            Changed(surface.SetFocused(HasFocus && IsWindowActive));
+            try { Changed(surface.SetFocused(HasFocus && IsWindowActive)); }
+            catch (InvalidOperationException) when (faulted) { return; }
         }
         ReportViewState();
     }
@@ -384,6 +393,7 @@ internal sealed partial class SurfaceController : IDisposable
         post(() =>
         {
             if (disposed) return;
+            viewport = null;
             ReleasePresentation();
             Faulted?.Invoke(this, EventArgs.Empty);
         });
@@ -407,8 +417,10 @@ internal sealed partial class SurfaceController : IDisposable
             pending = 0;
         }
         if ((flags & (ChangedFlags.GridSize | ChangedFlags.CellSize | ChangedFlags.Stream)) != 0) ReportViewState();
+        if (disposed) return;
         if ((flags & ChangedFlags.Frame) != 0) UpdatePresentation();
         else if (tick is not null && State.RenderHold) CancelFrame();
+        if (disposed) return;
         if ((flags & ChangedFlags.State) != 0) StateChanged?.Invoke(this, EventArgs.Empty);
     }
 

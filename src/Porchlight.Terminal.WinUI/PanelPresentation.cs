@@ -59,7 +59,7 @@ internal sealed class PanelPresentation(SwapChainPanel panel, ScrollBar scrollba
         private readonly ScrollBar bar;
         private readonly Action<ulong> scroll;
         private bool updating;
-        private ulong committedOffset;
+        private double committedOffset, requestedOffset;
 
         internal PanelLease(ISwapChainPanelNative panel, ScrollBar bar, Action<ulong> scroll)
         {
@@ -74,12 +74,21 @@ internal sealed class PanelPresentation(SwapChainPanel panel, ScrollBar scrollba
             if (updating) return;
             // ScrollBar applies a gesture before raising Scroll. Do not let a
             // held or no-op request move the thumb ahead of the committed pixels.
-            var requested = args.NewValue;
+            // Relative steps start at the last request, not the frozen thumb.
+            var requested = args.ScrollEventType switch
+            {
+                ScrollEventType.SmallIncrement => requestedOffset + bar.SmallChange,
+                ScrollEventType.SmallDecrement => requestedOffset - bar.SmallChange,
+                ScrollEventType.LargeIncrement => requestedOffset + bar.LargeChange,
+                ScrollEventType.LargeDecrement => requestedOffset - bar.LargeChange,
+                _ => args.NewValue
+            };
             updating = true;
             try { bar.Value = committedOffset; }
             finally { updating = false; }
-            if (args.ScrollEventType != ScrollEventType.EndScroll)
-                scroll(requested >= bar.Maximum ? ulong.MaxValue : (ulong)Math.Round(requested));
+            if (args.ScrollEventType == ScrollEventType.EndScroll) return;
+            requestedOffset = Math.Clamp(Math.Round(requested), 0, bar.Maximum);
+            scroll(requestedOffset == bar.Maximum ? ulong.MaxValue : (ulong)requestedOffset);
         }
 
         public PresentationResult Present(SurfaceHandle surface, bool force)
@@ -102,7 +111,7 @@ internal sealed class PanelPresentation(SwapChainPanel panel, ScrollBar scrollba
                 bar.IsEnabled = state.Maximum > 0;
                 bar.Maximum = state.Maximum;
                 bar.ViewportSize = bar.LargeChange = state.VisibleRows;
-                bar.Value = committedOffset = state.Offset;
+                bar.Value = committedOffset = requestedOffset = state.Offset;
                 bar.Opacity = 1;
                 bar.IsHitTestVisible = true;
             }
@@ -117,6 +126,7 @@ internal sealed class PanelPresentation(SwapChainPanel panel, ScrollBar scrollba
                 bar.Scroll -= OnScroll;
                 bar.IsHitTestVisible = false;
                 bar.Opacity = 0;
+                bar.IsEnabled = false;
                 int hr = panel.SetSwapChain(0);
                 if (hr < 0) System.Diagnostics.Trace.TraceError($"Failed to detach terminal swap chain: 0x{hr:X8}");
             }

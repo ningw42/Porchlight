@@ -38,6 +38,17 @@ function Invoke-Button([string]$id) {
     (Find-Control $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }
 
+function Resize-PlaygroundWindow([int]$widthDelta, [int]$heightDelta) {
+    $window = SaveWindowRect $hwnd
+    WithPerMonitorDpi {
+        Assert-PlaygroundWindow
+        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, 0, 0, 0,
+                ($window.Width + $widthDelta), ($window.Height + $heightDelta), 0x0006)) {
+            throw 'Could not resize the Playground.'
+        }
+    }
+}
+
 function Panel-Bounds {
     $view = (Find-Control 'TerminalViewport').Current.BoundingRectangle
     $bar = (Find-Control 'TerminalScrollBar').Current.BoundingRectangle
@@ -152,13 +163,7 @@ function Assert-Appearance {
     $null = Wait-For 'preserved first line' { (Find-Control 'FirstRow').Current.Name -like '0001*' }
     $null = Wait-For 'larger glyph pixels' { (Get-InkHeight $panel) -gt $ink }
     $line = (Find-Control 'FirstRow').Current.Name
-    $window = SaveWindowRect $hwnd
-    WithPerMonitorDpi {
-        Assert-PlaygroundWindow
-        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, 0, 0, 0, ($window.Width - 100), $window.Height, 0x0006)) {
-            throw 'Could not resize the history specimen.'
-        }
-    }
+    Resize-PlaygroundWindow -100 0
     $null = Wait-For 'narrower soft-wrapped first line after resize' {
         $new = (Find-Control 'FirstRow').Current.Name
         $new -like '0001 wrapped*' -and $new.Length -lt $line.Length
@@ -170,13 +175,17 @@ function Assert-Appearance {
     $null = Wait-For 'first row after arrow up' { (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 0 / *' }
     Invoke-Button 'Release'
     $null = Wait-For 'synchronized hold' { (Find-Control 'ScreenModes').Current.Name -like '*Hold on' }
-    Invoke-Button 'VerticalLargeIncrease'
-    $null = Wait-For 'page request during hold' { (Find-Control 'FirstRow').Current.Name -notlike '0001*' }
     $range = (Find-Control 'TerminalScrollBar').GetCurrentPattern([RangeValuePattern]::Pattern)
+    $expectedOffset = 2 * $range.Current.LargeChange + 2
+    Invoke-Button 'VerticalLargeIncrease'
+    Invoke-Button 'VerticalLargeIncrease'
+    Invoke-Button 'VerticalSmallIncrease'
+    Invoke-Button 'VerticalSmallIncrease'
+    $null = Wait-For 'page request during hold' { (Find-Control 'FirstRow').Current.Name -notlike '0001*' }
     if ($range.Current.Value -ne 0) { throw 'Thumb moved ahead of the held frame.' }
     Invoke-Button 'Release'
-    $null = Wait-For 'page down through the real ScrollBar' {
-        (Find-Control 'ScrollInfo').Current.Name -match '^Scroll [1-9]' -and (Find-Control 'FirstRow').Current.Name -notlike '0001*'
+    $null = Wait-For 'two pages plus two rows after release' {
+        (Find-Control 'ScrollInfo').Current.Name -like "Scroll $expectedOffset / *" -and $range.Current.Value -eq $expectedOffset
     }
     Invoke-Button 'ChangeFont'
     $null = Wait-For 'missing font fallback' { (Find-Control 'Revisions').Current.Name -like '*Fallback' }
@@ -184,7 +193,17 @@ function Assert-Appearance {
     $null = Wait-For 'collapsed scrollbar' { !(Find-Control 'TerminalScrollBar') }
     Invoke-Button 'ToggleBar'
     $null = Wait-For 'restored reserved column' { (Panel-Bounds).Width -eq $panel.Width }
-    Write-Host 'Appearance, reflow and read-only scrollbar gesture passed.'
+    Invoke-Button 'ResetSpecimen'
+    $replay = Assert-Specimen 4
+    Invoke-Button 'Palette'
+    $null = Wait-For 'first palette change after replay selects light' {
+        Read-PanelPixels $replay.Bounds { ($bitmap.GetPixel($left + 3 * $replay.CellWidth, $top).ToArgb() -band 0xffffff) -eq 0xa6d2f8 }
+    }
+    Invoke-Button 'ChangeFont'
+    $null = Wait-For 'first font change after replay selects Consolas' {
+        (Find-Control 'CellSize').Current.Name -ne $initialCell -and (Find-Control 'Revisions').Current.Name -like '*Requested font'
+    }
+    Write-Host 'Appearance, reflow, preset replay and held scrollbar gestures passed.'
 }
 
 function Assert-Snapshot([bool]$cold) {
@@ -286,13 +305,7 @@ try {
     Assert-Pixels $layout
     Invoke-Button 'ResetSpecimen'
     $layout = Assert-Specimen 2
-    $window = SaveWindowRect $hwnd
-    WithPerMonitorDpi {
-        Assert-PlaygroundWindow
-        if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, 0, 0, 0, ($window.Width + 100), ($window.Height + 60), 0x0006)) {
-            throw 'Could not resize the Playground.'
-        }
-    }
+    Resize-PlaygroundWindow 100 60
     $layout = Assert-Specimen 2 $layout.Grid
     Assert-Pixels $layout
     Invoke-Button 'ToggleHidden'
