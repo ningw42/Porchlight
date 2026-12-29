@@ -324,22 +324,58 @@ static void measurementFailure()
     assert(!devices);
 }
 
-static void snapshotDuringMeasurement()
+static void unmeasuredCheckpoint()
 {
-    Snapshot snapshot("original", {16, 4});
-    pt_surface* s;
-    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    Snapshot snapshot("initial", {16, 4});
+    factoryFailure = E_ACCESSDENIED;
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+    assert(stateOf(s).phase == PT_PHASE_READY && !stateOf(s).measured);
+    factoryFailure = S_OK;
+    pt_appearance next{.font_size_dip = 22, .custom_colors = 1, .background = {17, 34, 51}};
+    assert(pt_surface_set_appearance(s, &next, nullptr) == PT_OK && stateOf(s).measured);
+    pt_target* target;
+    pt_frame frame;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_draw(target, s, PT_DRAW_INSPECT, &frame) == PT_RENDER_FAILED);
+    assert(!frame.state.measured && frame.graphics_hr == E_ACCESSDENIED && !devices);
+    assert(write(s, snapshot.bytes.substr(snapshot.ready)) == PT_OK);
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(frame.state.measured && readPixels(target, frame).back() == 0xff112233);
+    pt_target_destroy(&target);
+    pt_surface_destroy(&s);
+    assert(!devices);
+}
+
+static void invalidateResizeDuringMeasurement(pt_surface* s, auto changeStream)
+{
     pauseMeasurement = true;
     auto resize = std::async(std::launch::async, [&] {
         pt_changed_flags flags;
         return pt_surface_resize(s, 24, 8, 16, 32, &flags);
     });
     assert(paused.try_acquire_for(10s));
-    assert(pt_surface_begin(s, PT_SOURCE_SNAPSHOT, nullptr) == PT_OK);
-    assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+    changeStream();
+    auto before = stateOf(s);
     resume.release();
     assert(resize.get() == PT_INVALID_STATE);
     pauseMeasurement = false;
+    auto after = stateOf(s);
+    assert(after.cols == before.cols && after.rows == before.rows && after.revision == before.revision);
+}
+
+static void streamChangeDuringMeasurement()
+{
+    auto s = openSurface();
+    invalidateResizeDuringMeasurement(s, [&] { assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK); });
+    pt_surface_destroy(&s);
+
+    Snapshot snapshot("original", {16, 4});
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    invalidateResizeDuringMeasurement(s, [&] {
+        assert(pt_surface_begin(s, PT_SOURCE_SNAPSHOT, nullptr) == PT_OK);
+        assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+    });
     assert(stateOf(s).cols == 16 && stateOf(s).rows == 4 && rowText(s, 0) == "original");
     pt_surface_destroy(&s);
 }
@@ -385,6 +421,7 @@ static void delayedSnapshot()
             pt_changed_flags flags;
             assert(pt_surface_end(s, PT_END_CANCEL, &flags) == PT_OK && (flags & PT_CHANGED_STREAM));
             assert(pt_surface_end(s, PT_END_CANCEL, &flags) == PT_OK && !flags);
+            assert(pt_surface_end(s, PT_END_EOF, &flags) == PT_INVALID_STATE && !flags);
             auto after = stateOf(s);
             assert(after.phase == PT_PHASE_CANCELLED && after.snapshot_bytes == before.snapshot_bytes);
             if (length >= snapshot.ready) assert(rowText(s, 0).starts_with("checkpoint"));
@@ -432,29 +469,28 @@ static void delayedSnapshot()
 static void interruptRestore()
 {
     Snapshot snapshot(numberedHistory(68) + numberedHistory(68), {80, 128});
-    // Only an interrupted writer owes PT_CANCELLED. If FINISH won the
-    // race, its completed write must instead return PT_OK with the full offset.
-    bool interrupted = false;
-    for (int attempt = 0; attempt < 10 && !interrupted; ++attempt) {
-        auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
-        auto delivery = std::async(std::launch::async, [&] { return write(s, snapshot.bytes); });
-        const auto deadline = std::chrono::steady_clock::now() + 10s;
-        while (stateOf(s).phase == PT_PHASE_READING_SNAPSHOT) {
-            assert(std::chrono::steady_clock::now() < deadline);
-            std::this_thread::yield();
-        }
-        assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK);
-        assert(delivery.wait_for(10s) == std::future_status::ready);
-        auto after = stateOf(s);
-        interrupted = after.snapshot_bytes < snapshot.bytes.size();
-        assert(delivery.get() == (interrupted ? PT_CANCELLED : PT_OK));
-        if (interrupted) assert(after.phase == PT_PHASE_CANCELLED);
-        pt_surface_destroy(&s);
+    // READY proves the writer has entered the real decoder. Whichever call
+    // wins the surface lock determines the only valid result for the writer.
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    auto delivery = std::async(std::launch::async, [&] { return write(s, snapshot.bytes); });
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (stateOf(s).phase == PT_PHASE_READING_SNAPSHOT) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::yield();
     }
-    assert(interrupted);
+    assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK);
+    assert(delivery.wait_for(10s) == std::future_status::ready);
+    auto after = stateOf(s);
+    if (after.phase == PT_PHASE_CANCELLED) {
+        assert(after.snapshot_bytes < snapshot.bytes.size() && delivery.get() == PT_CANCELLED);
+    } else {
+        assert(after.phase == PT_PHASE_ENDED && after.snapshot_bytes == snapshot.bytes.size());
+        assert(delivery.get() == PT_OK);
+    }
+    pt_surface_destroy(&s);
 
     // Destroy also owns teardown when a source disappears without explicit EOF.
-    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
     assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
     pt_surface_destroy(&s);
 }
@@ -545,7 +581,8 @@ int main()
     resizeUnmeasuredGrid();
     missingFamily();
     writeDuringMeasurement();
-    snapshotDuringMeasurement();
+    unmeasuredCheckpoint();
+    streamChangeDuringMeasurement();
     delayedSnapshot();
     interruptRestore();
     puts("Terminal graphics tests passed.");

@@ -16,8 +16,9 @@
 
 - Claim a source once. Reveal empty starts immediately, repaints on explicit commit and snapshots on FINISH. EOF alone never commits a repaint. Offscreen inspection may draw READY; synchronized output still blocks every draw.
 - Keep inspection and layout independent of byte delivery. Only the restore worker may access Ghostty’s borrowed terminal until FINISH or abort. Free the decoder before transferring or freeing that terminal.
-- Defer grid reflow until history validates. Apply the host row cap after reflow so wider grids keep every line that fits. Publish the latest host layout and the exact live suffix starting at SOURCE_OFFSET together. Enable replies only after the adoption resize.
-- Only explicit EOF ends input. Cancellation interrupts delivery without faulting; preserve the last checkpoint on cancellation or decode failure.
+- At READY apply the host scrollback policy and cell pixels at the encoded grid. At FINISH reflow before applying a lower row cap requested during restore. Previously pruned history cannot be recovered.
+- Publish the latest host layout and the exact live suffix starting at SOURCE_OFFSET together. Enable replies only after the adoption resize.
+- Only explicit EOF signals truncation. Cancellation stops writes without faulting: preserve the last checkpoint for an incomplete restore and keep a completed screen drawable and scrollable.
 
 ## Rendering
 

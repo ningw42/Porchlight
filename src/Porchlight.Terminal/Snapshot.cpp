@@ -51,15 +51,7 @@ bool SnapshotRestore::read(void* data, uint8_t* buffer, size_t capacity, size_t*
 
 void SnapshotRestore::run() noexcept
 {
-    auto status = boundary([&] {
-        snapshot.ready();
-        do {
-            publish();
-        } while (snapshot.next());
-        // Include decoder lookahead as well as the bytes not yet requested.
-        if (snapshot.offset > consumed || chunk.size() > SIZE_MAX - consumed) throw PT_FAULTED;
-        suffixLength = consumed - snapshot.offset + chunk.size();
-    });
+    auto status = boundary([&] { restoreSnapshot(surface, snapshot); });
     ghostty_snapshot_decoder_free(std::exchange(snapshot.decoder, nullptr));
     std::lock_guard lock(inputMutex);
     chunk = {};
@@ -67,9 +59,10 @@ void SnapshotRestore::run() noexcept
     inputChanged.notify_all();
 }
 
-SnapshotRestore::Result SnapshotRestore::feed(std::span<const uint8_t> bytes)
+SnapshotRestore::Result SnapshotRestore::feed(std::span<const uint8_t>& bytes)
 {
     std::unique_lock lock(inputMutex);
+    const auto offerStart = consumed;
     if (result == Result::Waiting && !cancelled) {
         chunk = bytes;
         pending = true;
@@ -79,15 +72,19 @@ SnapshotRestore::Result SnapshotRestore::feed(std::span<const uint8_t> bytes)
     if (result == Result::Waiting) return result;
     lock.unlock();
     join();
-    return suffixLength <= bytes.size() ? result : Result::Failed;
+    // SOURCE_OFFSET excludes any lookahead already copied into Ghostty.
+    if (result != Result::Finished || snapshot.offset < offerStart || snapshot.offset > consumed)
+        return Result::Failed;
+    bytes = bytes.subspan(snapshot.offset - offerStart);
+    return Result::Finished;
 }
 
-void SnapshotRestore::end(uint32_t reason)
+void SnapshotRestore::end(End reason)
 {
     {
         std::lock_guard lock(inputMutex);
-        eof = reason == PT_END_EOF;
-        cancelled = reason == PT_END_CANCEL;
+        eof = reason == End::Eof;
+        cancelled = !eof;
         inputChanged.notify_all();
     }
     join();

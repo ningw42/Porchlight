@@ -37,17 +37,20 @@ struct DecodedSnapshot {
     bool next();
 };
 
+void restoreSnapshot(pt_surface& surface, DecodedSnapshot& snapshot);
+
 // The worker owns the restored terminal until feed() reports FINISH. A single
 // ordered writer lends one chunk at a time. Only PT_END_CANCEL may race it.
 class SnapshotRestore {
 public:
     enum class Result { Waiting, Finished, Failed };
+    enum class End { Eof, Cancel };
     explicit SnapshotRestore(pt_surface& owner);
-    Result feed(std::span<const uint8_t> bytes);
-    void end(uint32_t reason);
+    // On FINISH leave only the live suffix in bytes.
+    Result feed(std::span<const uint8_t>& bytes);
+    void end(End reason);
 
     DecodedSnapshot snapshot;
-    size_t suffixLength{};
 
 private:
     pt_surface& surface;
@@ -62,6 +65,5 @@ private:
 
     static bool read(void* data, uint8_t* buffer, size_t capacity, size_t* count) noexcept;
     void run() noexcept;
-    void publish();
     void join();
 };

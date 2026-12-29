@@ -41,8 +41,12 @@ static void lifecycle()
     assert(write(surface, "late") == PT_INVALID_STATE);
     draw(target, surface, PT_DRAW_FORCE | PT_DRAW_INSPECT, PT_FRAME_DRAWN);
     assert(pt_surface_reset(surface, &flags) == PT_OK && stateOf(surface).phase == PT_PHASE_LIVE);
-    assert(pt_surface_end(surface, PT_END_CANCEL, &flags) == PT_OK && stateOf(surface).phase == PT_PHASE_CANCELLED);
-    draw(target, surface, PT_DRAW_FORCE, PT_FRAME_WAITING);
+    assert(pt_surface_end(surface, PT_END_CANCEL, &flags) == PT_OK && stateOf(surface).phase == PT_PHASE_ENDED);
+    assert(pt_surface_end(surface, PT_END_CANCEL, &flags) == PT_OK && !flags);
+    assert(write(surface, "late") == PT_INVALID_STATE);
+    draw(target, surface, PT_DRAW_FORCE, PT_FRAME_DRAWN);
+    assert(pt_surface_scroll_to(surface, 0, &flags) == PT_OK);
+    assert(pt_surface_reset(surface, &flags) == PT_OK && (flags & PT_CHANGED_STREAM));
     pt_surface_destroy(&surface);
     surface = openSurface(nullptr, PT_SOURCE_VT_REPAINT);
     assert(write(surface, "partial") == PT_OK);
@@ -200,6 +204,8 @@ static void snapshotHandoff()
     assert(!result.reply_remaining && std::string_view(reinterpret_cast<char*>(reply), result.reply_len) == "\x1b[1;6R");
     auto presented = draw(target, s, 0, PT_FRAME_DRAWN);
     assert(presented.state.cell_height_px > ready.cell_height_px && readPixels(target, presented).back() == 0xff112233);
+    assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK && stateOf(s).phase == PT_PHASE_ENDED);
+    draw(target, s, PT_DRAW_FORCE, PT_FRAME_DRAWN);
     pt_target_destroy(&target);
     pt_surface_destroy(&s);
 }
@@ -313,14 +319,30 @@ static void snapshotReflow()
 static void snapshotScrollbackPolicy()
 {
     Snapshot snapshot(numberedHistory(68), {80, 4});
-    for (auto initial : {50u, 10000u}) {
-        pt_appearance policy{.scrollback_rows = initial};
+    auto prefix = std::string_view(snapshot.bytes).substr(0, snapshot.bytes.size() - 1);
+    for (uint8_t disabled : {uint8_t(0), uint8_t(1)}) {
+        pt_appearance policy{.scrollback_rows = 50, .disable_scrollback = disabled};
         pt_config config{80, 4, &policy};
         auto s = openSurface(&config, PT_SOURCE_SNAPSHOT);
+        assert(write(s, prefix) == PT_OK);
+        auto partial = stateOf(s);
+        assert(partial.phase == PT_PHASE_READY && partial.total_rows < 500);
+        if (disabled) assert(partial.total_rows == partial.visible_rows);
+        else assert(partial.total_rows > partial.visible_rows);
+        assert(write(s, snapshot.bytes.substr(prefix.size())) == PT_OK);
+        assert(stateOf(s).total_rows == partial.total_rows);
+        pt_surface_destroy(&s);
+    }
+    for (bool raiseBeforeReady : {false, true}) {
+        pt_appearance policy{.scrollback_rows = raiseBeforeReady ? 50u : 10000u};
+        pt_config config{80, 4, &policy};
+        auto s = openSurface(&config, PT_SOURCE_SNAPSHOT);
+        // READY installs the current policy. Pages pruned by an earlier cap cannot be recovered.
+        if (raiseBeforeReady) assert(pt_surface_set_appearance(s, nullptr, nullptr) == PT_OK);
         assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
         auto ready = stateOf(s);
         // 4,200 encoded physical rows fit the final 2,200-row limit only
-        // after reflow. Neither the old nor the new cap may prune them first.
+        // after reflow. A lower limit requested after READY must not prune them first.
         policy.scrollback_rows = 2200;
         pt_viewport vp{96 * ready.cell_width_px, 6 * ready.cell_height_px, 1, 1};
         assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
@@ -341,6 +363,7 @@ static void snapshotFailures()
     corrupt.front() ^= 1;
     auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
     assert(write(s, corrupt) == PT_FAULTED);
+    assert(pt_surface_begin(s, PT_SOURCE_SNAPSHOT, nullptr) == PT_FAULTED);
     assert(stateOf(s).phase == PT_PHASE_READING_SNAPSHOT && !stateOf(s).snapshot_bytes);
     assert(write(s, {}) == PT_FAULTED && !stateOf(s).snapshot_bytes);
     assert(write(s, snapshot.bytes) == PT_FAULTED);

@@ -133,8 +133,9 @@ PT_API pt_status __cdecl pt_snapshot_from_vt(const pt_config* config, const uint
 // Claim once before writing. A repaint stays hidden until committed.
 PT_API pt_status __cdecl pt_surface_begin(pt_surface* surface, uint32_t source_kind, pt_changed_flags* changed);
 PT_API pt_status __cdecl pt_surface_commit_initial_vt(pt_surface* surface, pt_changed_flags* changed);
-// EOF faults an incomplete snapshot. CANCEL may interrupt an active write;
-// join all callers before destroying the handle.
+// EOF requires a claimed, non-cancelled stream and faults an incomplete snapshot.
+// CANCEL interrupts restore; a completed stream ends with its screen still usable.
+// Join all callers before destroying the handle.
 PT_API pt_status __cdecl pt_surface_end(pt_surface* surface, uint32_t reason, pt_changed_flags* changed);
 
 // Accept bytes synchronously. NULL out discards new replies; otherwise drain
