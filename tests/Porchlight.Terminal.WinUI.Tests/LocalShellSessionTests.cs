@@ -10,6 +10,86 @@ public class LocalShellSessionTests
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ReapFailureIsVisibleEvenAfterAnEarlierStreamFault(bool overflow)
+    {
+        var console = new ScriptedPseudoConsole { FailReap = true };
+        var session = new LocalShellSession(Grid, new Output(), ShellCommand.Probe, () => console);
+        session.SendUserInput("x"u8, TerminalUserInputKind.Keyboard);
+        await console.Writing.Task.WaitAsync(Limit);
+        if (overflow) session.SendUserInput(new byte[2 * 1024 * 1024], TerminalUserInputKind.Paste);
+        await session.DisposeAsync().AsTask().WaitAsync(Limit);
+        var exit = await session.Completion;
+        Assert.AreEqual(LocalShellExitKind.Faulted, exit.Kind);
+        Assert.IsTrue(exit.ReapFailed);
+        Assert.IsInstanceOfType<TimeoutException>(exit.Error?.InnerException);
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task StopBeforeLaunchDoesNotSpawnAChild(bool duringResolution, bool overflow)
+    {
+        var console = new ScriptedPseudoConsole();
+        var output = new Output();
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool resolved = false;
+        void Pause()
+        {
+            paused.SetResult();
+            resume.Task.WaitAsync(Limit).GetAwaiter().GetResult();
+        }
+        await using var session = new LocalShellSession(Grid, output, () =>
+        {
+            resolved = true;
+            if (duringResolution) Pause();
+            return ShellCommand.Probe();
+        }, () =>
+        {
+            if (!duringResolution) Pause();
+            return console;
+        });
+        await paused.Task.WaitAsync(Limit);
+        if (overflow) session.SendUserInput(new byte[2 * 1024 * 1024 + 1], TerminalUserInputKind.Paste);
+        else _ = session.DisposeAsync();
+        resume.SetResult();
+        var exit = await session.Completion.WaitAsync(Limit);
+        Assert.AreEqual(overflow ? LocalShellExitKind.Faulted : LocalShellExitKind.Stopped, exit.Kind);
+        Assert.AreEqual(duringResolution, resolved);
+        Assert.IsFalse(console.Started);
+        Assert.IsTrue(console.Disposed && output.Detached);
+        Assert.AreEqual(0, output.Completions);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task StopAndFaultCancelStdinWithoutWaitingForAnInFlightResize(bool overflow)
+    {
+        var console = new ScriptedPseudoConsole();
+        await using var session = new LocalShellSession(Grid, new Output(), ShellCommand.Probe, () => console);
+        session.SendUserInput("blocked"u8, TerminalUserInputKind.Keyboard);
+        await console.Writing.Task.WaitAsync(Limit);
+        session.SendUserInput("queued"u8, TerminalUserInputKind.Paste);
+        session.OnGridResized(new(30, 90));
+        await console.Resizes.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        try
+        {
+            if (overflow) session.SendUserInput(new byte[2 * 1024 * 1024], TerminalUserInputKind.Paste);
+            else _ = session.DisposeAsync();
+            await console.WriteCancelled.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            console.Writable.TrySetResult();
+        }
+        finally { console.AllowResize.Writer.TryWrite(true); }
+        var exit = await session.Completion.WaitAsync(Limit);
+        Assert.AreEqual(overflow ? LocalShellExitKind.Faulted : LocalShellExitKind.Stopped, exit.Kind);
+        Assert.AreEqual(0, console.Input.Reader.Count);
+    }
+
+    [TestMethod]
     public async Task TooManySmallRecordsFaultWithoutThrowingOnTheUiThread()
     {
         var console = new ScriptedPseudoConsole();
@@ -51,6 +131,7 @@ public class LocalShellSessionTests
         var exit = await session.Completion.WaitAsync(Limit);
         Assert.AreEqual(LocalShellExitKind.Faulted, exit.Kind);
         Assert.AreEqual(fault.ToString(), exit.Error?.Message);
+        Assert.IsFalse(exit.ReapFailed);
         Assert.IsTrue(output.Detached && console.Disposed);
         if (fault != ShellFault.Start) Assert.IsTrue(console.Terminated);
         if (fault is ShellFault.Surface or ShellFault.Write) Assert.IsTrue(console.Drained);
@@ -69,6 +150,7 @@ public class LocalShellSessionTests
         Assert.Throws<IOException>(() => session.SendProtocolReply("reply"u8));
         var exit = await session.Completion.WaitAsync(Limit);
         Assert.AreEqual(LocalShellExitKind.Faulted, exit.Kind);
+        Assert.IsFalse(exit.ReapFailed);
         Assert.IsTrue(output.Detached && console.Terminated && console.Disposed);
         Assert.AreEqual(0, output.Completions);
     }
@@ -141,6 +223,7 @@ public class LocalShellSessionTests
         await console.Forwarded.Task.WaitAsync(Limit);
         session.SendUserInput("cd"u8, TerminalUserInputKind.Paste);
         Assert.AreEqual(6, session.Telemetry.ReplyBytes);
+        Assert.AreEqual(6, session.Telemetry.LastReplyBytes);
         Assert.AreEqual(2, session.Telemetry.PasteBytes);
         Assert.AreEqual(2, session.Telemetry.KeyboardBytes);
         console.Writable.TrySetResult();
@@ -198,11 +281,19 @@ public class LocalShellSessionTests
         var console = new ScriptedPseudoConsole();
         var session = surface.Connect(TerminalStreamKind.Empty, (state, binding) =>
             new LocalShellSession(state.GridSize, binding, ShellCommand.Probe, () => console));
+        int rows = surface.State.GridSize.Rows;
+        console.Output("first\r\n"u8);
+        for (int i = 1; i < rows; i++) console.Output("history\r\n"u8);
         console.Exit(23);
         var exit = await session.Completion.WaitAsync(Limit);
         Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 23), exit);
         Assert.AreEqual(TerminalPhase.Ended, surface.State.Phase);
-        Assert.AreEqual("trailer", surface.ReadViewportRow(0));
+        Assert.AreEqual("trailer", surface.ReadViewportRow(rows - 1));
+        surface.ScrollToTop();
+        Assert.AreEqual("first", surface.ReadViewportRow(0));
+        surface.ScrollToBottom();
+        Assert.AreEqual("trailer", surface.ReadViewportRow(rows - 1));
+        Assert.AreEqual(TerminalPhase.Ended, surface.State.Phase);
         Assert.IsTrue(console.Disposed);
     }
 }

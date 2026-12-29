@@ -53,7 +53,7 @@ while (($key = $stdin.ReadByte()) -ge 0) {
             $info.UseShellExecute = $false
             $info.CreateNoWindow = $true
             $child = [Diagnostics.Process]::Start($info)
-            Status "TREE $PID $($child.Id)"
+            Status "TREE $PID $($child.Id) END"
             $child.WaitForExit()
         }
     }

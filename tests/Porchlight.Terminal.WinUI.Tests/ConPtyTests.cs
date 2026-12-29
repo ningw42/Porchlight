@@ -9,18 +9,17 @@ public class ConPtyTests
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
 
     [TestMethod]
-    [DataRow(40000, 80)]
-    [DataRow(24, 40000)]
-    [DataRow(24, 80)]
-    public async Task InvalidSizeOrFailedLaunchRetiresTheBinding(int rows, int columns)
+    [DataRow(40000, 80, typeof(ArgumentOutOfRangeException))]
+    [DataRow(24, 40000, typeof(ArgumentOutOfRangeException))]
+    [DataRow(24, 80, typeof(System.ComponentModel.Win32Exception))]
+    public async Task InvalidSizeOrFailedLaunchRetiresTheBinding(int rows, int columns, Type expectedError)
     {
         using var surface = new SurfaceController(_ => { });
         await using var session = surface.Connect(TerminalStreamKind.Empty, (_, binding) =>
             new LocalShellSession(new(rows, columns), binding, () => $"{Guid.NewGuid():N}.exe"));
         var result = await session.Completion.WaitAsync(Limit);
         Assert.AreEqual(LocalShellExitKind.Faulted, result.Kind);
-        if (rows == 24 && columns == 80) Assert.IsInstanceOfType<System.ComponentModel.Win32Exception>(result.Error);
-        else Assert.IsInstanceOfType<ArgumentOutOfRangeException>(result.Error);
+        Assert.IsInstanceOfType(result.Error, expectedError);
         Assert.AreEqual(TerminalPhase.Ended, surface.State.Phase);
     }
 
@@ -33,10 +32,12 @@ public class ConPtyTests
         var grid = surface.State.GridSize;
         WaitForRow(surface, session, $"READY {grid.Columns}x{grid.Rows}");
         session.SendUserInput("d"u8, TerminalUserInputKind.Keyboard);
-        Assert.IsTrue(SpinWait.SpinUntil(() => surface.ReadViewportRow(0).StartsWith("TREE "), Limit));
-        var tree = surface.ReadViewportRow(0).Split(' ');
-        using var root = System.Diagnostics.Process.GetProcessById(int.Parse(tree[1]));
-        using var child = System.Diagnostics.Process.GetProcessById(int.Parse(tree[2]));
+        int rootId = 0, childId = 0;
+        Assert.IsTrue(SpinWait.SpinUntil(() =>
+            surface.ReadViewportRow(0).Split(' ') is ["TREE", var parent, var descendant, "END"] &&
+            int.TryParse(parent, out rootId) && int.TryParse(descendant, out childId), Limit));
+        using var root = System.Diagnostics.Process.GetProcessById(rootId);
+        using var child = System.Diagnostics.Process.GetProcessById(childId);
         Assert.IsFalse(root.HasExited || child.HasExited);
         await session.DisposeAsync().AsTask().WaitAsync(Limit);
         Assert.AreEqual(LocalShellExitKind.Stopped, (await session.Completion).Kind);

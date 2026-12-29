@@ -362,12 +362,13 @@ function Start-Probe([switch]$Descendant) {
         Send-ProbeKey d
         $tree = Wait-For 'independent grandchild' {
             $row = (Find-Control 'FirstRow').Current.Name
-            if ($row -match '^TREE (\d+) (\d+)$') { $row.Split(' ') }
+            if ($row -cmatch '^TREE (\d+) (\d+) END$') { $row.Split(' ') }
         }
     }
     # Pin process identities while live, including the headless console host.
     $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)")
-    $hosts = @($children | Where-Object Name -in 'conhost.exe','OpenConsole.exe')
+    $consoleHosts = 'conhost.exe', 'OpenConsole.exe'
+    $hosts = @($children | Where-Object Name -in $consoleHosts)
     $roots = @($children | Where-Object Name -eq 'powershell.exe')
     if (!$hosts.Count -or $roots.Count -ne 1) { throw 'Cannot identify the Playground console and probe.' }
     $rootId = $roots[0].ProcessId
@@ -376,7 +377,8 @@ function Start-Probe([switch]$Descendant) {
         $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$rootId AND ProcessId=$($tree[2])"
         if ($rootId -ne $tree[1] -or $child.Name -ne 'powershell.exe') { throw 'Probe tree changed.' }
         $members += $child
-        $members += @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($child.ProcessId) AND Name='conhost.exe'")
+        $members += @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($child.ProcessId)" |
+            Where-Object Name -in $consoleHosts)
     }
     foreach ($member in $members) {
         $process = Get-Process -Id $member.ProcessId

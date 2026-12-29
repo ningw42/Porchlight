@@ -26,12 +26,12 @@
         </Grid>
         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
             <Button AutomationProperties.AutomationId="AppearanceSample" Content="Appearance" Click="StartAppearance" />
-            <Button AutomationProperties.AutomationId="ChangeFont" Content="Font" Click="ChangeFont" />
-            <Button AutomationProperties.AutomationId="Palette" Content="Palette" Click="ChangePalette" />
-            <Button AutomationProperties.AutomationId="ChangeCursor" Content="Cursor" Click="ChangeCursor" />
+            <Button x:Name="ChangeFontButton" AutomationProperties.AutomationId="ChangeFont" Content="Font" Click="ChangeFont" />
+            <Button x:Name="PaletteButton" AutomationProperties.AutomationId="Palette" Content="Palette" Click="ChangePalette" />
+            <Button x:Name="ChangeCursorButton" AutomationProperties.AutomationId="ChangeCursor" Content="Cursor" Click="ChangeCursor" />
             <Button AutomationProperties.AutomationId="ToggleBar" Content="Scrollbar" Click="ToggleBar" />
-            <Button AutomationProperties.AutomationId="ScrollTop" Content="Top" Click="ScrollTop" />
-            <Button AutomationProperties.AutomationId="ScrollBottom" Content="Bottom" Click="ScrollBottom" />
+            <Button x:Name="ScrollTopButton" AutomationProperties.AutomationId="ScrollTop" Content="Top" Click="ScrollTop" />
+            <Button x:Name="ScrollBottomButton" AutomationProperties.AutomationId="ScrollBottom" Content="Bottom" Click="ScrollBottom" />
             <Button x:Name="Alternate" AutomationProperties.AutomationId="Alternate" Content="Alternate" Click="ToggleAlternate" />
         </StackPanel>
         <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">

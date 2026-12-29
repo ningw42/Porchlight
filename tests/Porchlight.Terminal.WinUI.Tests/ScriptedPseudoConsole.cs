@@ -11,6 +11,7 @@ internal sealed class ScriptedPseudoConsole : IPseudoConsole
     private readonly Channel<byte[]> output = Channel.CreateUnbounded<byte[]>();
     private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Writing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource WriteCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Writable { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Forwarded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Channel<byte> Input { get; } = Channel.CreateUnbounded<byte>();
@@ -18,10 +19,12 @@ internal sealed class ScriptedPseudoConsole : IPseudoConsole
     public void Output(ReadOnlySpan<byte> bytes) => output.Writer.TryWrite(bytes.ToArray());
     public WaitHandle Exited => exited;
     public int ExitCode { get; private set; }
+    public bool Started { get; private set; }
     public bool Disposed { get; private set; }
     public bool Drained { get; private set; }
 
     public ShellFault Fault { get; init; }
+    public bool FailReap { get; init; }
     public bool HoldStartup { get; init; }
     public bool HoldClose { get; init; }
     public TaskCompletionSource Closing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,6 +36,7 @@ internal sealed class ScriptedPseudoConsole : IPseudoConsole
     public bool ClosedDuringResize { get; private set; }
     public void Start(TerminalGridSize grid, string commandLine)
     {
+        Started = true;
         if (Fault == ShellFault.Start) throw new IOException(Fault.ToString());
         if (HoldStartup) Starting.Task.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
     }
@@ -72,7 +76,12 @@ internal sealed class ScriptedPseudoConsole : IPseudoConsole
     {
         Writing.TrySetResult();
         try { await Writable.Task.WaitAsync(cancellation); }
-        catch (OperationCanceledException) when (Fault == ShellFault.BrokenPipe) { throw new IOException("broken pipe"); }
+        catch (OperationCanceledException)
+        {
+            WriteCancelled.TrySetResult();
+            if (Fault == ShellFault.BrokenPipe) throw new IOException("broken pipe");
+            throw;
+        }
         if (Fault == ShellFault.Write && Input.Reader.Count != 0) throw new IOException(Fault.ToString());
         Input.Writer.TryWrite(bytes.Span[0]);
         return 1;
@@ -92,5 +101,6 @@ internal sealed class ScriptedPseudoConsole : IPseudoConsole
     {
         exited.Dispose();
         Disposed = true;
+        if (FailReap) throw new ShellReapException(new TimeoutException());
     }
 }

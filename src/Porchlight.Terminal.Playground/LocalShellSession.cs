@@ -4,10 +4,13 @@ using Porchlight.Terminal.WinUI;
 namespace Porchlight.Terminal.Playground;
 
 internal enum LocalShellExitKind { Exited, Stopped, Faulted }
-internal sealed record LocalShellExit(LocalShellExitKind Kind, int? ExitCode = null, Exception? Error = null);
+internal sealed record LocalShellExit(LocalShellExitKind Kind, int? ExitCode = null, Exception? Error = null)
+{
+    public bool ReapFailed => Error is ShellReapException;
+}
 
 internal readonly record struct LocalShellTelemetry(long KeyboardBytes, long PasteBytes, long ReplyBytes,
-    int ResizeCount, TerminalGridSize LastGridSize, string LastReply);
+    int ResizeCount, TerminalGridSize LastGridSize, int LastReplyBytes);
 
 internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
 {
@@ -17,7 +20,7 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
     {
         SingleReader = true, AllowSynchronousContinuations = false
     });
-    private readonly CancellationTokenSource cancelWrites = new();
+    private readonly CancellationTokenSource cancelWrites;
     private readonly ITerminalViewBinding binding;
     private LocalShellTelemetry telemetry;
     private int outstanding;
@@ -34,7 +37,10 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
         Func<IPseudoConsole>? factory = null)
     {
         this.binding = binding;
-        telemetry = new(0, 0, 0, 0, initialGrid, "");
+        // Stop can arrive while the lifecycle worker is inside Resize. Natural
+        // exit cancels only stdin so the reader can still forward the trailer.
+        cancelWrites = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        telemetry = new(0, 0, 0, 0, initialGrid, 0);
         Completion = Task.Factory.StartNew(() => RunAsync(initialGrid, commandLine, factory ?? (() => new Win32PseudoConsole())),
             CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
     }
@@ -45,7 +51,10 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
         try
         {
             using var console = factory();
-            console.Start(grid, command());
+            stop.Token.ThrowIfCancellationRequested();
+            var commandLine = command();
+            stop.Token.ThrowIfCancellationRequested();
+            console.Start(grid, commandLine);
             var reader = Task.Run(() => ReadAsync(console));
             var writer = Task.Run(() => WriteAsync(console));
             try
@@ -56,10 +65,10 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
             }
             catch (Exception error) { Stop(error); }
 
-            input.Writer.TryComplete();
             cancelWrites.Cancel();
             await Task.WhenAll(CloseAsync(console, reader), writer);
         }
+        catch (OperationCanceledException) when (Stopping) { }
         catch (Exception error) { Stop(error); }
         finally
         {
@@ -140,7 +149,8 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
         lock (gate)
         {
             if (finished) return;
-            failure ??= error;
+            // A stream fault must not mask failure to reap the job on disposal.
+            if (failure is null || error is ShellReapException) failure = error;
             if (Stopping) return;
             stop.Cancel();
         }
@@ -193,7 +203,7 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
             {
                 TerminalUserInputKind.Keyboard => telemetry with { KeyboardBytes = telemetry.KeyboardBytes + bytes.Length },
                 TerminalUserInputKind.Paste => telemetry with { PasteBytes = telemetry.PasteBytes + bytes.Length },
-                _ => telemetry with { ReplyBytes = telemetry.ReplyBytes + bytes.Length, LastReply = $"{bytes.Length} byte reply" }
+                _ => telemetry with { ReplyBytes = telemetry.ReplyBytes + bytes.Length, LastReplyBytes = bytes.Length }
             };
         }
     }

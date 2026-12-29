@@ -127,6 +127,7 @@ internal sealed class Win32PseudoConsole : IPseudoConsole
                     throw new TimeoutException("Shell process tree did not exit.");
             }
         }
+        catch (Exception error) { throw new ShellReapException(error); }
         finally
         {
             job?.Dispose();
