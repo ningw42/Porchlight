@@ -260,9 +260,12 @@ public class SurfaceControllerTests
     [TestMethod]
     public void ConcurrentModeChangesNeverTruncateOrPadUserInput()
     {
-        using var controller = new SurfaceController(ui.Enqueue) { InputMode = TerminalInputMode.Win32WhenRequested };
+        using var controller = new SurfaceController(ui.Enqueue, keyboardLayout: new FakeKeyboardLayout())
+        {
+            InputMode = TerminalInputMode.Win32WhenRequested, HasFocus = true, IsWindowActive = true
+        };
         var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
-        var up = new KeyEvent { Code = PhysicalKey.ArrowUp, VirtualKey = 38, ScanCode = 72, Extended = 1 };
+        var up = new KeyStroke(Windows.System.VirtualKey.Up, 72, true);
         using var stop = new CancellationTokenSource();
         using var started = new ManualResetEventSlim();
         var writer = Task.Run(() =>
@@ -280,10 +283,10 @@ public class SurfaceControllerTests
             for (int i = 0; i < 500; ++i)
             {
                 sink.Input = "";
-                controller.SendPaste("text"u8);
+                controller.TryPaste("text");
                 Assert.IsTrue(sink.Input is "text" or "\x1b[200~text\x1b[201~");
                 sink.Input = "";
-                controller.SendKey(up);
+                controller.KeyDown(up);
                 Assert.IsTrue(sink.Input is "\x1b[A" or "\x1b[38;72;0;1;256;1_");
             }
         }
@@ -354,6 +357,47 @@ public class SurfaceControllerTests
         Assert.AreEqual(1, faults);
         Assert.AreEqual(0, display.ActiveLeases);
         Assert.IsNull(controller.PresentedState);
+    }
+
+    [TestMethod]
+    public void UserInputDoesNotWaitForReplyDeliveryOrCallTheHostUnderLock()
+    {
+        var layout = new FakeKeyboardLayout();
+        using var controller = new SurfaceController(ui.Enqueue, keyboardLayout: layout)
+        {
+            InputMode = TerminalInputMode.Vt, HasFocus = true, IsWindowActive = true
+        };
+        var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        sink.OnReply = () =>
+        {
+            entered.Set();
+            Assert.IsTrue(release.Wait(TimeSpan.FromSeconds(5)));
+        };
+        void ReadFromWorker() => Assert.IsTrue(Task.Run(() => controller.State).Wait(TimeSpan.FromSeconds(2)));
+        sink.OnInput = ReadFromWorker;
+        controller.PasteRequested += (_, args) =>
+        {
+            ReadFromWorker();
+            args.Handled = true;
+            Assert.IsTrue(args.TryPaste("a"));
+        };
+        var write = Task.Run(() => sink.Binding.Write("\x1b[6n"u8));
+        try
+        {
+            Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+            controller.KeyDown(new(Windows.System.VirtualKey.A, 0x1e));
+            controller.CharacterReceived('a', 0x1e);
+            layout.Modifiers = KeyModifiers.Ctrl;
+            controller.KeyDown(new(Windows.System.VirtualKey.V, 0x2f));
+            Assert.AreEqual("aa", sink.Input);
+        }
+        finally
+        {
+            release.Set();
+            write.GetAwaiter().GetResult();
+        }
     }
 
     [TestMethod]
@@ -810,17 +854,22 @@ public class SurfaceControllerTests
             Notifications.Add(focused);
             if (focused) OnFocus?.Invoke();
         }
-        public int ReplyThread;
-        public Action? OnReply;
+        public int ReplyThread, ReplyCalls;
+        public Action? OnReply, OnInput;
 
         public void SendProtocolReply(ReadOnlySpan<byte> bytes)
         {
+            ReplyCalls++;
             Replies += Encoding.UTF8.GetString(bytes);
             ReplyThread = Environment.CurrentManagedThreadId;
             OnReply?.Invoke();
         }
 
-        public void SendUserInput(ReadOnlySpan<byte> bytes) => Input += Encoding.UTF8.GetString(bytes);
+        public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
+        {
+            Input += Encoding.UTF8.GetString(bytes);
+            OnInput?.Invoke();
+        }
     }
 
     private static Task<int> StartWaitingWriter(ITerminalViewBinding binding, byte[] bytes) =>
@@ -867,6 +916,7 @@ public class SurfaceControllerTests
         });
         var thread = await worker!.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.AreEqual(thread, sink.ReplyThread);
+        Assert.AreEqual(1, sink.ReplyCalls);
         Assert.AreEqual(string.Concat(Enumerable.Repeat("\x1b[1;1R", 100)), sink.Replies);
         Assert.AreEqual("", sink.Input);
         Assert.ThrowsExactly<InvalidOperationException>(() => controller.OpenReadOnly());
@@ -923,7 +973,7 @@ public class SurfaceControllerTests
         var retired = controller.State;
         controller.SetViewport(new(320, 200, 1, 1));
         Assert.AreEqual(retired, controller.State);
-        controller.SendPaste("suppressed"u8);
+        controller.TryPaste("suppressed");
         controller.IsWindowActive = true;
         controller.HasFocus = true;
         Assert.AreEqual("", sink.Input);
@@ -974,12 +1024,12 @@ public class SurfaceControllerTests
     [TestMethod]
     public void CoverageSuppressesOnlyUserInputAndHiddenGridClaims()
     {
-        using var controller = new SurfaceController(ui.Enqueue);
-        var up = new KeyEvent { Code = PhysicalKey.ArrowUp, VirtualKey = 38, ScanCode = 72, Extended = 1 };
+        using var controller = new SurfaceController(ui.Enqueue, keyboardLayout: new FakeKeyboardLayout());
+        var up = new KeyStroke(Windows.System.VirtualKey.Up, 72, true);
         void Input()
         {
-            controller.SendKey(up);
-            controller.SendPaste("字"u8);
+            controller.KeyDown(up);
+            controller.TryPaste("字");
         }
         controller.InputMode = TerminalInputMode.Vt;
         Input(); // unconnected
@@ -1009,7 +1059,7 @@ public class SurfaceControllerTests
         Input();
         Assert.AreEqual("\x1b[A\x1b[200~字\x1b[201~", sink.Input);
         controller.InputMode = TerminalInputMode.Win32WhenRequested;
-        controller.SendKey(up);
+        controller.KeyDown(up);
         Assert.EndsWith("\x1b[38;72;0;1;256;1_", sink.Input);
         sink.Binding.Dispose();
         var sent = sink.Input;

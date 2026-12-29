@@ -4,6 +4,8 @@
 
 - Detaching the [replacement view](../../docs/adr/0001-terminal-surface.md) stops delivery, not the session. Hidden and covered views still process VT and reply, but reject user input. Hidden views cannot claim grid size.
 - Claim one source explicitly. A repaint needs a commit, a snapshot needs FINISH, and neither overrides synchronized output. Disabling terminal input still permits scrolling.
+- Keep clipboard access and paste authorization in the host. A keyboard paste belongs to one uninterrupted focus lifetime; a toolbar paste requires a live visible destination, not keyboard focus.
+- Send keyboard and paste bytes with their provenance, separately from a single contiguous reply per write. User input must not wait for synchronous reply delivery.
 - Keep workers independent of XAML and UI progress. Host callbacks, presentation and teardown must run outside the stream lock so protocol replies can finish.
 
 ## Presentation
@@ -16,6 +18,10 @@
 ## Binding
 
 - Reserve the stream through synchronous reply delivery, but invoke the sink only after native calls return. Recheck after each cell → grid → focus notification: callbacks can detach or change layout.
+
+## Keyboard
+
+- Correlate characters by physical key on the UI thread. Probe the layout without changing the dead-key buffer. Drop the whole input generation on interruption, including worker reset or retirement.
 
 ## WinUI composition
 

@@ -29,6 +29,7 @@
 
 ## Ghostty integration
 
+- Keep ABI v3 and its import boundary. Only legacy VT strips Ctrl+Alt consumed by layout text: Ghostty 1.1.0 reads raw modifiers there. Preserve them for Win32, Kitty and real command chords.
 - Scroll offsets and limits count physical rows. Remove Ghostty’s byte cap when limiting by rows; pruning evicts complete history pages.
 - Ghostty ends synchronized output on resize. Preserve the hold across host layout changes until the program releases it.
 

@@ -15,6 +15,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
         InitializeComponent();
         var queue = DispatcherQueue;
         controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel, VerticalScrollBar));
+        controller.PasteRequested += (_, e) => PasteRequested?.Invoke(this, e);
         controller.FrameCommitted += (_, _) => FrameCommitted?.Invoke(this, EventArgs.Empty);
         controller.StateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         controller.Faulted += (_, _) => Faulted?.Invoke(this, EventArgs.Empty);
@@ -29,6 +30,31 @@ public sealed partial class TerminalView : UserControl, IDisposable
         };
         Panel.SizeChanged += (_, _) => SampleViewport();
         Panel.CompositionScaleChanged += (_, _) => SampleViewport();
+        DrawingArea.PointerPressed += (_, e) =>
+        {
+            if (disposed || IsHidden || !IsInputEnabled) return;
+            var point = e.GetCurrentPoint(DrawingArea);
+            if (point.Properties.IsPrimary && (point.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch
+                || point.Properties.IsLeftButtonPressed))
+                e.Handled = Focus(FocusState.Pointer);
+        };
+        PreviewKeyDown += (_, e) =>
+        {
+            var status = e.KeyStatus;
+            e.Handled = controller.KeyDown(new(e.OriginalKey, (byte)status.ScanCode, status.IsExtendedKey,
+                (ushort)status.RepeatCount, status.WasKeyDown));
+        };
+        PreviewKeyUp += (_, e) =>
+        {
+            var status = e.KeyStatus;
+            e.Handled = controller.KeyUp(new(e.OriginalKey, (byte)status.ScanCode, status.IsExtendedKey));
+        };
+        CharacterReceived += (_, e) =>
+        {
+            var status = e.KeyStatus;
+            e.Handled = controller.CharacterReceived(e.Character, (byte)status.ScanCode, status.IsExtendedKey,
+                (ushort)status.RepeatCount);
+        };
         GettingFocus += (_, e) =>
         {
             if (IsHidden || !IsInputEnabled) e.TryCancel();
@@ -81,6 +107,11 @@ public sealed partial class TerminalView : UserControl, IDisposable
     /// </summary>
     public T Connect<T>(TerminalStreamKind kind, Func<TerminalState, ITerminalViewBinding, T> open) where T : class, ITerminalByteSink
         => controller.Connect(kind, open);
+
+    public event EventHandler<TerminalPasteRequestedEventArgs>? PasteRequested;
+
+    /// <summary>Paste host-authorized text into a live, visible view, even from a toolbar.</summary>
+    public bool TryPaste(string text) => controller.TryPaste(text);
 
     public TerminalInputMode InputMode
     {

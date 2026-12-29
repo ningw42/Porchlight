@@ -22,9 +22,11 @@ internal sealed partial class SurfaceController : IDisposable
     private ITerminalByteSink? sink;
 
     internal SurfaceController(Action<Action> post, IPresentation? presentation = null,
-        SurfaceHandle.MeasureViewport? measureViewport = null, SurfaceHandle.MeasureAppearance? measureAppearance = null)
+        SurfaceHandle.MeasureViewport? measureViewport = null, SurfaceHandle.MeasureAppearance? measureAppearance = null,
+        IKeyboardLayout? keyboardLayout = null)
     {
         this.post = post;
+        this.keyboardLayout = keyboardLayout ?? new Win32KeyboardLayout();
         this.presentation = presentation;
         surface = new SurfaceHandle(Fault, measureViewport ?? NativeMethods.SetViewport,
             measureAppearance ?? NativeMethods.SetAppearance);
@@ -147,6 +149,7 @@ internal sealed partial class SurfaceController : IDisposable
             if (operation == Operation.Reset)
             {
                 Changed(surface.Reset());
+                InvalidateInput();
                 if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
                 return;
             }
@@ -169,6 +172,7 @@ internal sealed partial class SurfaceController : IDisposable
                         break;
                     case Operation.Complete:
                         changed = surface.End(NativeMethods.EndReason.Eof);
+                        InvalidateInput();
                         break;
                     default:
                         result = surface.Write(bytes, replies, out changed);
@@ -181,16 +185,25 @@ internal sealed partial class SurfaceController : IDisposable
                 return;
             }
             lock (gate) Changed(changed);
-            while (result.Length != 0 && !IsDetached())
+            if (result.Length == 0) return;
+            try
             {
-                try { target!.SendProtocolReply(replies[..(int)result.Length]); }
-                catch
+                // The stream reservation owns this Write's entire native queue (at most 64 KiB).
+                // Deliver it in one call: UI input never waits for the reservation.
+                replies = replies[..(int)result.Length];
+                if (result.Remaining != 0)
                 {
-                    Fault();
-                    throw;
+                    var batch = new byte[checked(replies.Length + (int)result.Remaining)];
+                    replies.CopyTo(batch);
+                    surface.Drain(batch.AsSpan(replies.Length));
+                    replies = batch;
                 }
-                if (result.Remaining == 0) break;
-                result = surface.Drain(replies);
+                if (!IsDetached()) target!.SendProtocolReply(replies);
+            }
+            catch
+            {
+                Fault();
+                throw;
             }
         }
         finally
@@ -287,6 +300,7 @@ internal sealed partial class SurfaceController : IDisposable
             catch (InvalidOperationException) when (faulted) { viewport = null; }
         }
         this.viewport = measurementFailure.HasValue ? null : viewport;
+        if (this.viewport is null && presentation is not null) InvalidateInput();
         UpdatePresentation(layoutChanged: true);
         if (measurementFailure is int hr)
         {
@@ -296,7 +310,17 @@ internal sealed partial class SurfaceController : IDisposable
         ReportViewState();
     }
 
-    internal TerminalInputMode InputMode { get; set; } = TerminalInputMode.Disabled;
+    internal TerminalInputMode InputMode
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            InvalidateInput();
+        }
+    } = TerminalInputMode.Disabled;
+
     internal bool IsHidden
     {
         get;
@@ -304,11 +328,22 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (field == value) return;
             field = value;
+            if (value) InvalidateInput();
             UpdatePresentation();
             ReportViewState();
         }
     }
-    internal bool IsInputEnabled { get; set { field = value; ReportViewState(); } } = true;
+    internal bool IsInputEnabled
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            if (!value) InvalidateInput();
+            ReportViewState();
+        }
+    } = true;
     internal bool IsWindowActive { get; set { field = value; FocusChanged(); } }
     internal bool HasFocus { get; set { field = value; FocusChanged(); } }
 
@@ -317,6 +352,7 @@ internal sealed partial class SurfaceController : IDisposable
         lock (gate)
         {
             if (disposed || faulted) return;
+            if (!HasFocus || !IsWindowActive) InvalidateInput();
             try { Changed(surface.SetFocused(HasFocus && IsWindowActive)); }
             catch (InvalidOperationException) when (faulted) { return; }
         }
@@ -358,26 +394,6 @@ internal sealed partial class SurfaceController : IDisposable
         }
     }
 
-    internal void SendKey(KeyEvent key, ReadOnlySpan<byte> text = default) => SendInput(key, text);
-    internal void SendPaste(ReadOnlySpan<byte> text) => SendInput(null, text);
-
-    private void SendInput(KeyEvent? key, ReadOnlySpan<byte> text)
-    {
-        if (Environment.CurrentManagedThreadId != uiThread)
-            throw new InvalidOperationException("User input requires the UI thread.");
-        ITerminalByteSink target;
-        byte[] encoded;
-        lock (gate)
-        {
-            if (sink is null || faulted || IsHidden || !IsInputEnabled || InputMode == TerminalInputMode.Disabled) return;
-            target = sink;
-            encoded = key.HasValue
-                ? surface.EncodeKey(key.Value, text, InputMode == TerminalInputMode.Win32WhenRequested)
-                : surface.EncodePaste(text);
-        }
-        if (encoded.Length != 0) target.SendUserInput(encoded);
-    }
-
     private void ThrowIfFaulted()
     {
         if (faulted) throw new InvalidOperationException("The terminal stream has faulted.");
@@ -389,6 +405,7 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (faulted) return;
             faulted = true;
+            InvalidateInput();
         }
         post(() =>
         {
@@ -434,6 +451,7 @@ internal sealed partial class SurfaceController : IDisposable
             surface.DangerousAddRef(ref pinned);
             source = source == Source.Opening ? Source.OpeningDetached : Source.Detached;
             sink = null;
+            InvalidateInput();
             Monitor.PulseAll(gate);
         }
         try
@@ -450,6 +468,7 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (disposed) return;
             disposed = true;
+            InvalidateInput();
         }
         Detach();
         if (presentation is not null) presentation.ScrollRequested -= OnScrollRequested;

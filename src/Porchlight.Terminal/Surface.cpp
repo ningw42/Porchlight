@@ -922,7 +922,6 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         std::unique_ptr<GhosttyKeyEventImpl, decltype(&ghostty_key_event_free)> lifetime(event, ghostty_key_event_free);
         check(ghostty_key_event_set_key(event, physical));
         check(ghostty_key_event_set_action(event, action));
-        check(ghostty_key_event_set_mods(event, modifiers(key->mods)));
         check(ghostty_key_event_set_consumed_mods(event, modifiers(key->consumed_mods)));
         check(ghostty_key_event_set_composing(event, key->composing != 0));
         check(ghostty_key_event_set_unshifted_codepoint(event, key->unshifted_codepoint));
@@ -935,6 +934,14 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         check(ghostty_key_encoder_set_from_terminal(s->encoder, s->terminal));
         bool win32 = key->allow_win32_input && s->reader().mode(GHOSTTY_MODE_WIN32_INPUT);
         check(ghostty_key_encoder_set(s->encoder, GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT, &win32));
+        // The legacy ctrlSeq and fixterms paths in 1.1.0 read raw modifiers
+        // even when the layout consumed Ctrl+Alt to produce AltGr text.
+        auto mods = key->mods;
+        constexpr auto altGr = PT_CTRL | PT_ALT;
+        if (key->utf8_len && (key->consumed_mods & altGr) == altGr && !win32 &&
+            !s->reader().get<uint8_t>(GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS))
+            mods &= ~(altGr | PT_RIGHT_CTRL | PT_RIGHT_ALT);
+        check(ghostty_key_event_set_mods(event, modifiers(mods)));
         check(ghostty_key_encoder_encode(s->encoder, event, out_buf, cap, out_len));
     });
 }

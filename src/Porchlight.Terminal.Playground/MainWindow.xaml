@@ -11,11 +11,13 @@
             <SolidColorBrush x:Key="ScrollBarThumbBackground" Color="#ED32C7" />
             <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#ED32C7" />
         </Grid.Resources>
-        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
             <TextBlock Text="Terminal Playground" Style="{ThemeResource TitleTextBlockStyle}" VerticalAlignment="Center" />
-            <Button Grid.Column="1" x:Name="ToggleHidden" AutomationProperties.AutomationId="ToggleHidden"
+            <Button Grid.Column="1" x:Name="PasteSample" AutomationProperties.AutomationId="PasteSample"
+                    Content="Paste sample" Click="PasteFixedText" />
+            <Button Grid.Column="2" x:Name="ToggleHidden" AutomationProperties.AutomationId="ToggleHidden"
                     Content="Hide terminal" Click="ToggleVisibility" />
-            <Button Grid.Column="2" AutomationProperties.AutomationId="ResetSpecimen" Content="Reset and replay"
+            <Button Grid.Column="3" AutomationProperties.AutomationId="ResetSpecimen" Content="Reset and replay"
                     Style="{ThemeResource AccentButtonStyle}" Click="Replay" />
         </Grid>
         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
@@ -46,7 +48,10 @@
             <TextBlock Grid.Column="1" x:Name="RowPreview" AutomationProperties.AutomationId="RowPreview" FontFamily="Cascadia Mono, Consolas" />
             <TextBlock Grid.Column="1" Grid.Row="1" x:Name="ScreenModes" AutomationProperties.AutomationId="ScreenModes" />
             <TextBlock Grid.Column="1" Grid.Row="2" x:Name="ProtocolReplies" AutomationProperties.AutomationId="ProtocolReplies" FontFamily="Cascadia Mono, Consolas" />
-            <TextBlock Grid.Column="1" Grid.Row="3" x:Name="UserInput" AutomationProperties.AutomationId="UserInput" />
+            <StackPanel Grid.Column="1" Grid.Row="3" Orientation="Horizontal" Spacing="12">
+                <TextBlock x:Name="UserInput" AutomationProperties.AutomationId="UserInput" />
+                <TextBlock x:Name="Traffic" AutomationProperties.AutomationId="Traffic" />
+            </StackPanel>
             <TextBlock Grid.Column="2" Text="Grid" />
             <TextBlock Grid.Column="2" Grid.Row="1" Text="Cell" />
             <TextBlock Grid.Column="2" Grid.Row="2" Text="Cursor (0-based)" />

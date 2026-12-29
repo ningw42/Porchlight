@@ -7,9 +7,17 @@ internal sealed class Specimen(ITerminalViewBinding binding) : ITerminalByteSink
 {
     public ITerminalViewBinding Binding => binding;
     public StringBuilder Replies { get; } = new();
-    public int InputBytes { get; private set; }
+    public event Action? InputSent;
+    public int ReplyBytes => Replies.Length; // Replies are ASCII.
+    public int KeyboardBytes { get; private set; }
+    public int PasteBytes { get; private set; }
     public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Replies.Append(Encoding.ASCII.GetString(bytes));
-    public void SendUserInput(ReadOnlySpan<byte> bytes) => InputBytes += bytes.Length;
+    public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
+    {
+        if (kind == TerminalUserInputKind.Keyboard) KeyboardBytes += bytes.Length;
+        else PasteBytes += bytes.Length;
+        InputSent?.Invoke();
+    }
 
     internal static TerminalAppearance Appearance(bool light) => new()
     {

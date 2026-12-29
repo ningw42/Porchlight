@@ -4,17 +4,18 @@ set "host=x64"
 rem VsDevCmd's Windows SDK validation is case-sensitive.
 if /i "%~1"=="arm64" (
   set "target=arm64"
-  set "component=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+  set "components=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
 ) else if /i "%~1"=="x64" (
   set "target=x64"
-  set "component=Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+  rem On ARM64 the ARM64EC component also installs the x64 cross toolset.
+  set "components=Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.Tools.ARM64EC"
 ) else (
   echo Unsupported MSVC target "%~1".
   exit /b 1
 )
 set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "install="
-for /f "usebackq delims=" %%v in (`"%vswhere%" -latest -products * -requires %component% -property installationPath`) do set "install=%%v"
+for /f "usebackq delims=" %%v in (`"%vswhere%" -latest -products * -requiresAny -requires %components% -property installationPath`) do set "install=%%v"
 if not defined install (
   echo Install the Visual Studio MSVC %target% desktop tools and Windows SDK.
   exit /b 1
