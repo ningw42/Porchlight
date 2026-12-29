@@ -1,0 +1,14 @@
+# Invariants
+
+## Local shell ownership
+
+- Keep ConPTY and clipboard policy in the [Playground host](../../docs/adr/0001-terminal-surface.md). Connect at the measured grid. Never mix specimen VT with shell output or retain user input in diagnostics.
+- The UI and synchronous reply path must never wait on pipe I/O. Keep draining stdout through console close, even after a surface fault. Serialize resize with close.
+- Only genuine EOF after natural exit completes the binding. On host stop, detach immediately and reap the entire process tree before window shutdown.
+
+# Current decisions
+
+## Transport and qualification
+
+- Use one bounded FIFO for keyboard, paste and replies. Charge in-flight records until written; replaying a partial record can duplicate commands.
+- Assign the Job Object at process creation so descendants cannot escape during startup. Keep the [probe](../../tests/TESTING.md#terminal-foundation) independent of profiles, clipboard state and external shells.

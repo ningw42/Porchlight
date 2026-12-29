@@ -1,5 +1,6 @@
 using System.Text;
 using Windows.ApplicationModel.DataTransfer;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Porchlight.Terminal.WinUI;
@@ -10,8 +11,12 @@ public sealed partial class MainWindow : Window
 {
     private readonly byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TerminalSpecimen.vt"));
     private TerminalView view = null!;
-    private Specimen specimen = null!;
-    private ITerminalViewBinding Stream => specimen.Binding;
+    private Specimen? specimen;
+    private LocalShellSession? shell;
+    private readonly DispatcherTimer diagnostics = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private bool switching, closing, finalClose;
+    private ITerminalViewBinding Stream => specimen!.Binding;
+    private bool LiveSpecimen => specimen is not null && view.State.Phase == TerminalPhase.Live;
     private readonly Queue<byte[]> chunks = new();
     private bool active, light;
     private int run, font;
@@ -25,26 +30,116 @@ public sealed partial class MainWindow : Window
             var scale = Host.XamlRoot.RasterizationScale;
             AppWindow.ResizeClient(new((int)(850 * scale), (int)(630 * scale)));
         };
-        Closed += (_, _) => view.Dispose();
+        diagnostics.Tick += (_, _) => RefreshTraffic();
+        AppWindow.Closing += OnClosing;
+        Closed += (_, _) =>
+        {
+            closing = true;
+            diagnostics.Stop();
+            view.Dispose();
+        };
         Mount();
         Feed();
     }
 
-    private enum Sample { Repaint, Snapshot, Cold }
+    private async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (finalClose || shell is null) return;
+        args.Cancel = true;
+        if (closing) return;
+        closing = true;
+        diagnostics.Stop();
+        await shell.DisposeAsync();
+        // Leave the first Closing callback even if the child has already exited.
+        await Task.Yield();
+        view.Dispose();
+        finalClose = true;
+        Close();
+    }
+
+    private enum Sample { Repaint, Appearance, Snapshot, Cold, Shell, Probe }
+
+    private async void SelectSource(Sample sample)
+    {
+        if (switching || closing) return;
+        if (shell is not null)
+        {
+            switching = true;
+            diagnostics.Stop();
+            await shell.DisposeAsync();
+            switching = false;
+            if (closing) return;
+            shell = null;
+        }
+        if (sample == Sample.Repaint) Replay();
+        else if (sample == Sample.Appearance) ShowAppearance();
+        else Mount(sample);
+    }
+
+    private void StartShell(object sender, RoutedEventArgs args) => SelectSource(Sample.Shell);
+    private void StartProbe(object sender, RoutedEventArgs args) => SelectSource(Sample.Probe);
+    private void StartIncremental(object sender, RoutedEventArgs args) => SelectSource(Sample.Snapshot);
+    private void StartCold(object sender, RoutedEventArgs args) => SelectSource(Sample.Cold);
+    private void StartSpecimen(object sender, RoutedEventArgs args) => SelectSource(Sample.Repaint);
+    private void StartAppearance(object sender, RoutedEventArgs args) => SelectSource(Sample.Appearance);
+
+    private void ConnectShell(TerminalView current, Sample sample)
+    {
+        if (closing || view != current) return;
+        current.UpdateLayout();
+        if (!current.State.IsMeasured)
+        {
+            current.StateChanged += WhenMeasured;
+            return;
+        }
+        Func<string> command = sample == Sample.Probe ? ShellCommand.Probe : ShellCommand.Interactive;
+        shell = current.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, command));
+        ToggleHidden.IsEnabled = true;
+        current.Focus(FocusState.Programmatic);
+        diagnostics.Start();
+        Refresh();
+
+        void WhenMeasured(object? sender, EventArgs args)
+        {
+            current.StateChanged -= WhenMeasured;
+            ConnectShell(current, sample);
+        }
+    }
 
     private void Mount(Sample sample = Sample.Repaint)
     {
         view?.Dispose();
         Host.Children.Clear();
         chunks.Clear();
-        NextChunk.IsEnabled = Release.IsEnabled = ExitAlt.IsEnabled = false;
+        specimen = null;
+        bool local = sample is Sample.Shell or Sample.Probe;
+        CloseShell.IsEnabled = local;
+        ToggleHidden.IsEnabled = !local; // Do not collapse the panel during the initial measurement.
+        NextChunk.IsEnabled = Release.IsEnabled = ExitAlt.IsEnabled = Alternate.IsEnabled = false;
         font = 0;
         light = false;
         ToggleHidden.Content = "Hide terminal";
         view = new TerminalView { IsWindowActive = active };
         AutomationProperties.SetAutomationId(view, "TerminalViewport");
         AutomationProperties.SetName(view, "Terminal viewport");
-        if (sample != Sample.Repaint)
+        if (local || sample == Sample.Repaint)
+        {
+            view.InputMode = TerminalInputMode.Vt;
+            view.PasteRequested += PasteFromClipboard;
+        }
+        if (local)
+        {
+            var current = view;
+            // Loaded on the control can precede Loaded on its SwapChainPanel.
+            current.Loaded += Loaded;
+            void Loaded(object sender, RoutedEventArgs args)
+            {
+                current.Loaded -= Loaded;
+                current.DispatcherQueue.TryEnqueue(() => ConnectShell(current, sample));
+            }
+        }
+        else if (sample != Sample.Repaint)
         {
             // Claim after layout: a snapshot defers all grid changes from Begin until FINISH.
             view.Loaded += Prepare;
@@ -62,8 +157,6 @@ public sealed partial class MainWindow : Window
         {
             specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding));
             specimen.InputSent += RefreshTraffic;
-            view.InputMode = TerminalInputMode.Vt;
-            view.PasteRequested += PasteFromClipboard;
         }
         view.StateChanged += (_, _) => Refresh();
         view.FrameCommitted += (_, _) => Refresh();
@@ -93,23 +186,38 @@ public sealed partial class MainWindow : Window
 
     private void RefreshTraffic()
     {
-        UserInput.Text = $"{specimen.KeyboardBytes + specimen.PasteBytes} bytes";
-        Traffic.Text = $"Keyboard {specimen.KeyboardBytes} · Paste {specimen.PasteBytes} · Replies {specimen.ReplyBytes}";
+        var stats = shell?.Telemetry;
+        long keyboard = stats?.KeyboardBytes ?? specimen?.KeyboardBytes ?? 0;
+        long paste = stats?.PasteBytes ?? specimen?.PasteBytes ?? 0;
+        long replies = stats?.ReplyBytes ?? specimen?.ReplyBytes ?? 0;
+        UserInput.Text = $"{keyboard + paste} bytes";
+        Traffic.Text = $"Keyboard {keyboard} · Paste {paste} · Replies {replies}";
+        ProtocolReplies.Text = stats?.LastReply ?? specimen?.Replies.ToString().Replace("\u001b", "ESC") ?? "";
+        if (shell is not null && stats is { } info)
+        {
+            Progress.Text = $"ConPTY {info.LastGridSize.Columns} × {info.LastGridSize.Rows} · {info.ResizeCount} resizes";
+            if (shell.Completion.IsCompletedSuccessfully)
+            {
+                diagnostics.Stop();
+                var exit = shell.Completion.Result;
+                Progress.Text = exit.Error?.Message ?? $"{exit.Kind} {exit.ExitCode}";
+            }
+        }
     }
 
     private void ToggleVisibility(object sender, RoutedEventArgs args)
     {
         view.IsHidden = !view.IsHidden;
         ToggleHidden.Content = view.IsHidden ? "Show terminal" : "Hide terminal";
-        if (view.IsHidden && view.State.Phase == TerminalPhase.Live && !view.State.RenderHold)
+        if (LiveSpecimen && view.IsHidden && !view.State.RenderHold)
             Stream.Write("\x1b[6n"u8);
         Refresh();
     }
 
-    private void Replay(object sender, RoutedEventArgs args)
+    private void Replay()
     {
         // Resetting the existing specimen also works while collapsed.
-        if (view.State.Restoration.SnapshotBytes != 0 || view.State.Phase != TerminalPhase.Live)
+        if (specimen is null || view.State.Restoration.SnapshotBytes != 0 || view.State.Phase != TerminalPhase.Live)
             Mount();
         else
         {
@@ -125,7 +233,7 @@ public sealed partial class MainWindow : Window
     private void Feed()
     {
         run++;
-        specimen.Replies.Clear();
+        specimen!.Replies.Clear();
         ReadOnlySpan<byte> text = bytes;
         int split = text.IndexOf("界"u8) + 1;
         Stream.Write(text[..split]);
@@ -133,7 +241,7 @@ public sealed partial class MainWindow : Window
         if (view.State.Phase == TerminalPhase.PrimingVt) Stream.CommitInitialVt();
     }
 
-    private void ShowAppearance(object sender, RoutedEventArgs args)
+    private void ShowAppearance()
     {
         int columns = view.GridSize.Columns;
         Mount();
@@ -171,7 +279,7 @@ public sealed partial class MainWindow : Window
     {
         var style = (TerminalCursorStyle)(((int)view.Appearance.DefaultCursorStyle + 1) % 4);
         view.Appearance = view.Appearance with { DefaultCursorStyle = style };
-        if (view.State.Phase == TerminalPhase.Live) Stream.Write("\x1b[0 q"u8);
+        if (LiveSpecimen) Stream.Write("\x1b[0 q"u8);
     }
 
     private void ToggleBar(object sender, RoutedEventArgs args) => view.ScrollbarVisibility =
@@ -179,23 +287,20 @@ public sealed partial class MainWindow : Window
 
     private void ScrollTop(object sender, RoutedEventArgs args)
     {
-        if (view.State.Phase == TerminalPhase.Live) view.ScrollToTop();
+        if (view.State.Phase is TerminalPhase.Live or TerminalPhase.Ended) view.ScrollToTop();
     }
 
     private void ScrollBottom(object sender, RoutedEventArgs args)
     {
-        if (view.State.Phase == TerminalPhase.Live) view.ScrollToBottom();
+        if (view.State.Phase is TerminalPhase.Live or TerminalPhase.Ended) view.ScrollToBottom();
     }
 
     private void ToggleAlternate(object sender, RoutedEventArgs args)
     {
-        if (view.State.Phase != TerminalPhase.Live || view.State.RenderHold) return;
+        if (!LiveSpecimen || view.State.RenderHold) return;
         if (view.State.ActiveScreen == TerminalActiveScreen.Alternate) ExitAlternate(sender, args);
         else Stream.Write(Encoding.UTF8.GetBytes("\x1b[?1049h\x1b[H" + Specimen.History(view.GridSize.Columns, 3)));
     }
-
-    private void StartIncremental(object sender, RoutedEventArgs args) => Mount(Sample.Snapshot);
-    private void StartCold(object sender, RoutedEventArgs args) => Mount(Sample.Cold);
 
     private void PrepareSnapshot(bool cold)
     {
@@ -215,8 +320,8 @@ public sealed partial class MainWindow : Window
     }
 
     private void ToggleSync(object sender, RoutedEventArgs args) =>
-        Stream.Write(view.State.RenderHold ? "\x1b[?2026l"u8 : "\x1b[?2026h"u8);
-    private void ExitAlternate(object sender, RoutedEventArgs args) => Stream.Write("\x1b[?1049l"u8);
+        specimen?.Binding.Write(view.State.RenderHold ? "\x1b[?2026l"u8 : "\x1b[?2026h"u8);
+    private void ExitAlternate(object sender, RoutedEventArgs args) => specimen?.Binding.Write("\x1b[?1049l"u8);
 
     private void Refresh()
     {
@@ -228,17 +333,16 @@ public sealed partial class MainWindow : Window
         ScreenModes.Text = $"{state.ActiveScreen} · {state.InputModes} · Kitty {state.KittyKeyboardFlags} · Hold {(state.RenderHold ? "on" : "off")}";
         RowPreview.Text = state.GridSize.Rows > 2 ? view.ReadViewportRow(2) : "";
         FirstRow.Text = view.ReadViewportRow(0);
-        ProtocolReplies.Text = specimen.Replies.ToString().Replace("\u001b", "ESC");
         RefreshTraffic();
         PasteSample.IsEnabled = view.InputMode != TerminalInputMode.Disabled && !view.IsHidden && state.Phase == TerminalPhase.Live;
         SpecimenRun.Text = $"Run {run}";
         Phase.Text = state.Phase.ToString();
-        Progress.Text = $"{state.Restoration.SnapshotBytes} snapshot bytes · {state.Restoration.RestoredPrimaryRows} restored rows";
+        if (shell is null) Progress.Text = $"{state.Restoration.SnapshotBytes} snapshot bytes · {state.Restoration.RestoredPrimaryRows} restored rows";
         Revisions.Text = $"State {state.Revision} · Presented {frame?.Revision.ToString() ?? "—"} · {(state.UsedFontFallback ? "Fallback" : "Requested font")}";
         ScrollInfo.Text = frame is { Scrollbar: var bar } ? $"Scroll {bar.Offset} / {bar.Maximum} · {bar.VisibleRows} visible" : "Not presented";
         NextChunk.IsEnabled = chunks.Count > 0;
-        Release.IsEnabled = state.Phase == TerminalPhase.Live;
+        Alternate.IsEnabled = Release.IsEnabled = LiveSpecimen;
         Release.Content = state.RenderHold ? "Release sync" : "Hold sync";
-        ExitAlt.IsEnabled = state.Phase == TerminalPhase.Live && !state.RenderHold && state.ActiveScreen == TerminalActiveScreen.Alternate;
+        ExitAlt.IsEnabled = Release.IsEnabled && !state.RenderHold && state.ActiveScreen == TerminalActiveScreen.Alternate;
     }
 }
