@@ -1,9 +1,22 @@
-# Terminal view
+# Invariants
 
-- Keep workers on the binding and controller, never a XAML object. Reserve the stream through reply delivery, but call the sink outside native calls and the controller gate.
-- A view accepts one byte source. Detachment stops delivery without ending a session. Hidden and covered views still parse VT and send protocol replies.
-- Sample the panel in DIPs and apply its composition scales once. Native cell geometry owns the grid; report cell, grid and focus changes outside the stream gate, in that order.
-- Keep presentation on the UI thread. A loaded, visible, nonempty view owns one lease; cancel its tick and detach the panel before releasing the target. Never hold the stream gate over presentation or teardown.
-- Avoid exposing an empty buffer: bind the borrowed DXGI swap chain to `SwapChainPanel` only after the first successful `Present`.
-- State changes can arrive without frames during synchronized output. Retry device loss once on a fresh lease; presentation failures never retire the stream.
-- Keep specimens and diagnostics in the Playground. The [managed tests](../../tests/TESTING.md#terminal-foundation) run the controller without a XAML window.
+## Stream and input
+
+- Detaching the [replacement view](../../docs/adr/0001-terminal-surface.md) stops delivery, not the session. Hidden and covered views still process VT and reply, but reject user input. Hidden views cannot claim grid size.
+- Keep workers independent of XAML and UI progress. Host callbacks, presentation and teardown must run outside the stream lock so protocol replies can finish.
+
+## Presentation
+
+- Convert panel dimensions to physical pixels once. Let the native surface derive the grid. Neither a state change nor a successful write proves a frame is ready to reveal.
+- Keep the control [testable without a window](../../tests/TESTING.md#terminal-foundation) and specimens in the Playground.
+
+# Current decisions
+
+## Binding
+
+- Reserve the stream through synchronous reply delivery, but invoke the sink only after native calls return. Recheck after each cell → grid → focus notification: callbacks can detach or change layout.
+
+## WinUI composition
+
+- A loaded, visible, nonempty panel gets one UI-thread lease. Bind the borrowed DXGI swap chain to `SwapChainPanel` only after the first successful `Present`.
+- Cancel the pending tick and detach the panel before releasing the target. Retry device loss once on a fresh lease, not a new stream.

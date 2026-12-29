@@ -1,43 +1,35 @@
-# Contract
+# Invariants
 
-- Keep this plain .NET seam independent of Core, adapters, UI frameworks and thread affinity. Grow it only as callers migrate; see [ADR-0002](../../docs/adr/0002-multiplexer.md).
-- Treat machine, space, tab and session IDs as ordinal, opaque keys unique per kind across a snapshot. Preserve adapter order. A tab owns a layout; a pane is keyed by its session, not by the tab.
-- Use `ProgramIdentity.Id` as an optional semantic key for matching and grouping programs across backends, not as an entity ID. Display `DisplayName` and leave program catalogs to adapters.
-- Construct complete immutable revisions. Validate placement and lineage at the root: every session is in exactly one pane or Backstage, and only placed sessions can have agents. Execution and ownership may differ.
+## Model
 
-# Machine reconnect
+- Keep the [multiplexer contract](../../docs/adr/0002-multiplexer.md) independent of the shell, adapters and thread affinity. Add operations for real callers, not backend features.
+- Preserve adapter order. IDs are opaque ordinal keys, unique per kind across a snapshot. A pane follows its session, not its tab. A program ID groups programs; it never identifies a session.
+- Validate the complete revision: each session occupies one pane or belongs to Backstage, never both. Only placed sessions can have agents. Execution machine and owning machine can differ.
 
-- Retry a configured machine by opaque ID, independent of selection, creation, closure and other machines. Use `MachineSnapshot.IsReconnectEligible`, not a capability or display label.
-- Acceptance confirms the request, not recovery. Only snapshots report health. Reject default IDs synchronously, return safe refusals, and signal `Ended` before settling pending requests as disconnected.
+## Commands
 
-# Creation
+- Reject invalid arguments synchronously. Report runtime refusals with client-authored diagnostics. Signal `Ended` before settling pending mutations as disconnected.
+- Gate space creation, tab creation and tab closure independently. A source session hints at context, never the destination. Signal the confirmed placement before returning creation success.
+- Keep launch colors client-local without changing the catalog. Physical cell measurements belong to individual views.
+- Close targets a tab; reconnect targets a configured machine. Acceptance proves neither removal nor recovery. Only snapshots change layout and health.
 
-- Keep launch colors local to one client. Capture them per creation attempt without changing the catalog; cell pixels belong to a view.
-- Gate new spaces and tabs independently. Target the machine or space, respectively; a source session is only a context hint.
-- Reject default IDs synchronously. Return runtime failures as safe messages. Publish and signal placement before confirming space and tab IDs, and `Ended` before reporting connection loss. Only the snapshot carries disconnect status.
+## Attachments
 
-# Tab closure
+- Attach by session regardless of placement. Disposing the attachment never ends the session. Report runtime failures through the same non-faulting handle even before a grant.
+- Deliver ordered VT off the reader. Credit bytes on callback return, not presentation. Flush only an uninterrupted, confirmed exit. Stop admitting commands when ending starts and join callbacks before completion.
+- Keep user input and automatic replies distinct but ordered with resize, focus and display updates, even before grant. A reply can arrive inside an output callback. Display facts never claim size leadership.
 
-- Gate on close capability and target the tab, not a pane. Acceptance confirms intent only; leave selection, attachments and layout removal independent. Feedback deadlines never cancel the request.
-- Reject default IDs synchronously. Return safe refusals; on connection loss or disposal publish and signal `Ended` before returning `Disconnected`.
+## Observation and attention
 
-# Attachments
+- `SnapshotChanged` signals invalidation, not a delta. Serialize revisions and link each one before exposing it as current. Startup may fail directly; `Ended` is final and carries no catalog.
+- Report disownment only on the revision that loses a still-live session. Neither route loss nor a move to Backstage qualifies. A pinned launch target can be absent.
+- Watch the ready, uncovered pane independently of focus. Suppress its attention synchronously, even if the roster lags. Repeating a watch is inert.
+- Never infer attention from roster changes. Baselines and reconnects are silent; final retractions survive `Ended`.
+- Distinguish disconnection from disposal: only disposal waits for all startup work, workers and output callbacks.
 
-- Target a terminal session, never its tab, space or placement role. Reject invalid arguments synchronously; report runtime failures through the same non-faulting handle regardless of timing.
-- Deliver raw VT bytes serially off the reader. Credit on return; flush only an uninterrupted confirmed exit. Keep automatic replies separate from user input in the same ordered stream as resize, focus and display changes. Display facts never claim size leadership.
-- Stop accepting commands when ending begins. Join output callbacks before completion. Only `Detached` is silent; disposing an attachment never ends its session.
+# Current decisions
 
-# Agent attention
+## Reading revisions
 
-- Read the roster from `Agents`. Pull one-shot attention separately on `SnapshotChanged`; never infer arrivals from roster differences. Keep delivery rules and sounds in the shell. A startup cursor can track uninterrupted attention while rules load, but never replaces the outbox.
-- Watch only a ready, uncovered pane by session ID, independently of terminal focus. Clear on null or an ineligible target. Cancel undrained raises or retract delivered alerts before `Watch` returns, even when roster publication lags.
-- Drain each session’s latest edge once, oldest first. Treat initial and replacement snapshots, resyncs and reconnects as silent baselines. Preserve final retractions after `Ended`.
-- Without agent supervision, still reject default watch IDs synchronously in every state and drain an empty array.
-
-# Observation
-
-- Treat `SnapshotChanged` as invalidation only. Pull the latest snapshot for repaint; use one single-consumer cursor per ordered fold. Serialize timeline publications, linking each revision before exposing it as current.
-- Report disowned live sessions absent from the catalog on the losing revision only. Backstage moves remain in the catalog; route loss is not disownment.
-- Advance from optional startup progress to live revisions to terminal `Ended` (maximum revision). Startup can fail directly. Only live snapshots carry a catalog; only non-live snapshots carry adapter status.
-- Chain live publications with `Next` so machine replacements and drops survive coalesced reads. A pinned launch target need not be present in the catalog.
-- Complete disposal only after startup, workers, callbacks and renderers have stopped.
+- Pull `CurrentSnapshot` for repaint. For ordered state changes, publish via `Next` and give each consumer its own `SnapshotCursor` so coalescing cannot hide drops or replacements.
+- Use [`DrainAttention`](IMultiplexer.cs) for one-shot delivery. An ordered cursor can establish continuity during startup, but cannot replace the outbox.

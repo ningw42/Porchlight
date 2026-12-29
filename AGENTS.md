@@ -16,8 +16,12 @@
 # Documentation
 
 - Keep the README focused on users and the architecture overview.
-- Put module invariants and decisions in the nearest `AGENTS.md`. Link to standalone guides for procedures; leave implementation details to the code.
-- Write `AGENTS.md` files as short bullets grouped under section headings. Use a Mermaid diagram only when it explains the idea more clearly than bullets.
+- Put module guidance in the nearest `AGENTS.md`. Link to standalone guides for procedures; leave implementation details to the code.
+- Every non-root `AGENTS.md` uses exactly two top-level sections, in order:
+  - `# Invariants` — Guarantees that must survive implementation changes.
+  - `# Current decisions` — Current architectural choices and their rationale, not permanent constraints.
+- Group local topics under `##` headings. Prefer short bullets and omit obvious facts discoverable from source.
+- Use a Mermaid diagram only when it explains the idea more clearly than bullets.
 
 # Architecture
 
