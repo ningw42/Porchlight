@@ -85,7 +85,102 @@ public class SurfaceControllerTests
         CollectionAssert.AreEqual(new object[] { controller.State.CellSize, controller.State.GridSize }, sink.Notifications);
     }
 
-    private const uint KittyRed = 0xffff0000, KittyBlue = 0xff0000ff, KittyBackground = 0xff0c0c0c;
+    private const int UnicodeWidth = 960;
+    private const uint DefaultBackground = 0xff0c0c0c;
+
+    private uint[] UnicodeCell(int col, int row)
+    {
+        var size = display.Last.State.CellSize;
+        int cw = (int)size.WidthPx, ch = (int)size.HeightPx;
+        var pixels = new uint[cw * ch];
+        for (int y = 0; y < ch; y++)
+            Array.Copy(display.Pixels, (row * ch + y) * UnicodeWidth + col * cw, pixels, y * cw, cw);
+        return pixels;
+    }
+
+    private TerminalState DrawUnicodeFrame(SurfaceController controller)
+    {
+        Dispatch();
+        display.Tick();
+        Assert.AreEqual(NativeMethods.FrameOutcome.Drawn, display.Last.Outcome);
+        Assert.AreEqual(display.Last.State, controller.PresentedState);
+        return display.Last.State;
+    }
+
+    [TestMethod]
+    public void UnicodeCellsKeepTheirColumnsAndPresentationAcrossDpiAndFontChanges()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display);
+        controller.SetViewport(new(UnicodeWidth, 400, 1, 1));
+        Assert.IsTrue(controller.TrySetAppearance(new() { Font = new("Consolas", 20) }));
+        using var source = controller.OpenReadOnly(TerminalStreamKind.Empty);
+        source.Write(Specimen.Unicode);
+
+        TerminalCellSize CheckFrame()
+        {
+            var state = DrawUnicodeFrame(controller);
+            Assert.IsFalse(state.UsedFontFallback, "Per-glyph fallback must not replace the requested family");
+            var sentinel = UnicodeCell(6, 0);
+            Assert.IsTrue(sentinel.Any(p => p != DefaultBackground));
+            foreach (int row in new[] { 1, 2 })
+            {
+                CollectionAssert.AreEqual(sentinel, UnicodeCell(6, row), $"Shifted sentinel on row {row}");
+                Assert.IsTrue(UnicodeCell(5, row).All(p => p == DefaultBackground));
+            }
+            foreach (int col in new[] { 1, 2, 3 })
+                Assert.IsTrue(UnicodeCell(col, 1).Any(p => p != DefaultBackground), $"Missing CJK/kana ink in column {col}");
+            Assert.IsTrue(UnicodeCell(4, 1).All(p => p == DefaultBackground), "Halfwidth kana bled into the next cell");
+            var accented = UnicodeCell(9, 1);
+            Assert.IsTrue(accented.Any(p => p != DefaultBackground));
+            CollectionAssert.AreNotEqual(UnicodeCell(9, 0), accented, "Combining acute was dropped");
+            Assert.IsTrue(UnicodeCell(10, 1).All(p => p == DefaultBackground));
+
+            static System.Drawing.Color Rgb(uint pixel) => System.Drawing.Color.FromArgb(unchecked((int)pixel));
+            var vs15 = UnicodeCell(1, 2).Select(Rgb).ToArray();
+            Assert.IsTrue(vs15.Any(p => p.G > 64) && vs15.All(p => p.R == 0 && p.B == 0),
+                "VS15 must use only green foreground ink on black");
+            Assert.IsTrue(UnicodeCell(2, 2).All(p => p == DefaultBackground));
+            foreach (int col in new[] { 3, 4 })
+                Assert.IsTrue(UnicodeCell(col, 2).Select(Rgb).Any(p => p.R > p.G + 64),
+                    $"Missing intrinsic red VS16 ink in column {col}");
+            return state.CellSize;
+        }
+
+        var original = CheckFrame();
+        controller.SetViewport(new(UnicodeWidth, 400, 1.25f, 1.5f));
+        var scaled = CheckFrame();
+        Assert.IsGreaterThan(original.HeightPx, scaled.HeightPx);
+        Assert.IsTrue(controller.TrySetAppearance(new() { Font = new("Courier New", 26) }));
+        Assert.AreNotEqual(scaled, CheckFrame());
+    }
+
+    [TestMethod]
+    public void UnicodeBlockCursorReplaysTheSameWideGlyphFromEitherHalf()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display) { HasFocus = true, IsWindowActive = true };
+        controller.SetViewport(new(UnicodeWidth, 320, 1, 1));
+        using var source = controller.OpenReadOnly(TerminalStreamKind.Empty);
+        source.Write(Specimen.Unicode);
+        var frame = DrawUnicodeFrame(controller);
+        Assert.AreEqual(new TerminalCursor(2, 3, true, false), frame.Cursor);
+        var tailFrame = display.Pixels;
+        // The row below paints the same glyph in explicit cursor contrast colors.
+        foreach (int col in new[] { 1, 2 })
+        {
+            var cursor = UnicodeCell(col, 3);
+            Assert.Contains(0xffffffffu, cursor);
+            Assert.IsTrue(cursor.Any(p => p != 0xffffffffu), $"No replayed ink in column {col}");
+            CollectionAssert.AreEqual(UnicodeCell(col, 4), cursor);
+        }
+        foreach (int col in new[] { 0, 3 })
+            Assert.IsTrue(UnicodeCell(col, 3).All(p => p == DefaultBackground));
+
+        source.Write("\x1b[4;2H"u8);
+        Assert.AreEqual(new TerminalCursor(1, 3, true, false), DrawUnicodeFrame(controller).Cursor);
+        Assert.IsTrue(tailFrame.AsSpan().SequenceEqual(display.Pixels));
+    }
+
+    private const uint KittyRed = 0xffff0000, KittyBlue = 0xff0000ff;
 
     private uint[] DrawKittyMarkers(SurfaceController controller, ITerminalViewBinding stream)
     {
@@ -97,7 +192,7 @@ public class SurfaceControllerTests
         var state = display.Last.State;
         int rowLength = (int)(state.GridSize.Columns * state.CellSize.WidthPx * state.CellSize.HeightPx);
         foreach (int row in new[] { 0, 4 })
-            Assert.IsTrue(display.Pixels.AsSpan(row * rowLength, rowLength).ContainsAnyExcept(KittyBackground));
+            Assert.IsTrue(display.Pixels.AsSpan(row * rowLength, rowLength).ContainsAnyExcept(DefaultBackground));
         return display.Pixels;
     }
 
@@ -130,12 +225,12 @@ public class SurfaceControllerTests
         }
 
         Check(KittySpecimen.Red, KittyRed);
-        Check(KittySpecimen.Clear, KittyBackground);
+        Check(KittySpecimen.Clear, DefaultBackground);
         Check(KittySpecimen.Redraw, KittyRed);
         Check(KittySpecimen.Blue, KittyBlue);
-        Check(KittySpecimen.Delete, KittyBackground);
+        Check(KittySpecimen.Delete, DefaultBackground);
         Assert.AreEqual("", sink.Replies);
-        Check(KittySpecimen.Redraw, KittyBackground);
+        Check(KittySpecimen.Redraw, DefaultBackground);
         StringAssert.Contains(sink.Replies, "i=1;ENOENT");
     }
 
@@ -156,13 +251,13 @@ public class SurfaceControllerTests
         first.IsHidden = true;
         b.Write(KittySpecimen.Markers);
         b.Write(KittySpecimen.Redraw);
-        AssertKittyFrame(other, markers, KittyBackground);
+        AssertKittyFrame(other, markers, DefaultBackground);
         b.Write(KittySpecimen.Blue);
         AssertKittyFrame(other, markers, KittyBlue);
         first.IsHidden = false;
         AssertKittyFrame(display, markers, KittyRed);
         a.Write(KittySpecimen.Delete);
-        AssertKittyFrame(display, markers, KittyBackground);
+        AssertKittyFrame(display, markers, DefaultBackground);
         b.Write(KittySpecimen.Clear);
         b.Write(KittySpecimen.Redraw);
         AssertKittyFrame(other, markers, KittyBlue);

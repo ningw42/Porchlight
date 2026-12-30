@@ -158,6 +158,65 @@ function Assert-Pixels($layout) {
     Write-Host 'Live pixels passed: #123456 swatch, cyan text and cursor.'
 }
 
+function Assert-Unicode {
+    Invoke-Button 'UnicodeSample'
+    $null = Wait-For 'aligned Unicode columns, text and emoji hearts, and a wide block cursor' {
+        if ((Find-Control 'CursorPosition').Current.Name -ne '2, 3' -or !(Get-PresentedRevision)) { return }
+        $cw, $ch = Get-CellSize
+        $panel = Panel-Bounds
+        if (!$cw -or !$panel -or $panel.Width -lt 15 * $cw -or $panel.Height -lt 5 * $ch) { return }
+        Read-PanelPixels $panel {
+            function Cell([int]$col, [int]$row) {
+                $pixels = [int[]]::new($cw * $ch)
+                for ($y = 0; $y -lt $ch; $y++) {
+                    for ($x = 0; $x -lt $cw; $x++) {
+                        $pixels[$y * $cw + $x] = $bitmap.GetPixel($left + $col * $cw + $x, $top + $row * $ch + $y).ToArgb() -band 0xffffff
+                    }
+                }
+                return ,$pixels
+            }
+
+            # Each | follows the sample naturally, without a cursor move to the expected column.
+            $background = 0x0c0c0c
+            $bar = Cell 6 0
+            if (!($bar -ne $background).Count) { return $false }
+            foreach ($row in 1..4) {
+                if (![Linq.Enumerable]::SequenceEqual($bar, (Cell 6 $row))) { return $false }
+                foreach ($col in 0, 5, 7) {
+                    if (((Cell $col $row) -ne $background).Count) { return $false }
+                }
+            }
+            foreach ($col in 1, 2, 3) {
+                if (!((Cell $col 1) -ne $background).Count) { return $false }
+            }
+            if (((Cell 4 1) -ne $background).Count) { return $false }
+            # Both hearts request green on black. ClearType fringes cannot add red or blue.
+            $vs15 = Cell 1 2
+            if (($vs15 -gt 0x004000).Count -eq 0 -or $vs15.Where({ $_ -band 0xff00ff }).Count -or
+                ((Cell 2 2) -ne $background).Count) { return $false }
+            foreach ($col in 3, 4) {
+                $vs16 = Cell $col 2
+                if (!$vs16.Where({ $ink = [Drawing.Color]::FromArgb($_); $ink.R -gt $ink.G + 64 }).Count) { return $false }
+            }
+            # Both cursor halves must match explicit white fill and contrast glyph ink below.
+            foreach ($col in 1, 2) {
+                $cursor = Cell $col 3
+                if ($cursor -notcontains 0xffffff -or !($cursor -ne 0xffffff).Count -or
+                    ![Linq.Enumerable]::SequenceEqual($cursor, (Cell $col 4))) { return $false }
+            }
+            if (((Cell 3 3) -ne $background).Count) { return $false }
+            # The underline must continue through the stacked accent and both wide glyphs.
+            $underline = [Array]::IndexOf((Cell 10 4), 0xff8000)
+            if ($underline -lt 0) { return $false }
+            foreach ($col in 9, 11, 12, 13, 14) {
+                if ((Cell $col 4)[$underline] -ne 0xff8000) { return $false }
+            }
+            return $true
+        }
+    }
+    Write-Host 'Unicode columns, VS15 foreground, VS16 color, clean neighbors, wide cursor and underline passed.'
+}
+
 function Assert-KittyFrame([Collections.Generic.List[int]]$markerInk, [string]$step, [int]$rgb) {
     $null = Wait-For "Kitty $step with both markers" {
         if ((Find-Control 'FirstRow').Current.Name -cne 'BEFORE' -or
@@ -615,6 +674,7 @@ try {
     Assert-Appearance
     Invoke-Button 'Incremental'
     Assert-Snapshot $false
+    Assert-Unicode
     Assert-Kitty
     Assert-LocalShell
     Assert-KeyboardProbe

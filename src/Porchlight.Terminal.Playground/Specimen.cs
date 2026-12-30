@@ -38,6 +38,16 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
             new(59, 142, 234), new(214, 112, 214), new(41, 184, 219), new(255, 255, 255)]
     };
 
+    // Let Ghostty advance to each | at column 6. Green on black isolates foreground
+    // ink from the emoji palette even when ClearType is enabled.
+    internal static ReadOnlySpan<byte> Unicode =>
+        "\x1b[?2027h ABC  |  e  ASCII\r\n"u8 +
+        " 界ｱ  |  e\u0301  漢字 あ ア 한 Ａ\r\n"u8 +
+        " \x1b[38;2;0;255;0;48;2;0;0;0m❤\ufe0e\x1b[0m \x1b[38;2;0;255;0;48;2;0;0;0m❤\ufe0f\x1b[0m |  😀 🚀 👩‍💻 👍🏽 1️⃣ 🇺🇸\r\n"u8 +
+        " 界   |  कि क्‍ष  بَبب  שָ  กิ้\r\n"u8 +
+        " \x1b[48;2;255;255;255;38;2;12;12;12m界\x1b[0m   |  \x1b[4;58;2;255;128;0me\u0301\u0302\u0308 漢字\x1b[0m"u8 +
+        "\x1b[2 q\x1b[4;3H"u8; // Steady block on the wide tail, above an explicit contrast control.
+
     internal static string History(int columns, int count)
     {
         var text = new StringBuilder();

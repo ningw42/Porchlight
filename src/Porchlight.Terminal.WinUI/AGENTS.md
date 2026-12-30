@@ -13,6 +13,7 @@
 ## Presentation
 
 - Convert panel dimensions to physical pixels once. Let the native surface derive the grid. Neither a state change nor a successful write proves a frame is ready to reveal.
+- Keep shaping, font fallback and color glyphs native. Use the committed cell geometry, not XAML text measurements or managed DirectWrite bindings.
 - Inline images follow the existing byte stream and presentation path. Keep decoding, storage and compositing native; the view needs no image API or Ghostty/WIC imports.
 - Keep the control [testable without a window](../../tests/TESTING.md#terminal-foundation) and specimens in the Playground.
 

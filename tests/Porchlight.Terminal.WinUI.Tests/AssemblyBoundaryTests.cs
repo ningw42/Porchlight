@@ -41,6 +41,8 @@ public class AssemblyBoundaryTests
             var library = metadata.GetString(metadata.GetModuleReference(import.Module).Name);
             Assert.IsFalse(library.Contains("ghostty", StringComparison.OrdinalIgnoreCase), library);
             Assert.IsFalse(library.Contains("windowscodecs", StringComparison.OrdinalIgnoreCase), library);
+            Assert.IsFalse(library.Contains("dwrite", StringComparison.OrdinalIgnoreCase), library);
+            Assert.IsFalse(library.Contains("win2d", StringComparison.OrdinalIgnoreCase), library);
             if (isView)
             {
                 var entryPoint = metadata.GetString(import.Name);
@@ -189,6 +191,7 @@ public class AssemblyBoundaryTests
     {
         Assert.IsFalse(name is "Porchlight" or "Porchlight.App" or "Porchlight.Core" or "XamlToolkit.WinUI.Terminal"
             || name.Contains("Ghostty", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("DirectWrite", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Win2D", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Microsoft.Graphics.Canvas", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Herdr", StringComparison.OrdinalIgnoreCase)
