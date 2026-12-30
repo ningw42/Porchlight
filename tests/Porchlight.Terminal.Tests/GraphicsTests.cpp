@@ -275,8 +275,16 @@ static void concurrentWrite(pt_target* target, pt_surface* s)
 {
     auto frame = drawWhilePaused(target, s, PT_DRAW_FORCE, [&] {
         pt_write_result reply;
-        assert(write(s, "\rX\x1b[6n", &reply) == PT_OK && reply.reply_remaining == 6);
+        assert(write(s, "\rX\x1b[6n\x1b[?1004;1h", &reply) == PT_OK && reply.reply_remaining == 6);
+        // The draw holds render state. Input must see the new modes without waiting for it.
         uint8_t bytes[8];
+        pt_key_event key{.code = PT_KEY_ARROW_UP};
+        pt_key_result result;
+        assert(pt_surface_encode_key(s, &key, bytes, sizeof bytes, &result) == PT_OK);
+        assert(std::string_view(reinterpret_cast<char*>(bytes), result.written) == "\x1bOA");
+        pt_focus_result focus;
+        assert(pt_surface_set_focused(s, 1, 1, &focus) == PT_OK);
+        assert(std::string_view(reinterpret_cast<char*>(focus.report), focus.report_len) == "\x1b[I");
         assert(pt_surface_drain_replies(s, bytes, sizeof bytes, &reply) == PT_OK);
         assert(std::string_view(reinterpret_cast<char*>(bytes), reply.reply_len) == "\x1b[1;2R");
     });

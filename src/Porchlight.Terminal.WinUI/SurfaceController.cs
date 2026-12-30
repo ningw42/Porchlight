@@ -30,7 +30,6 @@ internal sealed partial class SurfaceController : IDisposable
         this.presentation = presentation;
         surface = new SurfaceHandle(Fault, measureViewport ?? NativeMethods.SetViewport,
             measureAppearance ?? NativeMethods.SetAppearance);
-        surface.SetFocused(false);
         if (presentation is not null) presentation.ScrollRequested += OnScrollRequested;
     }
 
@@ -353,7 +352,7 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (disposed || faulted) return;
             if (!HasFocus || !IsWindowActive) InvalidateInput();
-            try { Changed(surface.SetFocused(HasFocus && IsWindowActive)); }
+            try { Changed(surface.SetFocused(HasFocus && IsWindowActive, allowReport: false).Changed); }
             catch (InvalidOperationException) when (faulted) { return; }
         }
         ReportViewState();

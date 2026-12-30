@@ -5,6 +5,7 @@
 #include <thread>
 
 void renderTests();
+std::string_view kittyGraysSnapshot();
 
 static pt_frame draw(pt_target* target, pt_surface* s, uint32_t flags, uint32_t expected)
 {
@@ -16,7 +17,7 @@ static pt_frame draw(pt_target* target, pt_surface* s, uint32_t flags, uint32_t 
 
 static void lifecycle()
 {
-    assert(pt_abi_version() == 3);
+    assert(pt_abi_version() == 4);
     pt_surface* surface = nullptr;
     assert(pt_surface_create(nullptr, &surface) == PT_OK);
     pt_state state{};
@@ -130,7 +131,14 @@ static void orderedReplies()
     assert(pt_surface_drain_replies(s, buf, 4, &out) == PT_FAULTED);
     pt_viewport vp{640, 480, 1, 1};
     assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_FAULTED);
-    assert(pt_surface_set_focused(s, 1, nullptr) == PT_FAULTED);
+    pt_key_event key{.code = PT_KEY_ENTER};
+    pt_key_result keyResult{1, 2, 3};
+    assert(pt_surface_encode_key(s, &key, nullptr, 0, &keyResult) == PT_FAULTED);
+    assert(!keyResult.written && !keyResult.outcome && !keyResult._reserved);
+    size_t len = 123;
+    assert(pt_surface_encode_paste(s, buf, 1, nullptr, 0, &len) == PT_FAULTED && !len);
+    pt_focus_result focus{1, {1, 2, 3}, 3};
+    assert(pt_surface_set_focused(s, 1, 1, &focus) == PT_FAULTED && !focus.changed && !focus.report_len);
     pt_target* target;
     pt_frame frame;
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
@@ -377,15 +385,20 @@ static void gridAndModes()
     assert(changed & PT_CHANGED_MODES);
     state = stateOf(s);
     assert(state.active_screen == PT_ALTERNATE && state.render_hold && !state.cursor_visible && state.cursor_pending_wrap);
-    assert(state.input_modes == (PT_DECCKM | PT_DECKPAM | PT_MOUSE_TRACKING | PT_FOCUS_REPORTING | PT_BRACKETED_PASTE | PT_WIN32_INPUT));
+    assert(state.input_modes == (PT_DECCKM | PT_DECKPAM | PT_MOUSE_TRACKING | PT_FOCUS_REPORTING |
+        PT_BRACKETED_PASTE | PT_WIN32_INPUT | PT_AUTOREPEAT));
+    assert(write(s, "\x1b[?8l", nullptr, nullptr, 0, &changed) == PT_OK && (changed & PT_CHANGED_MODES));
+    assert(!(stateOf(s).input_modes & PT_AUTOREPEAT));
+    assert(write(s, "\x1b[>4;2m", nullptr, nullptr, 0, &changed) == PT_OK && (changed & PT_CHANGED_MODES));
+    assert(stateOf(s).input_modes & PT_MODIFY_OTHER_KEYS_2);
     assert(pt_surface_reset(s, &changed) == PT_OK && (changed & PT_CHANGED_MODES) && (changed & PT_CHANGED_FRAME));
-    assert(!stateOf(s).render_hold && !stateOf(s).input_modes && stateOf(s).active_screen == PT_PRIMARY);
+    assert(!stateOf(s).render_hold && stateOf(s).input_modes == PT_AUTOREPEAT && stateOf(s).active_screen == PT_PRIMARY);
     assert(write(s, "\x1b[?1h\x1b[4;") == PT_OK);
     pt_surface_destroy(&s);
     pt_appearance disabled{.disable_scrollback = 1};
     config = {0, 0, &disabled};
     s = openSurface(&config);
-    assert(write(s, "3H") == PT_OK && !stateOf(s).input_modes && stateOf(s).cursor_col == 2);
+    assert(write(s, "3H") == PT_OK && stateOf(s).input_modes == PT_AUTOREPEAT && stateOf(s).cursor_col == 2);
     assert(write(s, std::string(60, '\n')) == PT_OK && stateOf(s).total_rows == 30);
     pt_surface_destroy(&s);
 }
@@ -406,7 +419,7 @@ static void snapshotHandoff()
     assert(write(s, snapshot.bytes.substr(snapshot.ready - 1, 1), &result, nullptr, 0, &flags) == PT_OK);
     auto ready = stateOf(s);
     assert(ready.phase == PT_PHASE_READY && ready.snapshot_bytes == snapshot.ready && ready.revision > before.revision);
-    assert(ready.cols == 16 && ready.rows == 4 && ready.cursor_col == 2 && ready.input_modes == PT_BRACKETED_PASTE);
+    assert(ready.cols == 16 && ready.rows == 4 && ready.cursor_col == 2 && ready.input_modes == (PT_BRACKETED_PASTE | PT_AUTOREPEAT));
     assert(!result.reply_remaining && (flags & PT_CHANGED_STREAM) && !(flags & PT_CHANGED_FRAME));
     assert(rowText(s, 0) == " X" && pt_surface_scroll_to(s, 0, &flags) == PT_INVALID_STATE);
     assert(pt_surface_reset(s, &flags) == PT_INVALID_STATE);
@@ -656,17 +669,110 @@ static void scrollback()
     }
 }
 
-static std::string encode(pt_surface* s, const pt_key_event& key)
+static std::string encode(pt_surface* s, const pt_key_event& key, uint32_t outcome = PT_KEY_OUTCOME_SCROLL_TO_BOTTOM)
 {
-    size_t len{};
-    auto status = pt_surface_encode_key(s, &key, nullptr, 0, &len);
-    if (status == PT_OK && !len) return {};
-    assert(status == PT_BUFFER_TOO_SMALL && len);
-    std::string result(len, ' ');
-    auto buf = reinterpret_cast<uint8_t*>(result.data());
-    assert(pt_surface_encode_key(s, &key, buf, len - 1, &len) == PT_BUFFER_TOO_SMALL && len == result.size());
-    assert(pt_surface_encode_key(s, &key, buf, len, &len) == PT_OK && len == result.size());
-    return result;
+    auto revision = stateOf(s).revision;
+    pt_key_result result;
+    auto call = [&](uint8_t* buf, size_t cap) {
+        result = {123, 123, 123};
+        auto status = pt_surface_encode_key(s, &key, buf, cap, &result);
+        assert(result.outcome == outcome && !result._reserved && stateOf(s).revision == revision);
+        return status;
+    };
+    auto status = call(nullptr, 0);
+    if (status == PT_OK && !result.written) return {};
+    assert(status == PT_BUFFER_TOO_SMALL && result.written);
+    std::string bytes(result.written, ' ');
+    auto buf = reinterpret_cast<uint8_t*>(bytes.data());
+    assert(call(buf, bytes.size() - 1) == PT_BUFFER_TOO_SMALL && result.written == bytes.size());
+    assert(call(buf, bytes.size()) == PT_OK && result.written == bytes.size());
+    return bytes;
+}
+
+static void invalidInput()
+{
+    auto s = openSurface();
+    pt_key_event key{.code = PT_KEY_ENTER};
+    assert(pt_surface_encode_key(s, &key, nullptr, 0, nullptr) == PT_INVALID_ARG);
+    auto invalid = [](pt_surface* surface, const pt_key_event* event, size_t cap = 0) {
+        pt_key_result result{1, 2, 3};
+        assert(pt_surface_encode_key(surface, event, nullptr, cap, &result) == PT_INVALID_ARG);
+        assert(!result.written && !result.outcome && !result._reserved);
+    };
+    invalid(nullptr, &key);
+    invalid(s, nullptr);
+    invalid(s, &key, 1);
+    for (auto bad : {pt_key_event{.code = 0xffff}, {.action = 3}, {.mods = 1024}, {.consumed_mods = 1024},
+                     {.flags = 64}, {.utf8_len = 1}, {.virtual_key = 256}, {.scan_code = 256},
+                     {.unshifted_codepoint = 0x110000}, {.unshifted_codepoint = 0xd800}, {.unshifted_codepoint = 0xdfff}})
+        invalid(s, &bad);
+    assert(encode(s, key) == "\r");
+    key.code = PT_KEY_A;
+    key.flags = PT_KEY_FLAG_COMPOSING;
+    key.unshifted_codepoint = 0x10ffff;
+    key.virtual_key = key.scan_code = 255;
+    key.utf8 = reinterpret_cast<const uint8_t*>("a");
+    key.utf8_len = 1;
+    assert(encode(s, key, 0).empty());
+    pt_surface_destroy(&s);
+}
+
+static void inactiveInput()
+{
+    auto check = [](pt_surface* s, uint32_t phase) {
+        assert(stateOf(s).phase == phase);
+        pt_key_event key{.code = PT_KEY_ENTER};
+        assert(encode(s, key, 0).empty());
+        size_t len = 123;
+        const uint8_t text = 'x';
+        assert(pt_surface_encode_paste(s, &text, 1, nullptr, 0, &len) == PT_OK && !len);
+        pt_focus_result focus;
+        assert(pt_surface_set_focused(s, 1, 1, &focus) == PT_OK && !focus.report_len && (focus.changed & PT_CHANGED_CURSOR));
+        assert(pt_surface_set_focused(s, 0, 1, &focus) == PT_OK && !focus.report_len && (focus.changed & PT_CHANGED_CURSOR));
+    };
+    pt_surface* s;
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    check(s, PT_PHASE_UNOPENED);
+    assert(pt_surface_begin(s, PT_SOURCE_VT_REPAINT, nullptr) == PT_OK);
+    assert(write(s, "\x1b[?1004h") == PT_OK);
+    check(s, PT_PHASE_PRIMING_VT);
+    assert(pt_surface_commit_initial_vt(s, nullptr) == PT_OK);
+    assert(pt_surface_end(s, PT_END_EOF, nullptr) == PT_OK);
+    check(s, PT_PHASE_ENDED);
+    pt_surface_destroy(&s);
+    Snapshot snapshot("\x1b[?1004h");
+    s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    check(s, PT_PHASE_READING_SNAPSHOT);
+    assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+    assert(stateOf(s).input_modes & PT_FOCUS_REPORTING);
+    check(s, PT_PHASE_READY);
+    assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK);
+    check(s, PT_PHASE_CANCELLED);
+    pt_surface_destroy(&s);
+}
+
+static void scrollOnInput()
+{
+    auto s = openSurface();
+    assert(write(s, "\x1b[?9001h") == PT_OK);
+    pt_key_event key{.virtual_key = 16, .scan_code = 42, .flags = PT_KEY_FLAG_ALLOW_WIN32_INPUT};
+    for (auto code : {PT_KEY_SHIFT_LEFT, PT_KEY_SHIFT_RIGHT, PT_KEY_CONTROL_LEFT, PT_KEY_CONTROL_RIGHT,
+                      PT_KEY_ALT_LEFT, PT_KEY_ALT_RIGHT, PT_KEY_META_LEFT, PT_KEY_META_RIGHT, PT_KEY_CAPS_LOCK,
+                      PT_KEY_NUM_LOCK, PT_KEY_SCROLL_LOCK, PT_KEY_FN, PT_KEY_FN_LOCK, PT_KEY_KANA_MODE,
+                      PT_KEY_CONVERT, PT_KEY_NON_CONVERT}) {
+        key.code = code;
+        assert(!encode(s, key, 0).empty());
+    }
+    key.code = PT_KEY_A;
+    key.virtual_key = 'A';
+    key.scan_code = 30;
+    key.flags |= PT_KEY_FLAG_HAS_UNICODE_CHAR;
+    assert(encode(s, key) == "\x1b[65;30;0;1;0;1_");
+    key.action = PT_REPEAT;
+    assert(encode(s, key) == "\x1b[65;30;0;1;0;1_");
+    key.action = PT_RELEASE;
+    assert(encode(s, key, 0) == "\x1b[65;30;0;0;0;1_");
+    pt_surface_destroy(&s);
 }
 
 static void userInput()
@@ -677,19 +783,17 @@ static void userInput()
     key.action = PT_PRESS;
     key.virtual_key = 38;
     key.scan_code = 72;
-    key.extended = true;
-    key.has_unicode_char = true;
-    key.allow_win32_input = true;
+    key.flags = PT_KEY_FLAG_EXTENDED | PT_KEY_FLAG_HAS_UNICODE_CHAR | PT_KEY_FLAG_ALLOW_WIN32_INPUT;
     assert(encode(s, key) == "\x1b[A");
     assert(write(s, "\x1b[?1h") == PT_OK && encode(s, key) == "\x1bOA");
     assert(write(s, "\x1b[?1l") == PT_OK && encode(s, key) == "\x1b[A");
     key.action = PT_RELEASE;
-    assert(encode(s, key).empty());
+    assert(encode(s, key, 0).empty());
     key.action = PT_PRESS;
     assert(write(s, "\x1b[?9001h") == PT_OK);
-    key.allow_win32_input = false;
+    key.flags &= ~PT_KEY_FLAG_ALLOW_WIN32_INPUT;
     assert(encode(s, key) == "\x1b[A");
-    key.allow_win32_input = true;
+    key.flags |= PT_KEY_FLAG_ALLOW_WIN32_INPUT;
     assert(encode(s, key) == "\x1b[38;72;0;1;256;1_");
     assert(write(s, "\x1b[>1u") == PT_OK && stateOf(s).kitty_keyboard_flags == 1);
     assert(encode(s, key) == "\x1b[A");
@@ -698,18 +802,200 @@ static void userInput()
     escape.action = PT_PRESS;
     escape.virtual_key = 27;
     escape.scan_code = 1;
-    escape.allow_win32_input = true;
+    escape.flags = PT_KEY_FLAG_ALLOW_WIN32_INPUT;
     assert(encode(s, escape) == "\x1b[27u");
     escape.mods = PT_SHIFT | PT_CTRL;
     assert(encode(s, escape) == "\x1b[27;6u");
     assert(write(s, "\x1b[<u") == PT_OK && encode(s, key) == "\x1b[38;72;0;1;256;1_");
     assert(write(s, "\x1b[?9001l") == PT_OK && encode(s, key) == "\x1b[A");
-    size_t len{};
-    key.consumed_mods = 0x8000;
-    assert(pt_surface_encode_key(s, &key, nullptr, 0, &len) == PT_INVALID_ARG);
-    key.consumed_mods = 0;
-    key.code = 0xffff;
-    assert(pt_surface_encode_key(s, &key, nullptr, 0, &len) == PT_INVALID_ARG);
+    pt_surface_destroy(&s);
+}
+
+static void setText(pt_key_event& key, std::string_view text)
+{
+    key.utf8 = reinterpret_cast<const uint8_t*>(text.data());
+    key.utf8_len = text.size();
+}
+
+static void keyboardProtocols()
+{
+    auto s = openSurface();
+    constexpr auto win32 = PT_KEY_FLAG_HAS_UNICODE_CHAR | PT_KEY_FLAG_ALLOW_WIN32_INPUT;
+    pt_key_event escape{.code = PT_KEY_ESCAPE, .virtual_key = 27, .scan_code = 1, .unicode_char = 27, .flags = win32};
+    assert(encode(s, escape) == "\x1b");
+    pt_key_event chord{.code = PT_KEY_DIGIT_1, .unshifted_codepoint = '1', .mods = PT_CTRL | PT_SHIFT,
+        .virtual_key = '1', .scan_code = 2, .flags = win32};
+    setText(chord, "!");
+    assert(encode(s, chord) == "\x1b[33;5u");
+    assert(write(s, "\x1b[?9001h") == PT_OK && encode(s, chord) == "\x1b[49;2;0;1;24;1_");
+    assert(write(s, "\x1b[>4;2m") == PT_OK && encode(s, chord) == "\x1b[27;6;33~");
+
+    pt_key_event shifted{.code = PT_KEY_A, .unshifted_codepoint = 'a', .mods = PT_SHIFT, .consumed_mods = PT_SHIFT,
+        .virtual_key = 'A', .scan_code = 30, .unicode_char = 'A', .flags = win32};
+    setText(shifted, "A");
+    pt_key_event shift{.code = PT_KEY_SHIFT_LEFT, .mods = PT_SHIFT, .virtual_key = 16, .scan_code = 42, .flags = win32};
+    for (unsigned flags = 1; flags <= 31; ++flags) {
+        assert(write(s, "\x1b[>" + std::to_string(flags) + "u") == PT_OK && stateOf(s).kitty_keyboard_flags == flags);
+        // Ghostty 1.1.0 disambiguates Escape for every nonzero combination,
+        // including when DISAMBIGUATE is the only flag or is absent.
+        assert(encode(s, escape) == "\x1b[27u");
+        bool events = flags & 2, alternates = flags & 4, all = flags & 8, associated = flags & 16;
+        std::string prefix = alternates ? "\x1b[49:33;6" : "\x1b[49;6";
+        auto key = chord;
+        assert(encode(s, key) == prefix + "u");
+        key.action = PT_REPEAT;
+        assert(encode(s, key) == prefix + (events ? ":2u" : "u"));
+        key.action = PT_RELEASE;
+        setText(key, {});
+        assert(encode(s, key, 0) == (events ? "\x1b[49;6:3u" : ""));
+        assert(encode(s, shift, 0) == (all ? "\x1b[57441;2u" : ""));
+        std::string letter = alternates ? "\x1b[97:65;2" : "\x1b[97;2";
+        assert(encode(s, shifted) == (all ? letter + (associated ? ";65u" : "u") : "A"));
+        assert(write(s, "\x1b[<u") == PT_OK && encode(s, chord) == "\x1b[27;6;33~");
+    }
+    assert(write(s, "\x1b[>4;1m") == PT_OK && encode(s, chord) == "\x1b[49;2;0;1;24;1_");
+    assert(write(s, "\x1b[>31u") == PT_OK);
+    shifted.mods = PT_CTRL | PT_SHIFT;
+    shifted.consumed_mods = 0;
+    shifted.unshifted_codepoint = U'ф';
+    setText(shifted, "Ф");
+    assert(encode(s, shifted) == "\x1b[1092:1060:97;6u");
+    shifted.unshifted_codepoint = 0x1f600;
+    assert(encode(s, shifted) == "\x1b[128512:1060:97;6u");
+    pt_surface_destroy(&s);
+}
+
+static void restoredAutoRepeat()
+{
+    // The two snapshots have DECARM off, but only ours defaults to on after reset.
+    Snapshot disabled("\x1b[?8l");
+    const pt_key_event repeat{.code = PT_KEY_ARROW_UP, .action = PT_REPEAT};
+    for (auto snapshot : {std::string_view(disabled.bytes), kittyGraysSnapshot()}) {
+        auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+        assert(write(s, snapshot) == PT_OK && stateOf(s).phase == PT_PHASE_LIVE);
+        assert(!(stateOf(s).input_modes & PT_AUTOREPEAT));
+        assert(encode(s, repeat, PT_KEY_OUTCOME_SUPPRESSED_REPEAT).empty());
+
+        pt_changed_flags changed;
+        assert(pt_surface_reset(s, &changed) == PT_OK && (changed & PT_CHANGED_MODES));
+        assert((stateOf(s).input_modes & PT_AUTOREPEAT) && encode(s, repeat) == "\x1b[A");
+        assert(write(s, "\x1b[?8l") == PT_OK && !(stateOf(s).input_modes & PT_AUTOREPEAT));
+        assert(write(s, "\x1b" "c") == PT_OK); // RIS
+        assert((stateOf(s).input_modes & PT_AUTOREPEAT) && encode(s, repeat) == "\x1b[A");
+        pt_surface_destroy(&s);
+    }
+}
+
+static void repeatAndAltNumpad()
+{
+    auto s = openSurface();
+    pt_key_event key{.code = PT_KEY_NUMPAD_1, .unshifted_codepoint = '1', .mods = PT_ALT,
+        .virtual_key = 97, .scan_code = 79,
+        .flags = PT_KEY_FLAG_ALT_NUMPAD_CANDIDATE | PT_KEY_FLAG_ALLOW_WIN32_INPUT | PT_KEY_FLAG_HAS_UNICODE_CHAR};
+    assert(encode(s, key, PT_KEY_OUTCOME_ALT_NUMPAD).empty());
+    assert(write(s, "\x1b[?8l") == PT_OK);
+    key.action = PT_REPEAT;
+    assert(encode(s, key, PT_KEY_OUTCOME_SUPPRESSED_REPEAT).empty());
+    assert(write(s, "\x1b[?9001h") == PT_OK);
+    assert(encode(s, key, PT_KEY_OUTCOME_SUPPRESSED_REPEAT).empty());
+    key.action = PT_PRESS;
+    assert(encode(s, key) == "\x1b[97;79;0;1;34;1_");
+    key.flags &= ~PT_KEY_FLAG_ALLOW_WIN32_INPUT;
+    assert(encode(s, key, PT_KEY_OUTCOME_ALT_NUMPAD).empty());
+    assert(write(s, "\x1b[>4;2m") == PT_OK && encode(s, key) == "1");
+    assert(write(s, "\x1b[>3u") == PT_OK && encode(s, key) == "\x1b[57400;3u");
+    key.action = PT_REPEAT;
+    assert(encode(s, key, PT_KEY_OUTCOME_SUPPRESSED_REPEAT).empty());
+    key.action = PT_RELEASE;
+    assert(encode(s, key, 0) == "\x1b[57400;3:3u");
+    key.action = PT_REPEAT;
+    assert(write(s, "\x1b[?8h") == PT_OK && encode(s, key) == "\x1b[57400;3:2u");
+    pt_surface_destroy(&s);
+}
+
+static void legacyModes()
+{
+    auto s = openSurface();
+    pt_key_event backspace{.code = PT_KEY_BACKSPACE};
+    pt_key_event alt{.code = PT_KEY_A, .unshifted_codepoint = 'a', .mods = PT_ALT};
+    setText(alt, "a");
+    assert(encode(s, backspace) == "\x7f" && encode(s, alt) == "\x1b" "a");
+    assert(write(s, "\x1b[?67h\x1b[?1036l") == PT_OK);
+    assert(encode(s, backspace) == "\b" && encode(s, alt) == "a");
+
+    pt_key_event key{.code = PT_KEY_NUMPAD_DECIMAL, .unshifted_codepoint = '.', .mods = PT_NUM_LOCK,
+        .virtual_key = 110, .scan_code = 83, .unicode_char = U'٫',
+        .flags = PT_KEY_FLAG_HAS_UNICODE_CHAR | PT_KEY_FLAG_ALLOW_WIN32_INPUT};
+    for (auto separator : {".", ",", "٫"}) {
+        setText(key, separator);
+        assert(encode(s, key) == separator);
+    }
+    key.mods |= PT_CTRL;
+    assert(encode(s, key) == ".");
+    key.mods = PT_NUM_LOCK;
+    assert(write(s, "\x1b[?66h\x1b[?1035l") == PT_OK && encode(s, key) == "\x1bOn");
+    assert(write(s, "\x1b[?1035h") == PT_OK && encode(s, key) == "٫");
+    assert(encode(s, {.code = PT_KEY_NUMPAD_DELETE}) == "\x1b[3~");
+    assert(write(s, "\x1b[?66l\x1b[?9001h") == PT_OK && encode(s, key) == "\x1b[110;83;1643;1;32;1_");
+    assert(write(s, "\x1b[>4;2m") == PT_OK && encode(s, key) == ".");
+    assert(write(s, "\x1b[>8u") == PT_OK && encode(s, key) == "\x1b[57409;129u");
+    pt_surface_destroy(&s);
+}
+
+static void composedText()
+{
+    auto s = openSurface();
+    pt_key_event key{.code = PT_KEY_E, .unshifted_codepoint = 'e', .mods = PT_SHIFT, .consumed_mods = PT_SHIFT,
+        .virtual_key = 'E', .scan_code = 18, .unicode_char = U'É',
+        .flags = PT_KEY_FLAG_COMPOSED_TEXT | PT_KEY_FLAG_HAS_UNICODE_CHAR | PT_KEY_FLAG_ALLOW_WIN32_INPUT};
+    auto commit = [&] {
+        setText(key, "É");
+        assert(encode(s, key) == "É");
+        key.flags |= PT_KEY_FLAG_COMPOSING;
+        assert(encode(s, key) == "É");
+        key.flags &= ~PT_KEY_FLAG_COMPOSING;
+    };
+    commit();
+    assert(write(s, "\x1b[?9001h") == PT_OK && encode(s, key) == "\x1b[69;18;201;1;16;1_");
+    key.action = PT_RELEASE;
+    key.mods = 0;
+    setText(key, {});
+    assert(encode(s, key, 0) == "\x1b[69;18;201;0;0;1_");
+    for (auto mode : {"\x1b[>4;2m", "\x1b[>31u"}) {
+        assert(write(s, mode) == PT_OK);
+        key.action = PT_PRESS;
+        key.mods = PT_SHIFT;
+        commit();
+        setText(key, "'"); // Flushed accent of a failed composition.
+        assert(encode(s, key) == "'");
+        key.action = PT_RELEASE;
+        setText(key, {});
+        assert(encode(s, key, 0).empty());
+    }
+    pt_surface_destroy(&s);
+}
+
+static void win32Text()
+{
+    auto s = openSurface();
+    assert(write(s, "\x1b[?9001h") == PT_OK);
+    pt_key_event key{.code = PT_KEY_A, .unshifted_codepoint = 'a', .mods = PT_CTRL | PT_SHIFT,
+        .virtual_key = 'A', .scan_code = 30, .unicode_char = 1,
+        .flags = PT_KEY_FLAG_HAS_UNICODE_CHAR | PT_KEY_FLAG_ALLOW_WIN32_INPUT};
+    setText(key, "Aa"); // Multi-character layout text must not displace the control record.
+    assert(encode(s, key) == "\x1b[65;30;1;1;24;1_");
+    key.unicode_char = 0x7f;
+    assert(encode(s, key) == "\x1b[65;30;127;1;24;1_");
+    key.mods = 0;
+    key.unicode_char = 0xde00;
+    setText(key, "😀");
+    assert(encode(s, key) == "\x1b[65;30;55357;1;0;1_\x1b[65;30;56832;1;0;1_");
+    key.unicode_char = 'a';
+    setText(key, "a");
+    key.mods = PT_CTRL | PT_ALT | PT_NUM_LOCK | PT_CAPS_LOCK;
+    assert(encode(s, key) == "\x1b[65;30;97;1;170;1_");
+    key.mods |= PT_RIGHT_CTRL | PT_RIGHT_ALT;
+    assert(encode(s, key) == "\x1b[65;30;97;1;165;1_");
     pt_surface_destroy(&s);
 }
 
@@ -724,28 +1010,28 @@ static void altGr()
     key.unshifted_codepoint = 'q';
     key.mods = PT_CTRL | PT_ALT | PT_RIGHT_ALT;
     key.consumed_mods = key.mods;
-    key.utf8 = reinterpret_cast<const uint8_t*>("@");
-    key.utf8_len = 1;
-    key.has_unicode_char = true;
+    setText(key, "@");
+    key.flags = PT_KEY_FLAG_HAS_UNICODE_CHAR;
     key.unicode_char = '@';
     assert(encode(s, key) == "@");
     assert(write(s, "\x1b[?9001h") == PT_OK && encode(s, key) == "@");
-    key.allow_win32_input = true;
+    key.flags |= PT_KEY_FLAG_ALLOW_WIN32_INPUT;
     assert(encode(s, key) == "\x1b[81;16;64;1;9;1_");
+    assert(write(s, "\x1b[>4;2m") == PT_OK && encode(s, key) == "@");
     assert(write(s, "\x1b[>8u") == PT_OK);
     assert(encode(s, key) == "\x1b[113;7u");
     assert(write(s, "\x1b[?9001l") == PT_OK && encode(s, key) == "\x1b[113;7u");
     assert(write(s, "\x1b[<u") == PT_OK);
+    assert(write(s, "\x1b[>4;0m") == PT_OK);
     key.code = PT_KEY_E;
     key.unshifted_codepoint = 'e';
-    key.utf8 = reinterpret_cast<const uint8_t*>("€");
-    key.utf8_len = 3;
+    setText(key, "€");
     assert(encode(s, key) == "€");
     key.mods = PT_CTRL | PT_ALT;
     key.consumed_mods = 0;
-    key.utf8 = reinterpret_cast<const uint8_t*>("e");
-    key.utf8_len = 1;
+    setText(key, "e");
     assert(encode(s, key) == "\x1b\x05");
+    assert(write(s, "\x1b[>4;2m") == PT_OK && encode(s, key) == "\x1b[27;7;101~");
     pt_surface_destroy(&s);
 }
 
@@ -850,6 +1136,44 @@ static void reflow()
     pt_surface_destroy(&s);
 }
 
+static void focusReporting()
+{
+    auto s = openSurface();
+    pt_focus_result result{1, {1, 2, 3}, 3};
+    assert(pt_surface_set_focused(nullptr, 1, 1, &result) == PT_INVALID_ARG && !result.changed && !result.report_len);
+    assert(pt_surface_set_focused(s, 1, 1, nullptr) == PT_INVALID_ARG);
+    assert(pt_surface_set_focused(s, 2, 1, &result) == PT_INVALID_ARG);
+    assert(pt_surface_set_focused(s, 1, 2, &result) == PT_INVALID_ARG);
+    assert(write(s, std::string(60, '\n')) == PT_OK);
+    pt_changed_flags changed;
+    assert(pt_surface_scroll_to(s, 3, &changed) == PT_OK);
+    constexpr pt_changed_flags edge = PT_CHANGED_STATE | PT_CHANGED_CURSOR | PT_CHANGED_FRAME;
+    auto focus = [&](bool focused, pt_changed_flags expectedChanges, std::string_view expected, bool allowReport = true) {
+        auto revision = stateOf(s).revision;
+        result = {1, {1, 2, 3}, 3};
+        assert(pt_surface_set_focused(s, focused, allowReport, &result) == PT_OK);
+        assert(result.changed == expectedChanges);
+        assert(std::string_view(reinterpret_cast<char*>(result.report), result.report_len) == expected);
+        if (expected.empty()) assert(!result.report[0] && !result.report[1] && !result.report[2]);
+        assert(stateOf(s).revision == revision + (expectedChanges != 0) && stateOf(s).scroll_offset == 3);
+    };
+    focus(false, 0, "");
+    focus(true, edge, "");
+    assert(replies(s, "\x1b[?1004h\x1b[?1004h").empty());
+    focus(true, 0, "");
+    focus(false, edge, "\x1b[O");
+    focus(false, 0, "");
+    focus(true, edge, "\x1b[I");
+    focus(false, edge, "", false);
+    focus(false, 0, "");
+    focus(true, edge, "", false);
+    assert(replies(s, "\x1b[?1004l").empty());
+    focus(false, edge, "");
+    assert(write(s, "\x1b[?2026h") == PT_OK);
+    focus(true, PT_CHANGED_CURSOR | PT_CHANGED_STATE, "");
+    pt_surface_destroy(&s);
+}
+
 static void layout()
 {
     auto s = openSurface();
@@ -867,15 +1191,8 @@ static void layout()
     auto first = stateOf(s);
     assert(first.cols == 11 && first.rows == 4 && first.revision > before.revision);
     assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && !flags && stateOf(s).revision == first.revision);
-    assert(pt_surface_set_focused(nullptr, 1, nullptr) == PT_INVALID_ARG);
-    assert(pt_surface_set_focused(s, 2, nullptr) == PT_INVALID_ARG);
-    assert(pt_surface_set_focused(s, 1, &flags) == PT_OK && !flags);
-    assert(pt_surface_set_focused(s, 0, &flags) == PT_OK && flags == (PT_CHANGED_STATE | PT_CHANGED_CURSOR | PT_CHANGED_FRAME));
-    assert(stateOf(s).revision == first.revision + 1);
-    assert(pt_surface_set_focused(s, 0, &flags) == PT_OK && !flags);
     assert(write(s, "\x1b[?2026h", nullptr, nullptr, 0, &flags) == PT_OK);
     assert((flags & PT_CHANGED_STATE) && !(flags & PT_CHANGED_FRAME));
-    assert(pt_surface_set_focused(s, 1, &flags) == PT_OK && flags == (PT_CHANGED_CURSOR | PT_CHANGED_STATE));
     vp.scale_x = 2;
     assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && (flags & PT_CHANGED_CELL_SIZE));
     auto scaled = stateOf(s);
@@ -899,6 +1216,7 @@ int wmain()
 {
     kittySnapshot(); // Snapshot encoding can be the first use of Ghostty.
     layout();
+    focusReporting();
     reflow();
     enableScrollbackDuringReflow();
     renderTests();
@@ -923,7 +1241,16 @@ int wmain()
     gridAndModes();
     scrollback();
     validateAppearance();
+    invalidInput();
+    inactiveInput();
+    scrollOnInput();
     userInput();
+    keyboardProtocols();
+    restoredAutoRepeat();
+    repeatAndAltNumpad();
+    legacyModes();
+    composedText();
+    win32Text();
     altGr();
     paste();
     resetReplies();

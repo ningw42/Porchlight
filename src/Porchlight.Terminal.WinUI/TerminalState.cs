@@ -27,7 +27,7 @@ public enum TerminalInputMode { Disabled, Vt, Win32WhenRequested }
 public enum TerminalInputModes : uint
 {
     None = 0, ApplicationCursor = 1, ApplicationKeypad = 2, BracketedPaste = 4,
-    FocusReporting = 8, MouseTracking = 16, Win32Input = 32
+    FocusReporting = 8, MouseTracking = 16, Win32Input = 32, ModifyOtherKeys2 = 64, AutoRepeat = 128
 }
 
 public readonly record struct TerminalScrollbar(ulong TotalRows, ulong VisibleRows, ulong Offset, bool IsPinnedToBottom)

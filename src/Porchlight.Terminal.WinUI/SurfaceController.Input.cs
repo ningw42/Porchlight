@@ -85,18 +85,17 @@ internal sealed partial class SurfaceController
         {
             if (!CanSend(generation)) return false;
             target = sink!;
-            encoded = key.HasValue
-                ? surface.EncodeKey(key.Value, text, InputMode == TerminalInputMode.Win32WhenRequested)
-                : surface.EncodePaste(text);
-            if (encoded.Length == 0) return false;
-            // Win32 and Kitty can report releases and lone modifiers even in history.
-            if (key is not { Action: KeyAction.Release } && key is not { Code: PhysicalKey.ControlLeft
-                or PhysicalKey.ControlRight or PhysicalKey.ShiftLeft or PhysicalKey.ShiftRight or PhysicalKey.AltLeft
-                or PhysicalKey.AltRight or PhysicalKey.CapsLock or PhysicalKey.NumLock or PhysicalKey.ScrollLock })
+            try
             {
-                try { Changed(surface.ScrollTo(ulong.MaxValue)); }
-                catch (InvalidOperationException) when (faulted) { return false; }
+                var outcome = KeyOutcome.None;
+                encoded = key.HasValue
+                    ? surface.EncodeKey(key.Value, text, InputMode == TerminalInputMode.Win32WhenRequested, out outcome)
+                    : surface.EncodePaste(text);
+                if (encoded.Length == 0) return false;
+                if (!key.HasValue || outcome.HasFlag(KeyOutcome.ScrollToBottom))
+                    Changed(surface.ScrollTo(ulong.MaxValue));
             }
+            catch (InvalidOperationException) when (faulted) { return false; }
         }
         target.SendUserInput(encoded, key.HasValue ? TerminalUserInputKind.Keyboard : TerminalUserInputKind.Paste);
         return true;

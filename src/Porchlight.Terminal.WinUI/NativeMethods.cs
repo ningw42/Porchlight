@@ -60,6 +60,22 @@ internal static unsafe partial class NativeMethods
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct KeyResult
+    {
+        public nuint Written;
+        public KeyOutcome Outcome;
+        public uint Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct FocusResult
+    {
+        public ChangedFlags Changed;
+        public fixed byte Report[3];
+        public byte ReportLength;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct SnapshotInfo
     {
         public nuint TotalLength, ReadyLength;
@@ -77,7 +93,7 @@ internal static unsafe partial class NativeMethods
 
     static NativeMethods()
     {
-        if (AbiVersion() != 3)
+        if (AbiVersion() != 4)
             throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
     }
 
@@ -152,7 +168,7 @@ internal static unsafe partial class NativeMethods
     internal static partial Status SetViewport(SurfaceHandle surface, in Viewport viewport, out LayoutResult result);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_encode_key")]
-    internal static partial Status EncodeKey(SurfaceHandle surface, KeyEvent* key, byte* buffer, nuint cap, out nuint length);
+    internal static partial Status EncodeKey(SurfaceHandle surface, KeyEvent* key, byte* buffer, nuint cap, out KeyResult result);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_encode_paste")]
     internal static partial Status EncodePaste(SurfaceHandle surface, byte* text, nuint len, byte* buffer, nuint cap, out nuint length);
@@ -161,7 +177,7 @@ internal static unsafe partial class NativeMethods
     internal static partial Status ResetSurface(SurfaceHandle surface, out ChangedFlags changed);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_set_focused")]
-    internal static partial Status SetFocused(SurfaceHandle surface, byte focused, out ChangedFlags changed);
+    internal static partial Status SetFocused(SurfaceHandle surface, byte focused, byte allowReport, out FocusResult result);
 
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_target_create")]
