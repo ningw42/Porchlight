@@ -144,10 +144,10 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         return true;
     }
 
-    internal ChangedFlags SetFocused(bool focused)
+    internal FocusResult SetFocused(bool focused, bool allowReport)
     {
-        Check(NativeMethods.SetFocused(this, (byte)(focused ? 1 : 0), out var changed));
-        return changed;
+        Check(NativeMethods.SetFocused(this, (byte)(focused ? 1 : 0), (byte)(allowReport ? 1 : 0), out var result));
+        return result;
     }
 
     internal ChangedFlags Reset()
@@ -156,29 +156,23 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         return changed;
     }
 
-    internal byte[] EncodeKey(KeyEvent key, ReadOnlySpan<byte> text, bool allowWin32)
+    internal byte[] EncodeKey(KeyEvent key, ReadOnlySpan<byte> text, bool allowWin32, out KeyOutcome outcome)
     {
         fixed (byte* data = text)
         {
             key.Text = data;
             key.TextLength = (nuint)text.Length;
-            key.AllowWin32Input = (byte)(allowWin32 ? 1 : 0);
-            var encoded = Encode(&key, data, key.TextLength);
-            // Ghostty 1.1.0 substitutes a literal period for a committed keypad
-            // decimal in legacy VT. Match that result, not a racy mode snapshot;
-            // Win32 and Kitty records must retain the physical key.
-            if (key.Code == PhysicalKey.NumpadDecimal && encoded is [(byte)'.']
-                && !text.IsEmpty && !text.SequenceEqual("."u8)) return text.ToArray();
-            return encoded;
+            if (allowWin32) key.Flags |= KeyFlags.AllowWin32Input;
+            return Encode(&key, data, key.TextLength, out outcome);
         }
     }
 
     internal byte[] EncodePaste(ReadOnlySpan<byte> text)
     {
-        fixed (byte* data = text) return Encode(null, data, (nuint)text.Length);
+        fixed (byte* data = text) return Encode(null, data, (nuint)text.Length, out _);
     }
 
-    private byte[] Encode(KeyEvent* key, byte* text, nuint length)
+    private byte[] Encode(KeyEvent* key, byte* text, nuint length, out KeyOutcome outcome)
     {
         // VT writes can change the keyboard or paste mode between native calls.
         // Grow on demand and send exactly the bytes produced by one successful call.
@@ -188,11 +182,16 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
             fixed (byte* buffer = bytes)
             {
                 var capacity = (nuint)bytes.Length;
+                KeyResult result = default;
                 var status = key == null
-                    ? NativeMethods.EncodePaste(this, text, length, buffer, capacity, out var written)
-                    : NativeMethods.EncodeKey(this, key, buffer, capacity, out written);
-                if (status == Status.Ok) return written == capacity ? bytes : bytes[..checked((int)written)];
-                bytes = AllocateOutput(status, written);
+                    ? NativeMethods.EncodePaste(this, text, length, buffer, capacity, out result.Written)
+                    : NativeMethods.EncodeKey(this, key, buffer, capacity, out result);
+                if (status == Status.Ok)
+                {
+                    outcome = result.Outcome;
+                    return result.Written == capacity ? bytes : bytes[..checked((int)result.Written)];
+                }
+                bytes = AllocateOutput(status, result.Written);
             }
         }
     }

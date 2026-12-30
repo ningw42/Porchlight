@@ -31,6 +31,19 @@ internal enum PhysicalKey : uint
 
 internal enum KeyAction : uint { Press, Repeat, Release }
 
+[Flags]
+internal enum KeyFlags : ushort
+{
+    None = 0, Extended = 1, Composing = 2, HasUnicodeChar = 4,
+    AllowWin32Input = 8, ComposedText = 16, AltNumpadCandidate = 32
+}
+
+[Flags]
+internal enum KeyOutcome : uint
+{
+    None = 0, ScrollToBottom = 1, AltNumpad = 2, SuppressedRepeat = 4
+}
+
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct KeyEvent
 {
@@ -41,5 +54,5 @@ internal unsafe struct KeyEvent
     public byte* Text;
     public nuint TextLength;
     public ushort VirtualKey, ScanCode, UnicodeChar;
-    public byte Extended, Composing, HasUnicodeChar, AllowWin32Input;
+    public KeyFlags Flags;
 }

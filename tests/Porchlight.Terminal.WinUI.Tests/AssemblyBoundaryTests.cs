@@ -85,7 +85,7 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void StreamAndDrawOrdinalsMatchAbiV3()
+    public void StreamDrawAndInputOrdinalsMatchAbiV4()
     {
         Assert.AreEqual(0u, (uint)TerminalStreamKind.Empty);
         Assert.AreEqual(1u, (uint)TerminalStreamKind.VtRepaint);
@@ -100,12 +100,20 @@ public class AssemblyBoundaryTests
         Assert.AreEqual(2u, DrawInspect);
         Assert.AreEqual(3u, (uint)FrameOutcome.Waiting);
         Assert.AreEqual(512u, (uint)ChangedFlags.Stream);
+        Assert.AreEqual(64u, (uint)TerminalInputModes.ModifyOtherKeys2);
+        Assert.AreEqual(128u, (uint)TerminalInputModes.AutoRepeat);
+        KeyFlags[] flags = [KeyFlags.Extended, KeyFlags.Composing, KeyFlags.HasUnicodeChar,
+            KeyFlags.AllowWin32Input, KeyFlags.ComposedText, KeyFlags.AltNumpadCandidate];
+        CollectionAssert.AreEqual(new ushort[] { 1, 2, 4, 8, 16, 32 }, flags.Select(x => (ushort)x).ToArray());
+        Assert.AreEqual(1u, (uint)KeyOutcome.ScrollToBottom);
+        Assert.AreEqual(2u, (uint)KeyOutcome.AltNumpad);
+        Assert.AreEqual(4u, (uint)KeyOutcome.SuppressedRepeat);
     }
 
     [TestMethod]
-    public void NativeLayoutsMatchAbiV3()
+    public void NativeLayoutsMatchAbiV4()
     {
-        Assert.AreEqual(3u, AbiVersion());
+        Assert.AreEqual(4u, AbiVersion());
         static void Layout<T>(int size, params (string Field, int Offset)[] fields)
         {
             Assert.AreEqual(size, Marshal.SizeOf<T>(), typeof(T).Name);
@@ -122,6 +130,11 @@ public class AssemblyBoundaryTests
             ("Background", 44), ("Reserved2", 47), ("Cursor", 48), ("Reserved3", 51));
         Layout<Config>(16, ("Columns", 0), ("Rows", 4), ("Appearance", 8));
         Layout<LayoutResult>(8, ("Changed", 0), ("GraphicsHR", 4));
+        Layout<KeyEvent>(40, ("Code", 0), ("Action", 4), ("UnshiftedCodepoint", 8), ("Modifiers", 12),
+            ("ConsumedModifiers", 14), ("Text", 16), ("TextLength", 24), ("VirtualKey", 32), ("ScanCode", 34),
+            ("UnicodeChar", 36), ("Flags", 38));
+        Layout<KeyResult>(16, ("Written", 0), ("Outcome", 8), ("Reserved", 12));
+        Layout<FocusResult>(8, ("Changed", 0), ("Report", 4), ("ReportLength", 7));
         Layout<SnapshotInfo>(16, ("TotalLength", 0), ("ReadyLength", 8));
         Layout<Snapshot>(88, ("Columns", 0), ("Rows", 2), ("CursorColumn", 4), ("CursorRow", 6), ("Visible", 8),
             ("PendingWrap", 9), ("Screen", 10), ("RenderHold", 11), ("ViewportActive", 12), ("Measured", 13),
