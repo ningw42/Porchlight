@@ -103,12 +103,18 @@ struct pt_target {
 
     void draw(const RenderSnapshot& snapshot, pt_frame& frame)
     {
-        if (!core) {
-            try {
-                core = renderer(driver);
-            } catch (HRESULT hr) {
+        // Shape the detached snapshot before creating or serializing on a device.
+        PreparedText text;
+        try {
+            text = prepareText(snapshot);
+            if (!core) core = renderer(driver);
+        } catch (HRESULT hr) {
+            if (core) {
+                std::lock_guard gpu(core->gpuMutex);
+                if (auto loss = lossReason(); FAILED(loss)) hr = loss;
                 fail(hr, &frame);
             }
+            fail(hr, &frame);
         }
         std::lock_guard gpu(core->gpuMutex);
         try {
@@ -118,7 +124,7 @@ struct pt_target {
                 DXGI_MATRIX_3X2_F inverse{1 / frame.viewport.scale_x, 0, 0, 1 / frame.viewport.scale_y, 0, 0};
                 checkHR(chain->SetMatrixTransform(&inverse));
             }
-            core->paint(bitmap.Get(), snapshot);
+            core->paint(bitmap.Get(), snapshot, text);
             if (chain) checkHR(chain->Present(0, 0));
         } catch (HRESULT hr) {
             fail(hr, &frame);

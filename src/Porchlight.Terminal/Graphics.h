@@ -70,18 +70,32 @@ struct FontRequest {
     bool operator==(const FontRequest&) const = default;
 };
 
-struct Fonts {
-    ComPtr<IDWriteFactory> factory;
-    ComPtr<IDWriteTextFormat> faces[2][2]; // bold, italic
+struct Fonts;
+
+struct Columns {
+    uint32_t first{}, count{};
+    bool operator==(const Columns&) const = default;
+};
+
+struct PixelBox {
+    uint64_t left{}, top{}, right{}, bottom{};
+    bool operator==(const PixelBox&) const = default;
 };
 
 struct CellGeometry {
     uint32_t width, height;
+    float baseline;
     float underline, underlineThickness, strike, strikeThickness;
     float barWidth, underlineHeight, hollowStroke;
     float scaleX, scaleY;
     std::shared_ptr<const Fonts> fonts;
     bool fallback;
+
+    PixelBox bounds(uint32_t row, Columns columns, uint32_t rowCount = 1) const noexcept
+    {
+        const uint64_t x = columns.first, y = row;
+        return {x * width, y * height, (x + columns.count) * width, (y + rowCount) * height};
+    }
 };
 
 CellGeometry measure(FontRequest request);

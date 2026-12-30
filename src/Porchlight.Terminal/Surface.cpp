@@ -416,7 +416,7 @@ struct pt_surface {
     {
         measurementFailure = S_OK;
         ++layoutGeneration;
-        std::swap(geometry, next); // Release the previous formats outside the state lock.
+        std::swap(geometry, next); // Release the previous fonts outside the state lock.
     }
 
     void resize(uint32_t cols, uint32_t rows, CellGeometry& next)
@@ -916,8 +916,9 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, Fra
         frame.graphics_hr = checkpoint ? checkpoint->measurementFailure : s->measurementFailure;
         throw PT_RENDER_FAILED;
     }
-    gridWidth = uint64_t(geometry.width) * frame.state.cols;
-    gridHeight = uint64_t(geometry.height) * frame.state.rows;
+    auto grid = geometry.bounds(0, {0, frame.state.cols}, frame.state.rows);
+    gridWidth = grid.right;
+    gridHeight = grid.bottom;
     if (!frame.viewport.width_px) {
         if (kind == PT_TARGET_COMPOSITION || !gridWidth || !gridHeight ||
             gridWidth > maxTargetDimension || gridHeight > maxTargetDimension) throw PT_INVALID_ARG;
