@@ -45,7 +45,8 @@ TextCachePolicy textCachePolicy() noexcept;
 
 struct TextFallback {
     ComPtr<IDWriteFontFallback> mapping;
-    std::wstring emojiFamily, symbolFamily;
+    std::wstring emojiFamily = L"Segoe UI Emoji";
+    std::wstring symbolFamily = L"Segoe UI Symbol";
 };
 
 TextFallback textFallback(const Fonts& fonts);

@@ -11,8 +11,8 @@ namespace text {
         // A contextual segment is indivisible: neighboring letters can change
         // placement even when an owner's own codepoints are identical.
         struct Key {
+            // Each measured identity already names one immutable font collection.
             uint64_t font;
-            uintptr_t collection;
             uint32_t width, height;
             bool bold, italic;
             PresentationRequest mode;

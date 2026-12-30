@@ -164,7 +164,7 @@ WindowsText::WindowsText(const Fonts& fonts) : collection(fonts.collection)
 
 TextFallback WindowsText::systemFallback() const
 {
-    TextFallback result{{}, L"Segoe UI Emoji", L"Segoe UI Symbol"};
+    TextFallback result;
     checkHR(factory->GetSystemFontFallback(result.mapping.Put()));
     return result;
 }

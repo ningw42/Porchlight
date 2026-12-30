@@ -257,7 +257,7 @@ namespace text {
     {
         ink = envelope(parts);
         for (const auto& part : parts) glyphCount += uint32_t(part.indices.size());
-        if (color && !missing) ink = prepareColor(factory, *this, ink);
+        if (color && !missing) prepareColor(factory, *this);
     }
 
     SegmentText::SegmentText(std::span<const Cluster> segment)
@@ -304,7 +304,7 @@ namespace text {
             ComPtr<IDWriteFont> font;
             float scale = 1;
             UINT32 length;
-            checkHR(fallback.mapping->MapCharacters(&source, start, end - start, fonts.collection.Get(), family,
+            checkHR(fallback->mapping->MapCharacters(&source, start, end - start, fonts.collection.Get(), family,
                 fonts.weights[style.bold], style.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL, &length, font.Put(), &scale));
             Mapping result{{}, fonts.emSizePx * scale, start + length};
@@ -314,26 +314,40 @@ namespace text {
         if (mode != PresentationRequest::Default) {
             // One owner, one shaping call, even when script analysis would split
             // a keycap, modifier or emoji joiner from its base.
-            result.front().color = mode == PresentationRequest::Emoji;
-            Mapping font{preferredFace(fonts, fallback, style, mode), fonts.emSizePx, starts.back()};
-            if (!font.face && mode == PresentationRequest::Text) {
+            auto& owner = result.front();
+            owner.color = mode == PresentationRequest::Emoji;
+            const bool selector = input.text.find_first_of(L"\ufe0e\ufe0f") != std::wstring::npos;
+            Mapping font{preferredFace(fonts, *fallback, style, mode), fonts.emSizePx, starts.back()};
+            if (!font.face && selector) {
+                // MapCharacters can stop before the variation selector even when
+                // its chosen face covers all the visible characters.
                 font = map(0, starts.back(), fonts.family.c_str());
                 if (font.face && !covers(font.face.Get(), style)) font.face.Reset();
             }
             if (font.face) {
-                result.front().fallback = font.face.Get() != primary.Get();
+                owner.fallback = font.face.Get() != primary.Get();
                 place(analyzer.Get(), source, font, 0, starts.back(), {}, result);
-                if (mode == PresentationRequest::Emoji || result.front().parts.empty()) return result;
-                const auto& glyphs = result.front().parts.front();
-                if (std::ranges::find(glyphs.indices, UINT16(0)) == glyphs.indices.end()) return result;
+                if (!selector || owner.parts.empty()) return result;
+                const auto& indices = owner.parts.front().indices;
+                if (std::ranges::find(indices, UINT16(0)) == indices.end()) return result;
             }
-            if (mode == PresentationRequest::Text) {
-                // No whole-face mapping, or an unmatched selector produced .notdef.
+            if (selector) {
+                // Ignore an unsupported selector, never replace it with .notdef.
+                // Keep the preferred face: remapping the base can change its artwork.
                 std::vector<uint32_t> plain;
                 for (auto cp : style.codepoints) if (cp != 0xfe0e && cp != 0xfe0f) plain.push_back(cp);
                 if (plain.empty()) return {Shaped{}};
                 Cluster base{style.cells, plain, style.bold, style.italic};
-                return shape({&base, 1}, SegmentText({&base, 1}), PresentationRequest::Default);
+                SegmentText stripped({&base, 1});
+                if (font.face) {
+                    Analysis retry(analyzer.Get(), stripped);
+                    owner.parts.clear();
+                    place(analyzer.Get(), retry, font, 0, stripped.starts.back(), {}, result);
+                    return result;
+                }
+                auto split = shape({&base, 1}, stripped, PresentationRequest::Default);
+                split.front().color = owner.color;
+                return split;
             }
         }
         auto resolve = [&](size_t i) {

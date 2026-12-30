@@ -43,6 +43,7 @@ namespace {
     HRESULT factoryFailure, collectionFailure, shapingFailure;
     const wchar_t* onlyFamily;
     const wchar_t* extraFamily;
+    const wchar_t* thirdFamily;
     bool pauseDraw, pauseMeasurement, pauseShaping, allowHardware, hardwareAvailable;
     enum class PngFault { None, IncompleteStream, AfterAllocation, WrongLength } pngFault;
     std::binary_semaphore paused{0}, resume{0};
@@ -148,9 +149,9 @@ TextFallback textFallback(const Fonts& fonts)
     ComPtr<IDWriteFontFallbackBuilder> builder;
     checkHR(windows.factory->CreateFontFallbackBuilder(builder.Put()));
     DWRITE_UNICODE_RANGE all{0, 0x10ffff};
-    const wchar_t* families[]{onlyFamily, extraFamily};
-    checkHR(builder->AddMapping(&all, 1, families, extraFamily ? 2 : 1, windows.collection.Get()));
-    TextFallback result{{}, L"Segoe UI Emoji", L"Segoe UI Symbol"};
+    const wchar_t* families[]{onlyFamily, extraFamily, thirdFamily};
+    checkHR(builder->AddMapping(&all, 1, families, thirdFamily ? 3 : extraFamily ? 2 : 1, windows.collection.Get()));
+    TextFallback result;
     checkHR(builder->CreateFontFallback(result.mapping.Put()));
     return result;
 }
@@ -187,7 +188,7 @@ ComPtr<IDWriteFontCollection> systemFontCollection(IDWriteFactory* factory)
         checkHR(factory3->GetSystemFontSet(system.Put()));
         ComPtr<IDWriteFontSetBuilder> builder;
         checkHR(factory3->CreateFontSetBuilder(builder.Put()));
-        for (auto name : {onlyFamily, extraFamily}) {
+        for (auto name : {onlyFamily, extraFamily, thirdFamily}) {
             if (!name) continue;
             DWRITE_FONT_PROPERTY property{DWRITE_FONT_PROPERTY_ID_FAMILY_NAME, name, L""};
             ComPtr<IDWriteFontSet> matches;
@@ -436,15 +437,17 @@ static void emojiRows()
     const uint32_t smile[]{0x1f600}, toned[]{0x261d, 0x1f3fb}, flag[]{0x1f1fa, 0x1f1f8};
     const uint32_t joined[]{0x1f469, 0x200d, 0x1f4bb}, textDigit[]{'1', 0xfe0f, 0xfe0e};
     const uint32_t bareKey[]{'1', 0x20e3}, eyeSpeech[]{0x1f441, 0x200d, 0x1f5e8};
-    const uint32_t colorLast[]{0x2764, 0xfe0e, 0xfe0f};
+    const uint32_t colorLast[]{0x2764, 0xfe0e, 0xfe0f}, regional[]{0x1f1fa};
     const text::Cluster input[]{{{0, 1}, textHeart}, {{1, 2}, heart}, {{3, 2}, key}, {{5, 2}, smile},
         {{7, 1}, toned}, {{8, 2}, flag}, {{10, 2}, joined}, {{12, 2}, bareKey},
-        {{14, 2}, eyeSpeech}, {{16, 2}, colorLast}, {{18, 1}, textDigit}};
+        {{14, 2}, eyeSpeech}, {{16, 2}, colorLast}, {{18, 1}, regional}, {{19, 1}, textDigit}};
     text::Row row(g, input);
     auto runs = row.runs();
     assert(!devices && runs.size() == std::size(input));
     assert(runs.front().presentation == text::Presentation::Monochrome);
     assert(runs.back().presentation == text::Presentation::Monochrome && !runs.back().usedFallback);
+    // Both lone and paired regional indicators request emoji, even on fonts without flag artwork.
+    assert(runs[5].presentation == text::Presentation::Color && runs[9].presentation == text::Presentation::Color);
     assert(runs[2].glyphCount == 1 && runs[7].glyphCount == 1); // Neither keycap splits out a digit.
     for (const auto& run : runs.subspan(1, runs.size() - 2)) {
         assert(run.presentation == text::Presentation::Color && run.usedFallback);
@@ -666,10 +669,56 @@ static void shapingErrors()
     assert(readPixels(target, frame) == before && replies(s, "!\x1b[6n") == "\x1b[1;4R");
 }
 
+static void selectorFallback()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    onlyFamily = L"Consolas";
+    auto shape = [](std::span<const uint32_t> scalars) {
+        auto g = measure({{onlyFamily, 36}});
+        g.width = g.height = 80;
+        const text::Cluster input[]{{{0, 1}, scalars}};
+        text::Row row(g, input);
+        assert(!devices && row.runs().size() == 1);
+        auto run = row.runs().front();
+        assert(run.glyphCount == 1);
+        assertFitted(g, run);
+        return run;
+    };
+    const uint32_t smile[]{0x263a, 0xfe0f};
+    auto plain = shape(smile);
+    assert(!plain.usedFallback && plain.presentation == text::Presentation::Color);
+
+    // The fallback builder lists Emoji first. VS15 must still match the Symbol-only control.
+    const uint32_t heart[]{0x2764, 0xfe0e}, emoji[]{0x2764, 0xfe0f};
+    auto width = [](text::Run run) { return run.inkBounds.right - run.inkBounds.left; };
+    extraFamily = L"Segoe UI Symbol";
+    auto symbol = shape(heart);
+    extraFamily = L"Segoe UI Emoji";
+    auto other = shape(heart);
+    assert(symbol.usedFallback && other.usedFallback && width(symbol) != width(other));
+    thirdFamily = L"Segoe UI Symbol";
+    auto text = shape(heart);
+    assert(text.presentation == text::Presentation::Monochrome && width(text) == width(symbol));
+    assert(shape(emoji).presentation == text::Presentation::Color);
+    onlyFamily = extraFamily = thirdFamily = nullptr;
+}
+
+static void monochromeEmoji()
+{
+    onlyFamily = L"Consolas";
+    auto [s, other, target, sibling] = ShapingPair{};
+    assert(write(s, "\x1b[?25l\x1b[38;2;255;255;255;48;2;0;0;0m☺\ufe0f") == PT_OK);
+    // DWRITE_E_NOCOLOR: the ordinary text path must retain the user's subpixel preference.
+    coverage(target, s, DWRITE_PIXEL_GEOMETRY_RGB, 1, true);
+    coverage(target, s, DWRITE_PIXEL_GEOMETRY_FLAT, 1, false);
+    onlyFamily = nullptr;
+}
+
 static void colorPaths()
 {
     onlyFamily = L"Consolas";
     extraFamily = L"Segoe UI Emoji";
+    thirdFamily = L"Segoe UI Symbol";
     geometry = DWRITE_PIXEL_GEOMETRY_FLAT;
     level = 0;
     std::vector<uint32_t> automatic;
@@ -690,10 +739,11 @@ static void colorPaths()
         assert(std::ranges::any_of(mono, [](auto p) { return (p & 0xff00) > 0x8000; }));
         assert(std::ranges::all_of(mono, [](auto p) { return p == 0xff0c0c0c || !(p & 0xff00ff); }));
         assert(!paintRequests);
-        auto color = paint("\r\x1b[38;2;255;255;255m❤\ufe0f😀");
-        assert(paintRequests && std::ranges::any_of(color, [](auto p) {
+        auto heart = paint("\r\x1b[38;2;255;255;255m❤\ufe0f");
+        assert(paintRequests && std::ranges::any_of(heart, [](auto p) {
             return int((p >> 16) & 255) - int(p & 255) > 80;
         }));
+        auto color = paint("\r❤\ufe0f😀");
         auto faint = paint("\r\x1b[2m❤\ufe0f😀");
         for (size_t i = 0; i < color.size(); ++i) {
             if (color[i] == 0xff0c0c0c) continue; // Outside the black owner boxes.
@@ -708,7 +758,7 @@ static void colorPaths()
     }
     puts(havePaint ? "Color glyphs: paint and forced legacy." : "Color glyphs: legacy only.");
     forceLegacy = false;
-    onlyFamily = extraFamily = nullptr;
+    onlyFamily = extraFamily = thirdFamily = nullptr;
 }
 
 static void joinedFallback()
@@ -1391,6 +1441,8 @@ int main()
     assert(devices == 2);
     pt_target_destroy(&b);
     assert(devices == 0);
+    selectorFallback();
+    monochromeEmoji();
     colorPaths();
     textAdmission(defaultTextBudget, 64, true);
     textAdmission(defaultTextBudget, 65, false);

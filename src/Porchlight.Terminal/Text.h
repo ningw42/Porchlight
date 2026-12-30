@@ -18,6 +18,8 @@ namespace text {
         D2D1_COLOR_F resolved() const noexcept;
     };
 
+    // Color records the requested presentation. A font without palette artwork
+    // (e.g. regional indicators on Windows) still draws its monochrome outlines.
     enum class Presentation : uint8_t { Monochrome, Color, Missing };
 
     struct Run {

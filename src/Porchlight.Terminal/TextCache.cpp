@@ -24,7 +24,7 @@ namespace text {
     ShapeCache::Result ShapeCache::get(const CellGeometry& g, std::span<const Cluster> segment,
         PresentationRequest mode, Shaper& shaper)
     {
-        Key key{g.fonts->identity, reinterpret_cast<uintptr_t>(g.fonts->collectionIdentity.Get()), g.width, g.height,
+        Key key{g.fonts->identity, g.width, g.height,
             segment.front().bold, segment.front().italic, mode, SegmentText(segment)};
         auto cache = g.fonts->cache.lock();
         bool admit = cache && cache->policy.maxEntries && cache->policy.maxBytes;
@@ -36,7 +36,6 @@ namespace text {
             key.hash = std::hash<std::wstring>{}(key.input.text);
             auto mix = [&](size_t value) { key.hash ^= value + 0x9e3779b9 + (key.hash << 6) + (key.hash >> 2); };
             mix(key.font);
-            mix(key.collection);
             mix(size_t(key.mode));
             mix(key.width);
             mix(key.height);

@@ -2,6 +2,7 @@
 #include "Text.h"
 #include "Emoji.h"
 #include "Platform.h"
+#include <optional>
 #include <vector>
 
 namespace text {
@@ -23,8 +24,7 @@ namespace text {
         bool detachedMark{};
         D2D1_POINT_2F origin{};
         DWRITE_GLYPH_IMAGE_FORMATS format{};
-        D2D1_COLOR_F paletteColor{};
-        bool intrinsic{};
+        std::optional<D2D1_COLOR_F> paletteColor;
 
         size_t storageBytes() const noexcept
         {
@@ -67,7 +67,7 @@ namespace text {
     class Shaper {
         const Fonts& fonts;
         ComPtr<IDWriteTextAnalyzer> analyzer;
-        TextFallback fallback;
+        std::optional<TextFallback> fallback;
     public:
         explicit Shaper(const Fonts& fonts);
         std::vector<Shaped> shape(std::span<const Cluster> segment, const SegmentText& text, PresentationRequest mode);

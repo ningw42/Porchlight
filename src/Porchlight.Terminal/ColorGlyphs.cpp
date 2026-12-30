@@ -2,6 +2,7 @@
 #include "Fonts.h"
 #include "Target.h"
 #include "WindowsText.h"
+#include <optional>
 
 namespace text {
     namespace {
@@ -180,8 +181,8 @@ namespace text {
             copy.level = UINT8(run.bidiLevel);
             copy.origin = {layer.baselineOriginX, layer.baselineOriginY};
             copy.format = layer.glyphImageFormat;
-            copy.intrinsic = kind(copy) == LayerKind::Outline && layer.paletteIndex != DWRITE_NO_PALETTE_INDEX;
-            if (copy.intrinsic) copy.paletteColor = layer.runColor;
+            if (kind(copy) == LayerKind::Outline && layer.paletteIndex != DWRITE_NO_PALETTE_INDEX)
+                copy.paletteColor = layer.runColor;
             return copy;
         }
 
@@ -197,34 +198,36 @@ namespace text {
                     factory->TranslateColorGlyphRun(origin, &run, nullptr, formats,
                         DWRITE_MEASURING_MODE_NATURAL, nullptr, 0, enumerator.Put());
                 if (hr == DWRITE_E_NOCOLOR) {
-                    layers.push_back(part);
-                    include(ink, layerBounds(part));
+                    // An entirely monochrome translation needs no second copy.
+                    if (!layers.empty()) layers.push_back(part);
                     continue;
                 }
                 checkHR(hr);
+                if (layers.empty()) layers.assign(parts.data(), &part);
                 for (;;) {
                     BOOL more;
                     checkHR(enumerator->MoveNext(&more));
                     if (!more) break;
                     const DWRITE_COLOR_GLYPH_RUN1* layer;
                     checkHR(enumerator->GetCurrentRun(&layer));
-                    auto& owned = layers.emplace_back(copyLayer(*layer));
-                    include(ink, layerBounds(owned));
+                    layers.push_back(copyLayer(*layer));
                 }
             }
+            for (const auto& layer : layers) include(ink, layerBounds(layer));
             return layers;
         }
     }
 
-    D2D1_RECT_F prepareColor(IDWriteFactory* factory, Shaped& shaped, D2D1_RECT_F monochrome)
+    void prepareColor(IDWriteFactory* factory, Shaped& shaped)
     {
         Translation translation;
         checkHR(factory->QueryInterface(IID_PPV_ARGS(translation.factory.Put())));
         auto modern = WindowsText::optional<IDWriteFactory8>(factory);
-        auto base = std::move(shaped.parts);
-        shaped.parts = translation.translate(nullptr, base);
-        if (modern) shaped.paint = translation.translate(modern.Get(), base);
-        return translation.ink.right > translation.ink.left ? translation.ink : monochrome;
+        auto legacy = translation.translate(nullptr, shaped.parts);
+        if (modern) shaped.paint = translation.translate(modern.Get(), shaped.parts);
+        if (!legacy.empty()) shaped.parts = std::move(legacy);
+        else if (!shaped.paint.empty()) include(translation.ink, shaped.ink); // Legacy draws the original outlines.
+        if (translation.ink.right > translation.ink.left) shaped.ink = translation.ink;
     }
 
     void drawColor(RendererCore& core, const Shaped& shaped, Ink ink)
@@ -234,16 +237,17 @@ namespace text {
         ComPtr<ID2D1DeviceContext4> context;
         checkHR(core.context->QueryInterface(IID_PPV_ARGS(context.Put())));
         const auto& layers = modern && !shaped.paint.empty() ? shaped.paint : shaped.parts;
-        bool dim = ink.faint && std::ranges::any_of(layers, [](const Glyphs& layer) {
-            return layer.intrinsic || kind(layer) != LayerKind::Outline;
+        bool colored = std::ranges::any_of(layers, [](const Glyphs& layer) {
+            return layer.paletteColor || kind(layer) != LayerKind::Outline;
         });
-        ColorScope guard(context.Get(), dim);
+        std::optional<ColorScope> guard;
+        if (colored) guard.emplace(context.Get(), ink.faint);
         // Foreground-referenced paint gets the midpoint once, not again under the composite.
-        auto foreground = dim ? ink.foreground : ink.resolved();
+        auto foreground = colored && ink.faint ? ink.foreground : ink.resolved();
         for (const auto& layer : layers) {
             auto run = layer.run();
             auto origin = layer.origin;
-            core.brush->SetColor(layer.intrinsic ? layer.paletteColor : foreground);
+            core.brush->SetColor(layer.paletteColor.value_or(foreground));
             switch (kind(layer)) {
             case LayerKind::Paint:
                 paint->DrawPaintGlyphRun(origin, &run, core.brush.Get());
