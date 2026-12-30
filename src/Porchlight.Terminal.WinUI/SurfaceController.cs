@@ -10,7 +10,10 @@ internal sealed partial class SurfaceController : IDisposable
     private readonly int uiThread = Environment.CurrentManagedThreadId;
     private TerminalCellSize reportedCell;
     private TerminalGridSize reportedGrid;
-    private bool reportedFocus;
+    // A native gain may precede snapshot adoption or be awaiting host layout callbacks.
+    private enum Focus { None, VisualOnly, Publishing, Reported }
+    private Focus focus;
+    private NativeMethods.FocusResult pendingGain;
     private ChangedFlags pending;
     private Viewport? viewport;
     private volatile bool disposed;
@@ -83,6 +86,7 @@ internal sealed partial class SurfaceController : IDisposable
     internal T Connect<T>(TerminalStreamKind kind, Func<TerminalState, ITerminalViewBinding, T> open)
         where T : class, ITerminalByteSink
     {
+        RequireUIThread(uiThread);
         ArgumentNullException.ThrowIfNull(open);
         TerminalState initial;
         ChangedFlags changed;
@@ -120,7 +124,7 @@ internal sealed partial class SurfaceController : IDisposable
             throw;
         }
         finally { ReleaseStream(); }
-        ReportViewState();
+        ReconcileViewState();
         return result;
     }
 
@@ -269,6 +273,7 @@ internal sealed partial class SurfaceController : IDisposable
 
     internal bool TrySetAppearance(TerminalAppearance appearance)
     {
+        RequireUIThread(uiThread);
         ObjectDisposedException.ThrowIf(disposed, this);
         ThrowIfFaulted();
         if (!surface.TrySetAppearance(appearance, out var result))
@@ -278,12 +283,13 @@ internal sealed partial class SurfaceController : IDisposable
         }
         Appearance = appearance;
         lock (gate) Changed(result.Changed);
-        ReportViewState();
+        ReconcileViewState();
         return true;
     }
 
     internal void SetViewport(Viewport? viewport)
     {
+        RequireUIThread(uiThread);
         ObjectDisposedException.ThrowIf(disposed, this);
         // Layout is UI-owned. A worker can retire the stream during DirectWrite measurement.
         if (faulted || viewport is not { WidthPx: > 0, HeightPx: > 0 }) viewport = null;
@@ -302,14 +308,12 @@ internal sealed partial class SurfaceController : IDisposable
             catch (InvalidOperationException) when (faulted) { viewport = null; }
         }
         this.viewport = measurementFailure.HasValue ? null : viewport;
-        if (this.viewport is null && presentation is not null) InvalidateInput();
+        ReconcileViewState();
         UpdatePresentation(layoutChanged: true);
-        if (measurementFailure is int hr)
+        if (!disposed && measurementFailure is int hr)
         {
             PresentationFailed?.Invoke(this, new(false, hr));
-            return;
         }
-        ReportViewState();
     }
 
     internal bool IsHidden
@@ -317,73 +321,104 @@ internal sealed partial class SurfaceController : IDisposable
         get;
         set
         {
+            RequireUIThread(uiThread);
             if (field == value) return;
             field = value;
-            if (value) InvalidateInput();
+            ReconcileViewState();
             UpdatePresentation();
-            ReportViewState();
         }
     }
-    internal bool IsInputEnabled
-    {
-        get;
-        set
-        {
-            if (field == value) return;
-            field = value;
-            if (!value) InvalidateInput();
-            ReportViewState();
-        }
-    } = true;
-    internal bool IsWindowActive { get; set { field = value; FocusChanged(); } }
-    internal bool HasFocus { get; set { field = value; FocusChanged(); } }
+    internal bool IsInputEnabled { get; set => SetFocusCondition(ref field, value); } = true;
+    internal bool IsWindowActive { get; set => SetFocusCondition(ref field, value); }
+    internal bool HasFocus { get; set => SetFocusCondition(ref field, value); }
 
-    private void FocusChanged()
+    private void SetFocusCondition(ref bool condition, bool value)
     {
-        lock (gate)
-        {
-            if (disposed || faulted) return;
-            if (!HasFocus || !IsWindowActive) InvalidateInput();
-            try { Changed(surface.SetFocused(HasFocus && IsWindowActive, allowReport: false).Changed); }
-            catch (InvalidOperationException) when (faulted) { return; }
-        }
-        ReportViewState();
+        RequireUIThread(uiThread);
+        if (condition == value) return;
+        condition = value;
+        ReconcileViewState();
     }
 
-    private void ReportViewState()
+    private bool Visible => !IsHidden && (presentation is null || viewport is not null);
+    private bool CanReceiveInput => !disposed && !faulted && Visible && IsInputEnabled;
+    private bool EffectiveFocus => CanReceiveInput && IsWindowActive && HasFocus;
+
+    private void ReconcileViewState()
     {
-        // Re-evaluate after every callback: the host may detach, hide, or change layout again.
+        // Commit one notification at a time. Recheck after each host callback:
+        // it may synchronously hide, resize, detach or dispose this view.
         while (true)
         {
-            Action notify;
-            lock (gate)
-            {
-                if (sink is not { } target || faulted) return;
-                // A collapsed panel has no current measurement until the reveal layout settles.
-                bool visible = !IsHidden && (presentation is null || viewport is not null);
-                var state = surface.State;
-                if (state.Phase is TerminalPhase.ReadingSnapshot or TerminalPhase.Ready) return;
-                if (visible && state.IsMeasured && state.CellSize != reportedCell)
-                {
-                    var cell = reportedCell = state.CellSize;
-                    notify = () => target.OnCellMeasured(cell);
-                }
-                else if (visible && state.GridSize != reportedGrid)
-                {
-                    var grid = reportedGrid = state.GridSize;
-                    notify = () => target.OnGridResized(grid);
-                }
-                else
-                {
-                    bool focus = visible && IsInputEnabled && IsWindowActive && HasFocus;
-                    if (focus == reportedFocus) return;
-                    reportedFocus = focus;
-                    notify = () => target.OnFocusChanged(focus);
-                }
-            }
+            Action? notify;
+            lock (gate) notify = NextViewNotification();
+            if (notify is null) return;
             notify();
         }
     }
+
+    private Action? NextViewNotification()
+    {
+        var target = sink;
+        if (disposed && target is null) return null;
+
+        // Loss takes priority over layout. If a layout callback revoked a gain
+        // before we could deliver it, cancel the pair rather than sending an orphan loss.
+        bool focused = EffectiveFocus;
+        if (!focused && focus != Focus.None)
+        {
+            InvalidateInput();
+            bool reported = focus == Focus.Reported;
+            var loss = SetFocused(false, target is not null && focus != Focus.Publishing);
+            focus = Focus.None;
+            pendingGain = default;
+            if (target is not null && (reported || loss.ReportLength != 0))
+                return () => NotifyFocus(target, false, loss);
+        }
+        else if (focused && focus == Focus.None)
+        {
+            // Apply the edge before sampling layout. If FINISH won the native
+            // lock, the following read necessarily includes the adopted grid.
+            pendingGain = SetFocused(true, target is not null);
+            if (faulted) return null;
+            focus = Focus.VisualOnly;
+        }
+
+        if (target is null || !Visible || faulted || disposed) return null;
+        var state = surface.State;
+        if (state.Phase is TerminalPhase.ReadingSnapshot or TerminalPhase.Ready) return null;
+        if (focus == Focus.VisualOnly) focus = Focus.Publishing;
+        if (state.IsMeasured && state.CellSize != reportedCell)
+        {
+            var cell = reportedCell = state.CellSize;
+            return () => target.OnCellMeasured(cell);
+        }
+        if (state.GridSize != reportedGrid)
+        {
+            var grid = reportedGrid = state.GridSize;
+            return () => target.OnGridResized(grid);
+        }
+        if (focus != Focus.Publishing) return null;
+        var gain = pendingGain;
+        pendingGain = default;
+        focus = Focus.Reported;
+        return () => NotifyFocus(target, true, gain);
+    }
+
+    private NativeMethods.FocusResult SetFocused(bool focused, bool allowReport)
+    {
+        if (faulted) return default;
+        try
+        {
+            var result = surface.SetFocused(focused, allowReport && inputMode != TerminalInputMode.Disabled);
+            Changed(result.Changed);
+            return result;
+        }
+        catch (InvalidOperationException) when (faulted) { return default; }
+    }
+
+    private static unsafe void NotifyFocus(ITerminalByteSink target, bool focus, NativeMethods.FocusResult result)
+        => target.OnFocusChanged(focus, new ReadOnlySpan<byte>(result.Report, result.ReportLength));
 
     private void ThrowIfFaulted()
     {
@@ -402,8 +437,9 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (disposed) return;
             viewport = null;
+            ReconcileViewState();
             ReleasePresentation();
-            Faulted?.Invoke(this, EventArgs.Empty);
+            if (!disposed) Faulted?.Invoke(this, EventArgs.Empty);
         });
     }
 
@@ -424,7 +460,7 @@ internal sealed partial class SurfaceController : IDisposable
             flags = pending;
             pending = 0;
         }
-        if ((flags & (ChangedFlags.GridSize | ChangedFlags.CellSize | ChangedFlags.Stream)) != 0) ReportViewState();
+        if ((flags & (ChangedFlags.GridSize | ChangedFlags.CellSize | ChangedFlags.Stream)) != 0) ReconcileViewState();
         if (disposed) return;
         if ((flags & ChangedFlags.Frame) != 0) UpdatePresentation();
         else if (tick is not null && State.RenderHold) CancelFrame();
@@ -442,6 +478,8 @@ internal sealed partial class SurfaceController : IDisposable
             surface.DangerousAddRef(ref pinned);
             source = source == Source.Opening ? Source.OpeningDetached : Source.Detached;
             sink = null;
+            if (focus != Focus.None) focus = Focus.VisualOnly;
+            pendingGain = default;
             InvalidateInput();
             Monitor.PulseAll(gate);
         }
@@ -461,9 +499,16 @@ internal sealed partial class SurfaceController : IDisposable
             disposed = true;
             InvalidateInput();
         }
-        Detach();
-        if (presentation is not null) presentation.ScrollRequested -= OnScrollRequested;
-        ReleasePresentation();
-        surface.Dispose();
+        try
+        {
+            if (Environment.CurrentManagedThreadId == uiThread) ReconcileViewState();
+        }
+        finally
+        {
+            Detach();
+            if (presentation is not null) presentation.ScrollRequested -= OnScrollRequested;
+            ReleasePresentation();
+            surface.Dispose();
+        }
     }
 }

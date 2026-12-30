@@ -45,6 +45,45 @@ public class ConPtyTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task KeyboardProbeReceivesWin32AndKittyEventsThenTwoFocusCycles(bool numLock)
+    {
+        var layout = new FakeKeyboardLayout { State = numLock ? KeyboardState.NumLock : 0 };
+        using var view = new SurfaceController(_ => { }, keyboardLayout: layout)
+            { HasFocus = true, IsWindowActive = true };
+        await using var session = view.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, ShellCommand.KeyboardProbe, TerminalInputMode.Win32WhenRequested));
+        void Type(string mode)
+        {
+            WaitForRow(view, session, mode + " READY");
+            KeyStroke key = new(Windows.System.VirtualKey.K, 0x25);
+            view.KeyDown(key);
+            view.CharacterReceived('k', 0x25);
+            WaitForRow(view, session, mode + " PRESS");
+            view.KeyDown(key with { WasDown = true });
+            view.CharacterReceived('k', 0x25);
+            WaitForRow(view, session, mode + " REPEAT");
+            view.KeyUp(key);
+        }
+        Type("WIN32");
+        Type("KITTY");
+        WaitForRow(view, session, "FOCUS READY");
+        var keyboard = session.Telemetry.KeyboardBytes;
+        view.IsHidden = true;
+        WaitForRow(view, session, "HIDDEN");
+        view.IsHidden = false;
+        WaitForRow(view, session, "VISIBLE");
+        view.IsInputEnabled = false;
+        WaitForRow(view, session, "COVERED");
+        view.IsInputEnabled = true;
+        Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 0), await session.Completion.WaitAsync(Limit));
+        Assert.AreEqual("FOCUS DONE", view.ReadViewportRow(0));
+        Assert.AreEqual(keyboard, session.Telemetry.KeyboardBytes);
+        Assert.AreEqual(12L, session.Telemetry.FocusBytes);
+    }
+
+    [TestMethod]
     public async Task ProbeRoundTripsEncodedInputResizeAndAlternateScreenBeforeNaturalExit()
     {
         using var surface = new SurfaceController(_ => { });

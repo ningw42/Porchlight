@@ -39,7 +39,7 @@ Build the standalone replacement [terminal view and surface](docs/adr/0001-termi
 
 Click the initial specimen to type. Watch the keyboard, paste and reply byte counts; the specimen does not echo input. **Paste sample** sends fixed text without touching the clipboard. Ctrl+V and Ctrl+Shift+V request clipboard text from the Playground.
 
-**Local shell** starts PowerShell 7, Windows PowerShell or Command Prompt, in that order of availability. Type `exit` to leave the final screen scrollable. **Close shell**, changing specimens or closing the window stops the local process tree. **TUI probe** runs the [deterministic console check](tests/TESTING.md#terminal-foundation).
+**Local shell** starts PowerShell 7, Windows PowerShell or Command Prompt, in that order of availability. Type `exit` to leave the final screen scrollable. **Close shell**, changing specimens or closing the window stops the local process tree. **TUI probe** checks raw VT; **Key probe** checks Win32 and Kitty key events and focus reports. See [Playground qualification](tests/TESTING.md#terminal-foundation).
 
 **Kitty PNG** shows a red image between two text markers. Try **Clear** then **Redraw ID**, or **Blue PNG** to replace it. **Delete** also frees the image data. **Switch view** toggles between two terminal views whose surfaces use the same image ID independently.
 

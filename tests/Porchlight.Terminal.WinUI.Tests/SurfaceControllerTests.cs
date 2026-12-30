@@ -257,7 +257,7 @@ public class SurfaceControllerTests
         Assert.AreEqual(" ALT A B", controller.ReadViewportRow(0));
         Assert.AreEqual("\x1b[1;9R", sink.Replies);
         Waiting();
-        CollectionAssert.AreEqual(new object[] { controller.State.CellSize, controller.State.GridSize, true }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { controller.State.CellSize, controller.State.GridSize, (true, "") }, sink.Notifications);
         controller.SetViewport(new(640, 320, 1.5f, 1.5f));
         Assert.IsTrue(controller.TrySetAppearance(new() { Font = new(SizeDip: 15) }));
         Waiting();
@@ -357,9 +357,9 @@ public class SurfaceControllerTests
         {
             while (!stop.IsCancellationRequested)
             {
-                sink.Binding.Write("\x1b[?2004;9001h"u8);
+                sink.Binding.Write("\x1b[?1004;2004;9001h"u8);
                 started.Set();
-                sink.Binding.Write("\x1b[?2004;9001l\x1b[?66h"u8);
+                sink.Binding.Write("\x1b[?1004;2004;9001l\x1b[?66h"u8);
                 sink.Binding.Write("\x1b[?66l"u8);
             }
         });
@@ -368,6 +368,10 @@ public class SurfaceControllerTests
             Assert.IsTrue(started.Wait(TimeSpan.FromSeconds(5)));
             for (int i = 0; i < 500; ++i)
             {
+                controller.HasFocus = false;
+                Assert.IsTrue(sink.Notifications[^1] is (false, "" or "\x1b[O"));
+                controller.HasFocus = true;
+                Assert.IsTrue(sink.Notifications[^1] is (true, "" or "\x1b[I"));
                 sink.Input = "";
                 controller.TryPaste("text");
                 Assert.IsTrue(sink.Input is "text" or "\x1b[200~text\x1b[201~");
@@ -467,6 +471,13 @@ public class SurfaceControllerTests
         };
         void ReadFromWorker() => Assert.IsTrue(Task.Run(() => controller.State).Wait(TimeSpan.FromSeconds(2)));
         sink.OnInput = ReadFromWorker;
+        var thread = Environment.CurrentManagedThreadId;
+        sink.OnFocus = () =>
+        {
+            Assert.AreEqual(thread, Environment.CurrentManagedThreadId);
+            ReadFromWorker();
+        };
+        sink.Binding.Write("\x1b[?1004h"u8);
         controller.PasteRequested += (_, args) =>
         {
             ReadFromWorker();
@@ -477,6 +488,9 @@ public class SurfaceControllerTests
         try
         {
             Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+            controller.IsWindowActive = false;
+            controller.IsWindowActive = true;
+            CollectionAssert.AreEqual(new[] { "", "\x1b[O", "\x1b[I" }, sink.Reports);
             controller.KeyDown(new(Windows.System.VirtualKey.A, 0x1e));
             controller.CharacterReceived('a', 0x1e);
             layout.State = KeyboardState.LeftCtrl;
@@ -577,7 +591,7 @@ public class SurfaceControllerTests
         using var controller = new SurfaceController(ui.Enqueue, display);
         using var source = controller.OpenReadOnly(TerminalStreamKind.Empty);
         controller.SetViewport(new(200, 100, 1, 1));
-        source.Write("\x1b[48;2;18;52;86m "u8);
+        source.Write("\x1b[?1004h\x1b[48;2;18;52;86m "u8);
         Dispatch();
         source.Write(" \x1b[0m"u8);
         Dispatch();
@@ -813,7 +827,7 @@ public class SurfaceControllerTests
         Assert.AreEqual(0, display.ActiveLeases);
         controller.SetViewport(new(1, 1, 2, 2));
         var cell = controller.State.CellSize;
-        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), true }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), (true, "") }, sink.Notifications);
         Dispatch();
         display.Tick();
         Assert.IsTrue(display.Forced);
@@ -928,8 +942,10 @@ public class SurfaceControllerTests
         public string Input = "";
         public List<object> Notifications { get; } = [];
         public IEnumerable<TerminalGridSize> Grids => Notifications.OfType<TerminalGridSize>();
-        public bool[] Focus => Notifications.OfType<bool>().ToArray();
-        public Action? OnFocus, OnResize, OnMeasure;
+        private IEnumerable<(bool Focused, string Report)> Edges => Notifications.OfType<(bool, string)>();
+        public bool[] Focus => Edges.Select(edge => edge.Focused).ToArray();
+        public string[] Reports => Edges.Select(edge => edge.Report).ToArray();
+        public Action? OnFocus, OnBlur, OnResize, OnMeasure;
         public void OnCellMeasured(TerminalCellSize cell)
         {
             Notifications.Add(cell);
@@ -940,10 +956,10 @@ public class SurfaceControllerTests
             Notifications.Add(grid);
             OnResize?.Invoke();
         }
-        public void OnFocusChanged(bool focused)
+        public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report)
         {
-            Notifications.Add(focused);
-            if (focused) OnFocus?.Invoke();
+            Notifications.Add((focused, Encoding.ASCII.GetString(report)));
+            (focused ? OnFocus : OnBlur)?.Invoke();
         }
         public int ReplyThread, ReplyCalls;
         public Action? OnReply, OnInput;
@@ -990,6 +1006,16 @@ public class SurfaceControllerTests
     {
         var cell = controller.State.CellSize;
         return new(columns * cell.WidthPx, rows * cell.HeightPx, 1, 1);
+    }
+
+    [TestMethod]
+    public void ConnectCannotPublishFocusFromAWorker()
+    {
+        using var view = new SurfaceController(ui.Enqueue) { HasFocus = true, IsWindowActive = true };
+        Task.Factory.StartNew(() => Assert.ThrowsExactly<InvalidOperationException>(() =>
+            view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b))), TaskCreationOptions.LongRunning)
+            .GetAwaiter().GetResult();
+        Assert.AreEqual(TerminalPhase.Unopened, view.State.Phase);
     }
 
     [TestMethod]
@@ -1081,11 +1107,15 @@ public class SurfaceControllerTests
         using var controller = new SurfaceController(ui.Enqueue);
         var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
         sink.Binding.Write("before"u8);
+        controller.HasFocus = controller.IsWindowActive = true;
         sink.Binding.Dispose();
         sink.Binding.Reset();
         sink.Binding.Write("after"u8);
         Assert.AreEqual("before", controller.ReadViewportRow(0));
         controller.Dispose();
+        controller.HasFocus = false; // XAML can deliver LostFocus and Unloaded after closing a focused shell.
+        controller.IsWindowActive = false;
+        CollectionAssert.AreEqual(new[] { true }, sink.Focus);
         sink.Binding.Reset();
         sink.Binding.Write("after"u8);
         Assert.ThrowsExactly<ObjectDisposedException>(() => controller.OpenReadOnly());
@@ -1110,6 +1140,292 @@ public class SurfaceControllerTests
         Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
         controller.Dispose();
         await worker.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
+    public void FocusReportsTravelWithRealEdgesOnlyAndNeverScroll()
+    {
+        using var controller = new SurfaceController(ui.Enqueue) { IsWindowActive = true, HasFocus = true };
+        var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        controller.SetViewport(Grid(controller, 2, 20));
+        sink.Binding.Write("a\r\nb\r\nc\x1b[?1004h\x1b[?1004h"u8);
+        controller.ScrollToTop();
+        Dispatch();
+        Assert.IsGreaterThan(0UL, controller.State.Scrollbar.Maximum);
+        controller.IsInputEnabled = false;
+        controller.HasFocus = false;
+        controller.IsInputEnabled = true;
+        controller.HasFocus = true;
+        sink.Binding.Write("\x1b[?1004l"u8);
+        controller.HasFocus = false;
+        Dispatch();
+        CollectionAssert.AreEqual(new[] { true, false, true, false }, sink.Focus);
+        CollectionAssert.AreEqual(new[] { "", "\x1b[O", "\x1b[I", "" }, sink.Reports);
+        Assert.AreEqual(0UL, controller.State.Scrollbar.Offset);
+        Assert.AreEqual("", sink.Input + sink.Replies);
+    }
+
+    private void AssertBlockCursor(SurfaceController view, bool focused)
+    {
+        Dispatch();
+        display.Tick();
+        var state = view.State;
+        int start = (int)state.CellSize.HeightPx * state.Cursor.Row * 200;
+        Assert.AreEqual(0xffffffffu, display.Pixels[start]);
+        Assert.AreEqual(focused ? 0xffffffffu : 0xff0c0c0cu, display.Pixels[start + 3 * 200 + 3]);
+    }
+
+    [TestMethod]
+    public void EveryFocusLossReportsOnceAndRestoresTheSolidCursor()
+    {
+        Viewport bounds = new(200, 100, 1, 1);
+        NativeMethods.Status Measure(SurfaceHandle handle, in Viewport value, out NativeMethods.LayoutResult result)
+        {
+            if (value == bounds) return NativeMethods.SetViewport(handle, in value, out result);
+            result = new() { GraphicsHR = unchecked((int)0x88985002) };
+            return NativeMethods.Status.RenderFailed;
+        }
+        using var view = new SurfaceController(ui.Enqueue, display, Measure, keyboardLayout: new FakeKeyboardLayout())
+            { IsWindowActive = true, HasFocus = true };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        sink.Binding.Write("\x1b[?1004h"u8);
+        view.SetViewport(bounds);
+        sink.Binding.Write(Encoding.ASCII.GetBytes(new string('\n', 20)));
+        Assert.IsGreaterThan(0UL, view.State.Scrollbar.Maximum);
+        AssertBlockCursor(view, focused: true);
+        CollectionAssert.AreEqual(new[] { "\x1b[I" }, sink.Reports);
+        void Lose(Action lose, Action regain)
+        {
+            sink.Notifications.Clear();
+            var key = new KeyStroke(Windows.System.VirtualKey.A, 0x1e);
+            view.KeyDown(key);
+            view.ScrollToTop();
+            lose();
+            Assert.AreEqual(0UL, view.State.Scrollbar.Offset);
+            CollectionAssert.AreEqual(new[] { false }, sink.Focus);
+            CollectionAssert.AreEqual(new[] { "\x1b[O" }, sink.Reports);
+            if (display.ActiveLeases != 0)
+            {
+                view.ScrollToBottom();
+                AssertBlockCursor(view, focused: false);
+                view.ScrollToTop();
+            }
+            regain();
+            Assert.AreEqual(0UL, view.State.Scrollbar.Offset);
+            view.ScrollToBottom();
+            AssertBlockCursor(view, focused: true);
+            CollectionAssert.AreEqual(new[] { false, true }, sink.Focus);
+            CollectionAssert.AreEqual(new[] { "\x1b[O", "\x1b[I" }, sink.Reports);
+            view.CharacterReceived('a', 0x1e);
+            Assert.IsFalse(view.KeyUp(key));
+            Assert.AreEqual("", sink.Input);
+        }
+        Lose(() => view.IsHidden = true, () => view.IsHidden = false);
+        Lose(() => view.IsInputEnabled = false, () => view.IsInputEnabled = true);
+        Lose(() => view.SetViewport(null), () => view.SetViewport(bounds));
+        Lose(() => view.SetViewport(new(300, 200, 1, 1)), () => view.SetViewport(bounds));
+        Lose(() => view.IsWindowActive = false, () => view.IsWindowActive = true);
+        Lose(() => view.HasFocus = false, () => view.HasFocus = true);
+    }
+
+    [TestMethod]
+    public void OnlyLiveInteractiveEdgesCarryReportsEvenAcrossResetAndFault()
+    {
+        using var view = new SurfaceController(ui.Enqueue) { IsWindowActive = true };
+        Assert.AreEqual(TerminalPhase.Unopened, view.State.Phase);
+        view.HasFocus = true;
+        var sink = view.Connect(TerminalStreamKind.VtRepaint, (_, b) => new Sink(b));
+        sink.Binding.Write("\x1b[?1004h"u8);
+        Assert.AreEqual(TerminalPhase.PrimingVt, view.State.Phase);
+        view.HasFocus = false;
+        view.HasFocus = true;
+        sink.Binding.CommitInitialVt();
+        Dispatch();
+        CollectionAssert.AreEqual(new[] { "", "", "" }, sink.Reports);
+        view.HasFocus = false;
+        sink.Binding.Complete();
+        Assert.AreEqual(TerminalPhase.Ended, view.State.Phase);
+        view.HasFocus = true;
+        view.HasFocus = false;
+        sink.Binding.Reset();
+        sink.Binding.Write("\x1b[?1004h"u8);
+        view.HasFocus = true;
+        sink.OnReply = () => throw new IOException();
+        Assert.ThrowsExactly<IOException>(() => sink.Binding.Write("\x1b[6n"u8));
+        Dispatch();
+        view.HasFocus = false;
+        view.HasFocus = true;
+        CollectionAssert.AreEqual(new[] { "", "", "", "\x1b[O", "", "", "\x1b[I", "" }, sink.Reports);
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public void SnapshotFocusDoesNotGenerateAnAdoptionReport(bool cancel, bool dispatchBeforeLoss)
+    {
+        using var view = new SurfaceController(ui.Enqueue) { IsWindowActive = true };
+        var sink = view.Connect(TerminalStreamKind.Snapshot, (_, b) => new Sink(b));
+        var (bytes, ready) = TerminalSnapshot.FromVt(new(10, 30), 0, "\x1b[?1004h"u8);
+        Assert.AreEqual(TerminalPhase.ReadingSnapshot, view.State.Phase);
+        view.HasFocus = true;
+        sink.Binding.Write(bytes.AsSpan(0, ready));
+        Assert.AreEqual(TerminalPhase.Ready, view.State.Phase);
+        view.HasFocus = false;
+        view.HasFocus = true;
+        if (cancel) sink.Binding.Dispose();
+        else sink.Binding.Write(bytes.AsSpan(ready));
+        if (dispatchBeforeLoss) Dispatch();
+        Assert.AreEqual(cancel ? TerminalPhase.Cancelled : TerminalPhase.Live, view.State.Phase);
+        view.HasFocus = false;
+        Dispatch();
+        if (cancel) Assert.IsEmpty(sink.Reports);
+        else CollectionAssert.AreEqual(new[] { "\x1b[O" }, sink.Reports.Where(r => r.Length > 0).ToArray());
+    }
+
+    private Sink FinishBeforeDispatch(SurfaceController view, bool focused)
+    {
+        view.IsWindowActive = true;
+        var sink = view.Connect(TerminalStreamKind.Snapshot, (_, b) => new Sink(b));
+        var (bytes, ready) = TerminalSnapshot.FromVt(new(10, 30), 0, "\x1b[?1004h"u8);
+        sink.Binding.Write(bytes.AsSpan(0, ready));
+        view.SetViewport(new(200, 100, 2, 2));
+        view.HasFocus = focused;
+        Dispatch();
+        Assert.AreEqual(TerminalPhase.Ready, view.State.Phase);
+        Assert.IsEmpty(sink.Notifications);
+        Task.Run(() => sink.Binding.Write(bytes.AsSpan(ready))).GetAwaiter().GetResult();
+        Assert.AreEqual(TerminalPhase.Live, view.State.Phase);
+        Assert.IsEmpty(sink.Notifications);
+        return sink;
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow(FocusAction.Cover)]
+    [DataRow(FocusAction.Detach)]
+    public void LiveGainAfterReadyWaitsForAdoptedLayoutOrIsRevoked(FocusAction? revoke)
+    {
+        using var view = new SurfaceController(ui.Enqueue);
+        var sink = FinishBeforeDispatch(view, focused: false);
+        // FINISH won the race with native focus. The gain must already be
+        // encoded, but its callback waits for both adopted metrics.
+        if (revoke is null) sink.OnMeasure = () => sink.Binding.Write("\x1b[?1004l"u8);
+        if (revoke == FocusAction.Cover) sink.OnResize = () => view.IsInputEnabled = false;
+        if (revoke == FocusAction.Detach) sink.OnResize = sink.Binding.Dispose;
+        view.HasFocus = true;
+        Dispatch();
+        List<object> expected = [view.State.CellSize, view.State.GridSize];
+        if (revoke is null) expected.Add((true, "\x1b[I"));
+        CollectionAssert.AreEqual(expected, sink.Notifications);
+    }
+
+    [TestMethod]
+    public void DisposeAfterFinishBeforeDispatchReportsNativeLossOnce()
+    {
+        using var view = new SurfaceController(ui.Enqueue);
+        var sink = FinishBeforeDispatch(view, focused: true);
+        view.Dispose();
+        view.HasFocus = view.IsWindowActive = false;
+        Dispatch();
+        CollectionAssert.AreEqual(new object[] { (false, "\x1b[O") }, sink.Notifications);
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow(FocusAction.Cover)]
+    [DataRow(FocusAction.Detach)]
+    [DataRow(FocusAction.Hide)]
+    public void FirstKeyAfterFinishPublishesLayoutAndFocusBeforeInput(FocusAction? revoke)
+    {
+        using var view = new SurfaceController(ui.Enqueue, keyboardLayout: new FakeKeyboardLayout());
+        var sink = FinishBeforeDispatch(view, focused: true);
+        if (revoke == FocusAction.Cover) sink.OnResize = () => view.IsInputEnabled = false;
+        if (revoke == FocusAction.Detach) sink.OnResize = sink.Binding.Dispose;
+        if (revoke == FocusAction.Hide) sink.OnResize = () => { view.IsHidden = true; view.IsHidden = false; };
+        sink.OnInput = () => sink.Notifications.Add("input");
+        Assert.AreEqual(revoke is null, view.KeyDown(new(Windows.System.VirtualKey.Up, 0x48, true)));
+        Assert.AreEqual(revoke is null ? "\x1b[A" : "", sink.Input);
+        List<object> expected = [view.State.CellSize, view.State.GridSize];
+        if (revoke is null) expected.AddRange(new object[] { (true, ""), "input" });
+        if (revoke == FocusAction.Hide) expected.Add((true, "\x1b[I"));
+        CollectionAssert.AreEqual(expected, sink.Notifications);
+        Dispatch();
+        CollectionAssert.AreEqual(expected, sink.Notifications);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void DisposalOnFocusLossSuppressesLaterFailureEvents(bool streamFault)
+    {
+        NativeMethods.Status Measure(SurfaceHandle handle, in Viewport value, out NativeMethods.LayoutResult result)
+        {
+            if (value.WidthPx == 200) return NativeMethods.SetViewport(handle, in value, out result);
+            result = new() { GraphicsHR = unchecked((int)0x88985002) };
+            return NativeMethods.Status.RenderFailed;
+        }
+        using var view = new SurfaceController(ui.Enqueue, display, Measure) { HasFocus = true, IsWindowActive = true };
+        view.SetViewport(new(200, 100, 1, 1));
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b) { OnBlur = view.Dispose });
+        sink.Binding.Write("\x1b[?1004h"u8);
+        Dispatch();
+        view.PresentationFailed += (_, _) => Assert.Fail("Presentation failure after disposal");
+        view.Faulted += (_, _) => Assert.Fail("Stream fault after disposal");
+        if (streamFault)
+        {
+            sink.OnReply = () => throw new IOException();
+            Assert.ThrowsExactly<IOException>(() => sink.Binding.Write("\x1b[6n"u8));
+        }
+        else view.SetViewport(new(300, 100, 1, 1));
+        Dispatch();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => _ = view.State);
+        CollectionAssert.AreEqual(new[] { true, false }, sink.Focus);
+        Assert.AreEqual(0, display.ActiveLeases);
+    }
+
+    [TestMethod]
+    public void DisabledSinkStillReceivesMetadataAndCursorChangesButNeverReports()
+    {
+        using var view = new SurfaceController(ui.Enqueue, display) { IsWindowActive = true };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b) { InputMode = TerminalInputMode.Disabled });
+        sink.Binding.Write("\x1b[?1004h"u8);
+        view.SetViewport(new(200, 100, 1, 1));
+        view.HasFocus = true;
+        AssertBlockCursor(view, focused: true);
+        view.IsInputEnabled = false;
+        AssertBlockCursor(view, focused: false);
+        CollectionAssert.AreEqual(new[] { true, false }, sink.Focus);
+        CollectionAssert.AreEqual(new[] { "", "" }, sink.Reports);
+    }
+
+    public enum FocusAction { Hide, Cover, Detach, Dispose }
+
+    [TestMethod]
+    [DataRow(FocusAction.Hide)]
+    [DataRow(FocusAction.Cover)]
+    [DataRow(FocusAction.Detach)]
+    [DataRow(FocusAction.Dispose)]
+    public void ReentrantFocusCallbackCommitsEachEdgeBeforeNotifying(FocusAction action)
+    {
+        using var view = new SurfaceController(ui.Enqueue) { IsWindowActive = true };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        sink.Binding.Write("\x1b[?1004h"u8);
+        sink.OnFocus = () =>
+        {
+            switch (action)
+            {
+                case FocusAction.Hide: view.IsHidden = true; break;
+                case FocusAction.Cover: view.IsInputEnabled = false; break;
+                case FocusAction.Detach: sink.Binding.Dispose(); break;
+                case FocusAction.Dispose: view.Dispose(); break;
+            }
+        };
+        view.HasFocus = true;
+        view.HasFocus = false;
+        Dispatch();
+        if (action == FocusAction.Detach) CollectionAssert.AreEqual(new[] { "\x1b[I" }, sink.Reports);
+        else CollectionAssert.AreEqual(new[] { "\x1b[I", "\x1b[O" }, sink.Reports);
     }
 
     [TestMethod]
@@ -1160,7 +1476,7 @@ public class SurfaceControllerTests
         Assert.IsEmpty(sink.Notifications);
         controller.IsHidden = false;
         var cell = controller.State.CellSize;
-        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), true }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), (true, "") }, sink.Notifications);
         sink.Notifications.Clear();
         controller.SetViewport(new(1, 1, 2, 2));
         var scaled = controller.State.CellSize;
@@ -1168,6 +1484,24 @@ public class SurfaceControllerTests
         controller.SetViewport(new(2, 2, 2, 2));
         controller.SetViewport(new(2, 2, 2, 2));
         CollectionAssert.AreEqual(new object[] { scaled }, sink.Notifications);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void CoverDuringMeasurementReportsLossBeforeGridAndRegainAfterGrid(bool uncover)
+    {
+        using var view = new SurfaceController(ui.Enqueue) { HasFocus = true, IsWindowActive = true };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        sink.Binding.Write("\x1b[?1004h"u8);
+        sink.Notifications.Clear();
+        sink.OnMeasure = () => view.IsInputEnabled = false;
+        if (uncover) sink.OnResize = () => view.IsInputEnabled = true;
+        view.SetViewport(new(200, 100, 2, 2));
+        Dispatch();
+        List<object> expected = [view.State.CellSize, (false, "\x1b[O"), view.State.GridSize];
+        if (uncover) expected.Add((true, "\x1b[I"));
+        CollectionAssert.AreEqual(expected, sink.Notifications);
     }
 
     [TestMethod]

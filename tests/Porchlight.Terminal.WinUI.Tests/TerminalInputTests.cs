@@ -1198,6 +1198,7 @@ public partial class TerminalInputTests
         public List<(TerminalUserInputKind Kind, string Bytes)> Input { get; } = [];
         public string Bytes => string.Concat(Input.Select(x => x.Bytes));
         public string Replies = "";
+        public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report) => Assert.IsTrue(report.IsEmpty);
         public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind) => Input.Add((kind, Encoding.UTF8.GetString(bytes)));
         public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Replies += Encoding.UTF8.GetString(bytes);
     }

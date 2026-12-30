@@ -33,6 +33,7 @@
             <Button x:Name="ScrollTopButton" AutomationProperties.AutomationId="ScrollTop" Content="Top" Click="ScrollTop" />
             <Button x:Name="ScrollBottomButton" AutomationProperties.AutomationId="ScrollBottom" Content="Bottom" Click="ScrollBottom" />
             <Button x:Name="Alternate" AutomationProperties.AutomationId="Alternate" Content="Alternate" Click="ToggleAlternate" />
+            <Button AutomationProperties.AutomationId="StartKeyboardProbe" Content="Key probe" Click="StartKeyboardProbe" />
         </StackPanel>
         <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
             <Button AutomationProperties.AutomationId="Incremental" Content="Snapshot" Click="StartIncremental" />
@@ -50,6 +51,7 @@
                 <Button AutomationProperties.AutomationId="KittyDelete" Content="Delete" Click="DeleteKitty" />
                 <Button AutomationProperties.AutomationId="KittySwitch" Content="Switch view" Click="SwitchKitty" />
             </StackPanel>
+            <Button x:Name="ToggleCover" AutomationProperties.AutomationId="ToggleCover" Content="Cover" Click="ToggleCoverage" Visibility="Collapsed" />
             <TextBlock x:Name="Phase" AutomationProperties.AutomationId="Phase" VerticalAlignment="Center" />
         </StackPanel>
         <Grid Grid.Row="3" x:Name="Host" Background="#234568" />
@@ -65,6 +67,7 @@
             <StackPanel Grid.Column="1" Grid.Row="3" Orientation="Horizontal" Spacing="12">
                 <TextBlock x:Name="UserInput" AutomationProperties.AutomationId="UserInput" />
                 <TextBlock x:Name="Traffic" AutomationProperties.AutomationId="Traffic" />
+                <TextBlock x:Name="FocusTraffic" AutomationProperties.AutomationId="FocusTraffic" />
             </StackPanel>
             <TextBlock Grid.Column="2" Text="Grid" />
             <TextBlock Grid.Column="2" Grid.Row="1" Text="Cell" />

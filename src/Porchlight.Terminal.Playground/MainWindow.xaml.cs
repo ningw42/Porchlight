@@ -20,13 +20,11 @@ public sealed partial class MainWindow : Window
     private bool LiveSpecimen => !faulted && specimen is not null && view.State.Phase == TerminalPhase.Live;
     private bool CanScroll => !faulted && view.State.Phase is TerminalPhase.Live or TerminalPhase.Ended;
     private readonly Queue<byte[]> chunks = new();
-    private bool active;
     private int run;
 
     public MainWindow()
     {
         InitializeComponent();
-        Activated += (_, e) => view.IsWindowActive = active = e.WindowActivationState != WindowActivationState.Deactivated;
         Host.Loaded += (_, _) =>
         {
             var scale = Host.XamlRoot.RasterizationScale;
@@ -68,7 +66,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private enum Sample { Repaint, Appearance, Snapshot, Cold, Kitty, Shell, Probe }
+    private enum Sample { Repaint, Appearance, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe }
 
     private async void SelectSource(Sample sample)
     {
@@ -89,6 +87,7 @@ public sealed partial class MainWindow : Window
 
     private void StartShell(object sender, RoutedEventArgs args) => SelectSource(Sample.Shell);
     private void StartProbe(object sender, RoutedEventArgs args) => SelectSource(Sample.Probe);
+    private void StartKeyboardProbe(object sender, RoutedEventArgs args) => SelectSource(Sample.KeyboardProbe);
     private void StartIncremental(object sender, RoutedEventArgs args) => SelectSource(Sample.Snapshot);
     private void StartCold(object sender, RoutedEventArgs args) => SelectSource(Sample.Cold);
     private void StartSpecimen(object sender, RoutedEventArgs args) => SelectSource(Sample.Repaint);
@@ -126,15 +125,18 @@ public sealed partial class MainWindow : Window
         faulted = false;
         showRows = sample != Sample.Shell;
         FirstRow.Text = RowPreview.Text = "";
-        bool local = sample is Sample.Shell or Sample.Probe;
+        bool keyProbe = sample == Sample.KeyboardProbe;
+        bool local = keyProbe || sample is Sample.Shell or Sample.Probe;
+        ToggleCover.Visibility = keyProbe ? Visibility.Visible : Visibility.Collapsed;
+        ToggleCover.Content = "Cover";
         CloseShell.IsEnabled = local;
         ToggleHidden.IsEnabled = !local; // Do not collapse the panel during the initial measurement.
         NextChunk.IsEnabled = Release.IsEnabled = ExitAlt.IsEnabled = Alternate.IsEnabled = false;
         ToggleHidden.Content = "Hide terminal";
         bool kitty = sample == Sample.Kitty;
         KittyActions.Visibility = kitty ? Visibility.Visible : Visibility.Collapsed;
-        SnapshotActions.Visibility = kitty ? Visibility.Collapsed : Visibility.Visible;
-        view = new TerminalView { IsWindowActive = active };
+        SnapshotActions.Visibility = kitty || keyProbe ? Visibility.Collapsed : Visibility.Visible;
+        view = new TerminalView();
         if (local || sample == Sample.Repaint) view.PasteRequested += PasteFromClipboard;
         if (local)
         {
@@ -144,9 +146,12 @@ public sealed partial class MainWindow : Window
             {
                 if (closing || view != current || !current.State.IsMeasured) return;
                 current.StateChanged -= WhenMeasured;
-                (Func<string> Command, TerminalInputMode Mode) transport = sample == Sample.Probe
-                    ? (ShellCommand.Probe, TerminalInputMode.Vt)
-                    : (ShellCommand.Interactive, TerminalInputMode.Win32WhenRequested);
+                (Func<string> Command, TerminalInputMode Mode) transport = sample switch
+                {
+                    Sample.Probe => (ShellCommand.Probe, TerminalInputMode.Vt),
+                    Sample.KeyboardProbe => (ShellCommand.KeyboardProbe, TerminalInputMode.Win32WhenRequested),
+                    _ => (ShellCommand.Interactive, TerminalInputMode.Win32WhenRequested)
+                };
                 shell = current.Connect(TerminalStreamKind.Empty, (state, binding) =>
                     new LocalShellSession(state.GridSize, binding, transport.Command, transport.Mode));
                 ToggleHidden.IsEnabled = true;
@@ -179,7 +184,7 @@ public sealed partial class MainWindow : Window
         else
         {
             specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding, TerminalInputMode.Vt));
-            specimen.InputSent += RefreshTraffic;
+            specimen.TrafficChanged += RefreshTraffic;
         }
         Observe(view);
         Host.Children.Add(view);
@@ -210,7 +215,6 @@ public sealed partial class MainWindow : Window
         Host.Children.Clear();
         otherKitty = (view, specimen!, faulted);
         (view, specimen, faulted) = next;
-        view.IsWindowActive = active;
         view.IsHidden = false;
         ToggleHidden.Content = "Hide terminal";
         Host.Children.Add(view);
@@ -253,10 +257,16 @@ public sealed partial class MainWindow : Window
 
     private void RefreshTraffic()
     {
-        if (shell is not null)
+        var counters = shell?.Telemetry;
+        long keyboard = counters?.KeyboardBytes ?? specimen?.KeyboardBytes ?? 0;
+        long paste = counters?.PasteBytes ?? specimen?.PasteBytes ?? 0;
+        long replies = counters?.ReplyBytes ?? specimen?.ReplyBytes ?? 0;
+        long focus = counters?.FocusBytes ?? specimen?.FocusBytes ?? 0;
+        UserInput.Text = $"{keyboard + paste} bytes";
+        Traffic.Text = $"Keyboard {keyboard} · Paste {paste} · Replies {replies}";
+        FocusTraffic.Text = $"Focus {focus}";
+        if (shell is not null && counters is { } info)
         {
-            var info = shell.Telemetry;
-            ShowTraffic(info.KeyboardBytes, info.PasteBytes, info.ReplyBytes);
             ProtocolReplies.Text = info.LastReplyBytes == 0 ? "" : $"{info.LastReplyBytes} byte reply";
             Progress.Text = $"ConPTY {info.LastGridSize.Columns} × {info.LastGridSize.Rows} · {info.ResizeCount} resizes";
             if (shell.Completion.IsCompletedSuccessfully)
@@ -268,15 +278,15 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            ShowTraffic(specimen?.KeyboardBytes ?? 0, specimen?.PasteBytes ?? 0, specimen?.ReplyBytes ?? 0);
             ProtocolReplies.Text = specimen?.Replies.ToString().Replace("\u001b", "ESC") ?? "";
         }
     }
 
-    private void ShowTraffic(long keyboard, long paste, long replies)
+    private void ToggleCoverage(object sender, RoutedEventArgs args)
     {
-        UserInput.Text = $"{keyboard + paste} bytes";
-        Traffic.Text = $"Keyboard {keyboard} · Paste {paste} · Replies {replies}";
+        view.IsInputEnabled = !view.IsInputEnabled;
+        ToggleCover.Content = view.IsInputEnabled ? "Cover" : "Uncover";
+        Refresh();
     }
 
     private void ToggleVisibility(object sender, RoutedEventArgs args)
@@ -411,7 +421,7 @@ public sealed partial class MainWindow : Window
         RefreshTraffic();
         ScrollTopButton.IsEnabled = ScrollBottomButton.IsEnabled = CanScroll;
         ChangeFontButton.IsEnabled = PaletteButton.IsEnabled = ChangeCursorButton.IsEnabled = !faulted;
-        PasteSample.IsEnabled = !faulted && !view.IsHidden && state.Phase == TerminalPhase.Live
+        PasteSample.IsEnabled = !faulted && !view.IsHidden && view.IsInputEnabled && state.Phase == TerminalPhase.Live
             && (shell is not null || specimen?.InputMode == TerminalInputMode.Vt);
         SpecimenRun.Text = $"Run {run}";
         Phase.Text = faulted ? "Faulted" : state.Phase.ToString();

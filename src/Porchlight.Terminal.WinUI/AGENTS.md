@@ -5,7 +5,9 @@
 - Detaching the [replacement view](../../docs/adr/0001-terminal-surface.md) stops delivery, not the session. Hidden and covered views still process VT and reply, but reject user input. Hidden views cannot claim grid size.
 - Claim one source explicitly. A repaint needs a commit, a snapshot needs FINISH, and neither overrides synchronized output. Disabling terminal input still permits scrolling.
 - Keep clipboard access and paste authorization in the host. A keyboard paste belongs to one uninterrupted focus lifetime; a toolbar paste requires a live visible destination, not keyboard focus.
-- Send keyboard and paste bytes with their provenance, separately from a single contiguous reply per write. User input must not wait for synchronous reply delivery.
+- Send keyboard and paste bytes with their provenance, separately from a single contiguous reply per write. Neither input nor focus waits for reply delivery.
+- Use one effective focus for typing, cursor rendering and input lifetime. Deliver the edge and optional DECSET 1004 bytes together on the UI thread, even when typing has just become ineligible. Focus never scrolls.
+- Probe full layout text without mutating Windows dead-key state. Derive AltGr and consumed modifiers from raw probes; leave protocol decisions to the native surface, not mode snapshots.
 - Keep workers independent of XAML and UI progress. Host callbacks, presentation and teardown must run outside the stream lock so protocol replies can finish.
 
 ## Presentation
@@ -18,11 +20,12 @@
 
 ## Binding
 
-- Reserve the stream through synchronous reply delivery, but invoke the sink only after native calls return. Recheck after each cell → grid → focus notification: callbacks can detach or change layout.
+- Reserve the stream through synchronous reply delivery, but invoke the sink only after native calls return. Report focus loss immediately. On gain, recheck after each cell → grid → focus notification: callbacks can detach or change layout.
 
 ## Keyboard
 
-- Correlate characters by physical key on the UI thread. Probe the layout without changing the dead-key buffer. Drop the whole input generation on interruption, including worker reset or retirement.
+- Correlate characters by physical key on the UI thread. Preserve release eligibility across deferred repeats; drop the whole generation on interruption, including worker reset or retirement.
+- Bind activation to the loaded view’s XAML root and input island, not the host window. A missing listener or invisible host counts as inactive.
 
 ## WinUI composition
 

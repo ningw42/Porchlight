@@ -11,14 +11,13 @@ internal sealed partial class SurfaceController
     internal static void RequireUIThread(int uiThread)
     {
         if (Environment.CurrentManagedThreadId != uiThread)
-            throw new InvalidOperationException("User input requires the UI thread.");
+            throw new InvalidOperationException("Terminal view operations require the UI thread.");
     }
 
-    private bool CanPaste => !disposed && !faulted && sink is not null && !IsHidden && IsInputEnabled
-        && inputMode != TerminalInputMode.Disabled && (presentation is null || viewport is not null)
+    private bool LiveTransport => sink is not null && inputMode != TerminalInputMode.Disabled
         && surface.State.Phase == TerminalPhase.Live;
-
-    private bool CanType => CanPaste && HasFocus && IsWindowActive;
+    private bool CanPaste => CanReceiveInput && LiveTransport;
+    private bool CanType => EffectiveFocus && LiveTransport;
     private bool CanSend(long? generation) => generation is long expected
         ? expected == inputGeneration && CanType
         : CanPaste;
@@ -62,12 +61,20 @@ internal sealed partial class SurfaceController
     private TerminalInputCoordinator? Keyboard()
     {
         RequireUIThread(uiThread);
+        long generation;
         lock (gate)
         {
             if (!CanType) return null;
-            return input ??= new(this, keyboardLayout, inputGeneration, post);
+            if (focus == Focus.Reported) return CurrentKeyboard();
+            generation = inputGeneration;
         }
+        // FINISH can beat the UI dispatch. Publish layout and focus first,
+        // but never carry this keystroke across a reentrant loss and regain.
+        ReconcileViewState();
+        lock (gate) return CanSend(generation) ? CurrentKeyboard() : null;
     }
+
+    private TerminalInputCoordinator CurrentKeyboard() => input ??= new(this, keyboardLayout, inputGeneration, post);
 
     internal bool KeyDown(KeyStroke key) => Keyboard()?.KeyDown(key) ?? false;
     internal bool KeyUp(KeyStroke key) => Keyboard()?.KeyUp(key) ?? false;
