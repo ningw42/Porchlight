@@ -22,6 +22,11 @@ internal sealed unsafe partial class Win32KeyboardLayout : IKeyboardLayout
         if (Down(VirtualKey.RightControl)) mods |= RightCtrl;
         if (Down(VirtualKey.LeftMenu)) mods |= LeftAlt;
         if (Down(VirtualKey.RightMenu)) mods |= RightAlt;
+        // Synthetic input can set only the aggregate key. Never infer an
+        // extra left side from the aggregate that accompanies a right key.
+        if ((mods & (LeftShift | RightShift)) == 0 && Down(VirtualKey.Shift)) mods |= LeftShift;
+        if ((mods & (LeftCtrl | RightCtrl)) == 0 && Down(VirtualKey.Control)) mods |= LeftCtrl;
+        if ((mods & (LeftAlt | RightAlt)) == 0 && Down(VirtualKey.Menu)) mods |= LeftAlt;
         if (Down(VirtualKey.LeftWindows)) mods |= LeftSuper;
         if (Down(VirtualKey.RightWindows)) mods |= RightSuper;
         if ((state[(int)VirtualKey.CapitalLock] & 1) != 0) mods |= CapsLock;
@@ -58,7 +63,7 @@ internal sealed unsafe partial class Win32KeyboardLayout : IKeyboardLayout
         }
         var shiftOnly = Translate(subset);
         var altGrNoShift = mods.HasAltGrChord() ? Translate(state) : new LayoutProbeText("");
-        return new(scanCode, extended, mods, plain, shiftOnly, noShift, actual, altGrNoShift, actual.Win32Char);
+        return new(scanCode, extended, mods, plain, shiftOnly, noShift, actual, altGrNoShift);
 
         LayoutProbeText Translate(byte* keys)
         {

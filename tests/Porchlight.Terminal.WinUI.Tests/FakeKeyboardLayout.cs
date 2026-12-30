@@ -13,9 +13,8 @@ internal sealed class FakeKeyboardLayout : IKeyboardLayout
     internal void Set(VirtualKey key, string plain, string shiftOnly, string actual,
         string? noShift = null, string altGrNoShift = "", bool dead = false)
     {
-        var text = new LayoutProbeText(actual, dead);
         probes[key] = new(0, false, default, new(plain), new(shiftOnly), new(noShift ?? plain),
-            text, new(altGrNoShift), text.Win32Char);
+            new(actual, dead), new(altGrNoShift));
     }
 
     public KeyboardState ReadModifiers() => State;
@@ -35,7 +34,6 @@ internal sealed class FakeKeyboardLayout : IKeyboardLayout
         };
         bool shift = (State & (KeyboardState.LeftShift | KeyboardState.RightShift)) != 0;
         string shifted = !shift ? plain : key == VirtualKey.Number1 ? "!" : plain.ToUpperInvariant();
-        var actual = new LayoutProbeText(shifted);
-        return new(scanCode, extended, State, new(plain), new(shifted), new(plain), actual, new(""), actual.Win32Char);
+        return new(scanCode, extended, State, new(plain), new(shifted), new(plain), new(shifted), new(""));
     }
 }

@@ -65,7 +65,7 @@ internal sealed partial class SurfaceController
         lock (gate)
         {
             if (!CanType) return null;
-            return input ??= new(this, keyboardLayout, inputGeneration);
+            return input ??= new(this, keyboardLayout, inputGeneration, post);
         }
     }
 

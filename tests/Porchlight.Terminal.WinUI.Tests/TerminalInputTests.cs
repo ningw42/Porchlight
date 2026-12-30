@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Windows.System;
@@ -5,7 +6,7 @@ using Windows.System;
 namespace Porchlight.Terminal.WinUI.Tests;
 
 [TestClass]
-public class TerminalInputTests
+public partial class TerminalInputTests
 {
     [TestMethod]
     public void ToolbarPasteRequiresALiveVisibleDestinationButNotKeyboardFocus()
@@ -194,12 +195,18 @@ public class TerminalInputTests
         using var view = Open(out var sink, TerminalInputMode.Win32WhenRequested);
         sink.Binding.Write(Encoding.ASCII.GetBytes(modes));
         layout.State = KeyboardState.LeftAlt;
+        KeyStroke alt = new(VirtualKey.Menu, 0x38);
+        view.KeyDown(alt);
+        sink.Input.Clear();
         KeyStroke one = new(VirtualKey.NumberPad1, 0x4f);
         Assert.IsTrue(view.KeyDown(one));
         view.KeyUp(one);
-        layout.State = 0;
-        view.CharacterReceived('A', (byte)scan);
         Assert.AreEqual(expected, sink.Bytes);
+        layout.State = 0;
+        view.KeyUp(alt);
+        sink.Input.Clear();
+        view.CharacterReceived('A', (byte)scan);
+        Assert.IsEmpty(sink.Input);
     }
 
     [TestMethod]
@@ -239,6 +246,22 @@ public class TerminalInputTests
         Assert.IsTrue(view.KeyUp(a));
         Assert.IsFalse(view.CharacterReceived('A', 0x1e));
         Assert.AreEqual(down + repeat + repeat + repeat + up, sink.Bytes);
+    }
+
+    [TestMethod]
+    [DataRow("\x1b[>10u", "\x1b[97u\x1b[97;1:3u")]
+    [DataRow("\x1b[?8l\x1b[>10u", "\x1b[97u\x1b[97;1:3u")]
+    [DataRow("\x1b[?8l\x1b[?9001h", "\x1b[65;30;97;1;0;1_\x1b[65;30;97;0;0;1_")]
+    public void RepeatBeforeTheFirstCharacterPreservesThePressAndRelease(string modes, string expected)
+    {
+        using var view = Open(out var sink, TerminalInputMode.Win32WhenRequested);
+        sink.Binding.Write(Encoding.ASCII.GetBytes(modes));
+        KeyStroke a = new(VirtualKey.A, 0x1e);
+        Assert.IsFalse(view.KeyDown(a));
+        Assert.IsFalse(view.KeyDown(a with { WasDown = true }));
+        view.CharacterReceived('a', 0x1e);
+        view.KeyUp(a);
+        Assert.AreEqual(expected, sink.Bytes);
     }
 
     [TestMethod]
@@ -369,6 +392,29 @@ public class TerminalInputTests
         Assert.IsTrue(view.KeyDown(new(VirtualKey.Q, 0x10)));
         Assert.AreEqual("\x1b[65;30;1;1;9;1_\x1b[81;16;64;1;9;1_\x1b[81;16;64;1;5;1_", sink.Bytes);
     }
+
+    [LibraryImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int SetKeyboardState(ReadOnlySpan<byte> state);
+
+    [TestMethod]
+    public Task Win32PreservesUnsidedModifiersWithoutLosingRightSides() => Task.Factory.StartNew(() =>
+    {
+        // SetKeyboardState affects only this disposable thread's input queue.
+        // No window, injected keystrokes, physical keyboard or US layout needed.
+        using var view = new SurfaceController(_ => { }) { HasFocus = true, IsWindowActive = true };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new ModeSink(b, () => TerminalInputMode.Win32WhenRequested));
+        sink.Binding.Write("\x1b[?9001h"u8);
+        KeyStroke up = new(VirtualKey.Up, 0x48, true);
+        var state = new byte[256];
+        state[(int)VirtualKey.Shift] = state[(int)VirtualKey.Control] = state[(int)VirtualKey.Menu] = 0x80;
+        Assert.AreNotEqual(0, SetKeyboardState(state));
+        view.KeyDown(up);
+        state[(int)VirtualKey.RightShift] = state[(int)VirtualKey.RightControl] = state[(int)VirtualKey.RightMenu] = 0x80;
+        Assert.AreNotEqual(0, SetKeyboardState(state));
+        view.KeyUp(up);
+        Assert.AreEqual("\x1b[38;72;0;1;282;1_\x1b[38;72;0;0;277;1_", sink.Bytes);
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     [TestMethod]
     public void Win32PreservesControlUnitsAndSamplesSidesAndLocksAgainOnRelease()
@@ -514,6 +560,62 @@ public class TerminalInputTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void CtrlAltDeadKeyCommandsDoNotStartComposition(bool extraCtrl)
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("\x1b[>8u"u8);
+        layout.State = extraCtrl ? KeyboardState.LeftCtrl | KeyboardState.RightCtrl | KeyboardState.RightAlt
+            : KeyboardState.LeftCtrl | KeyboardState.LeftAlt;
+        KeyStroke quote = new(FakeKeyboardLayout.OemQuote, 0x28);
+        Assert.IsTrue(view.KeyDown(quote));
+        view.KeyUp(quote);
+        TypeAltGrQ(view);
+        Assert.AreEqual("\x1b[39;7u\x1b[113;7u", sink.Bytes);
+    }
+
+    private void TypeAltGrQ(SurfaceController view)
+    {
+        layout.State = KeyboardState.LeftCtrl | KeyboardState.RightAlt;
+        layout.Set(VirtualKey.Q, "q", "q", "@", altGrNoShift: "@");
+        Assert.IsFalse(view.KeyDown(new(VirtualKey.Q, 0x10)));
+        view.CharacterReceived('@', 0x10);
+    }
+
+    [TestMethod]
+    [DataRow(FakeKeyboardLayout.OemQuote, 0x28)]
+    [DataRow(VirtualKey.Enter, 0x1c)]
+    [DataRow(VirtualKey.Back, 0x0e)]
+    [DataRow(VirtualKey.Tab, 0x0f)]
+    [DataRow(VirtualKey.Escape, 1)]
+    [DataRow(VirtualKey.A, 0x1e)]
+    public void FlushingOrCancellingAnAccentDoesNotConsumeLaterAltGrText(VirtualKey key, int scan)
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("\x1b[>8u"u8);
+        KeyStroke quote = new(FakeKeyboardLayout.OemQuote, 0x28);
+        Assert.IsFalse(view.KeyDown(quote));
+        if (key == FakeKeyboardLayout.OemQuote)
+        {
+            Assert.IsFalse(view.KeyDown(quote with { WasDown = true }));
+            view.CharacterReceived('\'', 0x28);
+            view.KeyUp(quote);
+        }
+        else
+        {
+            view.KeyUp(quote);
+            if (key == VirtualKey.A) layout.State = KeyboardState.LeftCtrl;
+            KeyStroke command = new(key, (byte)scan);
+            Assert.IsTrue(view.KeyDown(command));
+            view.KeyUp(command);
+        }
+        sink.Input.Clear();
+        TypeAltGrQ(view);
+        Assert.AreEqual("\x1b[113;7u", sink.Bytes);
+    }
+
+    [TestMethod]
     public void OnlyACharacterCommitConsumesThePendingAccent()
     {
         using var view = Open(out var sink);
@@ -530,6 +632,21 @@ public class TerminalInputTests
     }
 
     [TestMethod]
+    public void KittyCommandAlternatesExcludeControlsAndUnpairedSurrogates()
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("\x1b[>31u"u8);
+        layout.State = KeyboardState.LeftCtrl | KeyboardState.LeftShift;
+        layout.Set(VirtualKey.Number1, "1", "\u0001!\u007f", "");
+        layout.Set(VirtualKey.A, "ф", "\ud800Ф\udc00", "\u0001");
+        layout.Set(VirtualKey.B, "b", "\u0001🙂\u0085", "\u0002");
+        view.KeyDown(new(VirtualKey.Number1, 2));
+        view.KeyDown(new(VirtualKey.A, 0x1e));
+        view.KeyDown(new(VirtualKey.B, 0x30));
+        Assert.AreEqual("\x1b[49:33;6u\x1b[1092:1060:97;6u\x1b[98:128578;6u", sink.Bytes);
+    }
+
+    [TestMethod]
     public void MultiCharacterProbesFindPrintableScalarsAfterControls()
     {
         using var view = Open(out var sink);
@@ -541,6 +658,33 @@ public class TerminalInputTests
         layout.State = KeyboardState.LeftCtrl | KeyboardState.RightAlt;
         layout.Set(VirtualKey.Q, "q", "q", "\u0001@", altGrNoShift: "\u0001@");
         Assert.IsFalse(view.KeyDown(new(VirtualKey.Q, 0x10)));
+    }
+
+    [TestMethod]
+    [DataRow(false, false)] // No observed Alt key lifecycle.
+    [DataRow(true, false)]  // Alt is still down.
+    [DataRow(true, true)]   // No companion arrived before the next dispatch.
+    public void EncodedAltNumberDoesNotSwallowStandaloneText(bool trackAlt, bool releaseAlt)
+    {
+        var ui = new Queue<Action>();
+        using var view = new SurfaceController(ui.Enqueue, keyboardLayout: layout) { HasFocus = true, IsWindowActive = true };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        sink.Binding.Write("\x1b[>3u"u8);
+        layout.State = KeyboardState.LeftAlt;
+        KeyStroke alt = new(VirtualKey.Menu, 0x38);
+        if (trackAlt) view.KeyDown(alt);
+        KeyStroke zero = new(VirtualKey.NumberPad0, 0x52);
+        view.KeyDown(zero);
+        view.KeyUp(zero);
+        if (!trackAlt || releaseAlt) layout.State = 0;
+        if (releaseAlt)
+        {
+            view.KeyUp(alt);
+            while (ui.TryDequeue(out var dispatch)) dispatch();
+        }
+        sink.Input.Clear();
+        view.CharacterReceived('界', 0);
+        Assert.AreEqual("界", sink.Bytes);
     }
 
     [TestMethod]

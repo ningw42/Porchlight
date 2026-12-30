@@ -9,13 +9,16 @@ public class LocalShellSessionTests
     private static readonly TerminalGridSize Grid = new(24, 80);
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
+    private static LocalShellSession StartProbe(ScriptedPseudoConsole console, ITerminalViewBinding? output = null)
+        => new(Grid, output ?? new Output(), ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task ReapFailureIsVisibleEvenAfterAnEarlierStreamFault(bool overflow)
     {
         var console = new ScriptedPseudoConsole { FailReap = true };
-        var session = new LocalShellSession(Grid, new Output(), ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console);
         session.SendUserInput("x"u8, TerminalUserInputKind.Keyboard);
         await console.Writing.Task.WaitAsync(Limit);
         if (overflow) session.SendUserInput(new byte[2 * 1024 * 1024], TerminalUserInputKind.Paste);
@@ -70,7 +73,7 @@ public class LocalShellSessionTests
     public async Task StopAndFaultCancelStdinWithoutWaitingForAnInFlightResize(bool overflow)
     {
         var console = new ScriptedPseudoConsole();
-        await using var session = new LocalShellSession(Grid, new Output(), ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        await using var session = StartProbe(console);
         session.SendUserInput("blocked"u8, TerminalUserInputKind.Keyboard);
         await console.Writing.Task.WaitAsync(Limit);
         session.SendUserInput("queued"u8, TerminalUserInputKind.Paste);
@@ -93,7 +96,7 @@ public class LocalShellSessionTests
     public async Task TooManySmallRecordsFaultWithoutThrowingOnTheUiThread()
     {
         var console = new ScriptedPseudoConsole();
-        var session = new LocalShellSession(Grid, new Output(), ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console);
         session.SendUserInput("x"u8, TerminalUserInputKind.Keyboard);
         await console.Writing.Task.WaitAsync(Limit);
         for (int i = 0; i < 4096; i++) session.SendUserInput("x"u8, TerminalUserInputKind.Keyboard);
@@ -108,7 +111,7 @@ public class LocalShellSessionTests
     {
         var console = new ScriptedPseudoConsole { HoldClose = true };
         var output = new Output();
-        var session = new LocalShellSession(Grid, output, ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console, output);
         console.Exit(23);
         Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 23), await session.Completion.WaitAsync(Limit));
         Assert.IsTrue(console.Terminated && console.Drained && output.Received);
@@ -124,7 +127,7 @@ public class LocalShellSessionTests
     {
         var output = new Output(fault);
         var console = new ScriptedPseudoConsole { Fault = fault };
-        var session = new LocalShellSession(Grid, output, ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console, output);
         console.Output("text"u8);
         console.Writable.TrySetResult();
         session.SendUserInput("abc"u8, TerminalUserInputKind.Keyboard);
@@ -144,7 +147,7 @@ public class LocalShellSessionTests
     {
         var output = new Output();
         var console = new ScriptedPseudoConsole();
-        var session = new LocalShellSession(Grid, output, ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console, output);
         session.SendUserInput(new byte[2 * 1024 * 1024], TerminalUserInputKind.Paste);
         await console.Writing.Task.WaitAsync(Limit);
         Assert.Throws<IOException>(() => session.SendProtocolReply("reply"u8));
@@ -159,7 +162,7 @@ public class LocalShellSessionTests
     public async Task ResizesDuringStartupAndDraggingCoalesceAndCloseWaitsForResize()
     {
         var console = new ScriptedPseudoConsole { HoldStartup = true };
-        var session = new LocalShellSession(Grid, new Output(), ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console);
         session.OnGridResized(new(29, 90));
         session.OnGridResized(new(30, 90));
         console.Starting.TrySetResult();
@@ -196,7 +199,7 @@ public class LocalShellSessionTests
     {
         var output = new Output();
         var console = new ScriptedPseudoConsole();
-        var session = new LocalShellSession(Grid, output, ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console, output);
         session.SendUserInput("x"u8, TerminalUserInputKind.Keyboard);
         await console.Writing.Task.WaitAsync(Limit);
         var stopping = session.DisposeAsync();
@@ -238,7 +241,7 @@ public class LocalShellSessionTests
     {
         var console = new ScriptedPseudoConsole { HoldClose = true };
         var output = new Output();
-        var session = new LocalShellSession(Grid, output, ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console, output);
         console.Exit(23);
         await console.Closing.Task.WaitAsync(Limit);
         await session.DisposeAsync().AsTask().WaitAsync(Limit);
@@ -252,7 +255,7 @@ public class LocalShellSessionTests
     {
         var output = new Output();
         var console = new ScriptedPseudoConsole { Fault = ShellFault.BrokenPipe };
-        var session = new LocalShellSession(Grid, output, ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console, output);
         session.SendUserInput("abc"u8, TerminalUserInputKind.Keyboard);
         await console.Writing.Task.WaitAsync(Limit);
         console.Exit(23);
@@ -266,7 +269,7 @@ public class LocalShellSessionTests
     {
         var output = new Output();
         var console = new ScriptedPseudoConsole();
-        var session = new LocalShellSession(Grid, output, ShellCommand.Probe, TerminalInputMode.Vt, () => console);
+        var session = StartProbe(console, output);
         console.Exit(0);
         await session.Completion.WaitAsync(Limit);
         await session.DisposeAsync();

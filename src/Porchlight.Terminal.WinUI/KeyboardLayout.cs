@@ -40,19 +40,37 @@ internal readonly record struct LayoutProbeText(string Text, bool IsDeadKey = fa
 {
     internal ushort Win32Char => IsDeadKey || string.IsNullOrEmpty(Text) ? (ushort)0 : Text[0];
 
+    private bool TryPrintable(int index, out Rune rune) =>
+        Rune.TryGetRuneAt(Text, index, out rune) && !Rune.IsControl(rune);
+
     internal uint FirstPrintableScalar()
     {
         for (int i = 0; i < Text.AsSpan().Length; i++)
-            if (Rune.TryGetRuneAt(Text, i, out var rune) && !Rune.IsControl(rune)) return (uint)rune.Value;
+            if (TryPrintable(i, out var rune)) return (uint)rune.Value;
         return 0;
+    }
+
+    internal ReadOnlySpan<byte> PrintableUtf8()
+    {
+        if (string.IsNullOrEmpty(Text)) return [];
+        var bytes = new byte[Encoding.UTF8.GetMaxByteCount(Text.Length)];
+        int written = 0;
+        for (int i = 0; i < Text.Length; i++)
+        {
+            if (!TryPrintable(i, out var rune)) continue;
+            written += rune.EncodeToUtf8(bytes.AsSpan(written));
+            i += rune.Utf16SequenceLength - 1;
+        }
+        return bytes.AsSpan(0, written);
     }
 }
 
 internal readonly record struct LayoutProbe(
     byte ScanCode, bool Extended, KeyboardState State,
     LayoutProbeText Plain, LayoutProbeText ShiftOnly, LayoutProbeText NoShift,
-    LayoutProbeText Actual, LayoutProbeText AltGrNoShift, ushort Win32Char)
+    LayoutProbeText Actual, LayoutProbeText AltGrNoShift)
 {
+    internal ushort Win32Char => Actual.Win32Char;
     internal KeyStroke Resolve(KeyStroke stroke) => stroke with { ScanCode = ScanCode, Extended = Extended };
 }
 
