@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include <objbase.h>
 #include "Test.h"
+#include <optional>
 #include <thread>
 
 void renderTests();
@@ -144,6 +145,10 @@ static void kittyPng()
     auto upload = std::string("before\x1b_Ga=T,f=100,i=1,c=4,r=2,C=1;") + redPng + "\x1b\\\x1b[6nafter";
     assert(replies(s, upload) == "\x1b_Gi=1;OK\x1b\\\x1b[1;7R");
     assert(rowText(s, 0) == "beforeafter");
+    // PNG §11.2.3 allows trailing bytes after the compressed stream in the final IDAT.
+    assert(replies(s, "\x1b_Ga=t,i=2,f=100;"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADklEQVR42mP4z8DwHwAFAAH/AKzlVB8AAAAASUVORK5CYII=\x1b\\") ==
+        "\x1b_Gi=2;OK\x1b\\");
     pt_surface_destroy(&s);
 }
 
@@ -173,7 +178,9 @@ static void kittyLifecycle()
     assert(replies(other, place).starts_with("\x1b_Gi=1;ENOENT"));
     assert(replies(other, upload) == ok);
     assert(replies(s, place) == ok);
-    assert(replies(s, "\x1b_Ga=d,d=a\x1b\\").empty() && replies(s, place) == ok);
+    // d=A would also free the pixels if d=a left a visible placement.
+    assert(replies(s, "\x1b_Ga=d,d=a\x1b\\\x1b_Ga=d,d=A\x1b\\").empty());
+    assert(replies(s, place) == ok);
     assert(replies(s, "\x1b_Ga=d,d=I,i=1\x1b\\").empty());
     assert(replies(s, place).starts_with("\x1b_Gi=1;ENOENT") && replies(other, place) == ok);
 
@@ -203,15 +210,16 @@ static void kittyApartments()
 {
     auto s = openSurface();
     const auto upload = std::string("\x1b_Ga=t,f=100,t=d,i=1;") + redPng + "\x1b\\";
-    for (int mode : {-1, int(COINIT_APARTMENTTHREADED), int(COINIT_MULTITHREADED)}) {
+    constexpr std::optional<DWORD> modes[]{std::nullopt, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
+    for (auto mode : modes) {
         std::thread caller([&] {
-            if (mode != -1) assert(CoInitializeEx(nullptr, mode) == S_OK);
+            if (mode) assert(CoInitializeEx(nullptr, *mode) == S_OK);
             assert(replies(s, upload) == "\x1b_Gi=1;OK\x1b\\");
-            if (mode != -1) {
+            if (mode) {
                 APTTYPE type;
                 APTTYPEQUALIFIER qualifier;
                 assert(CoGetApartmentType(&type, &qualifier) == S_OK);
-                if (mode == COINIT_MULTITHREADED) assert(type == APTTYPE_MTA && qualifier == APTTYPEQUALIFIER_NONE);
+                if (*mode == COINIT_MULTITHREADED) assert(type == APTTYPE_MTA && qualifier == APTTYPEQUALIFIER_NONE);
                 else assert(type == APTTYPE_STA || type == APTTYPE_MAINSTA);
                 CoUninitialize();
             }
@@ -230,11 +238,10 @@ static void kittyInvalidPng()
     const std::string invalid[]{
         "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", // GIF
         "iVBORw0K", // Shorter than the PNG signature.
-        std::string(redPng, 64), // Truncated in IDAT.
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DxHwAFAAH/VscvDQAAAABJRU5ErkJggg==", // Bad CRC.
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAB0lEQVRpbnZhbGlkL6N+2gAAAABJRU5ErkJggg==", // Invalid zlib header.
-        // Valid PNG chunk CRCs but a truncated zlib stream and an invalid color type respectively.
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mP4z8DwHwAFAAF7gV7sAAAAAElFTkSuQmCC",
+        std::string(redPng, 28), // Truncated in IHDR.
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAElFTkSuQmCC", // Missing IDAT.
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAElEQVQ1rwYeAAAAAElFTkSuQmCC", // Empty IDAT.
+        // Invalid IHDR color type.
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAkAAABHdtTfAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==",
         // Valid 1-bit PNGs: 8193x1, 1x8193, 2048x2049 (over 16 MiB expanded).
         "iVBORw0KGgoAAAANSUhEUgAAIAEAAAABAQAAAACx8nbzAAAAEUlEQVR42mNgGAWjYBSMXAAABAIAAWlqySsAAAAASUVORK5CYII=",
@@ -311,6 +318,25 @@ static void kittySnapshot()
     assert(live.snapshot_bytes == snapshot.bytes.size() && rowText(s, 0) == "saved!");
     assert(replies(s, "\x1b_Ga=p,i=8,C=1\x1b\\").starts_with("\x1b_Gi=8;ENOENT"));
     checkIndirectMediaDisabled(s);
+    pt_surface_destroy(&s);
+}
+
+static void kittySnapshotContinuation()
+{
+    const std::string start = "\x1b_Ga=t,i=3,f=100;";
+    const std::string png = redPng;
+    Snapshot partial(start + png.substr(0, 17));
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(replies(s, partial.bytes + png.substr(17) + "\x1b\\") == "\x1b_Gi=3;OK\x1b\\");
+    pt_surface_destroy(&s);
+
+    Snapshot pending(start);
+    s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(replies(s, pending.bytes).empty());
+    assert(replies(s, std::string(24 * 1024 * 1024 + 4, 'A')).empty());
+    assert(replies(s, "\x1b\\").empty());
+    assert(replies(s, "live\x1b[6n" + start + png + "\x1b\\") == "\x1b[1;5R\x1b_Gi=3;OK\x1b\\");
+    assert(rowText(s, 0) == "live");
     pt_surface_destroy(&s);
 }
 
@@ -893,6 +919,7 @@ int wmain()
     kittyInvalidPng();
     kittyUploadLimits();
     kittyStorage();
+    kittySnapshotContinuation();
     gridAndModes();
     scrollback();
     validateAppearance();

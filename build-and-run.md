@@ -51,7 +51,7 @@ $exe = Join-Path $dir 'Porchlight.Terminal.Playground.exe'
 & $exe
 ```
 
-The first build per target downloads [libghostty-vt 1.1.0](https://release.files.ghostty.org/libghostty-vt/1.1.0/SHA256SUMS) and [zlib 1.4](https://github.com/madler/zlib/releases/download/v1.4/zlib14.zip), verifies their SHA-256 hashes and caches them under `src/Porchlight.Terminal/obj/<Platform>`. To supply the archives offline, add `-p:GhosttyArchive=C:\cache\ghostty-vt-1.1.0-x86_64-windows-gnu.zip -p:ZlibArchive=C:\cache\zlib14.zip` (use `aarch64` instead of `x86_64` for ARM64). The digest check still applies; NuGet packages must also be available. Use the same platform override on build and the directory query when cross-compiling. See [terminal checks](tests/TESTING.md#terminal-foundation) for tests and automated replay.
+The first build per target downloads [libghostty-vt 1.1.0](https://release.files.ghostty.org/libghostty-vt/1.1.0/SHA256SUMS), verifies SHA-256 and caches it under `src/Porchlight.Terminal/obj/<Platform>`. To supply the archive offline, add `-p:GhosttyArchive=C:\cache\ghostty-vt-1.1.0-x86_64-windows-gnu.zip` (use `aarch64` instead of `x86_64` for ARM64). The digest check still applies; NuGet packages must also be available. Use the same platform override on build and the directory query when cross-compiling. See [terminal checks](tests/TESTING.md#terminal-foundation) for tests and automated replay.
 
 ## Choose a local core and terminal
 

@@ -312,13 +312,7 @@ static void measurementFailure()
     s = openSurface(&config);
     auto initial = stateOf(s);
     assert(!initial.measured && !initial.cell_width_px && !initial.cell_height_px && initial.cols == 10 && initial.rows == 3);
-    auto reply = [&] {
-        pt_write_result result;
-        uint8_t bytes[16];
-        assert(write(s, "\rX\x1b[6n", &result, bytes, sizeof bytes) == PT_OK);
-        assert(std::string_view(reinterpret_cast<char*>(bytes), result.reply_len) == "\x1b[1;2R");
-    };
-    reply();
+    assert(replies(s, "\rX\x1b[6n") == "\x1b[1;2R");
     pt_target* target;
     pt_frame frame;
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
@@ -343,7 +337,7 @@ static void measurementFailure()
     assert(pt_surface_set_viewport(s, &vp, &layout) == PT_RENDER_FAILED);
     assert(!layout.changed && layout.graphics_hr == collectionFailure && stateOf(s).revision == frame.state.revision);
     assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_OK && readPixels(target, frame) == before);
-    reply();
+    assert(replies(s, "\rX\x1b[6n") == "\x1b[1;2R");
     collectionFailure = S_OK;
     assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && !layout.graphics_hr);
     assert(stateOf(s).cell_height_px > frame.state.cell_height_px && stateOf(s).cell_width_px == frame.state.cell_width_px);

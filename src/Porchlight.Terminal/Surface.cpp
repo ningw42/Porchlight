@@ -486,9 +486,8 @@ struct pt_surface {
     }
 };
 
-void restoreSnapshot(pt_surface& surface, DecodedSnapshot& snapshot)
+void publishCheckpoints(pt_surface& surface, DecodedSnapshot& snapshot)
 {
-    snapshot.ready();
     do {
         surface.publishCheckpoint(snapshot);
     } while (snapshot.next());
@@ -502,7 +501,6 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
         std::lock_guard lock(mutex);
         if (state.phase == PT_PHASE_CANCELLED) throw PT_CANCELLED;
         if (!snapshot.formatter) {
-            images::configure(snapshot.terminal);
             installHostOptions(snapshot.terminal, snapshot.formatter);
             source.formatter = snapshot.formatter;
             // Set pixel dimensions without changing the encoded grid. WRITE_PTY
