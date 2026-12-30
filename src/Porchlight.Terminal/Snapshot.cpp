@@ -1,8 +1,10 @@
 #include "Snapshot.h"
+#include "Images.h"
 #include <algorithm>
 
 void DecodedSnapshot::ready()
 {
+    images::configure(decoder);
     check(ghostty_snapshot_decoder_ready(decoder, &terminal));
     offset = get<size_t>(GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET);
 }

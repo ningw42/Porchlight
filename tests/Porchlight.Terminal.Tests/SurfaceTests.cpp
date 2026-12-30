@@ -1,4 +1,7 @@
+#define NOMINMAX
+#include <objbase.h>
 #include "Test.h"
+#include <thread>
 
 void renderTests();
 
@@ -132,6 +135,200 @@ static void orderedReplies()
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
     assert(pt_target_draw(target, s, 0, &frame) == PT_FAULTED);
     pt_target_destroy(&target);
+    pt_surface_destroy(&s);
+}
+
+static void kittyPng()
+{
+    auto s = openSurface();
+    auto upload = std::string("before\x1b_Ga=T,f=100,i=1,c=4,r=2,C=1;") + redPng + "\x1b\\\x1b[6nafter";
+    assert(replies(s, upload) == "\x1b_Gi=1;OK\x1b\\\x1b[1;7R");
+    assert(rowText(s, 0) == "beforeafter");
+    pt_surface_destroy(&s);
+}
+
+static void kittyMultipart()
+{
+    auto s = openSurface();
+    std::string png = redPng;
+    const auto upload = "\x1b_Ga=t,t=d,f=100,i=1,m=1;" + png.substr(0, 32) + "\x1b\\" +
+        "\x1b_Gm=1;" + png.substr(32, 32) + "\x1b\\\x1b_Gm=0;" + png.substr(64) + "\x1b\\";
+    // Transport boundaries need not line up with APC, header, base64 or ST.
+    std::string response;
+    for (char c : upload) response += replies(s, {&c, 1});
+    assert(response == "\x1b_Gi=1;OK\x1b\\" && replies(s, "\x1b[6n") == "\x1b[1;1R");
+    assert(replies(s, "\x1b_Ga=p,i=1,C=1\x1b\\") == "\x1b_Gi=1;OK\x1b\\");
+    assert(rowText(s, 0).empty());
+    pt_surface_destroy(&s);
+}
+
+static void kittyLifecycle()
+{
+    auto s = openSurface();
+    auto other = openSurface();
+    const std::string upload = std::string("\x1b_Ga=t,i=1,f=100;") + redPng + "\x1b\\";
+    constexpr auto place = "\x1b_Ga=p,i=1,C=1\x1b\\";
+    constexpr auto ok = "\x1b_Gi=1;OK\x1b\\";
+    assert(replies(s, upload) == ok);
+    assert(replies(other, place).starts_with("\x1b_Gi=1;ENOENT"));
+    assert(replies(other, upload) == ok);
+    assert(replies(s, place) == ok);
+    assert(replies(s, "\x1b_Ga=d,d=a\x1b\\").empty() && replies(s, place) == ok);
+    assert(replies(s, "\x1b_Ga=d,d=I,i=1\x1b\\").empty());
+    assert(replies(s, place).starts_with("\x1b_Gi=1;ENOENT") && replies(other, place) == ok);
+
+    // Observe replacement by its intrinsic height: a 1x60 PNG spans three 20px rows.
+    pt_changed_flags changed;
+    assert(pt_surface_resize(other, 80, 30, 10, 20, &changed) == PT_OK);
+    assert(replies(other, "\x1b_Ga=t,i=1,f=100;"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAA8AQAAAACPiu1XAAAADElEQVR42mNgGBgAAAB4AAE1M26kAAAAAElFTkSuQmCC\x1b\\") == ok);
+    assert(replies(other, "\x1b_Ga=p,i=1\x1b\\\x1b[6n") == "\x1b_Gi=1;OK\x1b\\\x1b[3;2R");
+    assert(replies(other, "\x1b_Ga=d,d=A\x1b\\").empty());
+    assert(replies(other, place).starts_with("\x1b_Gi=1;ENOENT"));
+    pt_surface_destroy(&other);
+    pt_surface_destroy(&s);
+}
+
+static void kittyQuietReplies()
+{
+    auto s = openSurface();
+    const auto upload = std::string(",f=100,i=1;") + redPng + "\x1b\\";
+    auto result = replies(s, "\x1b[6n\x1b_Ga=t,q=0" + upload + "\x1b[6n\x1b_Ga=t,q=1" + upload +
+        "\x1b_Ga=p,i=2,q=1\x1b\\\x1b[6n\x1b_Ga=t,q=2" + upload + "\x1b_Ga=p,i=2,q=2\x1b\\\x1b[6n");
+    assert(result == "\x1b[1;1R\x1b_Gi=1;OK\x1b\\\x1b[1;1R\x1b_Gi=2;ENOENT: image not found\x1b\\\x1b[1;1R\x1b[1;1R");
+    pt_surface_destroy(&s);
+}
+
+static void kittyApartments()
+{
+    auto s = openSurface();
+    const auto upload = std::string("\x1b_Ga=t,f=100,t=d,i=1;") + redPng + "\x1b\\";
+    for (int mode : {-1, int(COINIT_APARTMENTTHREADED), int(COINIT_MULTITHREADED)}) {
+        std::thread caller([&] {
+            if (mode != -1) assert(CoInitializeEx(nullptr, mode) == S_OK);
+            assert(replies(s, upload) == "\x1b_Gi=1;OK\x1b\\");
+            if (mode != -1) {
+                APTTYPE type;
+                APTTYPEQUALIFIER qualifier;
+                assert(CoGetApartmentType(&type, &qualifier) == S_OK);
+                if (mode == COINIT_MULTITHREADED) assert(type == APTTYPE_MTA && qualifier == APTTYPEQUALIFIER_NONE);
+                else assert(type == APTTYPE_STA || type == APTTYPE_MAINSTA);
+                CoUninitialize();
+            }
+            // A leaked initialization would return S_FALSE or RPC_E_CHANGED_MODE.
+            assert(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED) == S_OK);
+            CoUninitialize();
+        });
+        caller.join();
+    }
+    pt_surface_destroy(&s);
+}
+
+static void kittyInvalidPng()
+{
+    auto s = openSurface();
+    const std::string invalid[]{
+        "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", // GIF
+        "iVBORw0K", // Shorter than the PNG signature.
+        std::string(redPng, 64), // Truncated in IDAT.
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DxHwAFAAH/VscvDQAAAABJRU5ErkJggg==", // Bad CRC.
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAB0lEQVRpbnZhbGlkL6N+2gAAAABJRU5ErkJggg==", // Invalid zlib header.
+        // Valid PNG chunk CRCs but a truncated zlib stream and an invalid color type respectively.
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mP4z8DwHwAFAAF7gV7sAAAAAElFTkSuQmCC",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAkAAABHdtTfAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==",
+        // Valid 1-bit PNGs: 8193x1, 1x8193, 2048x2049 (over 16 MiB expanded).
+        "iVBORw0KGgoAAAANSUhEUgAAIAEAAAABAQAAAACx8nbzAAAAEUlEQVR42mNgGAWjYBSMXAAABAIAAWlqySsAAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAACABAQAAAAD408C4AAAAJ0lEQVR42u3BMQEAAADCoPVPbQwfoAAA"
+        "AAAAAAAAAAAAAAAAAIC/AUACAAFZrYGoAAAAAElFTkSuQmCC",
+        "iVBORw0KGgoAAAANSUhEUgAACAAAAAgBAQAAAABRgD04AAACFUlEQVR42u3BMQEAAADCoPVP7W0Ho" +
+            std::string(680, 'A') + "DgDCXkAAcTuKaYAAAAASUVORK5CYII="
+    };
+    for (const auto& data : invalid) {
+        auto reply = replies(s, "\x1b_Ga=T,i=9,f=100;" + data + "\x1b\\\x1b[6n");
+        assert(reply.starts_with("\x1b_Gi=9;EINVAL") && reply.ends_with("\x1b\\\x1b[1;1R"));
+        assert(replies(s, "\x1b_Ga=p,i=9\x1b\\").starts_with("\x1b_Gi=9;ENOENT"));
+    }
+    assert(replies(s, "live\x1b[6n") == "\x1b[1;5R" && rowText(s, 0) == "live");
+    pt_surface_destroy(&s);
+}
+
+static void kittyUploadLimits()
+{
+    auto s = openSurface();
+    // The maximum edge (8192x1) is inclusive.
+    assert(replies(s, "\x1b_Ga=t,i=4,f=100;"
+        "iVBORw0KGgoAAAANSUhEUgAAIAAAAAABAQAAAABeMB3NAAAAEUlEQVR42mNgGAWjYBSMWAAABAEAAZ9jU2EAAAAASUVORK5CYII=\x1b\\") ==
+        "\x1b_Gi=4;OK\x1b\\");
+    // The same red PNG with a zero-filled ancillary chunk before IDAT. The
+    // two valid files differ by one encoded byte but have equal base64 lengths.
+    assert(replies(s, "\x1b_Ga=t,i=1,f=100;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAP//rnBySXY" +
+        std::string(22369511, 'A') + "CZxVj4AAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==\x1b\\") ==
+        "\x1b_Gi=1;OK\x1b\\"); // 16 MiB
+    assert(replies(s, "\x1b_Ga=t,i=2,f=100;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAP//r3BySXY" +
+        std::string(22369513, 'A') + "Yf1Q+wAAAA1JREFUeNpj+M/A8B8ABQAB/1bHLw0AAAAASUVORK5CYII=\x1b\\")
+        .starts_with("\x1b_Gi=2;EINVAL")); // 16 MiB + 1
+
+    // At the APC limit Ghostty parses and rejects invalid data. Beyond it,
+    // Ghostty discards the command through ST without producing a reply.
+    const std::string payload(24 * 1024 * 1024, 'A');
+    for (auto over : {false, true}) {
+        assert(replies(s, "\x1b_Ga=t,i=3,f=100;").empty());
+        assert(replies(s, payload).empty());
+        if (over) assert(replies(s, "AAAA").empty());
+        auto reply = replies(s, "\x1b\\");
+        assert(over ? reply.empty() : reply.starts_with("\x1b_Gi=3;EINVAL"));
+    }
+    assert(replies(s, "safe\x1b[6n") == "\x1b[1;5R" && rowText(s, 0) == "safe");
+    pt_surface_destroy(&s);
+}
+
+static void checkIndirectMediaDisabled(pt_surface* s)
+{
+    for (auto medium : {'f', 't', 's'}) {
+        auto command = std::string("\x1b_Ga=t,i=2,f=100,t=") + medium + ";dGVzdA==\x1b\\";
+        assert(replies(s, command) == "\x1b_Gi=2;EINVAL: unsupported medium\x1b\\");
+    }
+}
+
+static std::string storageLimitUpload()
+{
+    // 2048x2048 1-bit black PNG expands to exactly 16 MiB of RGBA.
+    return "\x1b_Ga=t,f=100,i=7;iVBORw0KGgoAAAANSUhEUgAACAAAAAgAAQAAAACa3O6dAAACFUlEQVR42u3BMQEAAADCoPVP7W0Ho" +
+        std::string(680, 'A') + "N4ACHgAAfotprsAAAAASUVORK5CYII=\x1b\\";
+}
+
+static void kittySnapshot()
+{
+    Snapshot snapshot("saved\x1b_Ga=t,i=8,f=32,s=1,v=1;/wAA/w==\x1b\\" + storageLimitUpload(), {16, 4});
+    auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(replies(s, std::string_view(snapshot.bytes).substr(0, snapshot.ready)).empty());
+    auto ready = stateOf(s);
+    assert(ready.phase == PT_PHASE_READY && rowText(s, 0) == "saved");
+    assert(replies(s, snapshot.bytes.substr(snapshot.ready) + "\x1b_Ga=p,i=7,C=1,c=1,r=1\x1b\\!\x1b[6n") ==
+        "\x1b_Gi=7;OK\x1b\\\x1b[1;7R");
+    auto live = stateOf(s);
+    assert(live.phase == PT_PHASE_LIVE && live.restored_primary_rows == ready.restored_primary_rows);
+    assert(live.snapshot_bytes == snapshot.bytes.size() && rowText(s, 0) == "saved!");
+    assert(replies(s, "\x1b_Ga=p,i=8,C=1\x1b\\").starts_with("\x1b_Gi=8;ENOENT"));
+    checkIndirectMediaDisabled(s);
+    pt_surface_destroy(&s);
+}
+
+static void kittyStorage()
+{
+    const auto full = storageLimitUpload();
+    auto s = openSurface();
+    checkIndirectMediaDisabled(s);
+    assert(replies(s, full) == "\x1b_Gi=7;OK\x1b\\");
+    assert(replies(s, "\x1b[?1049h" + full) == "\x1b_Gi=7;OK\x1b\\");
+    assert(replies(s, "\x1b_Ga=t,i=8,f=32,s=1,v=1;/wAA/w==\x1b\\") == "\x1b_Gi=8;OK\x1b\\");
+    assert(replies(s, "\x1b_Ga=p,i=7,C=1\x1b\\").starts_with("\x1b_Gi=7;ENOENT"));
+    assert(replies(s, "\x1b[?1049l\x1b_Ga=p,i=7,C=1\x1b\\") == "\x1b_Gi=7;OK\x1b\\");
+    pt_changed_flags changed;
+    assert(pt_surface_reset(s, &changed) == PT_OK);
+    checkIndirectMediaDisabled(s);
+    assert(replies(s, "\x1b_Ga=p,i=7,C=1\x1b\\").starts_with("\x1b_Gi=7;ENOENT"));
+    assert(replies(s, full) == "\x1b_Gi=7;OK\x1b\\");
     pt_surface_destroy(&s);
 }
 
@@ -674,6 +871,7 @@ static void layout()
 
 int wmain()
 {
+    kittySnapshot(); // Snapshot encoding can be the first use of Ghostty.
     layout();
     reflow();
     enableScrollbackDuringReflow();
@@ -687,6 +885,14 @@ int wmain()
     snapshotFailures();
     splitStream();
     orderedReplies();
+    kittyPng();
+    kittyMultipart();
+    kittyLifecycle();
+    kittyQuietReplies();
+    kittyApartments();
+    kittyInvalidPng();
+    kittyUploadLimits();
+    kittyStorage();
     gridAndModes();
     scrollback();
     validateAppearance();

@@ -1,4 +1,11 @@
 #include "Platform.h"
+#include "WicPng.h"
+
+bool decodePng(const uint8_t* data, size_t len, PngDecodeLimits limits,
+    PngOutputBuffer output, DecodedPng& out) noexcept
+{
+    return decodeWicPng({data, len}, limits, output, out);
+}
 
 ComPtr<IDWriteFactory> createWriteFactory()
 {

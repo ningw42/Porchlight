@@ -7,6 +7,7 @@
     <Work>$(MSBuildProjectDirectory)\obj\$(Platform)\$(Configuration)</Work>
     <NativeBin>$(MSBuildProjectDirectory)\bin\$(Platform)\$(Configuration)</NativeBin>
     <GhosttyVersion>1.1.0</GhosttyVersion>
+    <ZlibCache>$(MSBuildProjectDirectory)\obj\$(Platform)\zlib-1.4</ZlibCache>
     <Cache>$(MSBuildProjectDirectory)\obj\$(Platform)\ghostty-vt-$(GhosttyVersion)</Cache>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Platform)' == 'x64'">
@@ -19,7 +20,7 @@
   </PropertyGroup>
   <PropertyGroup>
     <Ghostty>$(Cache)\ghostty-vt-$(GhosttyVersion)-$(ArchiveArch)-windows-gnu</Ghostty>
-    <Compile>"$(MSBuildProjectDirectory)\build.cmd" "$(Platform.ToLowerInvariant())" "$(HostArchitecture)" "$(Work)" "$(NativeBin)" "$(Ghostty)"</Compile>
+    <Compile>"$(MSBuildProjectDirectory)\build.cmd" "$(Platform.ToLowerInvariant())" "$(HostArchitecture)" "$(Work)" "$(NativeBin)" "$(Ghostty)" "$(ZlibCache)\zlib-1.4"</Compile>
   </PropertyGroup>
   <Target Name="Acquire">
     <Error Condition="'$(ArchiveArch)' == ''" Text="Use ARM64 or x64." />
@@ -30,14 +31,25 @@
       <GhosttyArchive Condition="'$(GhosttyArchive)' == ''">$(Cache).zip</GhosttyArchive>
     </PropertyGroup>
     <VerifyFileHash File="$(GhosttyArchive)" Hash="$(Digest)" Algorithm="SHA256" />
+    <DownloadFile Condition="'$(ZlibArchive)' == '' and !Exists('$(ZlibCache).zip')"
+                  SourceUrl="https://github.com/madler/zlib/releases/download/v1.4/zlib14.zip"
+                  DestinationFolder="obj\$(Platform)" DestinationFileName="zlib-1.4.zip" />
+    <PropertyGroup>
+      <ZlibArchive Condition="'$(ZlibArchive)' == ''">$(ZlibCache).zip</ZlibArchive>
+    </PropertyGroup>
+    <VerifyFileHash File="$(ZlibArchive)" Hash="38bc7ed1c8ac3c870a159623deacf74a46c393ae1ad23f1dca1ed8e272deb058" Algorithm="SHA256" />
   </Target>
   <Target Name="Extract" DependsOnTargets="Acquire" Inputs="$(GhosttyArchive)" Outputs="$(Cache)\.verified">
     <Unzip SourceFiles="$(GhosttyArchive)" DestinationFolder="$(Cache)" />
     <Touch Files="$(Cache)\.verified" AlwaysCreate="true" />
   </Target>
-  <Target Name="CompileSurface" DependsOnTargets="Extract"
-          Inputs="Porchlight.Terminal.h;KeyCodes.inc;Surface.cpp;Snapshot.h;Snapshot.cpp;Graphics.h;Graphics.cpp;Native.h;Target.h;Target.cpp;Renderer.cpp;Platform.h;Platform.cpp;build.cmd;$(MSBuildProjectFullPath);$(Cache)\.verified"
-          Outputs="$(NativeBin)\Porchlight.Terminal.dll;$(NativeBin)\Porchlight.Terminal.lib;$(Work)\Surface.obj;$(Work)\Snapshot.obj;$(Work)\Graphics.obj;$(Work)\Target.obj;$(Work)\Renderer.obj">
+  <Target Name="ExtractZlib" DependsOnTargets="Acquire" Inputs="$(ZlibArchive)" Outputs="$(ZlibCache)\.verified">
+    <Unzip SourceFiles="$(ZlibArchive)" DestinationFolder="$(ZlibCache)" />
+    <Touch Files="$(ZlibCache)\.verified" AlwaysCreate="true" />
+  </Target>
+  <Target Name="CompileSurface" DependsOnTargets="Extract;ExtractZlib"
+          Inputs="Porchlight.Terminal.h;KeyCodes.inc;Surface.cpp;Snapshot.h;Snapshot.cpp;Images.h;Images.cpp;WicPng.h;WicPng.cpp;Graphics.h;Graphics.cpp;Native.h;Target.h;Target.cpp;Renderer.cpp;Platform.h;Platform.cpp;build.cmd;$(MSBuildProjectFullPath);$(Cache)\.verified;$(ZlibCache)\.verified"
+          Outputs="$(NativeBin)\Porchlight.Terminal.dll;$(NativeBin)\Porchlight.Terminal.lib;$(Work)\Surface.obj;$(Work)\Snapshot.obj;$(Work)\Images.obj;$(Work)\WicPng.obj;$(Work)\zlib.lib;$(Work)\Graphics.obj;$(Work)\Target.obj;$(Work)\Renderer.obj">
     <MakeDir Directories="$(Work);$(NativeBin)" />
     <Exec Command="$(Compile) surface" />
     <!-- LINK retains an unchanged import library's timestamp. -->

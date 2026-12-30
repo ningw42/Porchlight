@@ -1,4 +1,5 @@
 #include "Snapshot.h"
+#include "Images.h"
 extern "C" {
 #include <ghostty/vt/key.h>
 #include <ghostty/vt/paste.h>
@@ -75,14 +76,16 @@ namespace {
         }
     };
 
-    GhosttyTerminal newTerminal(const pt_config* config)
+    auto newTerminal(const pt_config* config)
     {
         auto cols = config && config->cols ? config->cols : 80;
         auto rows = config && config->rows ? config->rows : 30;
         if (cols > UINT16_MAX || rows > UINT16_MAX) throw PT_INVALID_ARG;
         GhosttyTerminal terminal{};
         check(ghostty_terminal_new(nullptr, &terminal, uint16_t(cols), uint16_t(rows)));
-        return terminal;
+        std::unique_ptr<GhosttyTerminalImpl, decltype(&ghostty_terminal_free)> owner(terminal, ghostty_terminal_free);
+        images::configure(terminal);
+        return owner;
     }
 
     GhosttyMods modifiers(uint16_t bits)
@@ -499,6 +502,7 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
         std::lock_guard lock(mutex);
         if (state.phase == PT_PHASE_CANCELLED) throw PT_CANCELLED;
         if (!snapshot.formatter) {
+            images::configure(snapshot.terminal);
             installHostOptions(snapshot.terminal, snapshot.formatter);
             source.formatter = snapshot.formatter;
             // Set pixel dimensions without changing the encoded grid. WRITE_PTY
@@ -553,8 +557,9 @@ pt_status __cdecl pt_snapshot_from_vt(const pt_config* config, const uint8_t* vt
     if (!out || (!vt && vt_len) || (!out_buf && cap)) return PT_INVALID_ARG;
     *out = {};
     return boundary([&] {
+        images::initialize();
         Appearance appearance(config ? config->appearance : nullptr);
-        std::unique_ptr<GhosttyTerminalImpl, decltype(&ghostty_terminal_free)> terminal(newTerminal(config), ghostty_terminal_free);
+        auto terminal = newTerminal(config);
         appearance.applyScrollback(terminal.get());
         constexpr size_t continuation = 65 * 1024 * 1024;
         check(ghostty_terminal_set(terminal.get(), GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &continuation));
@@ -572,8 +577,9 @@ pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface** out)
     if (!out) return PT_INVALID_ARG;
     *out = nullptr;
     return boundary([&] {
+        images::initialize();
         auto s = std::make_unique<pt_surface>(config ? config->appearance : nullptr);
-        s->terminal = newTerminal(config);
+        s->terminal = newTerminal(config).release();
         s->installHostOptions(s->terminal, s->formatter);
         ghostty_terminal_reset(s->terminal);
         try {
@@ -886,6 +892,7 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
         auto before = s->state;
         if (!s->acceptsVt() && before.phase != PT_PHASE_ENDED) throw PT_INVALID_STATE;
         ghostty_terminal_reset(s->terminal);
+        images::configure(s->terminal);
         s->replies.clear();
         if (before.phase == PT_PHASE_ENDED) {
             s->state.phase = PT_PHASE_LIVE;

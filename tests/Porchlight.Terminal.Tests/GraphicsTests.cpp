@@ -1,6 +1,7 @@
 // Link the DLL's objects with controlled Windows inputs instead of Platform.obj.
 // No production test exports, preference changes or simulated draw operations.
 #include "Platform.h"
+#include "WicPng.h"
 #include "Test.h"
 #include <dwrite_3.h>
 #include <atomic>
@@ -21,6 +22,7 @@ namespace {
     HRESULT factoryFailure, collectionFailure;
     const wchar_t* onlyFamily;
     bool pauseDraw, pauseMeasurement, allowHardware, hardwareAvailable;
+    enum class PngFault { None, IncompleteStream, AfterAllocation, WrongLength } pngFault;
     std::binary_semaphore paused{0}, resume{0};
 
     void pausePlatformCall()
@@ -51,6 +53,17 @@ namespace {
             return count;
         }
     };
+}
+
+bool decodePng(const uint8_t* data, size_t len, PngDecodeLimits limits,
+    PngOutputBuffer output, DecodedPng& out) noexcept
+{
+    // Hand WIC just the signature to exercise its HRESULT failure path.
+    if (pngFault == PngFault::IncompleteStream) len = 8;
+    if (!decodeWicPng({data, len}, limits, output, out)) return false;
+    // Both failures leave the real Ghostty allocation with the caller.
+    if (pngFault == PngFault::WrongLength) --out.byteLen;
+    return pngFault != PngFault::AfterAllocation;
 }
 
 ComPtr<IDWriteFactory> createWriteFactory()
@@ -120,6 +133,21 @@ ComPtr<IDWriteRenderingParams> textPreferences(IDWriteFactory* factory)
     ComPtr<IDWriteRenderingParams> params;
     assert(SUCCEEDED(factory->CreateCustomRenderingParams(2.2f, 1, level, geometry, renderingMode, params.Put())));
     return params;
+}
+
+static void pngFailure()
+{
+    auto s = openSurface();
+    const auto upload = std::string("\x1b_Ga=T,i=1,f=100,C=1;") + redPng + "\x1b\\";
+    for (auto fault : {PngFault::IncompleteStream, PngFault::AfterAllocation, PngFault::WrongLength}) {
+        pngFault = fault;
+        assert(replies(s, upload).starts_with("\x1b_Gi=1;EINVAL"));
+        assert(replies(s, "\x1b_Ga=p,i=1\x1b\\").starts_with("\x1b_Gi=1;ENOENT"));
+    }
+    pngFault = PngFault::None;
+    assert(replies(s, "live\x1b[6n" + upload) == "\x1b[1;5R\x1b_Gi=1;OK\x1b\\");
+    assert(rowText(s, 0) == "live" && !created);
+    pt_surface_destroy(&s);
 }
 
 static void coverage(pt_target* target, pt_surface* s, DWRITE_PIXEL_GEOMETRY pixels, float clearType, bool subpixel)
@@ -514,6 +542,7 @@ static void hardwareIfAvailable()
 
 int main()
 {
+    pngFailure();
     pt_surface* s;
     pt_target *a, *b;
     pt_frame frame;
