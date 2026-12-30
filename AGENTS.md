@@ -2,6 +2,7 @@
 
 - Every commit in this repository must follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/). Use `type: description` or `type(scope): description`, for example `feat(ui): add machine selector`. Mark breaking changes with `!` before the colon or a `BREAKING CHANGE:` footer.
 - Use the `git gh` alias when `gh` is missing or unauthenticated.
+- Build and test only for the host’s native architecture, without emulation. Require native validation on both ARM64 and x64 before merging a PR only when explicitly requested or specified as a merge gate.
 
 # Engineering Principles
 
