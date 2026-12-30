@@ -100,6 +100,7 @@ namespace text {
             glyphs.face = g.fonts->primary[start.bold][start.italic].face;
             glyphs.em = g.fonts->emSizePx;
             D2D1_RECT_F bounds{};
+            float pen = 0;
             uint32_t i = first;
             for (; i < input.size(); ++i) {
                 const auto& c = input[i];
@@ -110,8 +111,13 @@ namespace text {
                 const auto x = float(g.bounds(0, c.cells).left);
                 const auto& ink = glyph->ink;
                 include(bounds, {x + ink.left * ratio, g.baseline + ink.top, x + ink.right * ratio, g.baseline + ink.bottom});
-                if (!batch.asciiColumns.empty())
-                    glyphs.advances.push_back(float(c.cells.first - batch.asciiColumns.back()) * g.width / ratio);
+                if (!batch.asciiColumns.empty()) {
+                    // Correct the accumulated pen against the grid, including any skipped spaces.
+                    float target = float(c.cells.first - start.cells.first) * g.width / ratio;
+                    float step = target - pen;
+                    glyphs.advances.push_back(step);
+                    pen += step;
+                }
                 batch.asciiColumns.push_back(c.cells.first);
                 glyphs.indices.push_back(glyph->index);
             }

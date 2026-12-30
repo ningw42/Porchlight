@@ -256,10 +256,10 @@ static void coverage(pt_target* target, pt_surface* s, DWRITE_PIXEL_GEOMETRY pix
     assert(edge && colored == subpixel);
 }
 
-static pt_frame drawWhilePaused(pt_target* target, pt_surface* s, uint32_t flags, auto mutate)
+static pt_frame drawWhilePaused(pt_target* target, pt_surface* s, uint32_t flags, auto mutate, bool& pause = pauseDraw)
 {
     auto before = stateOf(s);
-    pauseDraw = true;
+    pause = true;
     pt_frame frame;
     auto draw = std::async(std::launch::async, [&] { return pt_target_draw(target, s, flags, &frame); });
     assert(paused.try_acquire_for(10s));
@@ -267,7 +267,7 @@ static pt_frame drawWhilePaused(pt_target* target, pt_surface* s, uint32_t flags
     assert(stateOf(s).revision > before.revision);
     resume.release();
     assert(draw.get() == PT_OK && frame.state.revision == before.revision);
-    pauseDraw = false;
+    pause = false;
     return frame;
 }
 
@@ -400,14 +400,18 @@ static void scriptRows()
 {
     GraphicsLifetime lifetime(GraphicsLifetime::Surface);
     auto g = measure({{L"Consolas", 28}});
-    const uint32_t deva[]{0x915, 0x94d, 0x200d, 0x937}, thai[]{0xe01, 0xe34, 0xe49};
+    const uint32_t conjunct[]{0x915, 0x94d, 0x937}, half[]{0x915, 0x94d, 0x200d, 0x937};
+    const uint32_t thai[]{0xe01, 0xe34, 0xe49};
     const uint32_t arabic[]{0x628, 0x651, 0x64e}, hebrew[]{0x5e9, 0x5b8};
-    const text::Cluster input[]{{{0, 1}, deva}, {{2, 1}, thai}, {{4, 1}, arabic}, {{6, 1}, hebrew}};
+    const text::Cluster input[]{{{0, 1}, conjunct}, {{2, 1}, half}, {{4, 1}, thai}, {{6, 1}, arabic}, {{8, 1}, hebrew}};
     text::Row row(g, input);
     assert(row.runs().size() == std::size(input) && !devices);
+    // The full conjunct substitutes across the virama; ZWJ requests a half-form instead.
+    assert(row.runs()[0].glyphCount < std::size(conjunct));
+    assert(row.runs()[1].glyphCount > row.runs()[0].glyphCount);
     for (const auto& run : row.runs()) {
         assert(run.presentation == text::Presentation::Monochrome && run.usedFallback);
-        assert(run.glyphCount >= 2 && run.inkBounds.right > run.inkBounds.left);
+        assert(run.glyphCount >= (run.firstCluster == 0 ? 1u : 2u) && run.inkBounds.right > run.inkBounds.left);
         auto box = g.bounds(0, run.cells);
         assert(run.inkBounds.left >= box.left && run.inkBounds.right <= box.right);
         assert(run.inkBounds.top >= 0 && run.inkBounds.bottom <= box.bottom);
@@ -490,22 +494,49 @@ static void shapingErrors()
     assert(readPixels(target, frame) == before && replies(s, "!\x1b[6n") == "\x1b[1;4R");
 }
 
-static void splitMarks()
+static void joinedFallback()
 {
     GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    // Segoe UI Historic covers tatweel but not the subscript alef. Reverse
+    // fallback priority to exercise both whole-owner and mark-led retries.
+    const uint32_t tatweel[]{0x640}, marked[]{0x640, 0x656}, beh[]{0x628, 0x64e};
+    const text::Cluster input[]{{{0, 1}, tatweel}, {{2, 1}, marked}, {{3, 1}, beh}, {{5, 1}, beh}};
+    for (bool primaryFirst : {true, false}) {
+        onlyFamily = primaryFirst ? L"Segoe UI Historic" : L"Segoe UI";
+        extraFamily = primaryFirst ? L"Segoe UI" : L"Segoe UI Historic";
+        auto g = measure({{L"Segoe UI Historic", 32}});
+        g.width = 80;
+        text::Row row(g, input);
+        auto runs = row.runs();
+        assert(runs.size() == 4 && !runs[0].usedFallback);
+        for (const auto& run : runs.subspan(1))
+            assert(run.usedFallback && run.presentation == text::Presentation::Monochrome);
+        auto width = [](const text::Run& run) { return run.inkBounds.right - run.inkBounds.left; };
+        assert(std::abs(width(runs[2]) - width(runs[3])) > 0.1f);
+    }
+    onlyFamily = extraFamily = nullptr;
+}
+
+static void mixedScripts()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    auto checkPointBelow = [](CellGeometry g, uint32_t base, bool fallback) {
+        g.width = 80;
+        const uint32_t plain[]{base}, marked[]{base, 0x05b8};
+        const text::Cluster input[]{{{0, 1}, plain}, {{1, 1}, marked}};
+        text::Row row(g, input);
+        auto runs = row.runs();
+        assert(runs.size() == 2 && runs[1].usedFallback == fallback && runs[1].glyphCount == 2);
+        assert(runs[1].presentation == text::Presentation::Monochrome);
+        auto stroke = runs[0].inkBounds, combined = runs[1].inkBounds;
+        assert(combined.bottom > stroke.bottom && combined.right <= g.width + stroke.right + 0.01f);
+    };
+    // A Latin base and Hebrew point share one grid owner and face, but not one script.
+    checkPointBelow(measure({{L"Segoe UI", 32}}), 'W', false);
+    // Only Consolas has the horizontal stroke, only Segoe UI the point below.
     onlyFamily = L"Consolas";
     extraFamily = L"Segoe UI";
-    auto g = measure({{onlyFamily, 32}});
-    g.width = 100;
-    // Only Consolas has the horizontal stroke, only Segoe UI the point below.
-    // A missing common face must not turn a mark into another advancing cell.
-    const uint32_t stroke[]{0x2500}, marked[]{0x2500, 0x05b8};
-    const text::Cluster input[]{{{0, 1}, stroke}, {{1, 1}, marked}};
-    text::Row row(g, input);
-    auto runs = row.runs();
-    assert(runs.size() == 2 && runs[1].usedFallback && runs[1].presentation == text::Presentation::Monochrome);
-    auto base = runs[0].inkBounds, combined = runs[1].inkBounds;
-    assert(combined.bottom > base.bottom && combined.right <= g.width + base.right + 0.01f);
+    checkPointBelow(measure({{onlyFamily, 32}}), 0x2500, true);
     onlyFamily = extraFamily = nullptr;
 }
 
@@ -565,17 +596,12 @@ static void concurrentShaping()
     assert(pt_target_draw(target, s, 0, &frame) == PT_OK);
     assert(pt_target_draw(sibling, other, 0, &second) == PT_OK && devices == 1);
     assert(write(s, "界") == PT_OK);
-    auto revision = stateOf(s).revision;
-    pauseShaping = true;
-    auto draw = std::async(std::launch::async, [&] { return pt_target_draw(target, s, 0, &frame); });
-    assert(paused.try_acquire_for(10s));
-    assert(replies(s, "!\x1b[6n") == "\x1b[1;4R");
-    assert(write(other, "III") == PT_OK);
-    assert(pt_target_draw(sibling, other, 0, &second) == PT_OK && second.outcome == PT_FRAME_DRAWN);
-    assert(devices == 1 && stateOf(s).revision > revision);
-    resume.release();
-    assert(draw.get() == PT_OK && frame.state.revision == revision);
-    pauseShaping = false;
+    drawWhilePaused(target, s, 0, [&] {
+        assert(replies(s, "!\x1b[6n") == "\x1b[1;4R");
+        assert(write(other, "III") == PT_OK);
+        assert(pt_target_draw(sibling, other, 0, &second) == PT_OK && second.outcome == PT_FRAME_DRAWN);
+        assert(devices == 1);
+    }, pauseShaping);
     assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
     assert(frame.state.revision == stateOf(s).revision);
 }
@@ -1139,7 +1165,8 @@ int main()
     assert(devices == 2);
     pt_target_destroy(&b);
     assert(devices == 0);
-    splitMarks();
+    joinedFallback();
+    mixedScripts();
     restrictedFallback();
     shapingErrors();
     concurrentShaping();

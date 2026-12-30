@@ -492,6 +492,24 @@ namespace {
         assert(tight.cell(8, 1) == tight.cell(8, 2));
     }
 
+    void longAscii(uint32_t driver)
+    {
+        OffscreenFixture f(PT_CURSOR_BLOCK, driver);
+        const uint8_t family[] = "Consolas";
+        pt_appearance appearance{family, sizeof family - 1};
+        appearance.font_size_dip = 6;
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        pt_viewport vp{16384, 80, 1, 2.2f};
+        assert(pt_surface_set_viewport(f.s, &vp, nullptr) == PT_OK);
+        // At 4 px per cell each advance is 8.8 DirectWrite units. Summing that
+        // rounded step 4,000 times moves the final glyph by over half a pixel.
+        auto row = std::string(4000, 'I') + "   I";
+        auto p = f.paint("\x1b[?25l" + row + "\x1b[2;4004HI");
+        assert(p.cw == 4 && !p.solid(4003, 1, dark));
+        assert(p.cell(4003, 0) == p.cell(4003, 1));
+        assert(p.solid(4002, 0, dark) && p.solid(4004, 0, dark));
+    }
+
     void scripts(uint32_t driver)
     {
         OffscreenFixture f(PT_CURSOR_BLOCK, driver);
@@ -517,16 +535,16 @@ namespace {
         assert(ligature.cell(1, 0) != ligature.cell(1, 1));
         assert(ligature.cell(5, 0) == ligature.cell(7, 1));
         assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
-        struct Script { const char* marked; const char* base; };
-        const Script samples[]{{"कि", "क"}, {"क्ष", "क"}, {"क्\u200dष", "क"}, {"ש\u05b8", "ש"},
-            {"ก\u0e34\u0e49", "ก"}, {"ب\u0651\u064e", "ب"}};
-        for (auto [sample, base] : samples) {
-            auto p = f.paint(std::string("\x1b[2J\x1b[4;2H") + base + "\x1b[2;2H" + sample + "I");
+        struct Script { const char* sample; const char* control; };
+        const Script samples[]{{"कि", "क"}, {"क्ष", "क्\u200dष"}, {"क्\u200dष", "क"}, {"ש\u05b8", "ש"},
+            {"ก\u0e34", "ก"}, {"ก\u0e34\u0e49", "ก\u0e34"}, {"ب\u0651", "ب"}, {"ب\u0651\u064e", "ب\u0651"}};
+        for (auto [sample, control] : samples) {
+            auto p = f.paint(std::string("\x1b[2J\x1b[4;2H") + control + "\x1b[2;2H" + sample + "I");
             // Ask Ghostty, not a separate width table, where the sentinel landed.
             uint32_t last = stateOf(f.s).cursor_col - 1;
             assert(last > 1 && last < 15 && !p.solid(1, 1, dark));
             // Ghostty can give a spacing vowel its own column. Compare the entire owner range.
-            assert(p.cell(1, 1) != p.cell(1, 3) || (last > 2 && !p.solid(2, 1, dark)));
+            assert(p.cell(1, 1) != p.cell(1, 3) || (last > 2 && p.cell(2, 1) != p.cell(2, 3)));
             assert(p.solid(0, 1, dark) && p.solid(last + 1, 1, dark));
             assert(p.cell(last, 1) == joined.cell(7, 1));
             for (uint32_t col = 0; col < last; ++col) assert(p.solid(col, 0, dark) && p.solid(col, 2, dark));
@@ -738,6 +756,8 @@ void renderTests()
     explicitGrid();
     unicode(PT_DRIVER_WARP);
     unicode(PT_DRIVER_AUTO);
+    longAscii(PT_DRIVER_WARP);
+    longAscii(PT_DRIVER_AUTO);
     scripts(PT_DRIVER_WARP);
     scripts(PT_DRIVER_AUTO);
     cursorReplay(PT_DRIVER_WARP);

@@ -12,6 +12,12 @@ namespace text {
         struct Script {
             DWRITE_SCRIPT_ANALYSIS analysis{};
             UINT8 level{};
+
+            bool operator==(const Script& other) const noexcept
+            {
+                return level == other.level && analysis.script == other.analysis.script &&
+                    analysis.shapes == other.analysis.shapes;
+            }
         };
 
         // DirectWrite's synchronous analysis callbacks borrow this segment. Positions
@@ -39,6 +45,13 @@ namespace text {
                 scripts.resize(text.size());
                 checkHR(analyzer->AnalyzeScript(this, 0, starts.back(), this));
                 checkHR(analyzer->AnalyzeBidi(this, 0, starts.back(), this));
+            }
+
+            UINT32 scriptEnd(UINT32 start, UINT32 limit) const
+            {
+                auto pos = start + 1;
+                while (pos < limit && scripts[pos] == scripts[start]) ++pos;
+                return pos;
             }
 
             HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override
@@ -172,7 +185,7 @@ namespace text {
                 UINT32 first = i ? map[starts[i] - start] : 0;
                 const UINT32 last = i + 1 == owners.size() ? count : map[starts[i + 1] - start];
                 // Some scripts insert a dotted circle for a mark shaped without its base.
-                // The base is already present in a different face in this owner.
+                // The base is already present in another face or script run in this owner.
                 bool continuation = !owners[i].parts.empty();
                 if (continuation && first + 1 < last && props[first + 1].isDiacritic) {
                     UINT32 circle = 0x25cc;
@@ -209,8 +222,7 @@ namespace text {
             if (font) checkHR(font->CreateFontFace(result.face.Put()));
             return result;
         };
-        std::vector<Shaped> result(segment.size());
-        for (size_t i = 0; i < segment.size();) {
+        auto resolve = [&](size_t i) {
             const UINT32 start = starts[i], end = starts[i + 1];
             auto font = map(start, starts.back(), fonts.family.c_str());
             if (font.end < end) {
@@ -225,30 +237,46 @@ namespace text {
                     }
                 }
             }
-            size_t next = i + 1;
-            if (font.face) {
-                const auto& script = source.scripts[start];
-                while (next < segment.size() && starts[next + 1] <= font.end) {
-                    const auto& other = source.scripts[starts[next]];
-                    if (script.level != other.level || script.analysis.script != other.analysis.script ||
-                        script.analysis.shapes != other.analysis.shapes) break;
-                    ++next;
+            return font;
+        };
+
+        // A fallback retry is scoped to one owner. Only the resolved face, size
+        // and analysis, not the length of that mapping, delimit shaping context.
+        std::vector<Shaped> result(segment.size());
+        Mapping font{}, pending{};
+        size_t first = 0;
+        auto flush = [&](size_t next) {
+            if (!pending.face) return;
+            place(analyzer.Get(), source, pending, starts[first], starts[next],
+                std::span(starts).subspan(first), std::span(result).subspan(first, next - first));
+            pending.face.Reset();
+        };
+        for (size_t i = 0; i < segment.size(); ++i) {
+            const UINT32 start = starts[i], end = starts[i + 1];
+            if (font.end < end) font = resolve(i);
+            auto& owner = result[i];
+            if (font.face && font.end >= end && source.scriptEnd(start, end) == end) {
+                if (pending.face.Get() != font.face.Get() || pending.em != font.em ||
+                    source.scripts[starts[first]] != source.scripts[start]) flush(i);
+                if (!pending.face) {
+                    first = i;
+                    pending = font;
                 }
+                owner.fallback = font.face.Get() != primary.Get();
+                continue;
             }
-            auto owners = std::span(result).subspan(i, next - i);
-            for (auto pos = start; pos < starts[next];) {
-                auto limit = std::min(font.end, starts[next]);
+            flush(i);
+            for (auto pos = start; pos < end;) {
+                if (pos == font.end) font = map(pos, end, fonts.family.c_str());
+                auto limit = source.scriptEnd(pos, std::min(font.end, end));
                 if (font.face) {
-                    if (font.face.Get() != primary.Get()) {
-                        for (auto& owner : owners) owner.fallback = true;
-                    }
-                    place(analyzer.Get(), source, font, pos, limit, std::span(starts).subspan(i), owners);
-                } else missing(owners.front(), primary, fonts.emSizePx);
+                    owner.fallback |= font.face.Get() != primary.Get();
+                    place(analyzer.Get(), source, font, pos, limit, {}, std::span(result).subspan(i, 1));
+                } else missing(owner, primary, fonts.emSizePx);
                 pos = limit;
-                if (pos < starts[next]) font = map(pos, starts[next], fonts.family.c_str());
             }
-            i = next;
         }
+        flush(segment.size());
         return result;
     }
 }
