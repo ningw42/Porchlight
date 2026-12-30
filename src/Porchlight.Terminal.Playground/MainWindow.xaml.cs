@@ -144,10 +144,11 @@ public sealed partial class MainWindow : Window
             {
                 if (closing || view != current || !current.State.IsMeasured) return;
                 current.StateChanged -= WhenMeasured;
-                Func<string> command = sample == Sample.Probe ? ShellCommand.Probe : ShellCommand.Interactive;
-                var mode = sample == Sample.Probe ? TerminalInputMode.Vt : TerminalInputMode.Win32WhenRequested;
+                (Func<string> Command, TerminalInputMode Mode) transport = sample == Sample.Probe
+                    ? (ShellCommand.Probe, TerminalInputMode.Vt)
+                    : (ShellCommand.Interactive, TerminalInputMode.Win32WhenRequested);
                 shell = current.Connect(TerminalStreamKind.Empty, (state, binding) =>
-                    new LocalShellSession(state.GridSize, binding, command, mode));
+                    new LocalShellSession(state.GridSize, binding, transport.Command, transport.Mode));
                 ToggleHidden.IsEnabled = true;
                 current.Focus(FocusState.Programmatic);
                 diagnostics.Start();

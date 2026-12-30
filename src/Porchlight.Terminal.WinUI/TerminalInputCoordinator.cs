@@ -13,22 +13,29 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
     private const VirtualKey Packet = (VirtualKey)0xe7;
     private const byte AltScanCode = 0x38;
 
+    private enum AltNumber { None, Composing, Encoded }
+
     private sealed class Press
     {
         internal KeyEvent Key;
         internal bool Deferred;
         // Another down can arrive without its character before KeyUp. Only an
-        // accepted event supplies the release identity and Windows character.
-        internal KeyEvent? Accepted;
+        // accepted press supplies the release identity and Windows character.
+        internal KeyEvent? AcceptedPress;
         internal bool ClaimedPaste;
-        internal (string Plain, string ShiftOnly)? FromDeadKey;
     }
 
     private readonly Dictionary<int, Press> pressed = [];
     private (char High, int Id) surrogate;
-    private enum AltNumber { None, Composing, Encoded }
     private AltNumber altNumber;
     private bool pendingDeadKey;
+    private (int Id, string Plain, string ShiftOnly)? deadKeyTarget;
+
+    private void ClearPendingText(int id)
+    {
+        if (surrogate.Id == id) surrogate = default;
+        if (deadKeyTarget?.Id == id) deadKeyTarget = null;
+    }
 
     private static KeyModifiers Modifiers(KeyboardState state)
     {
@@ -46,55 +53,58 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         return mods;
     }
 
-    private static uint PrintableScalar(string text) =>
-        !string.IsNullOrEmpty(text) && Rune.TryGetRuneAt(text, 0, out var rune) && !Rune.IsControl(rune) ? (uint)rune.Value : 0;
-
     private static KeyModifiers Consumed(LayoutProbe probe, KeyModifiers mods, bool altGr)
     {
         var shift = mods & (Shift | RightShift);
         if (altGr)
         {
             var consumed = Ctrl | Alt | RightAlt;
-            if (probe.Actual.Text.Length != 0 && probe.Actual.Text != probe.AltGrNoShift.Text) consumed |= shift;
+            if (!string.IsNullOrEmpty(probe.Actual.Text) && probe.Actual.Text != probe.AltGrNoShift.Text) consumed |= shift;
             return consumed;
         }
-        return (mods & (Ctrl | Super)) == 0 && PrintableScalar(probe.ShiftOnly.Text) != 0
+        return (mods & (Ctrl | Super)) == 0 && probe.ShiftOnly.FirstPrintableScalar() != 0
             && probe.ShiftOnly.Text != probe.NoShift.Text ? shift : 0;
     }
 
     internal bool KeyDown(KeyStroke stroke)
     {
         var probe = layout.Probe(stroke.Key, stroke.ScanCode, stroke.Extended);
-        var key = stroke with { ScanCode = probe.ScanCode, Extended = probe.Extended };
+        var key = probe.Resolve(stroke);
         var mods = Modifiers(probe.State);
-        if (key.Key is ProcessKey or Packet or VirtualKey.LeftWindows or VirtualKey.RightWindows
+        bool passThrough = key.Key is ProcessKey or Packet or VirtualKey.LeftWindows or VirtualKey.RightWindows
             || (mods & Super) != 0
-            || (key.Key is VirtualKey.Space or VirtualKey.F4 && (mods & (Ctrl | Shift | Alt)) == Alt))
+            || (key.Key is VirtualKey.Space or VirtualKey.F4 && (mods & (Ctrl | Shift | Alt)) == Alt);
+        if (passThrough || !key.WasDown || !pressed.TryGetValue(key.Id, out var press))
         {
-            if (surrogate.Id == key.Id) surrogate = default;
-            pressed.Remove(key.Id);
-            return false;
-        }
-        if (!key.WasDown || !pressed.TryGetValue(key.Id, out var press))
+            // Never suppress an unrelated text commit (including VK_PACKET)
+            // when an encoded Alt number produced no companion character.
+            altNumber = AltNumber.None;
+            ClearPendingText(key.Id);
+            if (passThrough)
+            {
+                pressed.Remove(key.Id);
+                return false;
+            }
             press = pressed[key.Id] = new();
+        }
         if (press.ClaimedPaste) return true;
+
         var code = PhysicalKeys.Map(key);
         // The navigation VK is authoritative even when Shift reverses NumLock.
         if (!key.Extended && key.Key is (>= VirtualKey.PageUp and <= VirtualKey.Down
             or VirtualKey.Insert or VirtualKey.Delete or VirtualKey.Clear))
             code = PhysicalKeys.Navigation(code);
         bool altDigit = !key.Extended && code is >= Numpad0 and <= Numpad9 && (mods & (Ctrl | Alt)) == Alt;
-        if (!altDigit) altNumber = AltNumber.None;
         bool command = (mods & (Ctrl | Alt)) != 0;
         bool printable = code is >= Backquote and <= Slash or Space or Unidentified
             or >= Numpad0 and <= NumpadSeparator and not (NumpadEnter or NumpadClear or NumpadClearEntry);
-        bool altGr = probe.State.HasAltGrChord() && (probe.Actual.IsDeadKey || PrintableScalar(probe.Actual.Text) != 0);
+        bool altGr = probe.State.HasAltGrChord() && (probe.Actual.IsDeadKey || probe.Actual.FirstPrintableScalar() != 0);
         bool deferred = printable && !altDigit && (!command || probe.Actual.IsDeadKey || altGr);
         var ev = new KeyEvent
         {
             Code = code, Action = key.WasDown ? KeyAction.Repeat : KeyAction.Press,
             VirtualKey = (ushort)key.Key, ScanCode = key.ScanCode,
-            Modifiers = (ushort)mods, UnshiftedCodepoint = PrintableScalar(probe.Plain.Text),
+            Modifiers = (ushort)mods, UnshiftedCodepoint = probe.Plain.FirstPrintableScalar(),
             ConsumedModifiers = printable ? (ushort)Consumed(probe, mods, altGr) : (ushort)0,
             UnicodeChar = probe.Win32Char,
             Flags = KeyFlags.HasUnicodeChar | (key.Extended ? KeyFlags.Extended : KeyFlags.None)
@@ -111,18 +121,15 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         // Handling PreviewKeyDown suppresses WinUI's CharacterReceived for this press.
         if (deferred)
         {
-            // Transfer the pending accent to just this press: another key's
-            // character may arrive before the composition commits.
-            if (!key.WasDown && pendingDeadKey)
-            {
-                press.FromDeadKey = (probe.Plain.Text, probe.ShiftOnly.Text);
-                pendingDeadKey = false;
-            }
-            else if (probe.Actual.IsDeadKey) pendingDeadKey = true;
+            // Only the next printable press can consume the accent. If it
+            // ends without text, the accent is still pending for another key.
+            if (!key.WasDown && pendingDeadKey && deadKeyTarget is null)
+                deadKeyTarget = (key.Id, probe.Plain.Text, probe.ShiftOnly.Text);
+            if (probe.Actual.IsDeadKey) pendingDeadKey = true;
             return false;
         }
 
-        var text = printable && PrintableScalar(probe.ShiftOnly.Text) != 0
+        var text = printable && probe.ShiftOnly.FirstPrintableScalar() != 0
             ? Encoding.UTF8.GetBytes(probe.ShiftOnly.Text) : [];
         Send(press, ev, text, key.RepeatCount);
         return true;
@@ -134,11 +141,11 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         if (stroke.ScanCode == 0)
         {
             var probe = layout.Probe(stroke.Key, 0, stroke.Extended);
-            key = stroke with { ScanCode = probe.ScanCode, Extended = probe.Extended };
+            key = probe.Resolve(stroke);
         }
-        if (surrogate.Id == key.Id) surrogate = default;
+        ClearPendingText(key.Id);
         if (!pressed.Remove(key.Id, out var press)) return false;
-        if (press.Accepted is { } release)
+        if (press.AcceptedPress is { } release)
         {
             release.Action = KeyAction.Release;
             release.Modifiers = (ushort)Modifiers(layout.ReadModifiers());
@@ -178,9 +185,10 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         if (press is not null)
         {
             // A failed pair commits the accent first, then the ordinary physical key.
-            if (press.FromDeadKey is { } expected)
+            if (deadKeyTarget is { } expected && expected.Id == id)
             {
-                press.FromDeadKey = null;
+                pendingDeadKey = false;
+                deadKeyTarget = null;
                 string text = scalar.ToString();
                 if (text != expected.Plain && text != expected.ShiftOnly) key.Flags |= KeyFlags.ComposedText;
             }
@@ -197,7 +205,7 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         for (int i = 0; i < count; i++)
         {
             var (sent, outcome) = owner.SendKey(generation, key, utf8);
-            if (sent && press is not null) press.Accepted = key;
+            if (sent && key.Action == KeyAction.Press && press is not null) press.AcceptedPress = key;
             if (outcome.HasFlag(KeyOutcome.AltNumpad)) altNumber = AltNumber.Composing;
             else if (sent && key.Flags.HasFlag(KeyFlags.AltNumpadCandidate)) altNumber = AltNumber.Encoded;
             key.Action = KeyAction.Repeat;

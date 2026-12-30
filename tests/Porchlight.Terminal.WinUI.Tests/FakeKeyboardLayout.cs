@@ -8,6 +8,8 @@ internal sealed class FakeKeyboardLayout : IKeyboardLayout
     internal KeyboardState State { get; set; }
     private readonly Dictionary<VirtualKey, LayoutProbe> probes = [];
 
+    internal FakeKeyboardLayout() => Set(OemQuote, "'", "'", "'", dead: true);
+
     internal void Set(VirtualKey key, string plain, string shiftOnly, string actual,
         string? noShift = null, string altGrNoShift = "", bool dead = false)
     {
@@ -29,12 +31,11 @@ internal sealed class FakeKeyboardLayout : IKeyboardLayout
             >= VirtualKey.A and <= VirtualKey.Z => char.ToLowerInvariant((char)key).ToString(),
             >= VirtualKey.Number0 and <= VirtualKey.Number9 => ((char)key).ToString(),
             VirtualKey.Space => " ", VirtualKey.Enter => "\r", VirtualKey.Tab => "\t",
-            OemQuote => "'",
             _ => ""
         };
         bool shift = (State & (KeyboardState.LeftShift | KeyboardState.RightShift)) != 0;
         string shifted = !shift ? plain : key == VirtualKey.Number1 ? "!" : plain.ToUpperInvariant();
-        var actual = new LayoutProbeText(shifted, key == OemQuote);
+        var actual = new LayoutProbeText(shifted);
         return new(scanCode, extended, State, new(plain), new(shifted), new(plain), actual, new(""), actual.Win32Char);
     }
 }

@@ -1,3 +1,4 @@
+using System.Text;
 using Windows.System;
 
 namespace Porchlight.Terminal.WinUI;
@@ -37,13 +38,23 @@ internal static class KeyboardStateExtensions
 
 internal readonly record struct LayoutProbeText(string Text, bool IsDeadKey = false)
 {
-    internal ushort Win32Char => IsDeadKey || Text.Length == 0 ? (ushort)0 : Text[0];
+    internal ushort Win32Char => IsDeadKey || string.IsNullOrEmpty(Text) ? (ushort)0 : Text[0];
+
+    internal uint FirstPrintableScalar()
+    {
+        for (int i = 0; i < Text.AsSpan().Length; i++)
+            if (Rune.TryGetRuneAt(Text, i, out var rune) && !Rune.IsControl(rune)) return (uint)rune.Value;
+        return 0;
+    }
 }
 
 internal readonly record struct LayoutProbe(
     byte ScanCode, bool Extended, KeyboardState State,
     LayoutProbeText Plain, LayoutProbeText ShiftOnly, LayoutProbeText NoShift,
-    LayoutProbeText Actual, LayoutProbeText AltGrNoShift, ushort Win32Char);
+    LayoutProbeText Actual, LayoutProbeText AltGrNoShift, ushort Win32Char)
+{
+    internal KeyStroke Resolve(KeyStroke stroke) => stroke with { ScanCode = ScanCode, Extended = Extended };
+}
 
 internal interface IKeyboardLayout
 {

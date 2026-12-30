@@ -130,6 +130,7 @@ public class TerminalInputTests
         using var view = Open(out var sink, TerminalInputMode.Win32WhenRequested);
         sink.Binding.Write("\x1b[?9001h\x1b[>4;2m"u8);
         KeyStroke one = new(VirtualKey.Number1, 2);
+        const int reportEvents = 2, reportAlternates = 4, reportAll = 8, reportAssociated = 16;
         for (int flags = 1; flags <= 31; ++flags)
         {
             sink.Binding.Write(Encoding.ASCII.GetBytes($"\x1b[>{flags}u"));
@@ -139,10 +140,10 @@ public class TerminalInputTests
             layout.State = KeyboardState.LeftShift;
             view.KeyDown(new(VirtualKey.A, 0x1e));
             view.CharacterReceived('A', 0x1e);
-            string chord = (flags & 4) != 0 ? "\x1b[49:33;6" : "\x1b[49;6";
-            string events = (flags & 2) != 0 ? ":2u\x1b[49;6:3u" : "u";
-            string letter = (flags & 4) != 0 ? "\x1b[97:65;2" : "\x1b[97;2";
-            string text = (flags & 8) == 0 ? "A" : letter + ((flags & 16) != 0 ? ";65u" : "u");
+            string chord = (flags & reportAlternates) != 0 ? "\x1b[49:33;6" : "\x1b[49;6";
+            string events = (flags & reportEvents) != 0 ? ":2u\x1b[49;6:3u" : "u";
+            string letter = (flags & reportAlternates) != 0 ? "\x1b[97:65;2" : "\x1b[97;2";
+            string text = (flags & reportAll) == 0 ? "A" : letter + ((flags & reportAssociated) != 0 ? ";65u" : "u");
             Assert.AreEqual(chord + "u" + chord + events + text, sink.Bytes, $"Kitty flags {flags}");
             sink.Input.Clear();
             sink.Binding.Write("\x1b[<u"u8);
@@ -457,6 +458,105 @@ public class TerminalInputTests
         view.CharacterReceived('a', 0x1e);
         view.CharacterReceived('é', 0x12);
         Assert.AreEqual("\x1b[97ué", sink.Bytes);
+    }
+
+    [TestMethod]
+    public void ARepeatCannotChangeTheWin32PressCharacter()
+    {
+        using var view = Open(out var sink, TerminalInputMode.Win32WhenRequested);
+        sink.Binding.Write("\x1b[?9001h"u8);
+        KeyStroke a = new(VirtualKey.A, 0x1e);
+        view.KeyDown(a);
+        view.CharacterReceived('a', 0x1e);
+        layout.State = KeyboardState.LeftShift;
+        view.KeyDown(a with { WasDown = true });
+        view.CharacterReceived('A', 0x1e);
+        view.KeyUp(a);
+        Assert.AreEqual("\x1b[65;30;97;1;0;1_\x1b[65;30;65;1;16;1_\x1b[65;30;97;0;16;1_", sink.Bytes);
+    }
+
+    [TestMethod]
+    public void ARepeatCannotCreateAReleaseAcrossFocusLoss()
+    {
+        using var view = Open(out var sink, TerminalInputMode.Win32WhenRequested);
+        sink.Binding.Write("\x1b[?9001h"u8);
+        layout.State = KeyboardState.LeftShift;
+        KeyStroke a = new(VirtualKey.A, 0x1e);
+        view.KeyDown(a);
+        view.CharacterReceived('A', 0x1e);
+        view.HasFocus = false;
+        view.HasFocus = true;
+        sink.Input.Clear();
+        view.KeyDown(a with { WasDown = true });
+        view.CharacterReceived('A', 0x1e);
+        view.KeyUp(a);
+        Assert.AreEqual("\x1b[65;30;65;1;16;1_", sink.Bytes);
+    }
+
+    [TestMethod]
+    public void KittyReleasesUseLiveModifiersAfterLayoutConsumedShiftOrAltGr()
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("\x1b[>10u"u8);
+        KeyStroke a = new(VirtualKey.A, 0x1e);
+        layout.State = KeyboardState.RightShift;
+        view.KeyDown(a);
+        view.CharacterReceived('A', 0x1e);
+        layout.State |= KeyboardState.LeftCtrl;
+        view.KeyUp(a);
+        layout.State = KeyboardState.LeftCtrl | KeyboardState.RightAlt;
+        layout.Set(VirtualKey.Q, "q", "q", "@", altGrNoShift: "@");
+        KeyStroke q = new(VirtualKey.Q, 0x10);
+        view.KeyDown(q);
+        view.CharacterReceived('@', 0x10);
+        view.KeyUp(q);
+        Assert.AreEqual("\x1b[97;2u\x1b[97;6:3u\x1b[113;7u\x1b[113;7:3u", sink.Bytes);
+    }
+
+    [TestMethod]
+    public void OnlyACharacterCommitConsumesThePendingAccent()
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("\x1b[>10u"u8);
+        KeyStroke quote = new(FakeKeyboardLayout.OemQuote, 0x28);
+        view.KeyDown(quote);
+        view.KeyUp(quote);
+        KeyStroke a = new(VirtualKey.A, 0x1e);
+        view.KeyDown(a);
+        view.KeyUp(a);
+        view.KeyDown(new(VirtualKey.E, 0x12));
+        view.CharacterReceived('é', 0x12);
+        Assert.AreEqual("é", sink.Bytes);
+    }
+
+    [TestMethod]
+    public void MultiCharacterProbesFindPrintableScalarsAfterControls()
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("\x1b[>31u"u8);
+        layout.State = KeyboardState.LeftCtrl | KeyboardState.LeftShift;
+        layout.Set(VirtualKey.A, "\u0001😀", "Ф", "\u0001");
+        view.KeyDown(new(VirtualKey.A, 0x1e));
+        Assert.AreEqual("\x1b[128512:1060:97;6u", sink.Bytes);
+        layout.State = KeyboardState.LeftCtrl | KeyboardState.RightAlt;
+        layout.Set(VirtualKey.Q, "q", "q", "\u0001@", altGrNoShift: "\u0001@");
+        Assert.IsFalse(view.KeyDown(new(VirtualKey.Q, 0x10)));
+    }
+
+    [TestMethod]
+    public void EnhancedAltNumpadDoesNotSwallowTheNextPacket()
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("\x1b[>3u"u8);
+        layout.State = KeyboardState.LeftAlt;
+        KeyStroke one = new(VirtualKey.NumberPad1, 0x4f);
+        view.KeyDown(one);
+        view.KeyUp(one);
+        sink.Input.Clear();
+        layout.State = 0;
+        Assert.IsFalse(view.KeyDown(new((VirtualKey)0xe7, 0)));
+        view.CharacterReceived('界', 0);
+        Assert.AreEqual("界", sink.Bytes);
     }
 
     [TestMethod]

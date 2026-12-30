@@ -48,6 +48,7 @@ internal sealed unsafe partial class Win32KeyboardLayout : IKeyboardLayout
         byte* subset = stackalloc byte[256];
         new Span<byte>(subset, 256).Clear();
         var plain = Translate(subset);
+        // NoShift retains Caps Lock; ShiftOnly adds just the physical shift state.
         subset[(int)VirtualKey.CapitalLock] = state[(int)VirtualKey.CapitalLock];
         var noShift = Translate(subset);
         foreach (var vk in (ReadOnlySpan<VirtualKey>)[VirtualKey.Shift, VirtualKey.LeftShift, VirtualKey.RightShift])
