@@ -135,11 +135,7 @@ public sealed partial class MainWindow : Window
         KittyActions.Visibility = kitty ? Visibility.Visible : Visibility.Collapsed;
         SnapshotActions.Visibility = kitty ? Visibility.Collapsed : Visibility.Visible;
         view = new TerminalView { IsWindowActive = active };
-        if (local || sample == Sample.Repaint)
-        {
-            view.InputMode = TerminalInputMode.Vt;
-            view.PasteRequested += PasteFromClipboard;
-        }
+        if (local || sample == Sample.Repaint) view.PasteRequested += PasteFromClipboard;
         if (local)
         {
             var current = view;
@@ -149,8 +145,9 @@ public sealed partial class MainWindow : Window
                 if (closing || view != current || !current.State.IsMeasured) return;
                 current.StateChanged -= WhenMeasured;
                 Func<string> command = sample == Sample.Probe ? ShellCommand.Probe : ShellCommand.Interactive;
+                var mode = sample == Sample.Probe ? TerminalInputMode.Vt : TerminalInputMode.Win32WhenRequested;
                 shell = current.Connect(TerminalStreamKind.Empty, (state, binding) =>
-                    new LocalShellSession(state.GridSize, binding, command));
+                    new LocalShellSession(state.GridSize, binding, command, mode));
                 ToggleHidden.IsEnabled = true;
                 current.Focus(FocusState.Programmatic);
                 diagnostics.Start();
@@ -174,13 +171,13 @@ public sealed partial class MainWindow : Window
                 current.Loaded -= Prepare;
                 if (current != view) return;
                 current.UpdateLayout();
-                specimen = current.Connect(TerminalStreamKind.Snapshot, (_, binding) => new Specimen(binding));
+                specimen = current.Connect(TerminalStreamKind.Snapshot, (_, binding) => new Specimen(binding, TerminalInputMode.Disabled));
                 PrepareSnapshot(sample == Sample.Cold);
             }
         }
         else
         {
-            specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding));
+            specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding, TerminalInputMode.Vt));
             specimen.InputSent += RefreshTraffic;
         }
         Observe(view);
@@ -189,7 +186,7 @@ public sealed partial class MainWindow : Window
 
     private static Specimen OpenKitty(TerminalView terminal, ReadOnlySpan<byte> command)
     {
-        var source = terminal.Connect(TerminalStreamKind.Empty, (_, binding) => new Specimen(binding));
+        var source = terminal.Connect(TerminalStreamKind.Empty, (_, binding) => new Specimen(binding, TerminalInputMode.Disabled));
         source.Binding.Write(KittySpecimen.Markers);
         source.Binding.Write(command);
         return source;
@@ -413,7 +410,8 @@ public sealed partial class MainWindow : Window
         RefreshTraffic();
         ScrollTopButton.IsEnabled = ScrollBottomButton.IsEnabled = CanScroll;
         ChangeFontButton.IsEnabled = PaletteButton.IsEnabled = ChangeCursorButton.IsEnabled = !faulted;
-        PasteSample.IsEnabled = !faulted && view.InputMode != TerminalInputMode.Disabled && !view.IsHidden && state.Phase == TerminalPhase.Live;
+        PasteSample.IsEnabled = !faulted && !view.IsHidden && state.Phase == TerminalPhase.Live
+            && (shell is not null || specimen?.InputMode == TerminalInputMode.Vt);
         SpecimenRun.Text = $"Run {run}";
         Phase.Text = faulted ? "Faulted" : state.Phase.ToString();
         if (shell is null) Progress.Text = $"{state.Restoration.SnapshotBytes} snapshot bytes · {state.Restoration.RestoredPrimaryRows} restored rows";

@@ -231,7 +231,7 @@ public class SurfaceControllerTests
             vt.Append($"{i:D4} {new string(' ', 78)}\r\n");
         vt.Append("\x1b[?1049h\x1b[?2026h\x1b[H\x1b[48;2;18;52;86m ALT\x1b[0m");
         var (bytes, ready) = TerminalSnapshot.FromVt(new(12, 40), 10000, Encoding.UTF8.GetBytes(vt.ToString()));
-        var sink = controller.Connect(TerminalStreamKind.Snapshot, (_, b) => new Sink(b));
+        var sink = controller.Connect(TerminalStreamKind.Snapshot, (_, b) => new Sink(b) { InputMode = TerminalInputMode.Disabled });
         var stream = sink.Binding;
         stream.Write(bytes.AsSpan(0, ready - 1));
         Assert.AreEqual(TerminalPhase.ReadingSnapshot, controller.State.Phase);
@@ -278,7 +278,7 @@ public class SurfaceControllerTests
         Assert.IsGreaterThanOrEqualTo(2100UL, primary.State.Scrollbar.Maximum);
         Assert.IsTrue(primary.State.Scrollbar.IsPinnedToBottom);
         Assert.Contains(0xff0b1621u, primary.Pixels);
-        Assert.AreEqual(TerminalInputMode.Disabled, controller.InputMode);
+        Assert.IsFalse(controller.TryPaste("disabled"));
         display.Scroll(0);
         Dispatch();
         display.Tick();
@@ -346,10 +346,11 @@ public class SurfaceControllerTests
     {
         using var controller = new SurfaceController(ui.Enqueue, keyboardLayout: new FakeKeyboardLayout())
         {
-            InputMode = TerminalInputMode.Win32WhenRequested, HasFocus = true, IsWindowActive = true
+            HasFocus = true, IsWindowActive = true
         };
-        var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b) { InputMode = TerminalInputMode.Win32WhenRequested });
         var up = new KeyStroke(Windows.System.VirtualKey.Up, 72, true);
+        var plus = new KeyStroke(Windows.System.VirtualKey.Add, 0x4e);
         using var stop = new CancellationTokenSource();
         using var started = new ManualResetEventSlim();
         var writer = Task.Run(() =>
@@ -358,7 +359,8 @@ public class SurfaceControllerTests
             {
                 sink.Binding.Write("\x1b[?2004;9001h"u8);
                 started.Set();
-                sink.Binding.Write("\x1b[?2004;9001l"u8);
+                sink.Binding.Write("\x1b[?2004;9001l\x1b[?66h"u8);
+                sink.Binding.Write("\x1b[?66l"u8);
             }
         });
         try
@@ -372,6 +374,10 @@ public class SurfaceControllerTests
                 sink.Input = "";
                 controller.KeyDown(up);
                 Assert.IsTrue(sink.Input is "\x1b[A" or "\x1b[38;72;0;1;256;1_");
+                sink.Input = "";
+                Assert.IsFalse(controller.KeyDown(plus));
+                controller.CharacterReceived('+', 0x4e);
+                Assert.IsTrue(sink.Input is "+" or "\x1bOk" or "\x1b[107;78;43;1;0;1_");
             }
         }
         finally
@@ -449,7 +455,7 @@ public class SurfaceControllerTests
         var layout = new FakeKeyboardLayout();
         using var controller = new SurfaceController(ui.Enqueue, keyboardLayout: layout)
         {
-            InputMode = TerminalInputMode.Vt, HasFocus = true, IsWindowActive = true
+            HasFocus = true, IsWindowActive = true
         };
         var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
         using var entered = new ManualResetEventSlim();
@@ -473,7 +479,7 @@ public class SurfaceControllerTests
             Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
             controller.KeyDown(new(Windows.System.VirtualKey.A, 0x1e));
             controller.CharacterReceived('a', 0x1e);
-            layout.Modifiers = KeyModifiers.Ctrl;
+            layout.State = KeyboardState.LeftCtrl;
             controller.KeyDown(new(Windows.System.VirtualKey.V, 0x2f));
             Assert.AreEqual("aa", sink.Input);
         }
@@ -916,6 +922,7 @@ public class SurfaceControllerTests
 
     private sealed class Sink(ITerminalViewBinding binding) : ITerminalByteSink
     {
+        public TerminalInputMode InputMode { get; init; } = TerminalInputMode.Vt;
         public ITerminalViewBinding Binding => binding;
         public string Replies = "";
         public string Input = "";
@@ -1115,7 +1122,6 @@ public class SurfaceControllerTests
             controller.KeyDown(up);
             controller.TryPaste("字");
         }
-        controller.InputMode = TerminalInputMode.Vt;
         Input(); // unconnected
         var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
         controller.IsWindowActive = true;
@@ -1132,19 +1138,12 @@ public class SurfaceControllerTests
         Assert.AreEqual(new TerminalGridSize(12, 40), sink.Grids.Single());
         sink.Binding.Write("\x1b[6n"u8);
         Input();
-        controller.InputMode = TerminalInputMode.Disabled;
-        controller.IsInputEnabled = true;
-        sink.Binding.Write("\x1b[6n"u8);
-        Input();
         Assert.AreEqual("", sink.Input);
-        Assert.AreEqual("\x1b[1;1R\x1b[1;1R\x1b[1;1R", sink.Replies);
+        Assert.AreEqual("\x1b[1;1R\x1b[1;1R", sink.Replies);
+        controller.IsInputEnabled = true;
         CollectionAssert.AreEqual(new[] { true, false, true }, sink.Focus);
-        controller.InputMode = TerminalInputMode.Vt;
         Input();
         Assert.AreEqual("\x1b[A\x1b[200~字\x1b[201~", sink.Input);
-        controller.InputMode = TerminalInputMode.Win32WhenRequested;
-        controller.KeyDown(up);
-        Assert.EndsWith("\x1b[38;72;0;1;256;1_", sink.Input);
         sink.Binding.Dispose();
         var sent = sink.Input;
         Input();

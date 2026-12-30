@@ -31,12 +31,14 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
     private Exception? failure;
     private bool Stopping => stop.IsCancellationRequested;
     internal LocalShellTelemetry Telemetry { get { lock (gate) return telemetry; } }
+    public TerminalInputMode InputMode { get; }
     internal Task<LocalShellExit> Completion { get; }
 
     internal LocalShellSession(TerminalGridSize initialGrid, ITerminalViewBinding binding, Func<string> commandLine,
-        Func<IPseudoConsole>? factory = null)
+        TerminalInputMode inputMode, Func<IPseudoConsole>? factory = null)
     {
         this.binding = binding;
+        InputMode = inputMode;
         // Stop can arrive while the lifecycle worker is inside Resize. Natural
         // exit cancels only stdin so the reader can still forward the trailer.
         cancelWrites = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);

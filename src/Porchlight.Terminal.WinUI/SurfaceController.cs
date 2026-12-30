@@ -20,6 +20,7 @@ internal sealed partial class SurfaceController : IDisposable
     private volatile bool faulted;
     private int streamThread;
     private ITerminalByteSink? sink;
+    private TerminalInputMode inputMode = TerminalInputMode.Disabled;
 
     internal SurfaceController(Action<Action> post, IPresentation? presentation = null,
         SurfaceHandle.MeasureViewport? measureViewport = null, SurfaceHandle.MeasureAppearance? measureAppearance = null,
@@ -96,6 +97,7 @@ internal sealed partial class SurfaceController : IDisposable
         try
         {
             result = open(initial, new Binding(this)) ?? throw new InvalidOperationException("Missing terminal sink.");
+            var mode = result.InputMode;
             lock (gate)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
@@ -103,6 +105,7 @@ internal sealed partial class SurfaceController : IDisposable
                 if (source == Source.OpeningDetached) source = Source.Detached;
                 else
                 {
+                    inputMode = mode;
                     sink = result;
                     source = Source.Attached;
                 }
@@ -308,17 +311,6 @@ internal sealed partial class SurfaceController : IDisposable
         }
         ReportViewState();
     }
-
-    internal TerminalInputMode InputMode
-    {
-        get;
-        set
-        {
-            if (field == value) return;
-            field = value;
-            InvalidateInput();
-        }
-    } = TerminalInputMode.Disabled;
 
     internal bool IsHidden
     {
