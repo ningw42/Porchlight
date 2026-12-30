@@ -37,9 +37,19 @@
         <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
             <Button AutomationProperties.AutomationId="Incremental" Content="Snapshot" Click="StartIncremental" />
             <Button AutomationProperties.AutomationId="Cold" Content="Cold attach" Click="StartCold" />
-            <Button x:Name="NextChunk" AutomationProperties.AutomationId="NextChunk" Content="Next chunk" Click="Deliver" />
-            <Button x:Name="Release" AutomationProperties.AutomationId="Release" Content="Release sync" Click="ToggleSync" />
-            <Button x:Name="ExitAlt" AutomationProperties.AutomationId="ExitAlt" Content="Exit alternate" Click="ExitAlternate" />
+            <Button AutomationProperties.AutomationId="KittySample" Content="Kitty PNG" Click="StartKitty" />
+            <StackPanel x:Name="SnapshotActions" Orientation="Horizontal" Spacing="6">
+                <Button x:Name="NextChunk" AutomationProperties.AutomationId="NextChunk" Content="Next chunk" Click="Deliver" />
+                <Button x:Name="Release" AutomationProperties.AutomationId="Release" Content="Release sync" Click="ToggleSync" />
+                <Button x:Name="ExitAlt" AutomationProperties.AutomationId="ExitAlt" Content="Exit alternate" Click="ExitAlternate" />
+            </StackPanel>
+            <StackPanel x:Name="KittyActions" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                <Button AutomationProperties.AutomationId="KittyClear" Content="Clear" Click="ClearKitty" />
+                <Button AutomationProperties.AutomationId="KittyRedraw" Content="Redraw ID" Click="RedrawKitty" />
+                <Button AutomationProperties.AutomationId="KittyBlue" Content="Blue PNG" Click="BlueKitty" />
+                <Button AutomationProperties.AutomationId="KittyDelete" Content="Delete" Click="DeleteKitty" />
+                <Button AutomationProperties.AutomationId="KittySwitch" Content="Switch view" Click="SwitchKitty" />
+            </StackPanel>
             <TextBlock x:Name="Phase" AutomationProperties.AutomationId="Phase" VerticalAlignment="Center" />
         </StackPanel>
         <Grid Grid.Row="3" x:Name="Host" Background="#234568" />

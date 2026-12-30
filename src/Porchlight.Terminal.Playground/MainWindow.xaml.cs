@@ -12,6 +12,7 @@ public sealed partial class MainWindow : Window
     private readonly byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TerminalSpecimen.vt"));
     private TerminalView view = null!;
     private Specimen? specimen;
+    private (TerminalView View, Specimen Source, bool Faulted)? otherKitty;
     private LocalShellSession? shell;
     private readonly DispatcherTimer diagnostics = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private bool switching, closing, faulted, showRows;
@@ -19,8 +20,8 @@ public sealed partial class MainWindow : Window
     private bool LiveSpecimen => !faulted && specimen is not null && view.State.Phase == TerminalPhase.Live;
     private bool CanScroll => !faulted && view.State.Phase is TerminalPhase.Live or TerminalPhase.Ended;
     private readonly Queue<byte[]> chunks = new();
-    private bool active, light;
-    private int run, font;
+    private bool active;
+    private int run;
 
     public MainWindow()
     {
@@ -38,6 +39,7 @@ public sealed partial class MainWindow : Window
             closing = true;
             diagnostics.Stop();
             view.Dispose();
+            otherKitty?.View.Dispose();
         };
         Mount();
         Feed();
@@ -66,7 +68,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private enum Sample { Repaint, Appearance, Snapshot, Cold, Shell, Probe }
+    private enum Sample { Repaint, Appearance, Snapshot, Cold, Kitty, Shell, Probe }
 
     private async void SelectSource(Sample sample)
     {
@@ -91,10 +93,33 @@ public sealed partial class MainWindow : Window
     private void StartCold(object sender, RoutedEventArgs args) => SelectSource(Sample.Cold);
     private void StartSpecimen(object sender, RoutedEventArgs args) => SelectSource(Sample.Repaint);
     private void StartAppearance(object sender, RoutedEventArgs args) => SelectSource(Sample.Appearance);
+    private void StartKitty(object sender, RoutedEventArgs args) => SelectSource(Sample.Kitty);
+
+    private void Observe(TerminalView terminal)
+    {
+        AutomationProperties.SetAutomationId(terminal, "TerminalViewport");
+        AutomationProperties.SetName(terminal, "Terminal viewport");
+        terminal.Faulted += (_, _) =>
+        {
+            if (terminal == view) MarkFaulted();
+            else if (otherKitty is { } other && terminal == other.View)
+                otherKitty = (terminal, other.Source, true);
+        };
+        terminal.StateChanged += RefreshIfCurrent;
+        terminal.FrameCommitted += RefreshIfCurrent;
+        terminal.PresentationFailed += (_, e) => { if (terminal == view && !faulted) Phase.Text = e.Message; };
+
+        void RefreshIfCurrent(object? sender, EventArgs args)
+        {
+            if (terminal == view) Refresh();
+        }
+    }
 
     private void Mount(Sample sample = Sample.Repaint)
     {
         view?.Dispose();
+        otherKitty?.View.Dispose();
+        otherKitty = null;
         Host.Children.Clear();
         chunks.Clear();
         specimen = null;
@@ -105,12 +130,11 @@ public sealed partial class MainWindow : Window
         CloseShell.IsEnabled = local;
         ToggleHidden.IsEnabled = !local; // Do not collapse the panel during the initial measurement.
         NextChunk.IsEnabled = Release.IsEnabled = ExitAlt.IsEnabled = Alternate.IsEnabled = false;
-        font = 0;
-        light = false;
         ToggleHidden.Content = "Hide terminal";
+        bool kitty = sample == Sample.Kitty;
+        KittyActions.Visibility = kitty ? Visibility.Visible : Visibility.Collapsed;
+        SnapshotActions.Visibility = kitty ? Visibility.Collapsed : Visibility.Visible;
         view = new TerminalView { IsWindowActive = active };
-        AutomationProperties.SetAutomationId(view, "TerminalViewport");
-        AutomationProperties.SetName(view, "Terminal viewport");
         if (local || sample == Sample.Repaint)
         {
             view.InputMode = TerminalInputMode.Vt;
@@ -132,6 +156,14 @@ public sealed partial class MainWindow : Window
                 diagnostics.Start();
             }
         }
+        else if (kitty)
+        {
+            specimen = OpenKitty(view, KittySpecimen.Red);
+            // Ask a fresh surface to place the same ID before it has received any PNG.
+            var second = new TerminalView { IsHidden = true };
+            Observe(second);
+            otherKitty = (second, OpenKitty(second, KittySpecimen.Redraw), false);
+        }
         else if (sample != Sample.Repaint)
         {
             // Claim after layout: a snapshot defers all grid changes from Begin until FINISH.
@@ -151,11 +183,40 @@ public sealed partial class MainWindow : Window
             specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding));
             specimen.InputSent += RefreshTraffic;
         }
-        view.Faulted += (_, _) => MarkFaulted();
-        view.StateChanged += (_, _) => Refresh();
-        view.FrameCommitted += (_, _) => Refresh();
-        view.PresentationFailed += (_, e) => { if (!faulted) Phase.Text = e.Message; };
+        Observe(view);
         Host.Children.Add(view);
+    }
+
+    private static Specimen OpenKitty(TerminalView terminal, ReadOnlySpan<byte> command)
+    {
+        var source = terminal.Connect(TerminalStreamKind.Empty, (_, binding) => new Specimen(binding));
+        source.Binding.Write(KittySpecimen.Markers);
+        source.Binding.Write(command);
+        return source;
+    }
+
+    private void WriteKitty(ReadOnlySpan<byte> command)
+    {
+        if (otherKitty is not null && LiveSpecimen) SpecimenStream.Write(command);
+    }
+
+    private void ClearKitty(object sender, RoutedEventArgs args) => WriteKitty(KittySpecimen.Clear);
+    private void RedrawKitty(object sender, RoutedEventArgs args) => WriteKitty(KittySpecimen.Redraw);
+    private void BlueKitty(object sender, RoutedEventArgs args) => WriteKitty(KittySpecimen.Blue);
+    private void DeleteKitty(object sender, RoutedEventArgs args) => WriteKitty(KittySpecimen.Delete);
+
+    private void SwitchKitty(object sender, RoutedEventArgs args)
+    {
+        if (otherKitty is not { } next) return;
+        view.IsHidden = true;
+        Host.Children.Clear();
+        otherKitty = (view, specimen!, faulted);
+        (view, specimen, faulted) = next;
+        view.IsWindowActive = active;
+        view.IsHidden = false;
+        ToggleHidden.Content = "Hide terminal";
+        Host.Children.Add(view);
+        Refresh();
     }
 
     private void MarkFaulted()
@@ -232,13 +293,11 @@ public sealed partial class MainWindow : Window
     private void Replay()
     {
         // Resetting the existing specimen also works while collapsed.
-        if (!LiveSpecimen || view.State.Restoration.SnapshotBytes != 0)
+        if (!LiveSpecimen || otherKitty is not null || view.State.Restoration.SnapshotBytes != 0)
             Mount();
         else
         {
             SpecimenStream.Reset();
-            font = 0;
-            light = false;
             view.Appearance = new();
             view.ScrollbarVisibility = TerminalScrollbarVisibility.Visible;
         }
@@ -268,13 +327,13 @@ public sealed partial class MainWindow : Window
 
     private void ChangeFont(object sender, RoutedEventArgs args)
     {
-        font = (font + 1) % 3;
-        ApplyToView(() => view.Appearance = view.Appearance with
+        var current = view.Appearance;
+        ApplyToView(() => view.Appearance = current with
         {
-            Font = font switch
+            Font = current.Font.Family switch
             {
-                1 => new("Consolas", 19, 600),
-                2 => new("Missing Porchlight Playground Font", 16, 500),
+                null => new("Consolas", 19, 600),
+                "Consolas" => new("Missing Porchlight Playground Font", 16, 500),
                 _ => new()
             }
         });
@@ -282,11 +341,13 @@ public sealed partial class MainWindow : Window
 
     private void ChangePalette(object sender, RoutedEventArgs args)
     {
-        light = !light;
-        ApplyToView(() => view.Appearance = Specimen.Appearance(light) with
+        var current = view.Appearance;
+        var light = Specimen.Appearance(true);
+        var next = current.Background == light.Background ? Specimen.Appearance(false) : light;
+        ApplyToView(() => view.Appearance = next with
         {
-            Font = view.Appearance.Font,
-            DefaultCursorStyle = view.Appearance.DefaultCursorStyle
+            Font = current.Font,
+            DefaultCursorStyle = current.DefaultCursorStyle
         });
     }
 
