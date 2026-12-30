@@ -1,5 +1,9 @@
 # Invariants
 
+## Specimens
+
+- Feed Kitty graphics as ordinary VT. Switch between distinct live views without replaying the upload: reusing one surface or re-sending the PNG would hide image isolation failures.
+
 ## Local shell ownership
 
 - Keep ConPTY and clipboard policy in the [Playground host](../../docs/adr/0001-terminal-surface.md). Connect at the measured grid. Never mix specimen VT with shell output or retain user input in diagnostics.

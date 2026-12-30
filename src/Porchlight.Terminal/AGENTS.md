@@ -22,6 +22,7 @@
 
 ## Rendering
 
+- Keep image storage bounded per screen. Only accept direct Kitty uploads; never open terminal-supplied files or shared memory. Keep image payloads out of logs.
 - Presentation memory should scale with visible views, not retained panes. Mark a snapshot clean only after successful submission.
 - Exercise the live renderer in [offscreen tests](../../tests/TESTING.md#terminal-foundation) without WinUI or a multiplexer.
 
@@ -45,4 +46,6 @@
 - DirectWrite supplies cell metrics. Direct2D paints in physical pixels on a shared D3D11 device, into either an offscreen texture or a DXGI composition swap chain.
 - Automatic and strict WARP renderers are separate. Each target owns its buffers and stays on one device generation. Device loss invalidates the whole generation; other draw failures discard only that target’s buffers.
 - Lock target → render state → surface state. Release surface state between Ghostty’s begin-update and end-update so VT ingestion can continue. Take the GPU lock last.
+- Freeze placed pixels before begin-update for both live frames and restore checkpoints. Resolve placements after end-update; a checkpoint can receive pixels after READY without adding history rows.
+- Share a bounded bitmap cache per renderer generation. Key it by image generation, not the program's reusable ID. Pin uploads through EndDraw so eviction cannot break a frame.
 - Unbind the Direct2D bitmap on every draw exit so the shared context releases the back buffer before resize.

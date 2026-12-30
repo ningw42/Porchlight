@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Terminal.Playground;
 
 namespace Porchlight.Terminal.WinUI.Tests;
 
@@ -82,6 +83,89 @@ public class SurfaceControllerTests
         Assert.IsTrue(controller.State.UsedFontFallback);
         Assert.AreNotEqual(before.CellSize, controller.State.CellSize);
         CollectionAssert.AreEqual(new object[] { controller.State.CellSize, controller.State.GridSize }, sink.Notifications);
+    }
+
+    private const uint KittyRed = 0xffff0000, KittyBlue = 0xff0000ff, KittyBackground = 0xff0c0c0c;
+
+    private uint[] DrawKittyMarkers(SurfaceController controller, ITerminalViewBinding stream)
+    {
+        stream.Write(KittySpecimen.Markers);
+        Dispatch();
+        display.Tick();
+        Assert.AreEqual("BEFORE", controller.ReadViewportRow(0));
+        Assert.AreEqual("AFTER", controller.ReadViewportRow(4));
+        var state = display.Last.State;
+        int rowLength = (int)(state.GridSize.Columns * state.CellSize.WidthPx * state.CellSize.HeightPx);
+        foreach (int row in new[] { 0, 4 })
+            Assert.IsTrue(display.Pixels.AsSpan(row * rowLength, rowLength).ContainsAnyExcept(KittyBackground));
+        return display.Pixels;
+    }
+
+    private void AssertKittyFrame(HeadlessPresentation target, uint[] markers, uint color)
+    {
+        Dispatch();
+        target.Tick();
+        Assert.AreEqual(NativeMethods.FrameOutcome.Drawn, target.Last.Outcome);
+        var state = target.Last.State;
+        Assert.AreEqual(new TerminalCursor(0, 1, false, false), state.Cursor);
+        int width = state.GridSize.Columns * (int)state.CellSize.WidthPx, height = (int)state.CellSize.HeightPx;
+        var expected = markers.ToArray();
+        for (int y = height; y < 4 * height; y++)
+            expected.AsSpan(y * width, 8 * (int)state.CellSize.WidthPx).Fill(color);
+        Assert.IsTrue(target.Pixels.AsSpan().SequenceEqual(expected),
+            $"Frame {target.Presents}: expected an 8 × 3 #{color:X8} patch and unchanged marker rows");
+    }
+
+    [TestMethod]
+    public void KittyPngBetweenMarkersCanBeClearedRedrawnReplacedAndFreed()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display);
+        controller.SetViewport(Grid(controller, 6, 12));
+        var sink = controller.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        var markers = DrawKittyMarkers(controller, sink.Binding);
+        void Check(ReadOnlySpan<byte> command, uint color)
+        {
+            sink.Binding.Write(command);
+            AssertKittyFrame(display, markers, color);
+        }
+
+        Check(KittySpecimen.Red, KittyRed);
+        Check(KittySpecimen.Clear, KittyBackground);
+        Check(KittySpecimen.Redraw, KittyRed);
+        Check(KittySpecimen.Blue, KittyBlue);
+        Check(KittySpecimen.Delete, KittyBackground);
+        Assert.AreEqual("", sink.Replies);
+        Check(KittySpecimen.Redraw, KittyBackground);
+        StringAssert.Contains(sink.Replies, "i=1;ENOENT");
+    }
+
+    [TestMethod]
+    public void KittyPngIdIsLocalToEachSurfaceEvenWhenReturningToAWarmView()
+    {
+        using var first = new SurfaceController(ui.Enqueue, display);
+        var other = new HeadlessPresentation();
+        using var second = new SurfaceController(ui.Enqueue, other);
+        first.SetViewport(Grid(first, 6, 12));
+        second.SetViewport(Grid(second, 6, 12));
+        using var a = first.OpenReadOnly(TerminalStreamKind.Empty);
+        using var b = second.OpenReadOnly(TerminalStreamKind.Empty);
+
+        var markers = DrawKittyMarkers(first, a);
+        a.Write(KittySpecimen.Red);
+        AssertKittyFrame(display, markers, KittyRed);
+        first.IsHidden = true;
+        b.Write(KittySpecimen.Markers);
+        b.Write(KittySpecimen.Redraw);
+        AssertKittyFrame(other, markers, KittyBackground);
+        b.Write(KittySpecimen.Blue);
+        AssertKittyFrame(other, markers, KittyBlue);
+        first.IsHidden = false;
+        AssertKittyFrame(display, markers, KittyRed);
+        a.Write(KittySpecimen.Delete);
+        AssertKittyFrame(display, markers, KittyBackground);
+        b.Write(KittySpecimen.Clear);
+        b.Write(KittySpecimen.Redraw);
+        AssertKittyFrame(other, markers, KittyBlue);
     }
 
     [TestMethod]

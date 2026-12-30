@@ -83,13 +83,19 @@ function Panel-Bounds {
     NewScreenRect $view.Left $view.Top ($bar.Left - $view.Left) $view.Height
 }
 
+function Get-CellSize {
+    if ((Find-Control 'CellSize').Current.Name -match '^([1-9]\d*) × ([1-9]\d*) px$') {
+        [int]$Matches[1]; [int]$Matches[2]
+    }
+}
+
 function Assert-Specimen([int]$run, [string]$previousGrid = '') {
     $layout = Wait-For "run $run with measured cells and a matching grid" {
         if ((Find-Control 'SpecimenRun').Current.Name -cne "Run $run") { return }
         $bounds = Panel-Bounds
         if (!$bounds -or $bounds.IsEmpty) { return }
-        if ((Find-Control 'CellSize').Current.Name -notmatch '^([1-9]\d*) × ([1-9]\d*) px$') { return }
-        $cw = [int]$Matches[1]; $ch = [int]$Matches[2]
+        $cw, $ch = Get-CellSize
+        if (!$cw) { return }
         $cols = [Math]::Floor([Math]::Round($bounds.Width) / $cw)
         $rows = [Math]::Floor([Math]::Round($bounds.Height) / $ch)
         $grid = (Find-Control 'GridSize').Current.Name
@@ -152,13 +158,76 @@ function Assert-Pixels($layout) {
     Write-Host 'Live pixels passed: #123456 swatch, cyan text and cursor.'
 }
 
+function Assert-KittyFrame([string]$step, [int]$rgb) {
+    $null = Wait-For "Kitty $step with both markers" {
+        if ((Find-Control 'FirstRow').Current.Name -cne 'BEFORE' -or
+            (Find-Control 'CursorPosition').Current.Name -ne '0, 1') { return }
+        $cw, $ch = Get-CellSize
+        if (!$cw) { return }
+        $panel = Panel-Bounds
+        if (!$panel -or $panel.Width -lt 8 * $cw -or $panel.Height -lt 5 * $ch) { return }
+        Read-PanelPixels $panel {
+            # Check the image and the ink of every letter in BEFORE and AFTER in the same frame.
+            for ($y = $ch + 1; $y -lt 4 * $ch - 1; $y++) {
+                for ($x = 1; $x -lt 8 * $cw - 1; $x++) {
+                    if (($bitmap.GetPixel($left + $x, $top + $y).ToArgb() -band 0xffffff) -ne $rgb) { return $false }
+                }
+            }
+            $ink = [Collections.Generic.List[int]]::new()
+            foreach ($row in 0, 4) {
+                $letters = if ($row -eq 0) { 6 } else { 5 }
+                for ($col = 0; $col -lt $letters; $col++) {
+                    $before = $ink.Count
+                    for ($y = $row * $ch; $y -lt ($row + 1) * $ch; $y++) {
+                        for ($x = $col * $cw; $x -lt ($col + 1) * $cw; $x++) {
+                            if ($bitmap.GetPixel($left + $x, $top + $y).G -gt 128) { $ink.Add($y * 8 * $cw + $x) }
+                        }
+                    }
+                    if ($ink.Count - $before -lt 3) { return $false }
+                }
+            }
+            # Compare both glyph masks to the first red frame, not just the amount of ink.
+            if (!$markerInk.Count) { $markerInk.AddRange($ink) }
+            return [Linq.Enumerable]::SequenceEqual($markerInk, $ink)
+        }
+    }
+    Write-Verbose ('Kitty {0}: #{1:X6} between markers' -f $step, $rgb)
+}
+
+function Assert-Kitty {
+    $markerInk = [Collections.Generic.List[int]]::new()
+    Invoke-Button 'KittySample'
+    Assert-KittyFrame 'direct PNG' 0xff0000
+    Invoke-Button 'KittyClear'
+    Assert-KittyFrame 'clear placements' 0x0c0c0c
+    Invoke-Button 'KittyRedraw'
+    Assert-KittyFrame 'redraw by ID' 0xff0000
+    Invoke-Button 'KittySwitch'
+    Assert-KittyFrame 'unknown ID in fresh view' 0x0c0c0c
+    if ((Find-Control 'ProtocolReplies').Current.Name -notlike '*i=1;ENOENT*') { throw 'Fresh view did not reject ID 1.' }
+    Invoke-Button 'KittyBlue'
+    Assert-KittyFrame 'same ID in second view' 0x0000ff
+    Invoke-Button 'KittySwitch'
+    Assert-KittyFrame 'return to retained view' 0xff0000
+    Invoke-Button 'KittyBlue'
+    Assert-KittyFrame 'replacement' 0x0000ff
+    Invoke-Button 'KittyDelete'
+    Assert-KittyFrame 'delete data' 0x0c0c0c
+    Invoke-Button 'KittyRedraw'
+    $null = Wait-For 'unknown ID after deletion' { (Find-Control 'ProtocolReplies').Current.Name -like '*i=1;ENOENT*' }
+    Assert-KittyFrame 'redraw after deletion' 0x0c0c0c
+    Invoke-Button 'KittySwitch'
+    Assert-KittyFrame 'independent second view after deletion' 0x0000ff
+    Write-Host 'Kitty PNG placement, redraw, replacement, deletion and view isolation passed.'
+}
+
 function Get-InkHeight($panel) {
     Read-PanelPixels $panel {
         $rows = 0
         # The first four digits stay on row 0, even when soft wraps move underneath them.
-        $null = (Find-Control 'CellSize').Current.Name -match '^(\d+) × (\d+) px$'
-        for ($y = 0; $y -lt [int]$Matches[2]; $y++) {
-            for ($x = 0; $x -lt 4 * [int]$Matches[1]; $x++) {
+        $cw, $ch = Get-CellSize
+        for ($y = 0; $y -lt $ch; $y++) {
+            for ($x = 0; $x -lt 4 * $cw; $x++) {
                 if ($bitmap.GetPixel($left + $x, $top + $y).B -lt 150) { $rows++; break }
             }
         }
@@ -499,6 +568,7 @@ try {
     Assert-Appearance
     Invoke-Button 'Incremental'
     Assert-Snapshot $false
+    Assert-Kitty
     Assert-LocalShell
     $processes = Start-Probe -Descendant
     Assert-ActiveWindow

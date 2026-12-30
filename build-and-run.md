@@ -41,6 +41,8 @@ Click the initial specimen to type. Watch the keyboard, paste and reply byte cou
 
 **Local shell** starts PowerShell 7, Windows PowerShell or Command Prompt, in that order of availability. Type `exit` to leave the final screen scrollable. **Close shell**, changing specimens or closing the window stops the local process tree. **TUI probe** runs the [deterministic console check](tests/TESTING.md#terminal-foundation).
 
+**Kitty PNG** shows a red image between two text markers. Try **Clear** then **Redraw ID**, or **Blue PNG** to replace it. **Delete** also frees the image data. **Switch view** toggles between two terminal views whose surfaces use the same image ID independently.
+
 Choose **Appearance** to try the font, palette, cursor and scrollbar controls on numbered history. **Snapshot** and **Cold attach** mount a fresh view. Press **Next chunk** three times to inspect READY, partial history and FINISH with live output. For cold attachment, press **Release sync** to reveal the alternate screen, then **Exit alternate** and **Top** to inspect line 0001.
 
 ```powershell
