@@ -1,6 +1,7 @@
 #pragma once
 #include "Graphics.h"
 #include <d3d11.h>
+#include <d2d1_1.h>
 
 struct PngDecodeLimits {
     uint32_t maxWidth;
@@ -23,6 +24,15 @@ struct DecodedPng {
 
 bool decodePng(const uint8_t* data, size_t len, PngDecodeLimits limits,
     PngOutputBuffer output, DecodedPng& out) noexcept;
+
+struct GpuBitmapCachePolicy {
+    size_t maxBytes;
+    size_t maxEntries;
+};
+
+GpuBitmapCachePolicy gpuBitmapCachePolicy() noexcept;
+ComPtr<ID2D1Bitmap1> createImageBitmap(ID3D11Device* device, ID2D1DeviceContext* context,
+    uint32_t width, uint32_t height, const uint8_t* premulBgra, uint32_t stride);
 
 ComPtr<IDWriteFactory> createWriteFactory();
 ComPtr<IDWriteFontCollection> systemFontCollection(IDWriteFactory* factory);

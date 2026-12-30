@@ -23,6 +23,7 @@ struct pt_target {
         texture.Reset();
     }
 
+    // When a generation exists, the caller holds its GPU lock.
     [[noreturn]] void fail(HRESULT hr, pt_frame* frame)
     {
         if (frame) {
@@ -33,7 +34,10 @@ struct pt_target {
         if (FAILED(lossReason()) || deviceLost(hr, core ? core->device.Get() : nullptr)) {
             chain.Reset();
             HRESULT healthy = S_OK;
-            if (core) core->lost.compare_exchange_strong(healthy, hr);
+            if (core) {
+                core->lost.compare_exchange_strong(healthy, hr);
+                core->imageCache.clear();
+            }
             throw PT_DEVICE_LOST;
         }
         throw PT_RENDER_FAILED;
@@ -41,7 +45,10 @@ struct pt_target {
 
     void checkGeneration(pt_frame* frame)
     {
-        if (auto hr = lossReason(); FAILED(hr)) fail(hr, frame);
+        if (auto hr = lossReason(); FAILED(hr)) {
+            std::lock_guard gpu(core->gpuMutex);
+            fail(hr, frame);
+        }
     }
 
     void resizeComposition(const pt_viewport& vp)
@@ -116,6 +123,9 @@ struct pt_target {
             if (chain) checkHR(chain->Present(0, 0));
         } catch (HRESULT hr) {
             fail(hr, &frame);
+        } catch (...) {
+            releaseBuffers();
+            throw;
         }
     }
 };

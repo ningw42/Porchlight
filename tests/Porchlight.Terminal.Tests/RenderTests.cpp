@@ -36,11 +36,12 @@ namespace {
         pt_surface* s{};
         pt_target* target{};
 
-        explicit OffscreenFixture(uint8_t cursor = PT_CURSOR_BLOCK, uint32_t driver = PT_DRIVER_WARP)
+        explicit OffscreenFixture(uint8_t cursor = PT_CURSOR_BLOCK, uint32_t driver = PT_DRIVER_WARP,
+            uint32_t source = PT_SOURCE_EMPTY)
         {
             pt_appearance appearance{.default_cursor_style = cursor};
             pt_config config{16, 4, &appearance};
-            s = openSurface(&config);
+            s = openSurface(&config, source);
             assert(pt_target_create(PT_TARGET_OFFSCREEN, driver, &target) == PT_OK);
         }
 
@@ -86,6 +87,155 @@ namespace {
             assert(bytes[i] == 12 && bytes[i + stride - 4] == 255 && bytes[i + stride - 3] == 42);
     }
 
+    constexpr uint32_t red = 0xffff0000, blue = 0xff0000ff;
+
+    void kittyLifecycle(uint32_t driver)
+    {
+        OffscreenFixture fixture(PT_CURSOR_BLOCK, driver);
+        auto control = fixture.paint("\x1b[?25lBEFORE\x1b[4;1HAFTER\x1b[2;1H");
+        const auto png = std::string("\x1b_Ga=T,f=100,i=1,c=4,r=2,C=1;") + redPng + "\x1b\\";
+        auto placed = fixture.paint(png);
+        assert(placed.solid(0, 1, red) && placed.solid(3, 2, red) && placed.solid(4, 1, dark));
+        for (auto row : {0u, 3u}) {
+            assert(!placed.solid(0, row, dark));
+            for (uint32_t col = 0; col < 16; ++col) assert(placed.cell(col, row) == control.cell(col, row));
+        }
+        const auto place = "\x1b_Ga=p,i=1,c=4,r=2,C=1\x1b\\";
+        assert(fixture.paint("\x1b_Ga=d,d=a\x1b\\").data == control.data);
+        assert(fixture.paint(place).data == placed.data);
+        auto replaced = fixture.paint("\x1b_Ga=T,f=32,i=1,s=1,v=1,c=4,r=2,C=1;AAD//w==\x1b\\");
+        assert(replaced.solid(0, 1, blue) && replaced.solid(3, 2, blue));
+        assert(fixture.paint("\x1b_Ga=d,d=I,i=1\x1b\\").data == control.data);
+        assert(fixture.paint(place).data == control.data);
+        assert(fixture.paint("\x1b_Ga=t,f=32,i=1,s=1,v=1;/wAA/w==\x1b\\").data == control.data);
+        assert(fixture.paint(place).data == placed.data);
+        assert(fixture.paint("\x1b_Ga=d,d=A\x1b\\").data == control.data);
+        assert(fixture.paint(place).data == control.data);
+    }
+
+    void kittyFormats()
+    {
+        OffscreenFixture fixture;
+        // Half-alpha red over the default (12, 12, 12) and opaque RGB.
+        auto pixels = fixture.paint("\x1b[?25l"
+            "\x1b_Ga=T,i=1,f=32,s=1,v=1,c=1,r=1,C=1;/wAAgA==\x1b\\"
+            "\x1b[2G\x1b_Ga=T,i=2,f=24,s=1,v=1,c=1,r=1,C=1;EjRW\x1b\\");
+        assert(pixels.solid(0, 0, 0xff860606));
+        assert(pixels.solid(1, 0, rgb));
+        // Ghostty 1.1.0 only accepts gray via snapshot. This synthetic 16x4
+        // snapshot places gray 127 with alpha 128 (format 3) and opaque (4).
+        OffscreenFixture restored(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
+        auto resource = FindResource(nullptr, TEXT("KITTY_GRAYS"), RT_RCDATA);
+        assert(resource);
+        auto data = static_cast<const char*>(LockResource(LoadResource(nullptr, resource)));
+        assert(data);
+        auto gray = restored.paint({data, SizeofResource(nullptr, resource)});
+        assert(gray.solid(0, 0, 0xff464646) && gray.solid(1, 0, 0xff7f7f7f));
+    }
+
+    void kittyLayers()
+    {
+        OffscreenFixture fixture;
+        // Red below backgrounds. Cells 1 and 2 explicitly resolve to the
+        // default background via a true color and an inverse foreground.
+        auto below = fixture.paint("\x1b[?25l\x1b_Ga=T,f=24,i=1,s=1,v=1,c=8,r=1,C=1,z=-1073741825;/wAA\x1b\\"
+            "\x1b[2G\x1b[48;2;12;12;12m \x1b[0;7;38;2;12;12;12m \x1b[0;42m M\x1b[4m M\x1b[0m");
+        assert(below.solid(0, 0, red) && below.solid(1, 0, dark) && below.solid(2, 0, dark));
+        assert(!below.solid(3, 0, red) && below.solid(7, 0, red));
+        // Blue covers the explicit background but not glyphs or underlines.
+        auto middle = fixture.paint("\x1b[4G\x1b_Ga=T,f=24,i=2,s=1,v=1,c=5,r=1,C=1,z=-1;AAD/\x1b\\"
+            "\x1b_Ga=p,i=1,c=5,r=1,C=1,z=-2\x1b\\");
+        assert(middle.solid(3, 0, blue) && middle.solid(7, 0, blue));
+        assert(!middle.solid(4, 0, blue) && !middle.solid(5, 0, blue));
+        // Above-text red wins by z even when blue arrives last. Cursor is last.
+        auto top = fixture.paint("\x1b_Ga=p,i=1,c=5,r=1,C=1,z=2\x1b\\"
+            "\x1b_Ga=p,i=2,c=5,r=1,C=1,z=1\x1b\\\x1b[?25h\x1b[8G");
+        for (uint32_t col = 3; col < 7; ++col) assert(top.solid(col, 0, red));
+        assert(top.solid(7, 0, white));
+        auto tie = fixture.paint("\r\x1b[?25l\x1b_Ga=p,i=2,c=1,r=1,C=1,z=3\x1b\\"
+            "\x1b_Ga=p,i=1,c=1,r=1,C=1,z=3\x1b\\");
+        assert(tie.solid(0, 0, blue));
+    }
+
+    void kittyPlaceholders()
+    {
+        OffscreenFixture fixture;
+        pt_changed_flags flags;
+        assert(pt_surface_resize(fixture.s, 16, 4, 16, 16, &flags) == PT_OK);
+        // Virtual image 1 at the placeholder, image 2 relative to its anchor.
+        auto p = fixture.paint("\x1b[?25l\x1b_Ga=T,i=1,f=24,s=1,v=1,c=1,r=1,U=1;/wAA\x1b\\"
+            "\x1b[38;2;0;0;1m\U0010eeee\u0305\u0305\x1b[0mM"
+            "\x1b_Ga=T,i=2,f=24,s=1,v=1,c=1,r=1,C=1,P=1,H=3;AAD/\x1b\\");
+        assert(p.solid(0, 0, red) && !p.solid(1, 0, dark) && p.solid(3, 0, blue));
+        assert(fixture.paint("\r\x1b[?25h").solid(0, 0, white));
+    }
+
+    void kittyGeometry()
+    {
+        OffscreenFixture fixture;
+        // Right-hand column of a 2x2 image at native resolution with pixel offsets.
+        auto crop = fixture.paint("\x1b[?25l\x1b_Ga=T,i=1,f=24,s=2,v=2,x=1,y=0,w=1,h=2,X=2,Y=3,C=1;/wAAAP8AAAD/////\x1b\\");
+        assert(crop.at(2, 3) == 0xff00ff00 && crop.at(2, 4) == white);
+        assert(crop.at(1, 3) == dark && crop.at(3, 3) == dark && crop.at(2, 2) == dark && crop.at(2, 5) == dark);
+
+        pt_viewport vp{crop.width + 2, crop.height + 2, 1, 1};
+        assert(pt_surface_set_viewport(fixture.s, &vp, nullptr) == PT_OK);
+        auto edge = fixture.paint("\x1b[4;16H\x1b_Ga=T,i=2,f=24,s=1,v=1,c=2,r=2,C=1;/wAA\x1b\\");
+        assert(edge.solid(15, 3, red));
+        for (uint32_t y = 0; y < edge.height; ++y) assert(edge.at(crop.width, y) == dark);
+        for (uint32_t x = 0; x < edge.width; ++x) assert(edge.at(x, crop.height) == dark);
+
+        auto original = fixture.paint("\x1b_Ga=d,d=A\x1b\\\x1b[H\x1b_Ga=T,i=3,f=24,s=1,v=2,c=2,r=2,C=1;/wAAAAD/\x1b\\");
+        assert(original.at(0, 0) == red && original.at(0, 2 * crop.ch - 1) == blue);
+        // The first pixel of the lower cell blends both texels under linear filtering.
+        auto blend = original.at(0, crop.ch);
+        assert(((blend >> 16) & 255) > 96 && (blend & 255) > 96);
+        // The visible half must be clipped, not rescaled into the remaining row.
+        auto clipped = fixture.paint("\x1b[4;1H\r\n");
+        assert(clipped.cell(0, 0) == original.cell(0, 1) && clipped.solid(0, 1, dark));
+        auto hidden = fixture.paint("\r\n");
+        assert(hidden.solid(0, 0, dark));
+        pt_changed_flags changed;
+        assert(pt_surface_scroll_to(fixture.s, 0, &changed) == PT_OK);
+        assert(Pixels(fixture.target, fixture.draw()).data == original.data);
+        vp = {crop.width * 2, crop.height * 2, 2, 2};
+        assert(pt_surface_set_viewport(fixture.s, &vp, nullptr) == PT_OK);
+        Pixels scaled(fixture.target, fixture.draw());
+        assert(scaled.cw > crop.cw && scaled.ch > crop.ch);
+        assert(scaled.at(2 * scaled.cw - 1, 2 * scaled.ch - 1) == blue && scaled.solid(2, 1, dark));
+        assert(pt_surface_reset(fixture.s, &changed) == PT_OK);
+        auto reset = fixture.paint("\x1b[?25l");
+        assert(std::ranges::all_of(reset.data, [](auto pixel) { return pixel == dark; }));
+    }
+
+    void kittyCheckpoints()
+    {
+        Snapshot snapshot("\x1b[?25l\x1b_Ga=T,i=1,f=24,s=1,v=1,c=2,r=2,C=1;/wAA\x1b\\", {16, 4});
+        OffscreenFixture fixture(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
+        std::string_view bytes = snapshot.bytes;
+        assert(write(fixture.s, bytes.substr(0, snapshot.ready)) == PT_OK);
+        auto ready = fixture.draw(PT_FRAME_DRAWN, PT_DRAW_INSPECT);
+        assert(ready.state.phase == PT_PHASE_READY && ready.state.snapshot_bytes == snapshot.ready);
+        assert(Pixels(fixture.target, ready).solid(0, 0, dark));
+
+        pt_viewport vp{800, 330, 2, 2};
+        assert(pt_surface_set_viewport(fixture.s, &vp, nullptr) == PT_OK);
+        auto remaining = advanceRecord(fixture.s, bytes.substr(snapshot.ready));
+        auto image = fixture.draw(PT_FRAME_DRAWN, PT_DRAW_INSPECT);
+        assert(image.state.cols == 16 && image.state.rows == 4);
+        assert(image.state.restored_primary_rows == ready.state.restored_primary_rows);
+        Pixels restored(fixture.target, image);
+        assert(restored.cw > ready.state.cell_width_px && restored.ch > ready.state.cell_height_px);
+        assert(restored.solid(0, 0, red) && restored.solid(1, 1, red) && restored.solid(2, 1, dark));
+
+        assert(replies(fixture.s, std::string(remaining) + "\x1b[3;1Hlive\x1b[6n") == "\x1b[3;5R");
+        auto live = fixture.draw();
+        assert(live.state.phase == PT_PHASE_LIVE && live.state.snapshot_bytes == bytes.size());
+        assert(live.state.cols == vp.width_px / restored.cw && live.state.rows == vp.height_px / restored.ch);
+        Pixels adopted(fixture.target, live);
+        assert(adopted.solid(1, 1, red) && !adopted.solid(0, 2, dark));
+    }
+
     void specimen(uint32_t driver)
     {
         OffscreenFixture fixture(PT_CURSOR_BLOCK, driver);
@@ -114,14 +264,14 @@ namespace {
         assert(p.solid(0, 0, rgb) && p.solid(1, 0, rgb) && p.solid(2, 0, dark));
         assert(p.solid(3, 0, 0xff81a2be) && p.solid(4, 0, 0xff81a2be));
         // Compare ink envelopes, not individual antialiased edge pixels.
-        auto ink = [&](uint32_t col, uint32_t row, int red, int green, int blue) {
+        auto ink = [&](uint32_t col, uint32_t row, int expectedR, int expectedG, int expectedB) {
             int r = 0, g = 0, b = 0;
             for (auto pixel : p.cell(col, row)) {
                 r = std::max(r, int((pixel >> 16) & 255));
                 g = std::max(g, int((pixel >> 8) & 255));
                 b = std::max(b, int(pixel & 255));
             }
-            return std::abs(r - red) < 32 && std::abs(g - green) < 32 && std::abs(b - blue) < 32;
+            return std::abs(r - expectedR) < 32 && std::abs(g - expectedG) < 32 && std::abs(b - expectedB) < 32;
         };
         assert(ink(6, 1, 255, 135, 0) && ink(7, 1, 255, 120, 90));
         assert(ink(0, 2, 138, 190, 183));
@@ -473,6 +623,13 @@ namespace {
 
 void renderTests()
 {
+    kittyLifecycle(PT_DRIVER_WARP);
+    kittyLifecycle(PT_DRIVER_AUTO);
+    kittyFormats();
+    kittyLayers();
+    kittyPlaceholders();
+    kittyGeometry();
+    kittyCheckpoints();
     composition();
     explicitGrid();
     synchronizedOutput();

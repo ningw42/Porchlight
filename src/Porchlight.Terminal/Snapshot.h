@@ -12,6 +12,7 @@ struct DecodedSnapshot {
     GhosttyFormatter formatter{};
     size_t offset{};
     uint64_t primaryRows{};
+    SharedPixelBank pixels;
 
     DecodedSnapshot() = default;
     DecodedSnapshot(const DecodedSnapshot&) = delete;

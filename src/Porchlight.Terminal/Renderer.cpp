@@ -54,12 +54,13 @@ namespace {
             return value;
         }
 
-        GhosttyColorRgb resolve(bool foreground, GhosttyStyle style)
+        GhosttyColorRgb resolve(bool foreground, GhosttyStyle style, bool* specified = nullptr)
         {
             if (style.flags & GHOSTTY_STYLE_FLAG_INVERSE) foreground = !foreground;
             auto key = foreground ? GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR : GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR;
             GhosttyColorRgb value;
             auto result = ghostty_render_state_row_cells_get(cells, key, &value);
+            if (specified) *specified = result == GHOSTTY_SUCCESS || (style.flags & GHOSTTY_STYLE_FLAG_INVERSE);
             if (result == GHOSTTY_NO_VALUE) return foreground ? colors.foreground : colors.background;
             check(result);
             return value;
@@ -199,6 +200,10 @@ namespace {
                 cursorRect = rect(cursor.viewport_x, cursor.viewport_y, cursor.wide_tail ? 2 : 1);
             }
             eachRow([&](uint32_t y) {
+                GhosttyRow row;
+                bool placeholders;
+                check(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &row));
+                check(ghostty_row_get(row, GHOSTTY_ROW_DATA_KITTY_VIRTUAL_PLACEHOLDER, &placeholders));
                 uint32_t column = 0;
                 while (ghostty_render_state_row_cells_next(cells)) {
                     auto x = column++;
@@ -217,6 +222,7 @@ namespace {
                         ink.b = (ink.b + bg.b) / 2;
                     }
                     auto cluster = grapheme();
+                    if (placeholders && cluster.starts_with(L"\U0010eeee")) cluster.clear();
                     glyph(bounds, style, cluster, ink);
                     decorate(bounds, style, ink);
                     if (covered) {
@@ -227,21 +233,24 @@ namespace {
             });
         }
 
-        void backgrounds()
+        void backgrounds(bool overImages)
         {
-            core.context->Clear(color(colors.background));
             eachRow([&](uint32_t y) {
                 uint32_t x = 0, start = 0;
                 auto previous = colors.background;
+                bool painting = false;
                 auto flush = [&] {
-                    if (previous != colors.background) fill(rect(start, y, x - start), color(previous));
+                    if (painting) fill(rect(start, y, x - start), color(previous));
                     start = x;
                 };
                 while (ghostty_render_state_row_cells_next(cells)) {
-                    auto bg = resolve(false, get<GhosttyStyle>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE));
-                    if (bg != previous) {
+                    bool specified;
+                    auto resolved = resolve(false, get<GhosttyStyle>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE), &specified);
+                    bool paint = resolved != colors.background || (overImages && specified);
+                    if (paint != painting || resolved != previous) {
                         flush();
-                        previous = bg;
+                        previous = resolved;
+                        painting = paint;
                     }
                     ++x;
                 }
@@ -289,16 +298,26 @@ void RendererCore::paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot)
     bool clearType = params && params->GetClearTypeLevel() > 0 && params->GetPixelGeometry() != DWRITE_PIXEL_GEOMETRY_FLAT;
     context->SetTextRenderingParams(params.Get());
     context->SetTextAntialiasMode(clearType ? D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE : D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    std::vector<ComPtr<ID2D1Bitmap1>> framePins;
+    D2D1_RECT_F grid{0, 0, float(snapshot.gridWidth), float(snapshot.gridHeight)};
+    auto drawImages = [&](ImageLayer layer) {
+        imageCache.drawLayer(device.Get(), context.Get(), snapshot.images, layer, grid, framePins);
+    };
     context->SetTarget(bitmap);
     context->BeginDraw();
     auto finish = [&] {
         auto hr = context->EndDraw();
+        imageCache.trim();
         context->SetTarget(nullptr);
         return hr;
     };
     try {
-        painter.backgrounds();
+        context->Clear(color(painter.colors.background));
+        drawImages(ImageLayer::BelowBackground);
+        painter.backgrounds(snapshot.images.has(ImageLayer::BelowBackground));
+        drawImages(ImageLayer::BelowText);
         painter.text();
+        drawImages(ImageLayer::AboveText);
         painter.drawCursor(snapshot.focused);
     } catch (...) {
         // EndDraw can report device loss even if CPU-side painting failed first.

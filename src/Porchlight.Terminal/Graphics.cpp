@@ -118,7 +118,12 @@ std::shared_ptr<RendererCore> renderer(uint32_t driver)
 {
     std::lock_guard lock(resources);
     auto& slot = slots[driver];
-    if (slot && SUCCEEDED(slot->lossReason())) return slot;
+    if (slot) {
+        if (SUCCEEDED(slot->lossReason())) return slot;
+        // A fresh target can discover removal before an old lease draws again.
+        std::lock_guard gpu(slot->gpuMutex);
+        slot->imageCache.clear();
+    }
     if (driver == PT_DRIVER_AUTO) {
         try {
             return slot = std::make_shared<RendererCore>(D3D_DRIVER_TYPE_HARDWARE, ++generation);

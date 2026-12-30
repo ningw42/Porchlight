@@ -6,6 +6,7 @@ extern "C" {
 }
 #include <algorithm>
 #include <deque>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -172,10 +173,12 @@ struct Checkpoint {
     HRESULT measurementFailure{};
     std::vector<std::string> rows;
     GhosttyRenderState render{};
+    ImageFrame images;
+    std::exception_ptr captureFailure;
 
     ~Checkpoint() { ghostty_render_state_free(render); }
 
-    void capture(TerminalReader reader, const pt_state& state)
+    void capture(TerminalReader reader, const pt_state& state, SharedPixelBank& memo)
     {
         rows.resize(state.rows);
         for (uint32_t i = 0; i < state.rows; ++i) {
@@ -188,9 +191,13 @@ struct Checkpoint {
             row.resize(length);
             check(ghostty_formatter_format_buf(reader.formatter, reinterpret_cast<uint8_t*>(row.data()), length, &length));
         }
-        check(ghostty_render_state_new(nullptr, &render));
-        check(ghostty_render_state_begin_update(render, reader.terminal));
-        check(ghostty_render_state_end_update(render));
+        try {
+            check(ghostty_render_state_new(nullptr, &render));
+            images = captureFrame(render, reader.terminal, geometry, memo);
+        } catch (...) {
+            // A failed inspection frame must not abort a valid decode.
+            captureFailure = std::current_exception();
+        }
     }
 };
 
@@ -206,6 +213,7 @@ struct pt_surface {
     bool focused{true};
     std::mutex renderMutex;
     GhosttyRenderState render{};
+    SharedPixelBank pixels;
     mutable std::mutex mutex;
     std::mutex writer;
     std::shared_ptr<SnapshotRestore> restore;
@@ -347,6 +355,7 @@ struct pt_surface {
         // handles with the snapshot, after the writer releases the state lock.
         std::swap(terminal, snapshot.terminal);
         std::swap(formatter, snapshot.formatter);
+        pixels = std::move(snapshot.pixels);
         appearance.applyColorsAndCursor(terminal);
         configureGridAndReplies();
         appearance.applyScrollback(terminal);
@@ -503,14 +512,15 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
         if (!snapshot.formatter) {
             installHostOptions(snapshot.terminal, snapshot.formatter);
             source.formatter = snapshot.formatter;
-            // Set pixel dimensions without changing the encoded grid. WRITE_PTY
-            // stays disconnected until after the final viewport resize.
-            if (geometry.fonts) {
-                resizeTerminal(source, source.get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS),
-                    source.get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS), geometry);
-            }
         } else {
             appearance.applyColorsAndCursor(snapshot.terminal);
+        }
+        // Match the checkpoint's cell pixels without reflowing the encoded
+        // grid. WRITE_PTY stays disconnected until the final resize.
+        if (geometry.fonts && (!checkpoint || checkpoint->geometry.width != geometry.width ||
+            checkpoint->geometry.height != geometry.height)) {
+            resizeTerminal(source, source.get<uint16_t>(GHOSTTY_TERMINAL_DATA_COLS),
+                source.get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS), geometry);
         }
         captured->geometry = geometry;
         captured->measurementFailure = measurementFailure;
@@ -522,7 +532,7 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
     next.restored_primary_rows = snapshot.primaryRows;
     next.render_hold = source.mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT);
     source.readState(next);
-    captured->capture(source, next);
+    captured->capture(source, next, snapshot.pixels);
     std::shared_ptr<const Checkpoint> previous;
     std::lock_guard lock(mutex);
     if (state.phase == PT_PHASE_CANCELLED) throw PT_CANCELLED;
@@ -835,50 +845,50 @@ pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, pt_chan
 
 RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, FrameStamp displayed, pt_frame& frame) : rendering(s->renderMutex)
 {
-    {
-        std::lock_guard lock(s->mutex);
-        if (s->faulted) throw PT_FAULTED;
-        frame.state = s->state;
-        frame.viewport = s->viewport;
-        const auto phase = frame.state.phase;
-        const bool inspect = phase == PT_PHASE_READY && kind == PT_TARGET_OFFSCREEN && (flags & PT_DRAW_INSPECT);
-        if (!inspect && !s->eligible()) {
-            frame.outcome = PT_FRAME_WAITING;
-            return;
-        }
-        geometry = s->geometry;
-        if (inspect) {
-            checkpoint = s->checkpoint;
-            // The detached colors and the measured font are one appearance.
-            geometry = checkpoint->geometry;
-            pt_surface::describeGeometry(frame.state, geometry);
-        }
-        if (!frame.state.measured) {
-            frame.graphics_hr = checkpoint ? checkpoint->measurementFailure : s->measurementFailure;
-            throw PT_RENDER_FAILED;
-        }
-        if (!frame.viewport.width_px) {
-            if (kind == PT_TARGET_COMPOSITION) throw PT_INVALID_ARG;
-            if (!geometry.width || !geometry.height || geometry.width > maxTargetDimension / s->state.cols ||
-                geometry.height > maxTargetDimension / s->state.rows) throw PT_INVALID_ARG;
-            frame.viewport = {geometry.width * s->state.cols, geometry.height * s->state.rows, 1, 1};
-        }
-        if (frame.state.render_hold) {
-            frame.outcome = PT_FRAME_HELD;
-            return;
-        }
-        // Layout and focus changes both advance revision.
-        stamp = {s->lifetime.identity, s->state.revision};
-        if (!(flags & PT_DRAW_FORCE) && stamp == displayed) return;
-        focused = s->focused;
-        if (checkpoint) {
-            render = checkpoint->render;
-            return;
-        }
-        render = s->render;
-        check(ghostty_render_state_begin_update(render, s->terminal));
+    std::unique_lock lock(s->mutex);
+    if (s->faulted) throw PT_FAULTED;
+    frame.state = s->state;
+    frame.viewport = s->viewport;
+    const auto phase = frame.state.phase;
+    const bool inspect = phase == PT_PHASE_READY && kind == PT_TARGET_OFFSCREEN && (flags & PT_DRAW_INSPECT);
+    if (!inspect && !s->eligible()) {
+        frame.outcome = PT_FRAME_WAITING;
+        return;
     }
-    check(ghostty_render_state_end_update(render));
+    geometry = s->geometry;
+    if (inspect) {
+        checkpoint = s->checkpoint;
+        // The detached colors and the measured font are one appearance.
+        geometry = checkpoint->geometry;
+        pt_surface::describeGeometry(frame.state, geometry);
+    }
+    if (!frame.state.measured) {
+        frame.graphics_hr = checkpoint ? checkpoint->measurementFailure : s->measurementFailure;
+        throw PT_RENDER_FAILED;
+    }
+    gridWidth = uint64_t(geometry.width) * frame.state.cols;
+    gridHeight = uint64_t(geometry.height) * frame.state.rows;
+    if (!frame.viewport.width_px) {
+        if (kind == PT_TARGET_COMPOSITION || !gridWidth || !gridHeight ||
+            gridWidth > maxTargetDimension || gridHeight > maxTargetDimension) throw PT_INVALID_ARG;
+        frame.viewport = {uint32_t(gridWidth), uint32_t(gridHeight), 1, 1};
+    }
+    if (frame.state.render_hold) {
+        frame.outcome = PT_FRAME_HELD;
+        return;
+    }
+    // Layout and focus changes both advance revision.
+    stamp = {s->lifetime.identity, s->state.revision};
+    if (!(flags & PT_DRAW_FORCE) && stamp == displayed) return;
+    focused = s->focused;
+    if (checkpoint) {
+        if (checkpoint->captureFailure) std::rethrow_exception(checkpoint->captureFailure);
+        render = checkpoint->render;
+        images = checkpoint->images;
+        return;
+    }
+    render = s->render;
+    images = captureFrame(render, s->terminal, geometry, lock, s->pixels);
 }
 
 pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)

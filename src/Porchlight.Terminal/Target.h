@@ -24,6 +24,7 @@ struct RendererCore {
     ComPtr<ID2D1DeviceContext> context;
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<ID2D1StrokeStyle> dotted, dashed, curly;
+    ImageBitmapCache imageCache;
 
     RendererCore(D3D_DRIVER_TYPE type, uint64_t generation);
     void paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot);
