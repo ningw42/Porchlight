@@ -83,13 +83,13 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             press.ClaimedPaste = true;
             return true;
         }
-        if (!deferred)
-        {
-            char text = (mods & Ctrl) != 0 ? translation.Unshifted : translation.Character;
-            bool hasText = printable && !char.IsControl(text) && !char.IsSurrogate(text);
-            press.ReleaseEligible = true;
-            Send(ev, hasText ? new Rune(text) : null, key.RepeatCount);
-        }
+        // Handling PreviewKeyDown suppresses WinUI's CharacterReceived for this press.
+        if (deferred) return false;
+
+        char text = (mods & Ctrl) != 0 ? translation.Unshifted : translation.Character;
+        bool hasText = printable && !char.IsControl(text) && !char.IsSurrogate(text);
+        press.ReleaseEligible = true;
+        Send(ev, hasText ? new Rune(text) : null, key.RepeatCount);
         return true;
     }
 

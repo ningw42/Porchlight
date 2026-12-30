@@ -57,10 +57,10 @@ public class TerminalInputTests
     public void OnlyPhysicalCompanionsAreSuppressedAndRepeatsAreCountedOnce()
     {
         using var view = Open(out var sink);
-        Assert.IsTrue(view.KeyDown(new(VirtualKey.A, 0x1e, RepeatCount: 2)));
+        Assert.IsFalse(view.KeyDown(new(VirtualKey.A, 0x1e, RepeatCount: 2)));
         Assert.IsEmpty(sink.Input);
         Assert.IsTrue(view.KeyDown(new(VirtualKey.Enter, 0x1c)));
-        view.CharacterReceived('a', 0x1e, repeatCount: 2);
+        Assert.IsTrue(view.CharacterReceived('a', 0x1e, repeatCount: 2));
         view.CharacterReceived('\r', 0x1c);
         layout.Modifiers = KeyModifiers.Shift;
         view.KeyDown(new(VirtualKey.Number1, 2));
@@ -110,9 +110,9 @@ public class TerminalInputTests
     {
         using var view = Open(out var sink);
         KeyStroke dead = new(FakeKeyboardLayout.OemQuote, 0x28);
-        view.KeyDown(dead);
+        Assert.IsFalse(view.KeyDown(dead));
         view.KeyUp(dead);
-        view.KeyDown(new(VirtualKey.E, 0x12));
+        Assert.IsFalse(view.KeyDown(new(VirtualKey.E, 0x12)));
         view.CharacterReceived('é', 0x12);
         view.KeyUp(new(VirtualKey.E, 0x12));
         layout.Modifiers = KeyModifiers.Ctrl | KeyModifiers.Alt | KeyModifiers.RightAlt;
@@ -123,7 +123,7 @@ public class TerminalInputTests
         view.CharacterReceived('\'', 0x2d);
         view.CharacterReceived('x', 0x2d);
         layout.Modifiers = KeyModifiers.Ctrl | KeyModifiers.Alt | KeyModifiers.RightAlt;
-        view.KeyDown(new(VirtualKey.Q, 0x10));
+        Assert.IsFalse(view.KeyDown(new(VirtualKey.Q, 0x10)));
         view.KeyDown(new(VirtualKey.E, 0x12));
         Assert.AreEqual("é'x", string.Concat(sink.Input.Select(x => x.Bytes)));
         view.CharacterReceived('@', 0x10);

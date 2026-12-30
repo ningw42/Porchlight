@@ -320,7 +320,7 @@ function Assert-ColdCapture($layout) {
     }
 }
 
-function Send-ProbeKey([char]$key) {
+function Send-ProbeKey([char]$key, [uint32]$message = 0x102, [long]$keyData = 1) {
     Assert-ActiveWindow
     $terminal = Find-Control 'TerminalViewport'
     if ($terminal.Current.ProcessId -ne $app.Id) { throw 'Missing terminal view.' }
@@ -330,13 +330,13 @@ function Send-ProbeKey([char]$key) {
     foreach ($modifier in 0x10,0x11,0x12,0x5B,0x5C) {
         if ([PorchlightSmoke.PlaygroundWindow]::GetAsyncKeyState($modifier) -lt 0) { throw 'Release desktop modifiers.' }
     }
-    # WM_CHAR is a single committed character, not a physical keyboard or layout simulation.
+    # Default to a single WM_CHAR commit unless the probe needs key translation.
     [uint32]$owner = 0
     Assert-ActiveWindow
     if (!$terminal.Current.HasKeyboardFocus -or $site.Current.ProcessId -ne $app.Id -or
         [PorchlightSmoke.PlaygroundWindow]::FocusedWindow() -ne $child -or ![PorchlightSmoke.PlaygroundWindow]::IsChild($hwnd, $child) -or
         ![PorchlightSmoke.PlaygroundWindow]::GetWindowThreadProcessId($child, [ref]$owner) -or $owner -ne $app.Id -or
-        ![PorchlightSmoke.PlaygroundWindow]::PostMessage($child, 0x102, [int]$key, 1)) {
+        ![PorchlightSmoke.PlaygroundWindow]::PostMessage($child, $message, [int]$key, $keyData)) {
         throw "Cannot address $key to the focused Playground input site."
     }
 }
@@ -396,8 +396,11 @@ function Assert-Reaped($processes) {
 
 function Assert-LocalShell {
     $processes = Start-Probe
-    Send-ProbeKey k
+    # Let WinUI produce the character from WM_KEYDOWN (VK_K, scan 0x25). A direct
+    # WM_CHAR would miss PreviewKeyDown suppressing the character.
+    Send-ProbeKey K 0x100 0x00250001
     Wait-Probe 'KEY k' 'Keyboard 1 · Paste 0 · Replies 5'
+    Send-ProbeKey K 0x101 0xC0250001L # WM_KEYUP after the character reached ConPTY
     Invoke-Button 'PasteSample'
     Wait-Probe 'PASTE plain' 'Keyboard 1 · Paste 10 · Replies 5'
     Invoke-Button 'PasteSample'

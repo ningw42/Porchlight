@@ -1,5 +1,9 @@
 # Invariants
 
+## Smoke tests
+
+- Test the user action, not just the intermediate event that the action is expected to produce. Assert the user-visible outcome.
+
 ## Isolation
 
 - Keep default suites independent of live services and user settings. Never change Windows preferences or save screenshots. Reserve real sound and toast activation for [manual checks](TESTING.md#manual-checks).
