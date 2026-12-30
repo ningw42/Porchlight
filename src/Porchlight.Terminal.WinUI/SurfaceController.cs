@@ -10,7 +10,10 @@ internal sealed partial class SurfaceController : IDisposable
     private readonly int uiThread = Environment.CurrentManagedThreadId;
     private TerminalCellSize reportedCell;
     private TerminalGridSize reportedGrid;
-    private bool reportedFocus;
+    // A native gain may precede snapshot adoption or be awaiting host layout callbacks.
+    private enum Focus { None, VisualOnly, Publishing, Reported }
+    private Focus focus;
+    private NativeMethods.FocusResult pendingGain;
     private ChangedFlags pending;
     private Viewport? viewport;
     private volatile bool disposed;
@@ -151,7 +154,7 @@ internal sealed partial class SurfaceController : IDisposable
             // It rejects incomplete snapshots immediately and never waits for bytes.
             if (operation == Operation.Reset)
             {
-                Changed(surface.Reset() | ChangedFlags.Stream);
+                Changed(surface.Reset());
                 InvalidateInput();
                 if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
                 return;
@@ -307,7 +310,7 @@ internal sealed partial class SurfaceController : IDisposable
         this.viewport = measurementFailure.HasValue ? null : viewport;
         ReconcileViewState();
         UpdatePresentation(layoutChanged: true);
-        if (measurementFailure is int hr)
+        if (!disposed && measurementFailure is int hr)
         {
             PresentationFailed?.Invoke(this, new(false, hr));
         }
@@ -356,41 +359,62 @@ internal sealed partial class SurfaceController : IDisposable
 
     private Action? NextViewNotification()
     {
-        if (disposed && !reportedFocus) return null;
-        bool focus = EffectiveFocus;
-        if (!focus && reportedFocus) InvalidateInput();
-
         var target = sink;
-        bool restoring = false;
-        if (target is not null && Visible && !faulted && !disposed)
+        if (disposed && target is null) return null;
+
+        // Loss takes priority over layout. If a layout callback revoked a gain
+        // before we could deliver it, cancel the pair rather than sending an orphan loss.
+        bool focused = EffectiveFocus;
+        if (!focused && focus != Focus.None)
         {
-            var state = surface.State;
-            // FINISH adopts the host grid. Don't publish provisional metrics.
-            restoring = state.Phase is TerminalPhase.ReadingSnapshot or TerminalPhase.Ready;
-            if (!restoring && state.IsMeasured && state.CellSize != reportedCell)
-            {
-                var cell = reportedCell = state.CellSize;
-                return () => target.OnCellMeasured(cell);
-            }
-            if (!restoring && state.GridSize != reportedGrid)
-            {
-                var grid = reportedGrid = state.GridSize;
-                return () => target.OnGridResized(grid);
-            }
+            InvalidateInput();
+            bool reported = focus == Focus.Reported;
+            var loss = SetFocused(false, target is not null && focus != Focus.Publishing);
+            focus = Focus.None;
+            pendingGain = default;
+            if (target is not null && (reported || loss.ReportLength != 0))
+                return () => NotifyFocus(target, false, loss);
+        }
+        else if (focused && focus == Focus.None)
+        {
+            // Apply the edge before sampling layout. If FINISH won the native
+            // lock, the following read necessarily includes the adopted grid.
+            pendingGain = SetFocused(true, target is not null);
+            if (faulted) return null;
+            focus = Focus.VisualOnly;
         }
 
-        NativeMethods.FocusResult result = default;
-        if (!faulted)
+        if (target is null || !Visible || faulted || disposed) return null;
+        var state = surface.State;
+        if (state.Phase is TerminalPhase.ReadingSnapshot or TerminalPhase.Ready) return null;
+        if (focus == Focus.VisualOnly) focus = Focus.Publishing;
+        if (state.IsMeasured && state.CellSize != reportedCell)
         {
-            try { result = surface.SetFocused(focus, target is not null && inputMode != TerminalInputMode.Disabled); }
-            catch (InvalidOperationException) when (faulted) { return null; }
-            Changed(result.Changed);
+            var cell = reportedCell = state.CellSize;
+            return () => target.OnCellMeasured(cell);
         }
-        // Native focus tracks the cursor even during restore. A live edge can
-        // beat FINISH's queued layout notification; never discard its bytes.
-        if (target is null || (result.ReportLength == 0 && (restoring || focus == reportedFocus))) return null;
-        reportedFocus = focus;
-        return () => NotifyFocus(target, focus, result);
+        if (state.GridSize != reportedGrid)
+        {
+            var grid = reportedGrid = state.GridSize;
+            return () => target.OnGridResized(grid);
+        }
+        if (focus != Focus.Publishing) return null;
+        var gain = pendingGain;
+        pendingGain = default;
+        focus = Focus.Reported;
+        return () => NotifyFocus(target, true, gain);
+    }
+
+    private NativeMethods.FocusResult SetFocused(bool focused, bool allowReport)
+    {
+        if (faulted) return default;
+        try
+        {
+            var result = surface.SetFocused(focused, allowReport && inputMode != TerminalInputMode.Disabled);
+            Changed(result.Changed);
+            return result;
+        }
+        catch (InvalidOperationException) when (faulted) { return default; }
     }
 
     private static unsafe void NotifyFocus(ITerminalByteSink target, bool focus, NativeMethods.FocusResult result)
@@ -415,7 +439,7 @@ internal sealed partial class SurfaceController : IDisposable
             viewport = null;
             ReconcileViewState();
             ReleasePresentation();
-            Faulted?.Invoke(this, EventArgs.Empty);
+            if (!disposed) Faulted?.Invoke(this, EventArgs.Empty);
         });
     }
 
@@ -454,7 +478,8 @@ internal sealed partial class SurfaceController : IDisposable
             surface.DangerousAddRef(ref pinned);
             source = source == Source.Opening ? Source.OpeningDetached : Source.Detached;
             sink = null;
-            reportedFocus = false;
+            if (focus != Focus.None) focus = Focus.VisualOnly;
+            pendingGain = default;
             InvalidateInput();
             Monitor.PulseAll(gate);
         }

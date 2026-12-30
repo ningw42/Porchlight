@@ -20,7 +20,7 @@
 
 ## Binding
 
-- Reserve the stream through synchronous reply delivery, but invoke the sink only after native calls return. Recheck after each cell → grid → focus notification: callbacks can detach or change layout.
+- Reserve the stream through synchronous reply delivery, but invoke the sink only after native calls return. Report focus loss immediately. On gain, recheck after each cell → grid → focus notification: callbacks can detach or change layout.
 
 ## Keyboard
 

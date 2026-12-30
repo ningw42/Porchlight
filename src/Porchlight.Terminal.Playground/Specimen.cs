@@ -8,7 +8,7 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     public TerminalInputMode InputMode => inputMode;
     public ITerminalViewBinding Binding => binding;
     public StringBuilder Replies { get; } = new();
-    public event Action? InputSent;
+    public event Action? TrafficChanged;
     public int ReplyBytes => Replies.Length; // Replies are ASCII.
     public int KeyboardBytes { get; private set; }
     public int PasteBytes { get; private set; }
@@ -17,14 +17,14 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     {
         if (report.IsEmpty) return;
         FocusBytes += report.Length;
-        InputSent?.Invoke();
+        TrafficChanged?.Invoke();
     }
     public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Replies.Append(Encoding.ASCII.GetString(bytes));
     public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
     {
         if (kind == TerminalUserInputKind.Keyboard) KeyboardBytes += bytes.Length;
         else PasteBytes += bytes.Length;
-        InputSent?.Invoke();
+        TrafficChanged?.Invoke();
     }
 
     internal static TerminalAppearance Appearance(bool light) => new()

@@ -257,7 +257,7 @@ public class SurfaceControllerTests
         Assert.AreEqual(" ALT A B", controller.ReadViewportRow(0));
         Assert.AreEqual("\x1b[1;9R", sink.Replies);
         Waiting();
-        CollectionAssert.AreEqual(new object[] { controller.State.CellSize, controller.State.GridSize, true }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { controller.State.CellSize, controller.State.GridSize, (true, "") }, sink.Notifications);
         controller.SetViewport(new(640, 320, 1.5f, 1.5f));
         Assert.IsTrue(controller.TrySetAppearance(new() { Font = new(SizeDip: 15) }));
         Waiting();
@@ -369,9 +369,9 @@ public class SurfaceControllerTests
             for (int i = 0; i < 500; ++i)
             {
                 controller.HasFocus = false;
-                Assert.IsTrue(sink.Reports[^1] is "" or "\x1b[O");
+                Assert.IsTrue(sink.Notifications[^1] is (false, "" or "\x1b[O"));
                 controller.HasFocus = true;
-                Assert.IsTrue(sink.Reports[^1] is "" or "\x1b[I");
+                Assert.IsTrue(sink.Notifications[^1] is (true, "" or "\x1b[I"));
                 sink.Input = "";
                 controller.TryPaste("text");
                 Assert.IsTrue(sink.Input is "text" or "\x1b[200~text\x1b[201~");
@@ -827,7 +827,7 @@ public class SurfaceControllerTests
         Assert.AreEqual(0, display.ActiveLeases);
         controller.SetViewport(new(1, 1, 2, 2));
         var cell = controller.State.CellSize;
-        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), true }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), (true, "") }, sink.Notifications);
         Dispatch();
         display.Tick();
         Assert.IsTrue(display.Forced);
@@ -942,8 +942,10 @@ public class SurfaceControllerTests
         public string Input = "";
         public List<object> Notifications { get; } = [];
         public IEnumerable<TerminalGridSize> Grids => Notifications.OfType<TerminalGridSize>();
-        public bool[] Focus => Notifications.OfType<bool>().ToArray();
-        public Action? OnFocus, OnResize, OnMeasure;
+        private IEnumerable<(bool Focused, string Report)> Edges => Notifications.OfType<(bool, string)>();
+        public bool[] Focus => Edges.Select(edge => edge.Focused).ToArray();
+        public string[] Reports => Edges.Select(edge => edge.Report).ToArray();
+        public Action? OnFocus, OnBlur, OnResize, OnMeasure;
         public void OnCellMeasured(TerminalCellSize cell)
         {
             Notifications.Add(cell);
@@ -954,12 +956,10 @@ public class SurfaceControllerTests
             Notifications.Add(grid);
             OnResize?.Invoke();
         }
-        public List<string> Reports { get; } = [];
         public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report)
         {
-            Notifications.Add(focused);
-            Reports.Add(Encoding.ASCII.GetString(report));
-            if (focused) OnFocus?.Invoke();
+            Notifications.Add((focused, Encoding.ASCII.GetString(report)));
+            (focused ? OnFocus : OnBlur)?.Invoke();
         }
         public int ReplyThread, ReplyCalls;
         public Action? OnReply, OnInput;
@@ -1197,7 +1197,6 @@ public class SurfaceControllerTests
         void Lose(Action lose, Action regain)
         {
             sink.Notifications.Clear();
-            sink.Reports.Clear();
             var key = new KeyStroke(Windows.System.VirtualKey.A, 0x1e);
             view.KeyDown(key);
             view.ScrollToTop();
@@ -1282,6 +1281,107 @@ public class SurfaceControllerTests
         Dispatch();
         if (cancel) Assert.IsEmpty(sink.Reports);
         else CollectionAssert.AreEqual(new[] { "\x1b[O" }, sink.Reports.Where(r => r.Length > 0).ToArray());
+    }
+
+    private Sink FinishBeforeDispatch(SurfaceController view, bool focused)
+    {
+        view.IsWindowActive = true;
+        var sink = view.Connect(TerminalStreamKind.Snapshot, (_, b) => new Sink(b));
+        var (bytes, ready) = TerminalSnapshot.FromVt(new(10, 30), 0, "\x1b[?1004h"u8);
+        sink.Binding.Write(bytes.AsSpan(0, ready));
+        view.SetViewport(new(200, 100, 2, 2));
+        view.HasFocus = focused;
+        Dispatch();
+        Assert.AreEqual(TerminalPhase.Ready, view.State.Phase);
+        Assert.IsEmpty(sink.Notifications);
+        Task.Run(() => sink.Binding.Write(bytes.AsSpan(ready))).GetAwaiter().GetResult();
+        Assert.AreEqual(TerminalPhase.Live, view.State.Phase);
+        Assert.IsEmpty(sink.Notifications);
+        return sink;
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow(FocusAction.Cover)]
+    [DataRow(FocusAction.Detach)]
+    public void LiveGainAfterReadyWaitsForAdoptedLayoutOrIsRevoked(FocusAction? revoke)
+    {
+        using var view = new SurfaceController(ui.Enqueue);
+        var sink = FinishBeforeDispatch(view, focused: false);
+        // FINISH won the race with native focus. The gain must already be
+        // encoded, but its callback waits for both adopted metrics.
+        if (revoke is null) sink.OnMeasure = () => sink.Binding.Write("\x1b[?1004l"u8);
+        if (revoke == FocusAction.Cover) sink.OnResize = () => view.IsInputEnabled = false;
+        if (revoke == FocusAction.Detach) sink.OnResize = sink.Binding.Dispose;
+        view.HasFocus = true;
+        Dispatch();
+        List<object> expected = [view.State.CellSize, view.State.GridSize];
+        if (revoke is null) expected.Add((true, "\x1b[I"));
+        CollectionAssert.AreEqual(expected, sink.Notifications);
+    }
+
+    [TestMethod]
+    public void DisposeAfterFinishBeforeDispatchReportsNativeLossOnce()
+    {
+        using var view = new SurfaceController(ui.Enqueue);
+        var sink = FinishBeforeDispatch(view, focused: true);
+        view.Dispose();
+        view.HasFocus = view.IsWindowActive = false;
+        Dispatch();
+        CollectionAssert.AreEqual(new object[] { (false, "\x1b[O") }, sink.Notifications);
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow(FocusAction.Cover)]
+    [DataRow(FocusAction.Detach)]
+    [DataRow(FocusAction.Hide)]
+    public void FirstKeyAfterFinishPublishesLayoutAndFocusBeforeInput(FocusAction? revoke)
+    {
+        using var view = new SurfaceController(ui.Enqueue, keyboardLayout: new FakeKeyboardLayout());
+        var sink = FinishBeforeDispatch(view, focused: true);
+        if (revoke == FocusAction.Cover) sink.OnResize = () => view.IsInputEnabled = false;
+        if (revoke == FocusAction.Detach) sink.OnResize = sink.Binding.Dispose;
+        if (revoke == FocusAction.Hide) sink.OnResize = () => { view.IsHidden = true; view.IsHidden = false; };
+        sink.OnInput = () => sink.Notifications.Add("input");
+        Assert.AreEqual(revoke is null, view.KeyDown(new(Windows.System.VirtualKey.Up, 0x48, true)));
+        Assert.AreEqual(revoke is null ? "\x1b[A" : "", sink.Input);
+        List<object> expected = [view.State.CellSize, view.State.GridSize];
+        if (revoke is null) expected.AddRange(new object[] { (true, ""), "input" });
+        if (revoke == FocusAction.Hide) expected.Add((true, "\x1b[I"));
+        CollectionAssert.AreEqual(expected, sink.Notifications);
+        Dispatch();
+        CollectionAssert.AreEqual(expected, sink.Notifications);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void DisposalOnFocusLossSuppressesLaterFailureEvents(bool streamFault)
+    {
+        NativeMethods.Status Measure(SurfaceHandle handle, in Viewport value, out NativeMethods.LayoutResult result)
+        {
+            if (value.WidthPx == 200) return NativeMethods.SetViewport(handle, in value, out result);
+            result = new() { GraphicsHR = unchecked((int)0x88985002) };
+            return NativeMethods.Status.RenderFailed;
+        }
+        using var view = new SurfaceController(ui.Enqueue, display, Measure) { HasFocus = true, IsWindowActive = true };
+        view.SetViewport(new(200, 100, 1, 1));
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b) { OnBlur = view.Dispose });
+        sink.Binding.Write("\x1b[?1004h"u8);
+        Dispatch();
+        view.PresentationFailed += (_, _) => Assert.Fail("Presentation failure after disposal");
+        view.Faulted += (_, _) => Assert.Fail("Stream fault after disposal");
+        if (streamFault)
+        {
+            sink.OnReply = () => throw new IOException();
+            Assert.ThrowsExactly<IOException>(() => sink.Binding.Write("\x1b[6n"u8));
+        }
+        else view.SetViewport(new(300, 100, 1, 1));
+        Dispatch();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => _ = view.State);
+        CollectionAssert.AreEqual(new[] { true, false }, sink.Focus);
+        Assert.AreEqual(0, display.ActiveLeases);
     }
 
     [TestMethod]
@@ -1376,7 +1476,7 @@ public class SurfaceControllerTests
         Assert.IsEmpty(sink.Notifications);
         controller.IsHidden = false;
         var cell = controller.State.CellSize;
-        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), true }, sink.Notifications);
+        CollectionAssert.AreEqual(new object[] { cell, new TerminalGridSize(1, 1), (true, "") }, sink.Notifications);
         sink.Notifications.Clear();
         controller.SetViewport(new(1, 1, 2, 2));
         var scaled = controller.State.CellSize;
@@ -1387,16 +1487,21 @@ public class SurfaceControllerTests
     }
 
     [TestMethod]
-    public void CoverDuringMeasurementStillReportsGridBeforeFocusLoss()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void CoverDuringMeasurementReportsLossBeforeGridAndRegainAfterGrid(bool uncover)
     {
         using var view = new SurfaceController(ui.Enqueue) { HasFocus = true, IsWindowActive = true };
         var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
         sink.Binding.Write("\x1b[?1004h"u8);
         sink.Notifications.Clear();
         sink.OnMeasure = () => view.IsInputEnabled = false;
+        if (uncover) sink.OnResize = () => view.IsInputEnabled = true;
         view.SetViewport(new(200, 100, 2, 2));
-        CollectionAssert.AreEqual(new object[] { view.State.CellSize, view.State.GridSize, false }, sink.Notifications);
-        CollectionAssert.AreEqual(new[] { "", "\x1b[O" }, sink.Reports);
+        Dispatch();
+        List<object> expected = [view.State.CellSize, (false, "\x1b[O"), view.State.GridSize];
+        if (uncover) expected.Add((true, "\x1b[I"));
+        CollectionAssert.AreEqual(expected, sink.Notifications);
     }
 
     [TestMethod]

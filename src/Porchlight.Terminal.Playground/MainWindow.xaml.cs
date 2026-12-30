@@ -184,7 +184,7 @@ public sealed partial class MainWindow : Window
         else
         {
             specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding, TerminalInputMode.Vt));
-            specimen.InputSent += RefreshTraffic;
+            specimen.TrafficChanged += RefreshTraffic;
         }
         Observe(view);
         Host.Children.Add(view);
