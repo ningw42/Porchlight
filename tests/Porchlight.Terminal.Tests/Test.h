@@ -86,6 +86,18 @@ inline pt_status write(pt_surface* s, std::string_view bytes, pt_write_result* r
     return pt_surface_write(s, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), buffer, capacity, result, changed);
 }
 
+// Stop at the next published record without assuming a snapshot wire size.
+inline std::string_view advanceRecord(pt_surface* s, std::string_view bytes)
+{
+    auto offset = stateOf(s).snapshot_bytes;
+    do {
+        assert(!bytes.empty() && write(s, bytes.substr(0, 1)) == PT_OK);
+        bytes.remove_prefix(1);
+    } while (stateOf(s).snapshot_bytes == offset);
+    assert(stateOf(s).phase == PT_PHASE_READY);
+    return bytes;
+}
+
 inline std::string replies(pt_surface* s, std::string_view bytes)
 {
     pt_write_result result{};

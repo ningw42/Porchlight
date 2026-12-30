@@ -1,7 +1,7 @@
 #pragma once
 #define PT_BUILD
 #include "Porchlight.Terminal.h"
-#include "Graphics.h"
+#include "Images.h"
 #include <ghostty/vt/render.h>
 #include <mutex>
 
@@ -16,9 +16,11 @@ struct FrameStamp {
 struct RenderSnapshot {
     std::unique_lock<std::mutex> rendering;
     std::shared_ptr<const Checkpoint> checkpoint;
+    ImageFrame images;
     FrameStamp stamp;
     GhosttyRenderState render{}; // null for held and unchanged frames
     CellGeometry geometry{};
+    uint64_t gridWidth{}, gridHeight{};
     bool focused{};
 
     RenderSnapshot(pt_surface* surface, uint32_t kind, uint32_t flags, FrameStamp displayed, pt_frame& frame);

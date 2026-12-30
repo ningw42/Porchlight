@@ -53,7 +53,7 @@
     <Copy SourceFiles="$(Tests)\..\fixtures\TerminalSpecimen.vt" DestinationFolder="$(NativeBin)" SkipUnchangedFiles="true" />
   </Target>
   <Target Name="BuildTests" DependsOnTargets="DeploySpecimen"
-          Inputs="$(Tests)\SurfaceTests.cpp;$(Tests)\RenderTests.cpp;$(Tests)\GraphicsTests.cpp;$(Tests)\Test.h;Porchlight.Terminal.h;build.cmd;$(NativeBin)\Porchlight.Terminal.lib"
+          Inputs="$(Tests)\SurfaceTests.cpp;$(Tests)\RenderTests.cpp;$(Tests)\GraphicsTests.cpp;$(Tests)\Test.h;$(Tests)\Fixtures.rc;$(Tests)\..\fixtures\KittyGrays.snapshot;Porchlight.Terminal.h;build.cmd;$(NativeBin)\Porchlight.Terminal.lib"
           Outputs="$(NativeBin)\SurfaceTests.exe;$(NativeBin)\GraphicsTests.exe">
     <Exec Command="$(Compile) tests" />
   </Target>

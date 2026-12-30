@@ -13,12 +13,28 @@
 using namespace std::chrono_literals;
 
 namespace {
-    std::atomic<int> devices{};
+    std::atomic<int> devices{}, liveBitmaps{}, failedBuffers{};
+    bool failAllocation;
+    int uploads, peakBitmaps;
+    // D3D11 can defer texture destruction. After simulated loss there is
+    // no next readback on that device to flush those releases for us.
+    ComPtr<ID3D11DeviceContext> deferredReleases;
+
+    void flushReleases()
+    {
+        assert(deferredReleases);
+        deferredReleases->Flush();
+        deferredReleases.Reset();
+        assert(!liveBitmaps);
+    }
+
+    constexpr GpuBitmapCachePolicy unlimited{SIZE_MAX, SIZE_MAX};
+    GpuBitmapCachePolicy budget = unlimited;
     int created, hardware;
     DWRITE_PIXEL_GEOMETRY geometry;
     DWRITE_RENDERING_MODE renderingMode = DWRITE_RENDERING_MODE_DEFAULT;
     float level;
-    HRESULT failure, creationFailure, removal;
+    HRESULT failure, creationFailure, removal, uploadFailure;
     HRESULT factoryFailure, collectionFailure;
     const wchar_t* onlyFamily;
     bool pauseDraw, pauseMeasurement, allowHardware, hardwareAvailable;
@@ -33,8 +49,9 @@ namespace {
 
     struct Marker final : IUnknown {
         std::atomic<ULONG> refs{1};
-        Marker() { ++devices; }
-        ~Marker() { --devices; }
+        std::atomic<int>& count;
+        explicit Marker(std::atomic<int>& counter) : count(counter) { ++count; }
+        ~Marker() { --count; }
 
         HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override
         {
@@ -48,11 +65,19 @@ namespace {
         ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
         ULONG STDMETHODCALLTYPE Release() override
         {
-            auto count = --refs;
-            if (!count) delete this;
-            return count;
+            auto remaining = --refs;
+            if (!remaining) delete this;
+            return remaining;
         }
     };
+
+    void track(auto* resource, std::atomic<int>& counter)
+    {
+        constexpr GUID id{0xb9a7dc82, 0x1cc6, 0x4215, {0x9f, 0xc3, 0x91, 0x27, 0xae, 0x18, 0xe4, 0xb1}};
+        auto marker = new Marker(counter);
+        assert(SUCCEEDED(resource->SetPrivateDataInterface(id, marker)));
+        marker->Release();
+    }
 }
 
 bool decodePng(const uint8_t* data, size_t len, PngDecodeLimits limits,
@@ -64,6 +89,45 @@ bool decodePng(const uint8_t* data, size_t len, PngDecodeLimits limits,
     // Both failures leave the real Ghostty allocation with the caller.
     if (pngFault == PngFault::WrongLength) --out.byteLen;
     return pngFault != PngFault::AfterAllocation;
+}
+
+GpuBitmapCachePolicy gpuBitmapCachePolicy() noexcept { return budget; }
+
+ComPtr<ID2D1Bitmap1> createImageBitmap(ID3D11Device* device, ID2D1DeviceContext* context,
+    uint32_t width, uint32_t height, const uint8_t* premulBgra, uint32_t stride)
+{
+    if (failAllocation) {
+        ComPtr<ID2D1Image> target;
+        ComPtr<ID2D1Bitmap1> bitmap;
+        ComPtr<IDXGISurface> surface;
+        context->GetTarget(target.Put());
+        checkHR(target->QueryInterface(IID_PPV_ARGS(bitmap.Put())));
+        checkHR(bitmap->GetSurface(surface.Put()));
+        track(surface.Get(), failedBuffers);
+        throw std::bad_alloc();
+    }
+    if (uploadFailure == DXGI_ERROR_DEVICE_REMOVED) device->GetImmediateContext(deferredReleases.Put());
+    checkHR(uploadFailure);
+    // Use a dedicated texture so the marker follows the bitmap, not a D2D atlas.
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{premulBgra, stride};
+    ComPtr<ID3D11Texture2D> texture;
+    checkHR(device->CreateTexture2D(&desc, &data, texture.Put()));
+    track(texture.Get(), liveBitmaps);
+    ComPtr<IDXGISurface> surface;
+    checkHR(texture->QueryInterface(IID_PPV_ARGS(surface.Put())));
+    ComPtr<ID2D1Bitmap1> bitmap;
+    auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    checkHR(context->CreateBitmapFromDxgiSurface(surface.Get(), &props, bitmap.Put()));
+    ++uploads;
+    if (liveBitmaps > peakBitmaps) peakBitmaps = liveBitmaps;
+    return bitmap;
 }
 
 ComPtr<IDWriteFactory> createWriteFactory()
@@ -112,17 +176,17 @@ ComPtr<ID3D11Device> createDevice(D3D_DRIVER_TYPE type)
     if (FAILED(hr)) throw hr;
     hardwareAvailable = type == D3D_DRIVER_TYPE_HARDWARE;
     ++created;
-    constexpr GUID id{0xb9a7dc82, 0x1cc6, 0x4215, {0x9f, 0xc3, 0x91, 0x27, 0xae, 0x18, 0xe4, 0xb1}};
-    auto marker = new Marker;
-    assert(SUCCEEDED(device->SetPrivateDataInterface(id, marker)));
-    marker->Release();
+    track(device.Get(), devices);
     return device;
 }
 
 HRESULT deviceRemovedReason(ID3D11Device* device)
 {
     // One observation must invalidate the entire generation, even for a clean sibling.
-    if (FAILED(removal)) return std::exchange(removal, S_OK);
+    if (FAILED(removal)) {
+        if (liveBitmaps) device->GetImmediateContext(deferredReleases.Put());
+        return std::exchange(removal, S_OK);
+    }
     return device->GetDeviceRemovedReason();
 }
 
@@ -165,23 +229,31 @@ static void coverage(pt_target* target, pt_surface* s, DWRITE_PIXEL_GEOMETRY pix
     assert(edge && colored == subpixel);
 }
 
-static void concurrentWrite(pt_target* target, pt_surface* s)
+static pt_frame drawWhilePaused(pt_target* target, pt_surface* s, uint32_t flags, auto mutate)
 {
-    const auto before = stateOf(s);
+    auto before = stateOf(s);
     pauseDraw = true;
     pt_frame frame;
-    auto draw = std::async(std::launch::async, [&] { return pt_target_draw(target, s, PT_DRAW_FORCE, &frame); });
+    auto draw = std::async(std::launch::async, [&] { return pt_target_draw(target, s, flags, &frame); });
     assert(paused.try_acquire_for(10s));
-    pt_write_result reply;
-    assert(write(s, "\rX\x1b[6n", &reply) == PT_OK && reply.reply_remaining == 6);
-    uint8_t bytes[8];
-    assert(pt_surface_drain_replies(s, bytes, sizeof bytes, &reply) == PT_OK);
-    assert(std::string_view(reinterpret_cast<char*>(bytes), reply.reply_len) == "\x1b[1;2R");
-    auto after = stateOf(s);
-    assert(after.revision > before.revision);
+    mutate();
+    assert(stateOf(s).revision > before.revision);
     resume.release();
     assert(draw.get() == PT_OK && frame.state.revision == before.revision);
     pauseDraw = false;
+    return frame;
+}
+
+static void concurrentWrite(pt_target* target, pt_surface* s)
+{
+    auto frame = drawWhilePaused(target, s, PT_DRAW_FORCE, [&] {
+        pt_write_result reply;
+        assert(write(s, "\rX\x1b[6n", &reply) == PT_OK && reply.reply_remaining == 6);
+        uint8_t bytes[8];
+        assert(pt_surface_drain_replies(s, bytes, sizeof bytes, &reply) == PT_OK);
+        assert(std::string_view(reinterpret_cast<char*>(bytes), reply.reply_len) == "\x1b[1;2R");
+    });
+    auto after = stateOf(s);
     assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN && frame.state.revision == after.revision);
 }
 
@@ -464,13 +536,10 @@ static void delayedSnapshot()
     pt_target* target;
     pt_frame frame;
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
-    pauseDraw = true;
-    auto draw = std::async(std::launch::async, [&] { return pt_target_draw(target, s, PT_DRAW_INSPECT, &frame); });
-    assert(paused.try_acquire_for(10s));
-    assert(write(s, bytes.substr(snapshot.ready)) == PT_OK && stateOf(s).phase == PT_PHASE_LIVE);
-    resume.release();
-    assert(draw.get() == PT_OK && frame.state.phase == PT_PHASE_READY && frame.state.snapshot_bytes == snapshot.ready);
-    pauseDraw = false;
+    frame = drawWhilePaused(target, s, PT_DRAW_INSPECT, [&] {
+        assert(write(s, bytes.substr(snapshot.ready)) == PT_OK && stateOf(s).phase == PT_PHASE_LIVE);
+    });
+    assert(frame.state.phase == PT_PHASE_READY && frame.state.snapshot_bytes == snapshot.ready);
     pt_target_destroy(&target);
     auto live = stateOf(s);
     pt_viewport vp{live.cols * live.cell_width_px, live.rows * live.cell_height_px, 1, 1};
@@ -515,6 +584,212 @@ static void interruptRestore()
     s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
     assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
     pt_surface_destroy(&s);
+}
+
+namespace {
+    constexpr auto redImage = "\x1b[?25l\x1b_Ga=T,i=1,f=24,s=1,v=1,c=1,r=1,C=1;/wAA\x1b\\";
+    constexpr auto blueImage = "\x1b[?25l\x1b_Ga=T,i=1,f=24,s=1,v=1,c=1,r=1,C=1;AAD/\x1b\\";
+
+    uint32_t drawPixel(pt_target* target, pt_surface* s)
+    {
+        pt_frame frame;
+        assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+        return readPixels(target, frame).front();
+    }
+}
+
+static void sharedImages()
+{
+    uploads = 0;
+    auto first = openSurface(), second = openSurface();
+    assert(write(first, redImage) == PT_OK && write(second, blueImage) == PT_OK);
+    pt_target *a, *b, *automatic;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &a) == PT_OK);
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &b) == PT_OK);
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_AUTO, &automatic) == PT_OK);
+    assert(drawPixel(a, first) == 0xffff0000 && uploads == 1);
+    assert(drawPixel(b, first) == 0xffff0000 && uploads == 1);
+    assert(write(first, "\x1b_Ga=d,d=a\x1b\\") == PT_OK && drawPixel(a, first) == 0xff0c0c0c);
+    assert(write(first, "\x1b_Ga=p,i=1,c=1,r=1,C=1\x1b\\") == PT_OK);
+    assert(drawPixel(b, first) == 0xffff0000 && uploads == 1);
+    assert(drawPixel(a, second) == 0xff0000ff && uploads == 2);
+    assert(drawPixel(a, first) == 0xffff0000 && uploads == 2);
+    assert(drawPixel(automatic, first) == 0xffff0000 && uploads == 3);
+    assert(liveBitmaps == 3 && devices == 2);
+    pt_target_destroy(&a);
+    pt_target_destroy(&b);
+    pt_target_destroy(&automatic);
+    pt_surface_destroy(&first);
+    pt_surface_destroy(&second);
+    assert(liveBitmaps == 0 && devices == 0);
+}
+
+static void evictImages(GpuBitmapCachePolicy policy)
+{
+    uploads = 0;
+    budget = policy;
+    auto a = openSurface(), b = openSurface(), c = openSurface();
+    assert(write(a, redImage) == PT_OK && write(b, blueImage) == PT_OK && write(c, redImage) == PT_OK);
+    pt_target* target;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(drawPixel(target, a) == 0xffff0000 && drawPixel(target, b) == 0xff0000ff);
+    assert(drawPixel(target, a) == 0xffff0000 && uploads == 2);
+    assert(drawPixel(target, c) == 0xffff0000 && uploads == 3 && liveBitmaps == 2);
+    assert(drawPixel(target, a) == 0xffff0000 && uploads == 3); // A was touched more recently than B.
+    assert(drawPixel(target, b) == 0xff0000ff && uploads == 4 && liveBitmaps == 2);
+    pt_surface_destroy(&a);
+    pt_surface_destroy(&b);
+    pt_surface_destroy(&c);
+    pt_target_destroy(&target);
+    assert(!liveBitmaps && !devices);
+    budget = unlimited;
+}
+
+static void overBudgetFrame()
+{
+    uploads = peakBitmaps = 0;
+    budget = {4, 1};
+    auto s = openSurface();
+    assert(write(s, "\x1b[?25l\x1b_Ga=T,i=1,f=24,s=1,v=1,c=1,r=1,C=1,z=-1073741825;/wAA\x1b\\"
+        "\x1b[2G\x1b_Ga=T,i=2,f=24,s=1,v=1,c=1,r=1,C=1,z=-1;AP8A\x1b\\"
+        "\x1b[3G\x1b_Ga=T,i=3,f=24,s=1,v=1,c=1,r=1,C=1;AAD/\x1b\\"
+        "\x1b[4G\x1b_Ga=p,i=1,c=1,r=1,C=1,z=1\x1b\\") == PT_OK);
+    pt_target* target;
+    pt_frame frame;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK);
+    auto pixels = readPixels(target, frame);
+    auto cw = frame.state.cell_width_px;
+    assert(pixels[0] == 0xffff0000 && pixels[cw] == 0xff00ff00 && pixels[2 * cw] == 0xff0000ff && pixels[3 * cw] == 0xffff0000);
+    assert(uploads == 3 && peakBitmaps == 3 && liveBitmaps == 1);
+    pt_target_destroy(&target);
+    pt_surface_destroy(&s);
+    assert(!liveBitmaps && !devices);
+    budget = unlimited;
+}
+
+static void captureFailure()
+{
+    auto live = openSurface();
+    assert(write(live, redImage) == PT_OK);
+    pt_target *target, *sibling;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &sibling) == PT_OK);
+    pt_frame frame;
+    assert(drawPixel(target, live) == 0xffff0000);
+    assert(pt_target_draw(sibling, live, 0, &frame) == PT_OK);
+    auto before = readPixels(sibling, frame);
+    auto count = uploads;
+
+    // Switching surfaces fails during capture, before the renderer is entered.
+    collectionFailure = DWRITE_E_FILEACCESS;
+    auto unmeasured = openSurface();
+    collectionFailure = S_OK;
+    pt_frame failed;
+    assert(pt_target_draw(target, unmeasured, 0, &failed) == PT_RENDER_FAILED);
+    assert(!failed.state.measured && failed.graphics_hr == DWRITE_E_FILEACCESS);
+    size_t len;
+    assert(pt_target_read_bgra(target, nullptr, 0, 0, &len) == PT_INVALID_ARG);
+    assert(readPixels(sibling, frame) == before);
+    assert(replies(unmeasured, "live\x1b[6n") == "\x1b[1;5R");
+    assert(pt_target_draw(target, live, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(readPixels(target, frame) == before && uploads == count && devices == 1);
+    pt_surface_destroy(&unmeasured);
+    pt_surface_destroy(&live);
+    pt_target_destroy(&target);
+    pt_target_destroy(&sibling);
+    assert(!liveBitmaps && !devices);
+}
+
+static void imageFailures()
+{
+    uploads = 0;
+    auto s = openSurface();
+    pt_target *target, *sibling;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &sibling) == PT_OK);
+    assert(write(s, redImage) == PT_OK);
+    assert(drawPixel(target, s) == 0xffff0000 && drawPixel(sibling, s) == 0xffff0000);
+    assert(write(s, blueImage) == PT_OK);
+    pt_frame frame;
+    failAllocation = true;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OUT_OF_MEMORY);
+    failAllocation = false;
+    assert(readPixels(sibling, frame).front() == 0xffff0000 && !failedBuffers);
+    uploadFailure = E_FAIL;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_RENDER_FAILED && frame.graphics_hr == uploadFailure);
+    assert(liveBitmaps == 1 && readPixels(sibling, frame).front() == 0xffff0000);
+    uploadFailure = S_OK;
+    // No new VT or force flag: the failed draw must not mark the revision clean.
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(readPixels(target, frame).front() == 0xff0000ff && uploads == 2);
+    assert(drawPixel(sibling, s) == 0xff0000ff && uploads == 2);
+
+    assert(write(s, redImage) == PT_OK);
+    uploadFailure = DXGI_ERROR_DEVICE_REMOVED;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_DEVICE_LOST && frame.graphics_hr == uploadFailure);
+    flushReleases();
+    assert(devices == 1);
+    uploadFailure = S_OK;
+    assert(pt_target_draw(sibling, s, 0, &frame) == PT_DEVICE_LOST);
+    assert(replies(s, "\x1b[6n") == "\x1b[1;1R");
+    pt_target_destroy(&target);
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(drawPixel(target, s) == 0xffff0000 && uploads == 3 && devices == 2);
+    // Outside the GPU lock even a clean draw must retire its generation's cache.
+    removal = DXGI_ERROR_DEVICE_RESET;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_DEVICE_LOST);
+    flushReleases();
+    assert(replies(s, "ok\x1b[6n") == "\x1b[1;3R");
+    pt_target_destroy(&target);
+    pt_target_destroy(&sibling);
+    pt_surface_destroy(&s);
+    assert(!devices && !liveBitmaps);
+}
+
+static void concurrentImages()
+{
+    pt_config config{8, 2};
+    pt_target* target;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    auto s = openSurface(&config);
+    auto whileDrawing = [&](auto mutate, uint32_t nextColor) {
+        auto frame = drawWhilePaused(target, s, PT_DRAW_INSPECT, mutate);
+        auto after = stateOf(s);
+        auto checkImage = [&](uint32_t color) {
+            auto pixels = readPixels(target, frame);
+            for (uint32_t y = 0; y < frame.viewport.height_px; ++y) {
+                for (uint32_t x = 0; x < frame.viewport.width_px; ++x) {
+                    auto inside = x < frame.state.cell_width_px && y < frame.state.cell_height_px;
+                    assert(pixels[y * frame.viewport.width_px + x] == (inside ? color : 0xff0c0c0c));
+                }
+            }
+        };
+        checkImage(0xffff0000);
+        assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+        assert(frame.state.revision == after.revision && frame.state.phase == PT_PHASE_LIVE);
+        checkImage(nextColor);
+    };
+    assert(write(s, redImage) == PT_OK);
+    whileDrawing([&] { assert(write(s, blueImage) == PT_OK); }, 0xff0000ff);
+    assert(write(s, redImage) == PT_OK);
+    whileDrawing([&] { assert(write(s, "\x1b_Ga=d,d=I,i=1\x1b\\") == PT_OK); }, 0xff0c0c0c);
+    assert(write(s, redImage) == PT_OK);
+    whileDrawing([&] {
+        pt_changed_flags changed;
+        assert(pt_surface_reset(s, &changed) == PT_OK && write(s, "\x1b[?25l") == PT_OK);
+    }, 0xff0c0c0c);
+    pt_surface_destroy(&s);
+
+    Snapshot snapshot(redImage, config);
+    s = openSurface(&config, PT_SOURCE_SNAPSHOT);
+    std::string_view bytes = snapshot.bytes;
+    assert(write(s, bytes.substr(0, snapshot.ready)) == PT_OK);
+    auto remaining = advanceRecord(s, bytes.substr(snapshot.ready));
+    whileDrawing([&] { assert(write(s, std::string(remaining) + blueImage) == PT_OK); }, 0xff0000ff);
+    pt_surface_destroy(&s);
+    pt_target_destroy(&target);
+    assert(!devices && !liveBitmaps);
 }
 
 static void hardwareIfAvailable()
@@ -608,5 +883,12 @@ int main()
     streamChangeDuringMeasurement();
     delayedSnapshot();
     interruptRestore();
+    sharedImages();
+    evictImages({9, unlimited.maxEntries}); // Three RGB bytes expand to four resident BGRA bytes.
+    evictImages({unlimited.maxBytes, 2});
+    overBudgetFrame();
+    captureFailure();
+    imageFailures();
+    concurrentImages();
     puts("Terminal graphics tests passed.");
 }

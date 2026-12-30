@@ -23,6 +23,7 @@ struct pt_target {
         texture.Reset();
     }
 
+    // When a generation exists, the caller holds its GPU lock.
     [[noreturn]] void fail(HRESULT hr, pt_frame* frame)
     {
         if (frame) {
@@ -33,7 +34,10 @@ struct pt_target {
         if (FAILED(lossReason()) || deviceLost(hr, core ? core->device.Get() : nullptr)) {
             chain.Reset();
             HRESULT healthy = S_OK;
-            if (core) core->lost.compare_exchange_strong(healthy, hr);
+            if (core) {
+                core->lost.compare_exchange_strong(healthy, hr);
+                core->imageCache.clear();
+            }
             throw PT_DEVICE_LOST;
         }
         throw PT_RENDER_FAILED;
@@ -41,7 +45,10 @@ struct pt_target {
 
     void checkGeneration(pt_frame* frame)
     {
-        if (auto hr = lossReason(); FAILED(hr)) fail(hr, frame);
+        if (auto hr = lossReason(); FAILED(hr)) {
+            std::lock_guard gpu(core->gpuMutex);
+            fail(hr, frame);
+        }
     }
 
     void resizeComposition(const pt_viewport& vp)
@@ -104,7 +111,6 @@ struct pt_target {
             }
         }
         std::lock_guard gpu(core->gpuMutex);
-        displayed = {}; // A partial or failed redraw cannot satisfy the next clean check.
         try {
             checkHR(lossReason());
             prepare(frame.viewport);
@@ -143,21 +149,27 @@ pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, uint32_
     if (!target || !surface || !out || (flags & ~(PT_DRAW_FORCE | PT_DRAW_INSPECT))) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lease(target->mutex);
-        // A lease never switches generations, even on a forced draw.
-        target->checkGeneration(out);
-        RenderSnapshot snapshot(surface, target->kind, flags, target->displayed, *out);
-        // A sibling may have invalidated the generation while we waited
-        // for the surface, including on a held or unchanged frame.
-        target->checkGeneration(out);
-        if (!snapshot.render) return;
-        target->draw(snapshot, *out);
-        if (!snapshot.checkpoint) check(ghostty_render_state_clean(snapshot.render));
-        if (target->chain && !target->submitted) {
-            out->bind_swap_chain = target->chain.Get();
-            target->submitted = true;
+        try {
+            // A lease never switches generations, even on a forced draw.
+            target->checkGeneration(out);
+            RenderSnapshot snapshot(surface, target->kind, flags, target->displayed, *out);
+            // A sibling may have invalidated the generation while we waited
+            // for the surface, including on a held or unchanged frame.
+            target->checkGeneration(out);
+            if (!snapshot.render) return;
+            target->draw(snapshot, *out);
+            if (!snapshot.checkpoint) check(ghostty_render_state_clean(snapshot.render));
+            if (target->chain && !target->submitted) {
+                out->bind_swap_chain = target->chain.Get();
+                target->submitted = true;
+            }
+            target->displayed = snapshot.stamp;
+            out->outcome = PT_FRAME_DRAWN;
+        } catch (...) {
+            // Capture and clean can fail outside the GPU draw. Never expose stale pixels.
+            target->releaseBuffers();
+            throw;
         }
-        target->displayed = snapshot.stamp;
-        out->outcome = PT_FRAME_DRAWN;
     });
 }
 

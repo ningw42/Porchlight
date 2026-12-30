@@ -7,6 +7,21 @@ bool decodePng(const uint8_t* data, size_t len, PngDecodeLimits limits,
     return decodeWicPng({data, len}, limits, output, out);
 }
 
+GpuBitmapCachePolicy gpuBitmapCachePolicy() noexcept
+{
+    return {64 * 1024 * 1024, 256};
+}
+
+ComPtr<ID2D1Bitmap1> createImageBitmap(ID3D11Device*, ID2D1DeviceContext* context,
+    uint32_t width, uint32_t height, const uint8_t* premulBgra, uint32_t stride)
+{
+    ComPtr<ID2D1Bitmap1> bitmap;
+    auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    checkHR(context->CreateBitmap({width, height}, premulBgra, stride, &props, bitmap.Put()));
+    return bitmap;
+}
+
 ComPtr<IDWriteFactory> createWriteFactory()
 {
     ComPtr<IDWriteFactory> factory;
