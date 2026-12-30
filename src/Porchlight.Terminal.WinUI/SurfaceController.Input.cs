@@ -11,14 +11,13 @@ internal sealed partial class SurfaceController
     internal static void RequireUIThread(int uiThread)
     {
         if (Environment.CurrentManagedThreadId != uiThread)
-            throw new InvalidOperationException("User input requires the UI thread.");
+            throw new InvalidOperationException("Terminal view operations require the UI thread.");
     }
 
-    private bool CanPaste => !disposed && !faulted && sink is not null && !IsHidden && IsInputEnabled
-        && inputMode != TerminalInputMode.Disabled && (presentation is null || viewport is not null)
+    private bool CanPaste => CanReceiveInput && sink is not null && inputMode != TerminalInputMode.Disabled
         && surface.State.Phase == TerminalPhase.Live;
 
-    private bool CanType => CanPaste && HasFocus && IsWindowActive;
+    private bool CanType => reportedFocus && EffectiveFocus && CanPaste;
     private bool CanSend(long? generation) => generation is long expected
         ? expected == inputGeneration && CanType
         : CanPaste;

@@ -102,6 +102,8 @@ struct Region {
 };
 
 struct Capture {
+    HWND window{};
+    DWORD owner{};
     com_ptr<ID3D11Device> device;
     com_ptr<ID3D11DeviceContext> context;
     com_ptr<ID3D11Texture2D> staging;
@@ -118,6 +120,9 @@ struct Capture {
         if (closed) return;
         try {
             while (auto frame = pool.TryGetNextFrame()) {
+                DWORD pid = 0;
+                if (GetForegroundWindow() != window || !GetWindowThreadProcessId(window, &pid) || pid != owner)
+                    throw std::runtime_error("Playground lost foreground or changed owner");
                 if (frame.ContentSize().Width < int(box.right) || frame.ContentSize().Height < int(box.bottom))
                     throw std::runtime_error("window resized during capture");
                 auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
@@ -160,6 +165,8 @@ int main(int argc, char** argv) try
     RECT bounds{};
     check_hresult(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds)));
     auto capture = std::make_shared<Capture>();
+    capture->window = hwnd;
+    capture->owner = pid;
     auto& r = capture->region;
     r = {std::stoi(argv[3]) - bounds.left, std::stoi(argv[4]) - bounds.top,
          std::stoi(argv[5]), std::stoi(argv[6]), std::stoi(argv[7]), std::stoi(argv[8]), std::stoi(argv[9])};
@@ -183,6 +190,7 @@ int main(int argc, char** argv) try
     auto session = pool.CreateCaptureSession(item);
     session.IsCursorCaptureEnabled(false);
     session.MinUpdateInterval(std::chrono::milliseconds(0));
+    if (GetForegroundWindow() != hwnd) throw std::runtime_error("Playground lost foreground");
     session.StartCapture();
     std::string stop;
     std::getline(std::cin, stop);

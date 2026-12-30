@@ -30,7 +30,8 @@
 
 ## Ghostty integration
 
-- Keep ABI v3 and its import boundary. Only legacy VT strips Ctrl+Alt consumed by layout text: Ghostty 1.1.0 reads raw modifiers there. Preserve them for Win32, Kitty and real command chords.
+- ABI v4 resolves Kitty → modifyOtherKeys 2 → allowed Win32 → legacy VT under the surface lock. Strip layout-consumed AltGr only for legacy VT and modifyOtherKeys 2. Keep Windows layout APIs outside the DLL.
+- Commit cursor focus and encode any live DECSET 1004 report together. Enabling the mode is not a focus edge.
 - Scroll offsets and limits count physical rows. Remove Ghostty’s byte cap when limiting by rows; pruning evicts complete history pages.
 - Ghostty ends synchronized output on resize. Preserve the hold across host layout changes until the program releases it.
 

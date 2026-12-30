@@ -9,7 +9,7 @@ internal sealed record LocalShellExit(LocalShellExitKind Kind, int? ExitCode = n
     public bool ReapFailed => Error is ShellReapException;
 }
 
-internal readonly record struct LocalShellTelemetry(long KeyboardBytes, long PasteBytes, long ReplyBytes,
+internal readonly record struct LocalShellTelemetry(long KeyboardBytes, long PasteBytes, long ReplyBytes, long FocusBytes,
     int ResizeCount, TerminalGridSize LastGridSize, int LastReplyBytes);
 
 internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
@@ -42,7 +42,7 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
         // Stop can arrive while the lifecycle worker is inside Resize. Natural
         // exit cancels only stdin so the reader can still forward the trailer.
         cancelWrites = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        telemetry = new(0, 0, 0, 0, initialGrid, 0);
+        telemetry = new() { LastGridSize = initialGrid };
         Completion = Task.Factory.StartNew(() => RunAsync(initialGrid, commandLine, factory ?? (() => new Win32PseudoConsole())),
             CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
     }
@@ -185,10 +185,14 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
         }
     }
 
-    public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind) => Enqueue(bytes, kind);
-    public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Enqueue(bytes, null);
+    private enum Traffic { Keyboard, Paste, Reply, Focus }
 
-    private void Enqueue(ReadOnlySpan<byte> bytes, TerminalUserInputKind? kind)
+    public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
+        => Enqueue(bytes, kind == TerminalUserInputKind.Keyboard ? Traffic.Keyboard : Traffic.Paste);
+    public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Enqueue(bytes, Traffic.Reply);
+    public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report) => Enqueue(report, Traffic.Focus);
+
+    private void Enqueue(ReadOnlySpan<byte> bytes, Traffic kind)
     {
         lock (gate)
         {
@@ -197,14 +201,15 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
             {
                 var error = new IOException("Shell input queue full.");
                 Stop(error);
-                if (kind is null) throw error; // Retire the stream; never re-enter the binding from a reply.
+                if (kind == Traffic.Reply) throw error; // Retire the stream; never re-enter the binding from a reply.
                 return;
             }
             outstanding += bytes.Length;
             telemetry = kind switch
             {
-                TerminalUserInputKind.Keyboard => telemetry with { KeyboardBytes = telemetry.KeyboardBytes + bytes.Length },
-                TerminalUserInputKind.Paste => telemetry with { PasteBytes = telemetry.PasteBytes + bytes.Length },
+                Traffic.Keyboard => telemetry with { KeyboardBytes = telemetry.KeyboardBytes + bytes.Length },
+                Traffic.Focus => telemetry with { FocusBytes = telemetry.FocusBytes + bytes.Length },
+                Traffic.Paste => telemetry with { PasteBytes = telemetry.PasteBytes + bytes.Length },
                 _ => telemetry with { ReplyBytes = telemetry.ReplyBytes + bytes.Length, LastReplyBytes = bytes.Length }
             };
         }

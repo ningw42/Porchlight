@@ -16,8 +16,13 @@ public interface ITerminalByteSink
     /// the UI thread or re-enter the binding. Throw to retire the stream.
     /// </summary>
     void SendProtocolReply(ReadOnlySpan<byte> bytes);
+    /// <summary>
+    /// UI thread only. The effective-focus edge and optional DECSET 1004 report
+    /// travel together. Copy the report before returning; never block on I/O.
+    /// </summary>
+    void OnFocusChanged(bool focused, ReadOnlySpan<byte> report);
+
     void OnGridResized(TerminalGridSize size) { }
-    void OnFocusChanged(bool focused) { }
     void OnCellMeasured(TerminalCellSize size) { }
 }
 

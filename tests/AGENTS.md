@@ -19,7 +19,7 @@
 - Use private fake pipes for the shipping adapter. In `MultiplexerFixture`, keep snapshots and adapter assertions in C#, UI Automation in PowerShell, and only named checkpoints and outcomes on the pipe.
 - For [terminal qualification](TESTING.md#terminal-foundation), keep the shared VT specimen byte-exact. Test pixels offscreen without XAML; use the Playground for live composition. Start continuous HWND capture before cold attachment and check every delivered frame including the thumb. UI Automation alone misses transient mismatches.
 - Check Kitty image pixels and both text markers in the same frame. Blank reserved rows can pass text-only checks. Reuse the same image ID across views and distinguish clearing placements from freeing data.
-- Exercise ConPTY backpressure and shutdown through the scripted console; prove actual process cleanup with the inbox probe. Post plain keys only to the verified foreground Playground input site. Leave modifiers and layout to headless tests, and use fixed paste text without clipboard access.
+- Exercise ConPTY backpressure and shutdown through the scripted console; prove actual process cleanup with the inbox probe. Post plain keys only to the verified foreground Playground input site. Confirm Win32 records, Kitty events and focus bytes in the ConPTY child, not just in host counters. Leave modifiers and layout to headless tests, and use fixed paste text without clipboard access.
 - Disable or record notifications in every automated app launch, including previews. Check HKCU registration around [desktop smoke tests](TESTING.md#desktop-smoke-tests) with `MachineSpaces.ps1`.
 
 ## Desktop and real-core safeguards

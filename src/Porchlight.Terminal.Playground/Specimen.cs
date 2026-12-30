@@ -12,6 +12,13 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     public int ReplyBytes => Replies.Length; // Replies are ASCII.
     public int KeyboardBytes { get; private set; }
     public int PasteBytes { get; private set; }
+    public int FocusBytes { get; private set; }
+    public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report)
+    {
+        if (report.IsEmpty) return;
+        FocusBytes += report.Length;
+        InputSent?.Invoke();
+    }
     public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Replies.Append(Encoding.ASCII.GetString(bytes));
     public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
     {

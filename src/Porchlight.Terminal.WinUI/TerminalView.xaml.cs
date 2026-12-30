@@ -1,3 +1,4 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -7,6 +8,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
 {
     private readonly SurfaceController controller;
     private readonly long visibilityToken;
+    private XamlRoot? activationRoot;
+    private InputActivationListener? activation;
     private bool awaitingLayout;
     private bool disposed;
 
@@ -59,7 +62,18 @@ public sealed partial class TerminalView : UserControl, IDisposable
         {
             if (IsHidden || !IsInputEnabled) e.TryCancel();
         };
-        GotFocus += (_, _) => controller.HasFocus = true;
+        Loaded += (_, _) => ObserveActivation();
+        Unloaded += (_, _) =>
+        {
+            DetachActivation();
+            controller.IsWindowActive = false;
+            controller.HasFocus = false;
+        };
+        GotFocus += (_, _) =>
+        {
+            ObserveActivation();
+            controller.HasFocus = true;
+        };
         LostFocus += (_, _) => controller.HasFocus = false;
     }
 
@@ -102,7 +116,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
     public string ReadViewportRow(int row) => controller.ReadViewportRow(row);
 
     /// <summary>
-    /// Connect once, before writing. Workers may start during open, but must
+    /// Connect once on the UI thread, before writing. Workers may start during open, but must
     /// not be awaited there: their writes wait for the returned sink.
     /// </summary>
     public T Connect<T>(TerminalStreamKind kind, Func<TerminalState, ITerminalViewBinding, T> open) where T : class, ITerminalByteSink
@@ -165,16 +179,44 @@ public sealed partial class TerminalView : UserControl, IDisposable
         }
     }
 
-    public bool IsWindowActive
+    private void ObserveActivation()
     {
-        get => controller.IsWindowActive;
-        set => controller.IsWindowActive = value;
+        if (disposed || !IsLoaded) return;
+        var root = XamlRoot;
+        if (root != activationRoot)
+        {
+            DetachActivation();
+            activationRoot = root;
+            if (root is not null) root.Changed += RootChanged;
+        }
+        if (root is not null && activation is null)
+        {
+            if (root.ContentIsland is { } island) activation = InputActivationListener.GetForIsland(island);
+            if (activation is null && root.ContentIslandEnvironment is { } environment)
+                activation = InputActivationListener.GetForWindowId(environment.AppWindowId);
+            if (activation is not null) activation.InputActivationChanged += ActivationChanged;
+        }
+        controller.IsWindowActive = root?.IsHostVisible == true && activation?.State == InputActivationState.Activated;
+    }
+
+    private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => ObserveActivation();
+    private void ActivationChanged(InputActivationListener sender, InputActivationListenerActivationChangedEventArgs args)
+        => ObserveActivation();
+
+    private void DetachActivation()
+    {
+        if (activationRoot is not null) activationRoot.Changed -= RootChanged;
+        if (activation is not null) activation.InputActivationChanged -= ActivationChanged;
+        activation = null;
+        activationRoot = null;
     }
 
     public void Dispose()
     {
         if (disposed) return;
+        if (!DispatcherQueue.HasThreadAccess) throw new InvalidOperationException("Dispose the terminal view on its UI thread.");
         disposed = true;
+        DetachActivation();
         UnregisterPropertyChangedCallback(VisibilityProperty, visibilityToken);
         Panel.LayoutUpdated -= AfterShow;
         controller.Dispose();

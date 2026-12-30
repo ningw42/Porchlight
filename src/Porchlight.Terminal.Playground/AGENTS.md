@@ -14,5 +14,5 @@
 
 ## Transport and qualification
 
-- Use one bounded FIFO for keyboard, paste and replies. Charge in-flight records until written; replaying a partial record can duplicate commands.
+- Use one bounded FIFO with separate counts for keyboard, paste, replies and focus reports. Charge in-flight records until written; replaying a partial record can duplicate commands.
 - Assign the Job Object at process creation so descendants cannot escape during startup. Keep the [probe](../../tests/TESTING.md#terminal-foundation) independent of profiles, clipboard state and external shells.

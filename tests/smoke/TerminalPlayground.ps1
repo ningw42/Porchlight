@@ -67,7 +67,7 @@ function Invoke-Button([string]$id) {
 function Resize-PlaygroundWindow([int]$widthDelta, [int]$heightDelta) {
     $window = SaveWindowRect $hwnd
     WithPerMonitorDpi {
-        Assert-PlaygroundWindow
+        Assert-ActiveWindow
         if (![PorchlightSmoke.ScreenPixels]::SetWindowPos($hwnd, 0, 0, 0,
                 ($window.Width + $widthDelta), ($window.Height + $heightDelta), 0x0006)) {
             throw 'Could not resize the Playground.'
@@ -105,7 +105,7 @@ function Assert-Specimen([int]$run, [string]$previousGrid = '') {
     }
     $expected = @{
         CursorPosition = '10, 2'
-        ScreenModes = 'Primary · BracketedPaste · Kitty 0 · Hold off'
+        ScreenModes = 'Primary · BracketedPaste, AutoRepeat · Kitty 0 · Hold off'
         RowPreview = 'Hello, 界!'
         ProtocolReplies = 'ESC[3;11R'
         UserInput = '0 bytes'
@@ -129,10 +129,10 @@ function Read-PanelPixels($bounds, [scriptblock]$sample) {
             $graphics = [Drawing.Graphics]::FromImage($bitmap)
             $dc = $graphics.GetHdc()
             try {
-                Assert-PlaygroundWindow
+                Assert-ActiveWindow
                 if (![PorchlightSmoke.PlaygroundWindow]::PrintWindow($hwnd, $dc, 2)) { throw 'PrintWindow failed.' }
             } finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
-            Assert-PlaygroundWindow
+            Assert-ActiveWindow
             & $sample
         } finally { $bitmap.Dispose() }
     }
@@ -364,6 +364,7 @@ function Assert-ColdCapture($layout) {
                 $layout.Bounds.Width, $layout.CellWidth, $layout.CellHeight)) {
             $start.ArgumentList.Add("$value")
         }
+        Assert-ActiveWindow
         $camera = [Diagnostics.Process]::Start($start)
         Read-Transition 'baseline'
         Invoke-Captured 'Cold' 'waiting'
@@ -468,6 +469,45 @@ function Assert-Reaped($processes) {
         if (!$process.WaitForExit(5000)) { throw "Leaked $($process.ProcessName) PID $($process.Id)." }
         $process.Dispose()
     }
+}
+
+function Assert-KeyboardProbe {
+    Invoke-Button 'StartKeyboardProbe'
+    foreach ($mode in 'WIN32','KITTY') {
+        Wait-Probe "$mode READY"
+        $modes = (Find-Control 'ScreenModes').Current.Name
+        $flags = if ($mode -eq 'WIN32') { 0 } else { 10 }
+        if ($modes -notlike "*Win32Input*Kitty $flags ·*") { throw "Unexpected $mode modes: $modes" }
+        Send-ProbeKey K 0x100 0x00250001
+        Wait-Probe "$mode PRESS"
+        Send-ProbeKey K 0x100 0x40250001 # previous-state bit: repeat
+        Wait-Probe "$mode REPEAT"
+        Send-ProbeKey K 0x101 0xC0250001L
+    }
+    # Each READY requires the previous physical release at the child. The
+    # focus markers likewise require exact CSI O / CSI I at console stdin.
+    Wait-Probe 'FOCUS READY'
+    $traffic = (Find-Control 'Traffic').Current.Name
+    if ($traffic -notmatch '^Keyboard [1-9]\d* · Paste 0 · Replies 0$') { throw "Unexpected traffic: $traffic" }
+    $count = 0
+    foreach ($step in @(@('ToggleHidden', 'HIDDEN', 'VISIBLE'), @('ToggleCover', 'COVERED', 'FOCUS DONE'))) {
+        Invoke-Button $step[0]
+        Wait-Probe $step[1] $traffic
+        $count += 3
+        $null = Wait-For 'one focus-out' { (Find-Control 'FocusTraffic').Current.Name -eq "Focus $count" }
+        Invoke-Button $step[0]
+        $terminal = Wait-For 'visible terminal' {
+            $view = Find-Control 'TerminalViewport'
+            if ($view -and $view.Current.ProcessId -eq $app.Id -and !$view.Current.IsOffscreen -and $view.Current.IsKeyboardFocusable) { $view }
+        }
+        Assert-ActiveWindow
+        if (!$terminal.Current.HasKeyboardFocus) { $terminal.SetFocus() }
+        Wait-Probe $step[2] $traffic
+        $count += 3
+        $null = Wait-For 'one focus-in' { (Find-Control 'FocusTraffic').Current.Name -eq "Focus $count" }
+    }
+    $null = Wait-For 'validated keyboard probe exit' { (Find-Control 'Progress').Current.Name -eq 'Exited 0' }
+    Write-Host 'ConPTY Win32 and Kitty press/repeat/release, hide/show and cover/uncover focus reports passed.'
 }
 
 function Assert-LocalShell {
@@ -577,6 +617,7 @@ try {
     Assert-Snapshot $false
     Assert-Kitty
     Assert-LocalShell
+    Assert-KeyboardProbe
     $processes = Start-Probe -Descendant
     Assert-ActiveWindow
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) {

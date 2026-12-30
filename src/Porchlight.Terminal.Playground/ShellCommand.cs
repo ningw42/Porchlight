@@ -13,5 +13,6 @@ internal static class ShellCommand
         return File.Exists(PowerShell) ? $"\"{PowerShell}\"" : $"\"{Path.Combine(Environment.SystemDirectory, "cmd.exe")}\"";
     }
 
+    internal static string KeyboardProbe() => Probe() + " -Keyboard";
     internal static string Probe() => $"\"{PowerShell}\" -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{Path.Combine(AppContext.BaseDirectory, "ConsoleProbe.ps1")}\"";
 }
