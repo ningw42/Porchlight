@@ -158,7 +158,7 @@ function Assert-Pixels($layout) {
     Write-Host 'Live pixels passed: #123456 swatch, cyan text and cursor.'
 }
 
-function Assert-KittyFrame([string]$step, [int]$rgb) {
+function Assert-KittyFrame([Collections.Generic.List[int]]$markerInk, [string]$step, [int]$rgb) {
     $null = Wait-For "Kitty $step with both markers" {
         if ((Find-Control 'FirstRow').Current.Name -cne 'BEFORE' -or
             (Find-Control 'CursorPosition').Current.Name -ne '0, 1') { return }
@@ -194,30 +194,37 @@ function Assert-KittyFrame([string]$step, [int]$rgb) {
     Write-Verbose ('Kitty {0}: #{1:X6} between markers' -f $step, $rgb)
 }
 
+function Invoke-KittyStep($markerInk, [string]$button, [string]$step, [int]$rgb) {
+    Invoke-Button $button
+    Assert-KittyFrame $markerInk $step $rgb
+}
+
+function Get-PresentedRevision {
+    if ((Find-Control 'Revisions').Current.Name -match '^State (\d+) · Presented \1 ·') {
+        [uint64]$Matches[1]
+    }
+}
+
 function Assert-Kitty {
     $markerInk = [Collections.Generic.List[int]]::new()
-    Invoke-Button 'KittySample'
-    Assert-KittyFrame 'direct PNG' 0xff0000
-    Invoke-Button 'KittyClear'
-    Assert-KittyFrame 'clear placements' 0x0c0c0c
-    Invoke-Button 'KittyRedraw'
-    Assert-KittyFrame 'redraw by ID' 0xff0000
-    Invoke-Button 'KittySwitch'
-    Assert-KittyFrame 'unknown ID in fresh view' 0x0c0c0c
+    Invoke-KittyStep $markerInk 'KittySample' 'direct PNG' 0xff0000
+    Invoke-KittyStep $markerInk 'KittyClear' 'clear placements' 0x0c0c0c
+    Invoke-KittyStep $markerInk 'KittyRedraw' 'redraw by ID' 0xff0000
+    Invoke-KittyStep $markerInk 'KittySwitch' 'unknown ID in fresh view' 0x0c0c0c
     if ((Find-Control 'ProtocolReplies').Current.Name -notlike '*i=1;ENOENT*') { throw 'Fresh view did not reject ID 1.' }
-    Invoke-Button 'KittyBlue'
-    Assert-KittyFrame 'same ID in second view' 0x0000ff
-    Invoke-Button 'KittySwitch'
-    Assert-KittyFrame 'return to retained view' 0xff0000
-    Invoke-Button 'KittyBlue'
-    Assert-KittyFrame 'replacement' 0x0000ff
-    Invoke-Button 'KittyDelete'
-    Assert-KittyFrame 'delete data' 0x0c0c0c
+    Invoke-KittyStep $markerInk 'KittyBlue' 'same ID in second view' 0x0000ff
+    Invoke-KittyStep $markerInk 'KittySwitch' 'return to retained view' 0xff0000
+    Invoke-KittyStep $markerInk 'KittyBlue' 'replacement' 0x0000ff
+    Invoke-KittyStep $markerInk 'KittyDelete' 'delete data' 0x0c0c0c
+
+    # Both frames are blank. The reply can arrive before the redraw reaches the panel.
+    $deleted = Wait-For 'committed Kitty deletion' { Get-PresentedRevision }
     Invoke-Button 'KittyRedraw'
-    $null = Wait-For 'unknown ID after deletion' { (Find-Control 'ProtocolReplies').Current.Name -like '*i=1;ENOENT*' }
-    Assert-KittyFrame 'redraw after deletion' 0x0c0c0c
-    Invoke-Button 'KittySwitch'
-    Assert-KittyFrame 'independent second view after deletion' 0x0000ff
+    $null = Wait-For 'presented redraw of deleted ID' {
+        (Find-Control 'ProtocolReplies').Current.Name -like '*i=1;ENOENT*' -and (Get-PresentedRevision) -gt $deleted
+    }
+    Assert-KittyFrame $markerInk 'redraw after deletion' 0x0c0c0c
+    Invoke-KittyStep $markerInk 'KittySwitch' 'independent second view after deletion' 0x0000ff
     Write-Host 'Kitty PNG placement, redraw, replacement, deletion and view isolation passed.'
 }
 
