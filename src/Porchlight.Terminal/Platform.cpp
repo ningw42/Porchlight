@@ -22,9 +22,19 @@ ComPtr<ID2D1Bitmap1> createImageBitmap(ID3D11Device*, ID2D1DeviceContext* contex
     return bitmap;
 }
 
+TextCachePolicy textCachePolicy() noexcept
+{
+    return defaultTextBudget;
+}
+
 TextFallback textFallback(const Fonts& fonts)
 {
     return WindowsText(fonts).systemFallback();
+}
+
+ComPtr<ID2D1DeviceContext7> paintContext(ID2D1DeviceContext* context)
+{
+    return WindowsText::optional<ID2D1DeviceContext7>(context);
 }
 
 ComPtr<IDWriteFactory> createWriteFactory()

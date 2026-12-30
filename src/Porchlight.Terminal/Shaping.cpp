@@ -1,9 +1,51 @@
-#include "Shaping.h"
+#include "ColorGlyphs.h"
 #include "Fonts.h"
 #include <algorithm>
+#include <numeric>
+#include <optional>
 
 namespace text {
     namespace {
+        // DirectWrite measures in vertical pixels relative to the baseline. RTL
+        // offsets run leftwards from the right edge of the glyph's advance box.
+        D2D1_RECT_F envelope(std::vector<Glyphs>& parts)
+        {
+            D2D1_RECT_F ink{};
+            float x = 0;
+            for (auto& part : parts) {
+                DWRITE_FONT_METRICS font;
+                part.face->GetMetrics(&font);
+                float unit = part.em / font.designUnitsPerEm;
+                std::vector<DWRITE_GLYPH_METRICS> metrics(part.indices.size());
+                checkHR(part.face->GetDesignGlyphMetrics(part.indices.data(), UINT32(metrics.size()), metrics.data()));
+                bool rtl = part.level & 1;
+                float width = std::accumulate(part.advances.begin(), part.advances.end(), 0.f);
+                part.origin.x = rtl ? x + width : x;
+                float pen = part.origin.x;
+                D2D1_RECT_F partInk{};
+                for (size_t i = 0; i < metrics.size(); ++i) {
+                    auto m = metrics[i];
+                    auto offset = part.offsets.empty() ? DWRITE_GLYPH_OFFSET{} : part.offsets[i];
+                    // DirectWrite offsets each RTL outline by its nominal width, then steps by the shaped advance.
+                    float left = rtl ? pen - offset.advanceOffset - unit * m.advanceWidth : pen + offset.advanceOffset;
+                    auto box = designInk(m, unit);
+                    include(partInk, {left + box.left, box.top - offset.ascenderOffset,
+                        left + box.right, box.bottom - offset.ascenderOffset});
+                    pen += rtl ? -part.advances[i] : part.advances[i];
+                }
+                if (part.detachedMark) {
+                    // No cross-font OpenType anchors exist. Align the mark over the
+                    // preceding ink without disturbing its vertical or mark-to-mark offsets.
+                    float shift = (ink.left + ink.right - partInk.left - partInk.right) / 2;
+                    part.origin.x += shift;
+                    partInk.left += shift;
+                    partInk.right += shift;
+                } else x += width;
+                include(ink, partInk);
+            }
+            return ink;
+        }
+
         uint32_t scalar(uint32_t cp)
         {
             return cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? 0xfffd : cp;
@@ -23,25 +65,12 @@ namespace text {
         // DirectWrite's synchronous analysis callbacks borrow this segment. Positions
         // are UTF-16 offsets; starts is the only conversion back to grid owners.
         struct Analysis final : IDWriteTextAnalysisSource, IDWriteTextAnalysisSink {
-            std::wstring text;
-            std::vector<UINT32> starts;
+            const std::wstring& text;
             std::vector<Script> scripts;
 
-            Analysis(IDWriteTextAnalyzer* analyzer, std::span<const Cluster> segment)
+            Analysis(IDWriteTextAnalyzer* analyzer, const SegmentText& segment) : text(segment.text)
             {
-                for (const auto& c : segment) {
-                    starts.push_back(UINT32(text.size()));
-                    for (auto value : c.codepoints) {
-                        auto cp = scalar(value);
-                        if (cp > 0xffff) {
-                            cp -= 0x10000;
-                            text.push_back(wchar_t(0xd800 + (cp >> 10)));
-                            cp = 0xdc00 + (cp & 1023);
-                        }
-                        text.push_back(wchar_t(cp));
-                    }
-                }
-                starts.push_back(UINT32(text.size()));
+                const auto& starts = segment.starts;
                 scripts.resize(text.size());
                 checkHR(analyzer->AnalyzeScript(this, 0, starts.back(), this));
                 checkHR(analyzer->AnalyzeBidi(this, 0, starts.back(), this));
@@ -127,6 +156,30 @@ namespace text {
             return true;
         }
 
+        ComPtr<IDWriteFontFace> preferredFace(const Fonts& fonts, const TextFallback& fallback,
+            const Cluster& cluster, PresentationRequest mode)
+        {
+            const auto& primary = fonts.primary[cluster.bold][cluster.italic].face;
+            if (mode == PresentationRequest::Text && covers(primary.Get(), cluster)) return primary;
+            const auto& name = mode == PresentationRequest::Emoji ? fallback.emojiFamily : fallback.symbolFamily;
+            if (name.empty()) return {};
+            UINT32 index;
+            BOOL exists;
+            checkHR(fonts.collection->FindFamilyName(name.c_str(), &index, &exists));
+            if (!exists) return {};
+            ComPtr<IDWriteFontFamily> family;
+            ComPtr<IDWriteFont> font;
+            ComPtr<IDWriteFontFace> face;
+            ComPtr<IDWriteFontFace2> color;
+            checkHR(fonts.collection->GetFontFamily(index, family.Put()));
+            checkHR(family->GetFirstMatchingFont(fonts.weights[cluster.bold], DWRITE_FONT_STRETCH_NORMAL,
+                cluster.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, font.Put()));
+            checkHR(font->CreateFontFace(face.Put()));
+            checkHR(face->QueryInterface(IID_PPV_ARGS(color.Put())));
+            if (!!color->IsColorFont() != (mode == PresentationRequest::Emoji) || !covers(face.Get(), cluster)) return {};
+            return face;
+        }
+
         void missing(Shaped& owner, const ComPtr<IDWriteFontFace>& primary, float em)
         {
             DWRITE_FONT_METRICS metrics;
@@ -200,28 +253,103 @@ namespace text {
         }
     }
 
-    Shaper::Shaper(const Fonts& fonts) : fonts(fonts), mapping(textFallback(fonts).mapping)
+    void Shaped::prepare(IDWriteFactory* factory)
     {
-        checkHR(fonts.factory->CreateTextAnalyzer(analyzer.Put()));
+        ink = envelope(parts);
+        for (const auto& part : parts) glyphCount += uint32_t(part.indices.size());
+        if (color && !missing) prepareColor(factory, *this);
     }
 
-    std::vector<Shaped> Shaper::shape(std::span<const Cluster> segment) const
+    SegmentText::SegmentText(std::span<const Cluster> segment)
     {
-        Analysis source(analyzer.Get(), segment);
-        const auto& starts = source.starts;
+        for (const auto& c : segment) {
+            starts.push_back(UINT32(text.size()));
+            for (auto value : c.codepoints) {
+                auto cp = scalar(value);
+                if (cp > 0xffff) {
+                    cp -= 0x10000;
+                    text.push_back(wchar_t(0xd800 + (cp >> 10)));
+                    cp = 0xdc00 + (cp & 1023);
+                }
+                text.push_back(wchar_t(cp));
+            }
+        }
+        starts.push_back(UINT32(text.size()));
+    }
+
+    Shaper::Shaper(const Fonts& fonts) : fonts(fonts) {}
+
+    std::vector<Shaped> Shaper::shape(std::span<const Cluster> segment, const SegmentText& text, PresentationRequest mode)
+    {
+        if (!analyzer) {
+            fallback = textFallback(fonts);
+            checkHR(fonts.factory->CreateTextAnalyzer(analyzer.Put()));
+        }
+        // Keep VS15 for fonts with an actual text variant. Only discard an
+        // earlier contrary selector; the cache key still contains both.
+        const wchar_t superseded = mode == PresentationRequest::Text ? 0xfe0f : 0xfe0e;
+        std::optional<SegmentText> normalized;
+        if (mode != PresentationRequest::Default && text.text.find(superseded) != std::wstring::npos) {
+            normalized = text;
+            std::erase(normalized->text, superseded);
+            normalized->starts.back() = UINT32(normalized->text.size());
+        }
+        const auto& input = normalized ? *normalized : text;
+        Analysis source(analyzer.Get(), input);
+        const auto& starts = input.starts;
         const auto& style = segment.front();
         const auto& primary = fonts.primary[style.bold][style.italic].face;
+        std::vector<Shaped> result(segment.size());
         auto map = [&](UINT32 start, UINT32 end, const wchar_t* family) {
             ComPtr<IDWriteFont> font;
             float scale = 1;
             UINT32 length;
-            checkHR(mapping->MapCharacters(&source, start, end - start, fonts.collection.Get(), family,
+            checkHR(fallback->mapping->MapCharacters(&source, start, end - start, fonts.collection.Get(), family,
                 fonts.weights[style.bold], style.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL, &length, font.Put(), &scale));
             Mapping result{{}, fonts.emSizePx * scale, start + length};
             if (font) checkHR(font->CreateFontFace(result.face.Put()));
             return result;
         };
+        if (mode != PresentationRequest::Default) {
+            // One owner, one shaping call, even when script analysis would split
+            // a keycap, modifier or emoji joiner from its base.
+            auto& owner = result.front();
+            owner.color = mode == PresentationRequest::Emoji;
+            const bool selector = input.text.find_first_of(L"\ufe0e\ufe0f") != std::wstring::npos;
+            Mapping font{preferredFace(fonts, *fallback, style, mode), fonts.emSizePx, starts.back()};
+            if (!font.face && selector) {
+                // MapCharacters can stop before the variation selector even when
+                // its chosen face covers all the visible characters.
+                font = map(0, starts.back(), fonts.family.c_str());
+                if (font.face && !covers(font.face.Get(), style)) font.face.Reset();
+            }
+            if (font.face) {
+                owner.fallback = font.face.Get() != primary.Get();
+                place(analyzer.Get(), source, font, 0, starts.back(), {}, result);
+                if (!selector || owner.parts.empty()) return result;
+                const auto& indices = owner.parts.front().indices;
+                if (std::ranges::find(indices, UINT16(0)) == indices.end()) return result;
+            }
+            if (selector) {
+                // Ignore an unsupported selector, never replace it with .notdef.
+                // Keep the preferred face: remapping the base can change its artwork.
+                std::vector<uint32_t> plain;
+                for (auto cp : style.codepoints) if (cp != 0xfe0e && cp != 0xfe0f) plain.push_back(cp);
+                if (plain.empty()) return {Shaped{}};
+                Cluster base{style.cells, plain, style.bold, style.italic};
+                SegmentText stripped({&base, 1});
+                if (font.face) {
+                    Analysis retry(analyzer.Get(), stripped);
+                    owner.parts.clear();
+                    place(analyzer.Get(), retry, font, 0, stripped.starts.back(), {}, result);
+                    return result;
+                }
+                auto split = shape({&base, 1}, stripped, PresentationRequest::Default);
+                split.front().color = owner.color;
+                return split;
+            }
+        }
         auto resolve = [&](size_t i) {
             const UINT32 start = starts[i], end = starts[i + 1];
             auto font = map(start, starts.back(), fonts.family.c_str());
@@ -242,7 +370,6 @@ namespace text {
 
         // A fallback retry is scoped to one owner. Only the resolved face, size
         // and analysis, not the length of that mapping, delimit shaping context.
-        std::vector<Shaped> result(segment.size());
         Mapping font{}, pending{};
         size_t first = 0;
         auto flush = [&](size_t next) {

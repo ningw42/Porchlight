@@ -512,6 +512,73 @@ namespace {
         assert(tight.cell(8, 1) == tight.cell(8, 2));
     }
 
+    bool chromatic(uint32_t pixel)
+    {
+        auto r = (pixel >> 16) & 255, g = (pixel >> 8) & 255, b = pixel & 255;
+        return std::max({r, g, b}) - std::min({r, g, b}) > 64;
+    }
+
+    void emoji(uint32_t driver)
+    {
+        OffscreenFixture f(PT_CURSOR_BLOCK, driver);
+        pt_appearance appearance{.font_size_dip = 32};
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        auto check = [&](std::string sample, bool color) {
+            // Request grapheme clusters from Ghostty; its default wcwidth mode may split a sequence.
+            // Match the foreground to the background so ClearType cannot fake intrinsic color.
+            auto p = f.paint("\x1b[?2027h\x1b[?25l\x1b[2J\x1b[4;2HI\x1b[2;2H\x1b[38;2;12;12;12m" + sample + "\x1b[0mI");
+            auto sentinel = stateOf(f.s).cursor_col - 1;
+            assert(sentinel == 3);
+            assert(p.cell(sentinel, 1) == p.cell(1, 3));
+            assert(p.solid(0, 1, dark) && p.solid(sentinel + 1, 1, dark));
+            bool colored = false;
+            for (int col = 1; col < sentinel; ++col) {
+                assert(p.solid(col, 0, dark) && p.solid(col, 2, dark));
+                if (color && p.solid(col, 1, dark)) std::fprintf(stderr, "Empty column %d in %s\n", col, sample.c_str());
+                if (color) assert(!p.solid(col, 1, dark));
+                else assert(p.solid(col, 1, dark));
+                colored |= std::ranges::any_of(p.cell(col, 1), chromatic);
+            }
+            if (colored != color) std::fprintf(stderr, "Unexpected color for %s\n", sample.c_str());
+            assert(colored == color);
+        };
+        for (auto sample : {"😀", "🚀", "❤\ufe0f", "▶\ufe0f", "👍🏽", "☝🏻", "1\ufe0f\u20e3",
+            "👨‍👩‍👧‍👦", "👩‍💻", "🏳️‍🌈"}) check(sample, true);
+        check("क्\u200dष", false);
+        // Overlapping layers must dim as one image, not show through each other.
+        auto dim = f.paint("\x1b[2J\x1b[H😀 I\r\n\x1b[2m😀\x1b[0m I");
+        assert(dim.cell(3, 0) == dim.cell(3, 1));
+        for (uint32_t y = 0; y < dim.ch; ++y) {
+            for (uint32_t x = 0; x < 2 * dim.cw; ++x) {
+                auto full = dim.at(x, y), faint = dim.at(x, dim.ch + y);
+                for (int shift : {0, 8, 16}) {
+                    int channel = (full >> shift) & 255, half = (faint >> shift) & 255;
+                    assert(std::abs(2 * half - channel - 12) <= 4);
+                }
+            }
+        }
+        // Windows may supply regional letters rather than a national flag palette.
+        auto flag = f.paint("\x1b[2J\x1b[H 🇺🇸I\r\n   I");
+        assert(!flag.solid(1, 0, dark) && !flag.solid(2, 0, dark));
+        assert(flag.solid(0, 0, dark) && flag.solid(4, 0, dark) && flag.cell(3, 0) == flag.cell(3, 1));
+        for (auto sample : {"❤\ufe0e", "☺\ufe0e"}) {
+            auto p = f.paint(std::string("\x1b[2J\x1b[H\x1b[38;2;0;255;0;48;2;0;0;0m") + sample +
+                "\r\n\x1b[2m" + sample + "\r\n\x1b[22;7m" + sample + "\x1b[0m");
+            for (auto row : {0u, 1u, 2u}) {
+                auto cell = p.cell(0, row);
+                auto [low, high] = std::ranges::minmax(cell);
+                assert(low < high && (row != 1 || high <= 0xff008000));
+                assert(std::ranges::all_of(cell, [](auto px) { return !(px & 0xff00ff); }));
+            }
+        }
+        pt_viewport vp{800, 400, 2, 1};
+        assert(pt_surface_set_viewport(f.s, &vp, nullptr) == PT_OK);
+        check("😀", true);
+        pt_changed_flags flags;
+        assert(pt_surface_resize(f.s, 16, 4, 7, 12, &flags) == PT_OK);
+        check("❤\ufe0f", true);
+    }
+
     void longAscii(uint32_t driver)
     {
         OffscreenFixture f(PT_CURSOR_BLOCK, driver);
@@ -575,12 +642,15 @@ namespace {
     {
         OffscreenFixture f(PT_CURSOR_BLOCK, driver);
         f.focus();
-        for (std::string sample : {"I", "e\u0301", "界"}) {
-            auto p = f.paint("\x1b[2J\x1b[HII" + sample + "II\r\nII\x1b[48;2;255;255;255;38;2;12;12;12m" +
+        for (std::string sample : {"I", "e\u0301", "界", "❤\ufe0e", "❤\ufe0f", "😀"}) {
+            auto p = f.paint("\x1b[?2027h\x1b[2J\x1b[HII" + sample + "II\r\nII\x1b[48;2;255;255;255;38;2;12;12;12m" +
                 sample + "\x1b[0mII\x1b[1;3H");
             assert(!p.solid(2, 0, white) && !p.solid(2, 0, dark));
             for (uint32_t col = 0; col < 8; ++col) assert(p.cell(col, 0) == p.cell(col, 1));
-            if (sample == "界") assert(f.paint("\x1b[1;4H").data == p.data);
+            if (sample == "界" || sample == "❤\ufe0f" || sample == "😀")
+                assert(f.paint("\x1b[1;4H").data == p.data);
+            if (sample == "❤\ufe0f" || sample == "😀")
+                assert(std::ranges::any_of(p.cell(2, 0), chromatic));
         }
         auto hidden = f.paint("\x1b[2J\x1b[H\x1b[8;4m界\x1b[1;2H");
         assert(hidden.solid(0, 0, white) && hidden.solid(1, 0, white) && hidden.solid(2, 0, dark));
@@ -791,6 +861,8 @@ void renderTests()
     explicitGrid();
     unicode(PT_DRIVER_WARP);
     unicode(PT_DRIVER_AUTO);
+    emoji(PT_DRIVER_WARP);
+    emoji(PT_DRIVER_AUTO);
     longAscii(PT_DRIVER_WARP);
     longAscii(PT_DRIVER_AUTO);
     scripts(PT_DRIVER_WARP);

@@ -36,8 +36,8 @@
     <Touch Files="$(Cache)\.verified" AlwaysCreate="true" />
   </Target>
   <Target Name="CompileSurface" DependsOnTargets="Extract"
-          Inputs="Porchlight.Terminal.h;KeyCodes.inc;Surface.cpp;Snapshot.h;Snapshot.cpp;Images.h;Images.cpp;WicPng.h;WicPng.cpp;Graphics.h;Graphics.cpp;Fonts.h;Text.h;Text.cpp;Shaping.h;Shaping.cpp;WindowsText.h;Native.h;Target.h;Target.cpp;Renderer.cpp;Platform.h;Platform.cpp;build.cmd;$(MSBuildProjectFullPath);$(Cache)\.verified"
-          Outputs="$(NativeBin)\Porchlight.Terminal.dll;$(NativeBin)\Porchlight.Terminal.lib;$(Work)\Surface.obj;$(Work)\Snapshot.obj;$(Work)\Images.obj;$(Work)\WicPng.obj;$(Work)\Graphics.obj;$(Work)\Text.obj;$(Work)\Shaping.obj;$(Work)\Target.obj;$(Work)\Renderer.obj">
+          Inputs="Porchlight.Terminal.h;KeyCodes.inc;Surface.cpp;Snapshot.h;Snapshot.cpp;Images.h;Images.cpp;WicPng.h;WicPng.cpp;Graphics.h;Graphics.cpp;Fonts.h;Text.h;Text.cpp;Shaping.h;Shaping.cpp;Emoji.h;ColorGlyphs.h;ColorGlyphs.cpp;TextCache.h;TextCache.cpp;WindowsText.h;Native.h;Target.h;Target.cpp;Renderer.cpp;Platform.h;Platform.cpp;build.cmd;$(MSBuildProjectFullPath);$(Cache)\.verified"
+          Outputs="$(NativeBin)\Porchlight.Terminal.dll;$(NativeBin)\Porchlight.Terminal.lib;$(Work)\Surface.obj;$(Work)\Snapshot.obj;$(Work)\Images.obj;$(Work)\WicPng.obj;$(Work)\Graphics.obj;$(Work)\Text.obj;$(Work)\Shaping.obj;$(Work)\ColorGlyphs.obj;$(Work)\TextCache.obj;$(Work)\Target.obj;$(Work)\Renderer.obj">
     <MakeDir Directories="$(Work);$(NativeBin)" />
     <Exec Command="$(Compile) surface" />
     <!-- LINK retains an unchanged import library's timestamp. -->
