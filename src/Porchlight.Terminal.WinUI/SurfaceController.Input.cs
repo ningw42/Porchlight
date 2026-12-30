@@ -85,16 +85,17 @@ internal sealed partial class SurfaceController
         {
             if (!CanSend(generation)) return false;
             target = sink!;
-            var outcome = KeyOutcome.None;
-            encoded = key.HasValue
-                ? surface.EncodeKey(key.Value, text, InputMode == TerminalInputMode.Win32WhenRequested, out outcome)
-                : surface.EncodePaste(text);
-            if (encoded.Length == 0) return false;
-            if (!key.HasValue || outcome.HasFlag(KeyOutcome.ScrollToBottom))
+            try
             {
-                try { Changed(surface.ScrollTo(ulong.MaxValue)); }
-                catch (InvalidOperationException) when (faulted) { return false; }
+                var outcome = KeyOutcome.None;
+                encoded = key.HasValue
+                    ? surface.EncodeKey(key.Value, text, InputMode == TerminalInputMode.Win32WhenRequested, out outcome)
+                    : surface.EncodePaste(text);
+                if (encoded.Length == 0) return false;
+                if (!key.HasValue || outcome.HasFlag(KeyOutcome.ScrollToBottom))
+                    Changed(surface.ScrollTo(ulong.MaxValue));
             }
+            catch (InvalidOperationException) when (faulted) { return false; }
         }
         target.SendUserInput(encoded, key.HasValue ? TerminalUserInputKind.Keyboard : TerminalUserInputKind.Paste);
         return true;

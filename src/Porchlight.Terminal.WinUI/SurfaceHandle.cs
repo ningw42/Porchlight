@@ -163,6 +163,7 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
             key.Text = data;
             key.TextLength = (nuint)text.Length;
             if (allowWin32) key.Flags |= KeyFlags.AllowWin32Input;
+            else key.Flags &= ~KeyFlags.AllowWin32Input;
             return Encode(&key, data, key.TextLength, out outcome);
         }
     }

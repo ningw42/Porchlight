@@ -78,6 +78,13 @@ namespace {
         }
     };
 
+    void enableAutoRepeatByDefault(GhosttyTerminal terminal)
+    {
+        // Ghostty 1.1.0 defaults DECARM off. Accept OS repeats until disabled by the application.
+        GhosttyTerminalModeConfig repeat{GHOSTTY_MODE_AUTOREPEAT, true};
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &repeat));
+    }
+
     auto newTerminal(const pt_config* config)
     {
         auto cols = config && config->cols ? config->cols : 80;
@@ -86,10 +93,7 @@ namespace {
         GhosttyTerminal terminal{};
         check(ghostty_terminal_new(nullptr, &terminal, uint16_t(cols), uint16_t(rows)));
         std::unique_ptr<GhosttyTerminalImpl, decltype(&ghostty_terminal_free)> owner(terminal, ghostty_terminal_free);
-        // Ghostty 1.1.0 defaults DECARM off. Accept OS repeats until the
-        // application disables them, including after a terminal reset.
-        GhosttyTerminalModeConfig repeat{GHOSTTY_MODE_AUTOREPEAT, true};
-        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &repeat));
+        enableAutoRepeatByDefault(terminal);
         images::configure(terminal);
         return owner;
     }
@@ -300,11 +304,7 @@ struct pt_surface {
 
     bool acceptsVt() const { return state.phase == PT_PHASE_LIVE || state.phase == PT_PHASE_PRIMING_VT; }
 
-    bool acceptsInput() const
-    {
-        if (faulted) throw PT_FAULTED;
-        return state.phase == PT_PHASE_LIVE;
-    }
+    bool acceptsInput() const { return state.phase == PT_PHASE_LIVE; }
 
     bool canUpdateTerminal() const
     {
@@ -396,6 +396,11 @@ struct pt_surface {
         std::swap(terminal, snapshot.terminal);
         std::swap(formatter, snapshot.formatter);
         pixels = std::move(snapshot.pixels);
+        // MODE_DEFAULT also changes the current mode. Keep the snapshot's DECARM
+        // until reset, even if the source terminal uses a different default.
+        GhosttyTerminalModeConfig repeat{GHOSTTY_MODE_AUTOREPEAT, reader().mode(GHOSTTY_MODE_AUTOREPEAT)};
+        enableAutoRepeatByDefault(terminal);
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &repeat));
         appearance.applyColorsAndCursor(terminal);
         configureGridAndReplies();
         appearance.applyScrollback(terminal);
@@ -985,6 +990,7 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         }
         auto mods = modifiers(key->mods);
         auto consumed = modifiers(key->consumed_mods);
+        if (s->faulted) throw PT_FAULTED;
         if (!s->acceptsInput()) return;
 
         const auto reader = s->reader();
@@ -1000,6 +1006,7 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
 
         const bool win32 = protocol == KeyProtocol::Win32;
         const bool hasChar = (key->flags & PT_KEY_FLAG_HAS_UNICODE_CHAR) != 0;
+        bool composing = (key->flags & PT_KEY_FLAG_COMPOSING) != 0;
         GhosttyString text{key->utf8, key->utf8_len};
         auto unshifted = key->unshifted_codepoint;
         if (win32 && hasChar && (key->unicode_char < 0x20 || key->unicode_char == 0x7f)) {
@@ -1008,6 +1015,7 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         } else if (!win32 && (key->flags & PT_KEY_FLAG_COMPOSED_TEXT)) {
             if (key->action == PT_RELEASE) return;
             if (key->utf8_len) {
+                composing = false; // A committed scalar is no longer preedit text.
                 physical = GHOSTTY_KEY_UNIDENTIFIED;
                 unshifted = 0;
                 mods = consumed = 0;
@@ -1026,7 +1034,7 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         check(ghostty_key_event_set_action(event, action));
         check(ghostty_key_event_set_mods(event, mods));
         check(ghostty_key_event_set_consumed_mods(event, consumed));
-        check(ghostty_key_event_set_composing(event, (key->flags & PT_KEY_FLAG_COMPOSING) != 0));
+        check(ghostty_key_event_set_composing(event, composing));
         check(ghostty_key_event_set_unshifted_codepoint(event, unshifted));
         check(ghostty_key_event_set_utf8(event, text));
         check(ghostty_key_event_set_win32(event, {key->virtual_key, key->scan_code, (key->flags & PT_KEY_FLAG_EXTENDED) != 0,
@@ -1063,6 +1071,7 @@ pt_status __cdecl pt_surface_encode_paste(const pt_surface* s, const uint8_t* ut
     if (!s || (!utf8 && len) || (!out_buf && cap) || !out_len) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
         if (!s->acceptsInput()) return;
         // Ghostty normalizes the paste in place; the caller lends immutable bytes.
         std::string text;

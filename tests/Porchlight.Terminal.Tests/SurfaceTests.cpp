@@ -5,6 +5,7 @@
 #include <thread>
 
 void renderTests();
+std::string_view kittyGraysSnapshot();
 
 static pt_frame draw(pt_target* target, pt_surface* s, uint32_t flags, uint32_t expected)
 {
@@ -864,6 +865,27 @@ static void keyboardProtocols()
     pt_surface_destroy(&s);
 }
 
+static void restoredAutoRepeat()
+{
+    // The two snapshots have DECARM off, but only ours defaults to on after reset.
+    Snapshot disabled("\x1b[?8l");
+    const pt_key_event repeat{.code = PT_KEY_ARROW_UP, .action = PT_REPEAT};
+    for (auto snapshot : {std::string_view(disabled.bytes), kittyGraysSnapshot()}) {
+        auto s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+        assert(write(s, snapshot) == PT_OK && stateOf(s).phase == PT_PHASE_LIVE);
+        assert(!(stateOf(s).input_modes & PT_AUTOREPEAT));
+        assert(encode(s, repeat, PT_KEY_OUTCOME_SUPPRESSED_REPEAT).empty());
+
+        pt_changed_flags changed;
+        assert(pt_surface_reset(s, &changed) == PT_OK && (changed & PT_CHANGED_MODES));
+        assert((stateOf(s).input_modes & PT_AUTOREPEAT) && encode(s, repeat) == "\x1b[A");
+        assert(write(s, "\x1b[?8l") == PT_OK && !(stateOf(s).input_modes & PT_AUTOREPEAT));
+        assert(write(s, "\x1b" "c") == PT_OK); // RIS
+        assert((stateOf(s).input_modes & PT_AUTOREPEAT) && encode(s, repeat) == "\x1b[A");
+        pt_surface_destroy(&s);
+    }
+}
+
 static void repeatAndAltNumpad()
 {
     auto s = openSurface();
@@ -926,8 +948,14 @@ static void composedText()
     pt_key_event key{.code = PT_KEY_E, .unshifted_codepoint = 'e', .mods = PT_SHIFT, .consumed_mods = PT_SHIFT,
         .virtual_key = 'E', .scan_code = 18, .unicode_char = U'É',
         .flags = PT_KEY_FLAG_COMPOSED_TEXT | PT_KEY_FLAG_HAS_UNICODE_CHAR | PT_KEY_FLAG_ALLOW_WIN32_INPUT};
-    setText(key, "É");
-    assert(encode(s, key) == "É");
+    auto commit = [&] {
+        setText(key, "É");
+        assert(encode(s, key) == "É");
+        key.flags |= PT_KEY_FLAG_COMPOSING;
+        assert(encode(s, key) == "É");
+        key.flags &= ~PT_KEY_FLAG_COMPOSING;
+    };
+    commit();
     assert(write(s, "\x1b[?9001h") == PT_OK && encode(s, key) == "\x1b[69;18;201;1;16;1_");
     key.action = PT_RELEASE;
     key.mods = 0;
@@ -937,8 +965,7 @@ static void composedText()
         assert(write(s, mode) == PT_OK);
         key.action = PT_PRESS;
         key.mods = PT_SHIFT;
-        setText(key, "É");
-        assert(encode(s, key) == "É");
+        commit();
         setText(key, "'"); // Flushed accent of a failed composition.
         assert(encode(s, key) == "'");
         key.action = PT_RELEASE;
@@ -1142,6 +1169,8 @@ static void focusReporting()
     focus(true, edge, "", false);
     assert(replies(s, "\x1b[?1004l").empty());
     focus(false, edge, "");
+    assert(write(s, "\x1b[?2026h") == PT_OK);
+    focus(true, PT_CHANGED_CURSOR | PT_CHANGED_STATE, "");
     pt_surface_destroy(&s);
 }
 
@@ -1162,14 +1191,8 @@ static void layout()
     auto first = stateOf(s);
     assert(first.cols == 11 && first.rows == 4 && first.revision > before.revision);
     assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && !flags && stateOf(s).revision == first.revision);
-    pt_focus_result focus;
-    assert(pt_surface_set_focused(s, 0, 1, &focus) == PT_OK && !focus.changed);
-    assert(pt_surface_set_focused(s, 1, 1, &focus) == PT_OK);
-    assert(focus.changed == (PT_CHANGED_STATE | PT_CHANGED_CURSOR | PT_CHANGED_FRAME) && !focus.report_len);
-    assert(stateOf(s).revision == first.revision + 1);
     assert(write(s, "\x1b[?2026h", nullptr, nullptr, 0, &flags) == PT_OK);
     assert((flags & PT_CHANGED_STATE) && !(flags & PT_CHANGED_FRAME));
-    assert(pt_surface_set_focused(s, 0, 1, &focus) == PT_OK && focus.changed == (PT_CHANGED_CURSOR | PT_CHANGED_STATE));
     vp.scale_x = 2;
     assert(pt_surface_set_viewport(s, &vp, &layout) == PT_OK && (flags & PT_CHANGED_CELL_SIZE));
     auto scaled = stateOf(s);
@@ -1223,6 +1246,7 @@ int wmain()
     scrollOnInput();
     userInput();
     keyboardProtocols();
+    restoredAutoRepeat();
     repeatAndAltNumpad();
     legacyModes();
     composedText();

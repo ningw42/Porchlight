@@ -6,6 +6,15 @@
 #include <fstream>
 #include <vector>
 
+std::string_view kittyGraysSnapshot()
+{
+    auto resource = FindResource(nullptr, TEXT("KITTY_GRAYS"), RT_RCDATA);
+    assert(resource);
+    auto data = static_cast<const char*>(LockResource(LoadResource(nullptr, resource)));
+    assert(data);
+    return {data, SizeofResource(nullptr, resource)};
+}
+
 namespace {
     constexpr uint32_t dark = 0xff0c0c0c, white = 0xffffffff, rgb = 0xff123456;
 
@@ -131,11 +140,7 @@ namespace {
         // Ghostty 1.1.0 only accepts gray via snapshot. This synthetic 16x4
         // snapshot places gray 127 with alpha 128 (format 3) and opaque (4).
         OffscreenFixture restored(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
-        auto resource = FindResource(nullptr, TEXT("KITTY_GRAYS"), RT_RCDATA);
-        assert(resource);
-        auto data = static_cast<const char*>(LockResource(LoadResource(nullptr, resource)));
-        assert(data);
-        auto gray = restored.paint({data, SizeofResource(nullptr, resource)});
+        auto gray = restored.paint(kittyGraysSnapshot());
         assert(gray.solid(0, 0, 0xff464646) && gray.solid(1, 0, 0xff7f7f7f));
     }
 

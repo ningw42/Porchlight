@@ -21,6 +21,19 @@ public class AssemblyBoundaryTests
 
         using var image = new PEReader(File.OpenRead(root.Location));
         var metadata = image.GetMetadataReader();
+        // The Playground host may read the clipboard; the reusable view never does.
+        bool isView = assembly == "Porchlight.Terminal.WinUI";
+        if (isView)
+        {
+            foreach (var handle in metadata.TypeReferences)
+            {
+                var type = metadata.GetTypeReference(handle);
+                var ns = metadata.GetString(type.Namespace);
+                if (!ns.EndsWith("Windows.ApplicationModel.DataTransfer", StringComparison.Ordinal)) continue;
+                var name = metadata.GetString(type.Name);
+                Assert.IsFalse(name.Contains("Clipboard", StringComparison.OrdinalIgnoreCase), $"{ns}.{name}");
+            }
+        }
         foreach (var method in metadata.MethodDefinitions)
         {
             var import = metadata.GetMethodDefinition(method).GetImport();
@@ -28,6 +41,11 @@ public class AssemblyBoundaryTests
             var library = metadata.GetString(metadata.GetModuleReference(import.Module).Name);
             Assert.IsFalse(library.Contains("ghostty", StringComparison.OrdinalIgnoreCase), library);
             Assert.IsFalse(library.Contains("windowscodecs", StringComparison.OrdinalIgnoreCase), library);
+            if (isView)
+            {
+                var entryPoint = metadata.GetString(import.Name);
+                Assert.IsFalse(entryPoint.Contains("Clipboard", StringComparison.OrdinalIgnoreCase), entryPoint);
+            }
         }
 
         // Follow the resolved runtime graph too: unused project references and
@@ -170,6 +188,7 @@ public class AssemblyBoundaryTests
     private static void AssertAllowed(string name)
     {
         Assert.IsFalse(name is "Porchlight" or "Porchlight.App" or "Porchlight.Core" or "XamlToolkit.WinUI.Terminal"
+            || name.Contains("Ghostty", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Win2D", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Microsoft.Graphics.Canvas", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Herdr", StringComparison.OrdinalIgnoreCase)
