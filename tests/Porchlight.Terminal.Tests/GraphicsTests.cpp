@@ -447,7 +447,7 @@ static void emojiRows()
     assert(runs.front().presentation == text::Presentation::Monochrome);
     assert(runs.back().presentation == text::Presentation::Monochrome && !runs.back().usedFallback);
     // Both lone and paired regional indicators request emoji, even on fonts without flag artwork.
-    assert(runs[5].presentation == text::Presentation::Color && runs[9].presentation == text::Presentation::Color);
+    assert(runs[5].presentation == text::Presentation::Color && runs[10].presentation == text::Presentation::Color);
     assert(runs[2].glyphCount == 1 && runs[7].glyphCount == 1); // Neither keycap splits out a digit.
     for (const auto& run : runs.subspan(1, runs.size() - 2)) {
         assert(run.presentation == text::Presentation::Color && run.usedFallback);
