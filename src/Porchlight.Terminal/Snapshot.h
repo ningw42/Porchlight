@@ -37,7 +37,7 @@ struct DecodedSnapshot {
     bool next();
 };
 
-void restoreSnapshot(pt_surface& surface, DecodedSnapshot& snapshot);
+void publishCheckpoints(pt_surface& surface, DecodedSnapshot& snapshot);
 
 // The worker owns the restored terminal until feed() reports FINISH. A single
 // ordered writer lends one chunk at a time. Only PT_END_CANCEL may race it.

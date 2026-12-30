@@ -27,6 +27,7 @@ public class AssemblyBoundaryTests
             if (import.Module.IsNil) continue;
             var library = metadata.GetString(metadata.GetModuleReference(import.Module).Name);
             Assert.IsFalse(library.Contains("ghostty", StringComparison.OrdinalIgnoreCase), library);
+            Assert.IsFalse(library.Contains("windowscodecs", StringComparison.OrdinalIgnoreCase), library);
         }
 
         // Follow the resolved runtime graph too: unused project references and
@@ -72,11 +73,15 @@ public class AssemblyBoundaryTests
             imports.Offset += 4;
         }
         Assert.Contains("kernel32.dll", names);
-        if (file == "Porchlight.Terminal.dll") Assert.Contains("ghostty-vt.dll", names);
+        if (file == "Porchlight.Terminal.dll")
+        {
+            Assert.Contains("ghostty-vt.dll", names);
+            Assert.Contains("ole32.dll", names);
+        }
         foreach (var name in names)
             Assert.IsTrue(name is "ghostty-vt.dll" or "ntdll.dll" or "kernel32.dll"
                 || name.StartsWith("api-ms-win-crt-", StringComparison.Ordinal)
-                || (file == "Porchlight.Terminal.dll" && name is "d3d11.dll" or "dxgi.dll" or "d2d1.dll" or "dwrite.dll"), name);
+                || (file == "Porchlight.Terminal.dll" && name is "d3d11.dll" or "dxgi.dll" or "d2d1.dll" or "dwrite.dll" or "ole32.dll"), name);
     }
 
     [TestMethod]

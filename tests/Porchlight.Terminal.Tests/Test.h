@@ -53,6 +53,10 @@ struct Snapshot {
     }
 };
 
+// Base64-encoded 1x1 opaque red RGBA PNG.
+inline constexpr char redPng[] =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+
 inline pt_surface* openSurface(const pt_config* config = nullptr, uint32_t source = PT_SOURCE_EMPTY)
 {
     pt_surface* surface;
@@ -80,4 +84,12 @@ inline pt_status write(pt_surface* s, std::string_view bytes, pt_write_result* r
                        uint8_t* buffer = nullptr, size_t capacity = 0, pt_changed_flags* changed = nullptr)
 {
     return pt_surface_write(s, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), buffer, capacity, result, changed);
+}
+
+inline std::string replies(pt_surface* s, std::string_view bytes)
+{
+    pt_write_result result{};
+    uint8_t buffer[512];
+    assert(write(s, bytes, &result, buffer, sizeof buffer) == PT_OK && !result.reply_remaining);
+    return {reinterpret_cast<char*>(buffer), result.reply_len};
 }

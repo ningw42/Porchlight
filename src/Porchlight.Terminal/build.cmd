@@ -26,11 +26,11 @@ call "%install%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=%target% -host_arch=%
 pushd "%~3" || exit /b 1
 set "options=/nologo /O2 /MT /EHsc /std:c++20 /utf-8 /W4 /WX"
 set "tests=%~dp0..\..\tests\Porchlight.Terminal.Tests"
-set "libs=dwrite.lib d3d11.lib dxgi.lib d2d1.lib"
+set "libs=dwrite.lib d3d11.lib dxgi.lib d2d1.lib ole32.lib windowscodecs.lib"
 if "%~6"=="tests" (
-  cl %options% /I"%~dp0." "%tests%\SurfaceTests.cpp" "%tests%\RenderTests.cpp" "%~4\Porchlight.Terminal.lib" /Fe:"%~4\SurfaceTests.exe" || exit /b 1
-  cl %options% /I"%~dp0." /DPT_BUILD "%tests%\GraphicsTests.cpp" Surface.obj Snapshot.obj Graphics.obj Target.obj Renderer.obj "%~5\lib\ghostty-vt.lib" %libs% /Fe:"%~4\GraphicsTests.exe"
+  cl %options% /I"%~dp0." "%tests%\SurfaceTests.cpp" "%tests%\RenderTests.cpp" "%~4\Porchlight.Terminal.lib" ole32.lib /Fe:"%~4\SurfaceTests.exe" || exit /b 1
+  cl %options% /I"%~dp0." /DPT_BUILD "%tests%\GraphicsTests.cpp" Surface.obj Snapshot.obj Images.obj WicPng.obj Graphics.obj Target.obj Renderer.obj "%~5\lib\ghostty-vt.lib" %libs% /Fe:"%~4\GraphicsTests.exe"
 ) else (
-  cl %options% /LD /I"%~5\include" "%~dp0Surface.cpp" "%~dp0Snapshot.cpp" "%~dp0Graphics.cpp" "%~dp0Target.cpp" "%~dp0Renderer.cpp" "%~dp0Platform.cpp" "%~5\lib\ghostty-vt.lib" %libs% /link /IMPLIB:"%~4\Porchlight.Terminal.lib" /OUT:"%~4\Porchlight.Terminal.dll"
+  cl %options% /LD /I"%~5\include" "%~dp0Surface.cpp" "%~dp0Snapshot.cpp" "%~dp0Images.cpp" "%~dp0WicPng.cpp" "%~dp0Graphics.cpp" "%~dp0Target.cpp" "%~dp0Renderer.cpp" "%~dp0Platform.cpp" "%~5\lib\ghostty-vt.lib" %libs% /link /IMPLIB:"%~4\Porchlight.Terminal.lib" /OUT:"%~4\Porchlight.Terminal.dll"
 )
 exit /b %errorlevel%

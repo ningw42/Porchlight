@@ -1,8 +1,11 @@
 #include "Snapshot.h"
+#include "Images.h"
 #include <algorithm>
+#include <string>
 
 void DecodedSnapshot::ready()
 {
+    images::configure(decoder);
     check(ghostty_snapshot_decoder_ready(decoder, &terminal));
     offset = get<size_t>(GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET);
 }
@@ -49,9 +52,38 @@ bool SnapshotRestore::read(void* data, uint8_t* buffer, size_t capacity, size_t*
     return true;
 }
 
+// Ghostty 1.1.0 latches the APC limit at the introducer, which READY has
+// already consumed. Restart only that unfinished string under the host limit.
+static void restartPendingApc(GhosttyTerminal terminal)
+{
+    size_t length{};
+    auto result = ghostty_terminal_continuation_buf(terminal, nullptr, 0, &length);
+    if (result != GHOSTTY_OUT_OF_SPACE) check(result);
+    std::string continuation(length, '\0');
+    if (length) check(ghostty_terminal_continuation_buf(terminal,
+        reinterpret_cast<uint8_t*>(continuation.data()), length, &length));
+    constexpr size_t disabled = 0;
+    check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &disabled));
+
+    // Ghostty exports replay-safe ESC introducers and uses the APC handler
+    // for SOS and PM too. CAN discards the pending string without executing it.
+    if (continuation.starts_with("\x1b_") || continuation.starts_with("\x1bX") || continuation.starts_with("\x1b^")) {
+        constexpr uint8_t cancel = 0x18;
+        ghostty_terminal_vt_write(terminal, &cancel, 1);
+        ghostty_terminal_vt_write(terminal, reinterpret_cast<const uint8_t*>(continuation.data()), length);
+    }
+}
+
 void SnapshotRestore::run() noexcept
 {
-    auto status = boundary([&] { restoreSnapshot(surface, snapshot); });
+    auto status = boundary([&] {
+        constexpr bool retain = true;
+        check(ghostty_snapshot_decoder_set(snapshot.decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION, &retain));
+        snapshot.ready();
+        images::configure(snapshot.terminal);
+        restartPendingApc(snapshot.terminal);
+        publishCheckpoints(surface, snapshot);
+    });
     ghostty_snapshot_decoder_free(std::exchange(snapshot.decoder, nullptr));
     std::lock_guard lock(inputMutex);
     chunk = {};
