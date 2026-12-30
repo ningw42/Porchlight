@@ -6,6 +6,15 @@
 #include <fstream>
 #include <vector>
 
+std::string_view kittyGraysSnapshot()
+{
+    auto resource = FindResource(nullptr, TEXT("KITTY_GRAYS"), RT_RCDATA);
+    assert(resource);
+    auto data = static_cast<const char*>(LockResource(LoadResource(nullptr, resource)));
+    assert(data);
+    return {data, SizeofResource(nullptr, resource)};
+}
+
 namespace {
     constexpr uint32_t dark = 0xff0c0c0c, white = 0xffffffff, rgb = 0xff123456;
 
@@ -43,6 +52,12 @@ namespace {
             pt_config config{16, 4, &appearance};
             s = openSurface(&config, source);
             assert(pt_target_create(PT_TARGET_OFFSCREEN, driver, &target) == PT_OK);
+        }
+
+        void focus(bool focused = true)
+        {
+            pt_focus_result result;
+            assert(pt_surface_set_focused(s, focused, 0, &result) == PT_OK);
         }
 
         ~OffscreenFixture() { pt_target_destroy(&target); pt_surface_destroy(&s); }
@@ -125,11 +140,7 @@ namespace {
         // Ghostty 1.1.0 only accepts gray via snapshot. This synthetic 16x4
         // snapshot places gray 127 with alpha 128 (format 3) and opaque (4).
         OffscreenFixture restored(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
-        auto resource = FindResource(nullptr, TEXT("KITTY_GRAYS"), RT_RCDATA);
-        assert(resource);
-        auto data = static_cast<const char*>(LockResource(LoadResource(nullptr, resource)));
-        assert(data);
-        auto gray = restored.paint({data, SizeofResource(nullptr, resource)});
+        auto gray = restored.paint(kittyGraysSnapshot());
         assert(gray.solid(0, 0, 0xff464646) && gray.solid(1, 0, 0xff7f7f7f));
     }
 
@@ -148,6 +159,7 @@ namespace {
         assert(middle.solid(3, 0, blue) && middle.solid(7, 0, blue));
         assert(!middle.solid(4, 0, blue) && !middle.solid(5, 0, blue));
         // Above-text red wins by z even when blue arrives last. Cursor is last.
+        fixture.focus();
         auto top = fixture.paint("\x1b_Ga=p,i=1,c=5,r=1,C=1,z=2\x1b\\"
             "\x1b_Ga=p,i=2,c=5,r=1,C=1,z=1\x1b\\\x1b[?25h\x1b[8G");
         for (uint32_t col = 3; col < 7; ++col) assert(top.solid(col, 0, red));
@@ -167,6 +179,7 @@ namespace {
             "\x1b[38;2;0;0;1m\U0010eeee\u0305\u0305\x1b[0mM"
             "\x1b_Ga=T,i=2,f=24,s=1,v=1,c=1,r=1,C=1,P=1,H=3;AAD/\x1b\\");
         assert(p.solid(0, 0, red) && !p.solid(1, 0, dark) && p.solid(3, 0, blue));
+        fixture.focus();
         assert(fixture.paint("\r\x1b[?25h").solid(0, 0, white));
     }
 
@@ -249,6 +262,7 @@ namespace {
         assert(data.starts_with("\x1b[48;2;18;52;86m  \x1b[0m \x1b[44m  \x1b[0m"));
         assert(data.ends_with("\x1b[?2004h\x1b[3;1H\x1b[1;36mHello, 界!\x1b[0m\x1b[6n"));
         auto split = data.find("界") + 1;
+        fixture.focus();
         pt_write_result reply;
         uint8_t buf[32];
         assert(write(fixture.s, data.substr(0, split), &reply) == PT_OK && !reply.reply_remaining);
@@ -258,7 +272,7 @@ namespace {
         assert(pt_surface_read_row_utf8(fixture.s, 2, buf, sizeof buf, &len) == PT_OK);
         assert(std::string_view(reinterpret_cast<char*>(buf), len) == "Hello, 界!");
         auto frame = fixture.draw();
-        assert(frame.state.cursor_col == 10 && frame.state.cursor_row == 2 && frame.state.input_modes == PT_BRACKETED_PASTE);
+        assert(frame.state.cursor_col == 10 && frame.state.cursor_row == 2 && frame.state.input_modes == (PT_BRACKETED_PASTE | PT_AUTOREPEAT));
         assert(frame.state.active_screen == PT_PRIMARY && !frame.state.kitty_keyboard_flags && !frame.state.render_hold);
         Pixels p(fixture.target, frame);
         assert(p.solid(0, 0, rgb) && p.solid(1, 0, rgb) && p.solid(2, 0, dark));
@@ -285,6 +299,7 @@ namespace {
     void recolor()
     {
         OffscreenFixture fixture;
+        fixture.focus();
         auto before = fixture.paint("\x1b[44m \x1b[48;5;196m \x1b[0;7m \x1b[0m \x1b[6");
         assert(before.solid(0, 0, 0xff81a2be) && before.solid(1, 0, 0xffff0000));
         pt_rgb palette[256]{};
@@ -410,6 +425,7 @@ namespace {
     {
         for (uint8_t style = 0; style <= PT_CURSOR_BLOCK_HOLLOW; ++style) {
             OffscreenFixture fixture(style);
+            fixture.focus();
             Pixels p(fixture.target, fixture.draw());
             for (uint32_t y = 0; y < p.ch; ++y) {
                 for (uint32_t x = 0; x < p.cw; ++x) {
@@ -426,13 +442,17 @@ namespace {
             assert(fixture.paint("\x1b[?25l").solid(0, 0, dark));
         }
         OffscreenFixture fixture;
+        Pixels initial(fixture.target, fixture.draw());
+        assert(initial.at(0, 0) == white && initial.at(1, 1) == dark);
+        fixture.focus();
+        assert(Pixels(fixture.target, fixture.draw()).solid(0, 0, white));
         auto block = fixture.paint("M\r");
         assert(block.at(0, 0) == white && !block.solid(0, 0, white));
         assert(std::ranges::any_of(block.cell(0, 0), [](auto p) { return (p & 255) < 128; }));
-        assert(pt_surface_set_focused(fixture.s, 0, nullptr) == PT_OK);
+        fixture.focus(false);
         auto unfocused = fixture.paint("\x1b[2K");
         assert(unfocused.at(0, 0) == white && unfocused.at(1, 1) == dark);
-        assert(pt_surface_set_focused(fixture.s, 1, nullptr) == PT_OK);
+        fixture.focus();
         auto wide = fixture.paint(" 界\x1b[1;2H");
         assert(wide.at(wide.cw, 0) == white && wide.at(3 * wide.cw - 1, 0) == white);
         assert(wide.solid(0, 0, dark) && wide.solid(3, 0, dark));
@@ -541,6 +561,20 @@ namespace {
         static_assert(offsetof(pt_appearance, cursor) == 48 && offsetof(pt_appearance, _reserved3) == 51);
         static_assert(sizeof(pt_config) == 16 && alignof(pt_config) == 8 && offsetof(pt_config, appearance) == 8);
         static_assert(offsetof(pt_config, cols) == 0 && offsetof(pt_config, rows) == 4);
+        static_assert(PT_MODIFY_OTHER_KEYS_2 == 64 && PT_AUTOREPEAT == 128);
+        static_assert(PT_KEY_FLAG_EXTENDED == 1 && PT_KEY_FLAG_COMPOSING == 2 && PT_KEY_FLAG_HAS_UNICODE_CHAR == 4);
+        static_assert(PT_KEY_FLAG_ALLOW_WIN32_INPUT == 8 && PT_KEY_FLAG_COMPOSED_TEXT == 16 && PT_KEY_FLAG_ALT_NUMPAD_CANDIDATE == 32);
+        static_assert(PT_KEY_OUTCOME_SCROLL_TO_BOTTOM == 1 && PT_KEY_OUTCOME_ALT_NUMPAD == 2 && PT_KEY_OUTCOME_SUPPRESSED_REPEAT == 4);
+        static_assert(sizeof(pt_key_event) == 40 && offsetof(pt_key_event, code) == 0 && offsetof(pt_key_event, action) == 4);
+        static_assert(offsetof(pt_key_event, unshifted_codepoint) == 8 && offsetof(pt_key_event, mods) == 12);
+        static_assert(offsetof(pt_key_event, consumed_mods) == 14 && offsetof(pt_key_event, utf8) == 16);
+        static_assert(offsetof(pt_key_event, utf8_len) == 24 && offsetof(pt_key_event, virtual_key) == 32);
+        static_assert(offsetof(pt_key_event, scan_code) == 34 && offsetof(pt_key_event, unicode_char) == 36);
+        static_assert(offsetof(pt_key_event, flags) == 38);
+        static_assert(sizeof(pt_key_result) == 16 && offsetof(pt_key_result, written) == 0);
+        static_assert(offsetof(pt_key_result, outcome) == 8 && offsetof(pt_key_result, _reserved) == 12);
+        static_assert(sizeof(pt_focus_result) == 8 && offsetof(pt_focus_result, changed) == 0);
+        static_assert(offsetof(pt_focus_result, report) == 4 && offsetof(pt_focus_result, report_len) == 7);
         static_assert(sizeof(pt_layout_result) == 8 && alignof(pt_layout_result) == 4);
         static_assert(offsetof(pt_layout_result, changed) == 0 && offsetof(pt_layout_result, graphics_hr) == 4);
         static_assert(sizeof(pt_state) == 88 && alignof(pt_state) == 8 && offsetof(pt_state, viewport_active) == 12);

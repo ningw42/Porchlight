@@ -50,7 +50,8 @@ enum { PT_PHASE_UNOPENED, PT_PHASE_PRIMING_VT, PT_PHASE_READING_SNAPSHOT, PT_PHA
 enum { PT_END_EOF, PT_END_CANCEL };
 enum {
     PT_DECCKM = 1, PT_DECKPAM = 2, PT_BRACKETED_PASTE = 4,
-    PT_FOCUS_REPORTING = 8, PT_MOUSE_TRACKING = 16, PT_WIN32_INPUT = 32
+    PT_FOCUS_REPORTING = 8, PT_MOUSE_TRACKING = 16, PT_WIN32_INPUT = 32,
+    PT_MODIFY_OTHER_KEYS_2 = 64, PT_AUTOREPEAT = 128
 };
 
 typedef struct pt_state {
@@ -120,7 +121,15 @@ PT_API pt_status __cdecl pt_surface_set_viewport(pt_surface* surface, const pt_v
 PT_API pt_status __cdecl pt_surface_set_appearance(pt_surface* surface, const pt_appearance* appearance, pt_layout_result* out);
 // first_row is an absolute history offset; UINT64_MAX follows live output.
 PT_API pt_status __cdecl pt_surface_scroll_to(pt_surface* surface, uint64_t first_row, pt_changed_flags* changed);
-PT_API pt_status __cdecl pt_surface_set_focused(pt_surface* surface, uint8_t focused, pt_changed_flags* changed);
+
+typedef struct pt_focus_result {
+    pt_changed_flags changed;
+    uint8_t report[3], report_len;
+} pt_focus_result;
+
+// An allowed live focus edge can carry a mode 1004 report, separate from replies.
+PT_API pt_status __cdecl pt_surface_set_focused(pt_surface* surface, uint8_t focused,
+    uint8_t allow_report, pt_focus_result* out);
 
 typedef struct pt_write_result {
     size_t reply_len, reply_remaining;
@@ -142,7 +151,7 @@ PT_API pt_status __cdecl pt_surface_end(pt_surface* surface, uint32_t reason, pt
 // reply_remaining before yielding the stream. Retire on PT_FAULTED, never retry.
 PT_API pt_status __cdecl pt_surface_write(pt_surface* surface, const uint8_t* data, size_t len,
     uint8_t* reply_buf, size_t reply_cap, pt_write_result* out, pt_changed_flags* changed);
-// Row and encoder buffers are not NUL terminated. On PT_BUFFER_TOO_SMALL,
+// Row and paste buffers are not NUL terminated. On PT_BUFFER_TOO_SMALL,
 // out_len gives the exact required size. NULL with zero capacity probes it.
 PT_API pt_status __cdecl pt_surface_read_row_utf8(const pt_surface* surface, uint32_t row,
     uint8_t* out_buf, size_t cap, size_t* out_len);
@@ -166,17 +175,32 @@ enum {
     PT_RIGHT_SHIFT = 64, PT_RIGHT_CTRL = 128, PT_RIGHT_ALT = 256, PT_RIGHT_SUPER = 512
 };
 
+enum {
+    PT_KEY_FLAG_EXTENDED = 1, PT_KEY_FLAG_COMPOSING = 2, PT_KEY_FLAG_HAS_UNICODE_CHAR = 4,
+    PT_KEY_FLAG_ALLOW_WIN32_INPUT = 8, PT_KEY_FLAG_COMPOSED_TEXT = 16, PT_KEY_FLAG_ALT_NUMPAD_CANDIDATE = 32
+};
+enum {
+    PT_KEY_OUTCOME_SCROLL_TO_BOTTOM = 1,
+    PT_KEY_OUTCOME_ALT_NUMPAD = 2, // No bytes; defer to Windows Alt+Numpad composition.
+    PT_KEY_OUTCOME_SUPPRESSED_REPEAT = 4
+};
+
 typedef struct pt_key_event {
     uint32_t code, action, unshifted_codepoint;
     uint16_t mods, consumed_mods;
     const uint8_t* utf8;
     size_t utf8_len;
-    uint16_t virtual_key, scan_code, unicode_char;
-    uint8_t extended, composing, has_unicode_char, allow_win32_input;
+    uint16_t virtual_key, scan_code, unicode_char, flags;
 } pt_key_event;
 
+typedef struct pt_key_result {
+    size_t written; // Exact required size on PT_BUFFER_TOO_SMALL.
+    uint32_t outcome, _reserved;
+} pt_key_result;
+
+// Key and paste encoding produce no bytes outside LIVE. A retry samples modes anew.
 PT_API pt_status __cdecl pt_surface_encode_key(const pt_surface* surface, const pt_key_event* key,
-    uint8_t* out_buf, size_t cap, size_t* out_len);
+    uint8_t* out_buf, size_t cap, pt_key_result* out);
 
 PT_API pt_status __cdecl pt_surface_encode_paste(const pt_surface* surface, const uint8_t* utf8,
     size_t len, uint8_t* out_buf, size_t cap, size_t* out_len);

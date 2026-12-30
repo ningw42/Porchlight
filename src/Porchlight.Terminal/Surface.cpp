@@ -1,6 +1,7 @@
 #include "Snapshot.h"
 #include "Images.h"
 extern "C" {
+#include <ghostty/vt/focus.h>
 #include <ghostty/vt/key.h>
 #include <ghostty/vt/paste.h>
 }
@@ -77,6 +78,13 @@ namespace {
         }
     };
 
+    void enableAutoRepeatByDefault(GhosttyTerminal terminal)
+    {
+        // Ghostty 1.1.0 defaults DECARM off. Accept OS repeats until disabled by the application.
+        GhosttyTerminalModeConfig repeat{GHOSTTY_MODE_AUTOREPEAT, true};
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &repeat));
+    }
+
     auto newTerminal(const pt_config* config)
     {
         auto cols = config && config->cols ? config->cols : 80;
@@ -85,8 +93,26 @@ namespace {
         GhosttyTerminal terminal{};
         check(ghostty_terminal_new(nullptr, &terminal, uint16_t(cols), uint16_t(rows)));
         std::unique_ptr<GhosttyTerminalImpl, decltype(&ghostty_terminal_free)> owner(terminal, ghostty_terminal_free);
+        enableAutoRepeatByDefault(terminal);
         images::configure(terminal);
         return owner;
+    }
+
+    bool scrollsOnInput(const pt_key_event& key)
+    {
+        if (key.action == PT_RELEASE) return false;
+        switch (key.code) {
+        case PT_KEY_SHIFT_LEFT: case PT_KEY_SHIFT_RIGHT:
+        case PT_KEY_CONTROL_LEFT: case PT_KEY_CONTROL_RIGHT:
+        case PT_KEY_ALT_LEFT: case PT_KEY_ALT_RIGHT:
+        case PT_KEY_META_LEFT: case PT_KEY_META_RIGHT:
+        case PT_KEY_CAPS_LOCK: case PT_KEY_NUM_LOCK: case PT_KEY_SCROLL_LOCK:
+        case PT_KEY_FN: case PT_KEY_FN_LOCK: case PT_KEY_KANA_MODE:
+        case PT_KEY_CONVERT: case PT_KEY_NON_CONVERT:
+            return false;
+        default:
+            return true;
+        }
     }
 
     GhosttyMods modifiers(uint16_t bits)
@@ -108,6 +134,8 @@ namespace {
     }
 }
 
+enum class KeyProtocol { Legacy, Win32, ModifyOtherKeys, Kitty };
+
 struct TerminalReader {
     GhosttyTerminal terminal;
     GhosttyFormatter formatter;
@@ -125,6 +153,14 @@ struct TerminalReader {
         GhosttyTerminalModeConfig config{key, false};
         check(ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &config));
         return config.value;
+    }
+
+    KeyProtocol keyProtocol(bool allowWin32) const
+    {
+        if (get<uint8_t>(GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS)) return KeyProtocol::Kitty;
+        if (get<bool>(GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2)) return KeyProtocol::ModifyOtherKeys;
+        if (allowWin32 && mode(GHOSTTY_MODE_WIN32_INPUT)) return KeyProtocol::Win32;
+        return KeyProtocol::Legacy;
     }
 
     void readScrollbar(pt_state& next) const
@@ -155,6 +191,8 @@ struct TerminalReader {
         if (mode(GHOSTTY_MODE_FOCUS_EVENT)) next.input_modes |= PT_FOCUS_REPORTING;
         if (get<bool>(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)) next.input_modes |= PT_MOUSE_TRACKING;
         if (mode(GHOSTTY_MODE_WIN32_INPUT)) next.input_modes |= PT_WIN32_INPUT;
+        if (get<bool>(GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2)) next.input_modes |= PT_MODIFY_OTHER_KEYS_2;
+        if (mode(GHOSTTY_MODE_AUTOREPEAT)) next.input_modes |= PT_AUTOREPEAT;
     }
 
     void selectRow(uint32_t row, uint16_t cols) const
@@ -210,7 +248,7 @@ struct pt_surface {
     HRESULT measurementFailure{};
     pt_viewport viewport{};
     uint64_t layoutGeneration{};
-    bool focused{true};
+    bool focused{};
     std::mutex renderMutex;
     GhosttyRenderState render{};
     SharedPixelBank pixels;
@@ -265,6 +303,8 @@ struct pt_surface {
     }
 
     bool acceptsVt() const { return state.phase == PT_PHASE_LIVE || state.phase == PT_PHASE_PRIMING_VT; }
+
+    bool acceptsInput() const { return state.phase == PT_PHASE_LIVE; }
 
     bool canUpdateTerminal() const
     {
@@ -356,6 +396,11 @@ struct pt_surface {
         std::swap(terminal, snapshot.terminal);
         std::swap(formatter, snapshot.formatter);
         pixels = std::move(snapshot.pixels);
+        // MODE_DEFAULT also changes the current mode. Keep the snapshot's DECARM
+        // until reset, even if the source terminal uses a different default.
+        GhosttyTerminalModeConfig repeat{GHOSTTY_MODE_AUTOREPEAT, reader().mode(GHOSTTY_MODE_AUTOREPEAT)};
+        enableAutoRepeatByDefault(terminal);
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &repeat));
         appearance.applyColorsAndCursor(terminal);
         configureGridAndReplies();
         appearance.applyScrollback(terminal);
@@ -540,7 +585,7 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
     publish(next);
 }
 
-uint32_t __cdecl pt_abi_version() { return 3; }
+uint32_t __cdecl pt_abi_version() { return 4; }
 
 const char* __cdecl pt_result_string(pt_status status)
 {
@@ -829,17 +874,22 @@ pt_status __cdecl pt_surface_scroll_to(pt_surface* s, uint64_t first_row, pt_cha
     });
 }
 
-pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, pt_changed_flags* changed)
+pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, uint8_t allow_report, pt_focus_result* out)
 {
-    if (!s || focused > 1) return PT_INVALID_ARG;
+    if (out) *out = {};
+    if (!s || !out || focused > 1 || allow_report > 1) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
-        if (changed) *changed = 0;
         if (s->focused == bool(focused)) return;
         s->focused = focused != 0;
-        auto flags = s->advance();
-        if (changed) *changed = flags | PT_CHANGED_CURSOR;
+        out->changed = s->advance() | PT_CHANGED_CURSOR;
+        if (allow_report && s->state.phase == PT_PHASE_LIVE && s->reader().mode(GHOSTTY_MODE_FOCUS_EVENT)) {
+            size_t len;
+            check(ghostty_focus_encode(focused ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST,
+                out->report, sizeof out->report, &len));
+            out->report_len = uint8_t(len);
+        }
     });
 }
 
@@ -913,9 +963,13 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
 }
 
 pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event* key,
-    uint8_t* out_buf, size_t cap, size_t* out_len)
+    uint8_t* out_buf, size_t cap, pt_key_result* out)
 {
-    if (!s || !key || (!out_buf && cap) || !out_len || (!key->utf8 && key->utf8_len) ||
+    if (out) *out = {};
+    constexpr auto knownFlags = PT_KEY_FLAG_EXTENDED | PT_KEY_FLAG_COMPOSING | PT_KEY_FLAG_HAS_UNICODE_CHAR |
+        PT_KEY_FLAG_ALLOW_WIN32_INPUT | PT_KEY_FLAG_COMPOSED_TEXT | PT_KEY_FLAG_ALT_NUMPAD_CANDIDATE;
+    if (!s || !key || (!out_buf && cap) || !out || (!key->utf8 && key->utf8_len) ||
+        key->virtual_key > 0xff || key->scan_code > 0xff || (key->flags & ~knownFlags) ||
         key->unshifted_codepoint > 0x10ffff || (key->unshifted_codepoint >= 0xd800 && key->unshifted_codepoint <= 0xdfff))
         return PT_INVALID_ARG;
     return boundary([&] {
@@ -934,41 +988,91 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         case PT_RELEASE: action = GHOSTTY_KEY_ACTION_RELEASE; break;
         default: throw PT_INVALID_ARG;
         }
+        auto mods = modifiers(key->mods);
+        auto consumed = modifiers(key->consumed_mods);
+        if (s->faulted) throw PT_FAULTED;
+        if (!s->acceptsInput()) return;
+
+        const auto reader = s->reader();
+        if (key->action == PT_REPEAT && !reader.mode(GHOSTTY_MODE_AUTOREPEAT)) {
+            out->outcome = PT_KEY_OUTCOME_SUPPRESSED_REPEAT;
+            return;
+        }
+        const auto protocol = reader.keyProtocol((key->flags & PT_KEY_FLAG_ALLOW_WIN32_INPUT) != 0);
+        if ((key->flags & PT_KEY_FLAG_ALT_NUMPAD_CANDIDATE) && protocol == KeyProtocol::Legacy) {
+            out->outcome = PT_KEY_OUTCOME_ALT_NUMPAD;
+            return;
+        }
+
+        const bool win32 = protocol == KeyProtocol::Win32;
+        const bool hasChar = (key->flags & PT_KEY_FLAG_HAS_UNICODE_CHAR) != 0;
+        bool composing = (key->flags & PT_KEY_FLAG_COMPOSING) != 0;
+        GhosttyString text{key->utf8, key->utf8_len};
+        auto unshifted = key->unshifted_codepoint;
+        if (win32 && hasChar && (key->unicode_char < 0x20 || key->unicode_char == 0x7f)) {
+            // Layout alternates are not part of the Windows control record.
+            text = {};
+        } else if (!win32 && (key->flags & PT_KEY_FLAG_COMPOSED_TEXT)) {
+            if (key->action == PT_RELEASE) return;
+            if (key->utf8_len) {
+                composing = false; // A committed scalar is no longer preedit text.
+                physical = GHOSTTY_KEY_UNIDENTIFIED;
+                unshifted = 0;
+                mods = consumed = 0;
+            }
+        }
+        // Ghostty 1.1.0 reads raw modifiers on both legacy and modifyOtherKeys paths.
+        constexpr auto altGr = PT_CTRL | PT_ALT;
+        if (key->utf8_len && (key->consumed_mods & altGr) == altGr &&
+            (protocol == KeyProtocol::Legacy || protocol == KeyProtocol::ModifyOtherKeys))
+            mods &= ~(GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL_SIDE | GHOSTTY_MODS_ALT_SIDE);
+
         GhosttyKeyEvent event{};
         check(ghostty_key_event_new(nullptr, &event));
         std::unique_ptr<GhosttyKeyEventImpl, decltype(&ghostty_key_event_free)> lifetime(event, ghostty_key_event_free);
         check(ghostty_key_event_set_key(event, physical));
         check(ghostty_key_event_set_action(event, action));
-        check(ghostty_key_event_set_consumed_mods(event, modifiers(key->consumed_mods)));
-        check(ghostty_key_event_set_composing(event, key->composing != 0));
-        check(ghostty_key_event_set_unshifted_codepoint(event, key->unshifted_codepoint));
-        check(ghostty_key_event_set_utf8(event, {key->utf8, key->utf8_len}));
-        check(ghostty_key_event_set_win32(event, {key->virtual_key, key->scan_code, key->extended != 0,
-            key->has_unicode_char != 0, key->unicode_char}));
+        check(ghostty_key_event_set_mods(event, mods));
+        check(ghostty_key_event_set_consumed_mods(event, consumed));
+        check(ghostty_key_event_set_composing(event, composing));
+        check(ghostty_key_event_set_unshifted_codepoint(event, unshifted));
+        check(ghostty_key_event_set_utf8(event, text));
+        check(ghostty_key_event_set_win32(event, {key->virtual_key, key->scan_code, (key->flags & PT_KEY_FLAG_EXTENDED) != 0,
+            hasChar, key->unicode_char}));
 
-        // 1.1.0 clears Win32 on refresh. Opt in for capable transports only;
-        // the encoder itself gives Kitty precedence while its flags are set.
+        // Refresh legacy options, then enable only the winning protocol. ConPTY
+        // keeps 9001 set even when a program requests an enhanced VT protocol.
         check(ghostty_key_encoder_set_from_terminal(s->encoder, s->terminal));
-        bool win32 = key->allow_win32_input && s->reader().mode(GHOSTTY_MODE_WIN32_INPUT);
+        const bool mok2 = protocol == KeyProtocol::ModifyOtherKeys;
+        check(ghostty_key_encoder_set(s->encoder, GHOSTTY_KEY_ENCODER_OPT_MODIFY_OTHER_KEYS_STATE_2, &mok2));
         check(ghostty_key_encoder_set(s->encoder, GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT, &win32));
-        // The legacy ctrlSeq and fixterms paths in 1.1.0 read raw modifiers
-        // even when the layout consumed Ctrl+Alt to produce AltGr text.
-        auto mods = key->mods;
-        constexpr auto altGr = PT_CTRL | PT_ALT;
-        if (key->utf8_len && (key->consumed_mods & altGr) == altGr && !win32 &&
-            !s->reader().get<uint8_t>(GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS))
-            mods &= ~(altGr | PT_RIGHT_CTRL | PT_RIGHT_ALT);
-        check(ghostty_key_event_set_mods(event, modifiers(mods)));
-        check(ghostty_key_encoder_encode(s->encoder, event, out_buf, cap, out_len));
+        // Even a sizing probe needs the first byte to distinguish a literal
+        // keypad period from an application keypad sequence or no output.
+        uint8_t probe;
+        auto bytes = cap ? out_buf : &probe;
+        auto status = ghostty_key_encoder_encode(s->encoder, event, bytes, cap ? cap : 1, &out->written);
+        if (status == GHOSTTY_SUCCESS && out->written == 1 && *bytes == '.' &&
+            protocol == KeyProtocol::Legacy && key->code == PT_KEY_NUMPAD_DECIMAL &&
+            !(key->mods & (PT_CTRL | PT_ALT | PT_SUPER)) && key->utf8_len) {
+            out->written = key->utf8_len;
+            if (cap >= out->written) memcpy(out_buf, key->utf8, out->written);
+        }
+        if (out->written && scrollsOnInput(*key))
+            out->outcome = PT_KEY_OUTCOME_SCROLL_TO_BOTTOM;
+        check(status);
+        if (out->written > cap) throw PT_BUFFER_TOO_SMALL;
     });
 }
 
 pt_status __cdecl pt_surface_encode_paste(const pt_surface* s, const uint8_t* utf8,
     size_t len, uint8_t* out_buf, size_t cap, size_t* out_len)
 {
+    if (out_len) *out_len = 0;
     if (!s || (!utf8 && len) || (!out_buf && cap) || !out_len) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
+        if (!s->acceptsInput()) return;
         // Ghostty normalizes the paste in place; the caller lends immutable bytes.
         std::string text;
         if (len) text.assign(reinterpret_cast<const char*>(utf8), len);

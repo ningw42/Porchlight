@@ -71,10 +71,11 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         var ev = new KeyEvent
         {
             Code = code, Action = key.WasDown ? KeyAction.Repeat : KeyAction.Press,
-            VirtualKey = (ushort)key.Key, ScanCode = key.ScanCode, Extended = (byte)(key.Extended ? 1 : 0),
+            VirtualKey = (ushort)key.Key, ScanCode = key.ScanCode,
             Modifiers = (ushort)mods, UnshiftedCodepoint = translation.Unshifted,
             ConsumedModifiers = (ushort)consumed,
-            UnicodeChar = translation.Character, HasUnicodeChar = 1
+            UnicodeChar = translation.Character,
+            Flags = KeyFlags.HasUnicodeChar | (key.Extended ? KeyFlags.Extended : KeyFlags.None)
         };
         var press = pressed[key.Id] = new(ev, deferred);
         if (key.Key == VirtualKey.V && (mods & (Ctrl | Alt | Super)) == Ctrl
