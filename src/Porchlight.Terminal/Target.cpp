@@ -111,7 +111,6 @@ struct pt_target {
             }
         }
         std::lock_guard gpu(core->gpuMutex);
-        displayed = {}; // A partial or failed redraw cannot satisfy the next clean check.
         try {
             checkHR(lossReason());
             prepare(frame.viewport);
@@ -123,9 +122,6 @@ struct pt_target {
             if (chain) checkHR(chain->Present(0, 0));
         } catch (HRESULT hr) {
             fail(hr, &frame);
-        } catch (...) {
-            releaseBuffers();
-            throw;
         }
     }
 };
@@ -153,21 +149,27 @@ pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, uint32_
     if (!target || !surface || !out || (flags & ~(PT_DRAW_FORCE | PT_DRAW_INSPECT))) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lease(target->mutex);
-        // A lease never switches generations, even on a forced draw.
-        target->checkGeneration(out);
-        RenderSnapshot snapshot(surface, target->kind, flags, target->displayed, *out);
-        // A sibling may have invalidated the generation while we waited
-        // for the surface, including on a held or unchanged frame.
-        target->checkGeneration(out);
-        if (!snapshot.render) return;
-        target->draw(snapshot, *out);
-        if (!snapshot.checkpoint) check(ghostty_render_state_clean(snapshot.render));
-        if (target->chain && !target->submitted) {
-            out->bind_swap_chain = target->chain.Get();
-            target->submitted = true;
+        try {
+            // A lease never switches generations, even on a forced draw.
+            target->checkGeneration(out);
+            RenderSnapshot snapshot(surface, target->kind, flags, target->displayed, *out);
+            // A sibling may have invalidated the generation while we waited
+            // for the surface, including on a held or unchanged frame.
+            target->checkGeneration(out);
+            if (!snapshot.render) return;
+            target->draw(snapshot, *out);
+            if (!snapshot.checkpoint) check(ghostty_render_state_clean(snapshot.render));
+            if (target->chain && !target->submitted) {
+                out->bind_swap_chain = target->chain.Get();
+                target->submitted = true;
+            }
+            target->displayed = snapshot.stamp;
+            out->outcome = PT_FRAME_DRAWN;
+        } catch (...) {
+            // Capture and clean can fail outside the GPU draw. Never expose stale pixels.
+            target->releaseBuffers();
+            throw;
         }
-        target->displayed = snapshot.stamp;
-        out->outcome = PT_FRAME_DRAWN;
     });
 }
 

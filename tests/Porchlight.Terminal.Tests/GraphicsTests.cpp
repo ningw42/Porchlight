@@ -668,6 +668,39 @@ static void overBudgetFrame()
     budget = unlimited;
 }
 
+static void captureFailure()
+{
+    auto live = openSurface();
+    assert(write(live, redImage) == PT_OK);
+    pt_target *target, *sibling;
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &sibling) == PT_OK);
+    pt_frame frame;
+    assert(drawPixel(target, live) == 0xffff0000);
+    assert(pt_target_draw(sibling, live, 0, &frame) == PT_OK);
+    auto before = readPixels(sibling, frame);
+    auto count = uploads;
+
+    // Switching surfaces fails during capture, before the renderer is entered.
+    collectionFailure = DWRITE_E_FILEACCESS;
+    auto unmeasured = openSurface();
+    collectionFailure = S_OK;
+    pt_frame failed;
+    assert(pt_target_draw(target, unmeasured, 0, &failed) == PT_RENDER_FAILED);
+    assert(!failed.state.measured && failed.graphics_hr == DWRITE_E_FILEACCESS);
+    size_t len;
+    assert(pt_target_read_bgra(target, nullptr, 0, 0, &len) == PT_INVALID_ARG);
+    assert(readPixels(sibling, frame) == before);
+    assert(replies(unmeasured, "live\x1b[6n") == "\x1b[1;5R");
+    assert(pt_target_draw(target, live, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(readPixels(target, frame) == before && uploads == count && devices == 1);
+    pt_surface_destroy(&unmeasured);
+    pt_surface_destroy(&live);
+    pt_target_destroy(&target);
+    pt_target_destroy(&sibling);
+    assert(!liveBitmaps && !devices);
+}
+
 static void imageFailures()
 {
     uploads = 0;
@@ -854,6 +887,7 @@ int main()
     evictImages({9, unlimited.maxEntries}); // Three RGB bytes expand to four resident BGRA bytes.
     evictImages({unlimited.maxBytes, 2});
     overBudgetFrame();
+    captureFailure();
     imageFailures();
     concurrentImages();
     puts("Terminal graphics tests passed.");

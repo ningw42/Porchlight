@@ -14,7 +14,7 @@ extern "C" {
 #include <list>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 
 namespace {
     constexpr uint64_t storagePerScreen = 16 * 1024 * 1024;
@@ -125,11 +125,10 @@ namespace {
             owner(placements, ghostty_kitty_graphics_placement_iterator_free);
         check(ghostty_kitty_graphics_get(storage, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR, &placements));
         // Scrolling may reveal any placement without changing storageGen.
-        std::unordered_set<uint32_t> seen;
         while (ghostty_kitty_graphics_placement_next(placements)) {
             uint32_t id;
             check(ghostty_kitty_graphics_placement_get(placements, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID, &id));
-            if (!seen.insert(id).second) continue;
+            if (bank->images.contains(id)) continue;
             auto image = ghostty_kitty_graphics_image(storage, id);
             if (!image) continue;
             uint64_t generation;
@@ -177,7 +176,9 @@ namespace {
         uint16_t cols, rows;
         check(ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_COLS, &cols));
         check(ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows));
-        auto data = std::make_shared<ImageFrame::Data>();
+        const auto gridWidth = int64_t(cols) * cell.width;
+        const auto gridHeight = int64_t(rows) * cell.height;
+        std::shared_ptr<ImageFrame::Data> data;
         uint8_t mask = 0;
         while (ghostty_render_state_image_iterator_next(it)) {
             if (field<GhosttyImageProtocol>(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_PROTOCOL) != GHOSTTY_IMAGE_PROTOCOL_KITTY) continue;
@@ -187,7 +188,7 @@ namespace {
             const auto& image = found->second;
             if (image->generation != field<uint64_t>(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION)) continue;
             auto layer = field<GhosttyImageLayer>(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER);
-            if (unsigned(layer) >= std::size(data->layers)) continue;
+            if (unsigned(layer) > unsigned(ImageLayer::AboveText)) continue;
             auto sx = field(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X);
             auto sy = field(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y);
             if (sx >= image->width || sy >= image->height) continue;
@@ -200,7 +201,8 @@ namespace {
                 field(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_X);
             auto y = int64_t(field<int32_t>(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_ROW)) * cell.height +
                 field(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y);
-            if (x + w <= 0 || y + h <= 0 || x >= int64_t(cols) * cell.width || y >= int64_t(rows) * cell.height) continue;
+            if (x + w <= 0 || y + h <= 0 || x >= gridWidth || y >= gridHeight) continue;
+            if (!data) data = std::make_shared<ImageFrame::Data>();
             data->layers[layer].push_back({image, field<int32_t>(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_Z),
                 id, field(it, GHOSTTY_RENDER_STATE_IMAGE_DATA_KITTY_PLACEMENT_ID),
                 {float(sx), float(sy), float(sx + sw), float(sy + sh)},
@@ -208,7 +210,7 @@ namespace {
                 sw == w && sh == h ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_INTERPOLATION_MODE_LINEAR});
             mask |= uint8_t(1u << layer);
         }
-        if (!mask) return {};
+        if (!data) return {};
         for (auto& layer : data->layers) {
             std::stable_sort(layer.begin(), layer.end(), [](const auto& a, const auto& b) {
                 return std::tie(a.z, a.imageId, a.placementId) < std::tie(b.z, b.imageId, b.placementId);
@@ -221,12 +223,16 @@ namespace {
 ImageFrame captureFrame(GhosttyRenderState render, GhosttyTerminal terminal, const CellGeometry& geometry,
     std::unique_lock<std::mutex>& surfaceLock, SharedPixelBank& memo)
 {
-    memo = freeze(terminal, memo);
-    check(ghostty_render_state_begin_update(render, terminal));
+    // Reset can detach the memo as soon as the terminal lock is released.
+    auto bank = freeze(terminal, memo);
+    auto retired = std::exchange(memo, bank);
+    auto result = ghostty_render_state_begin_update(render, terminal);
     if (surfaceLock.owns_lock()) surfaceLock.unlock();
+    check(result);
     check(ghostty_render_state_end_update(render));
-    if (!memo || memo->images.empty() || !geometry.width || !geometry.height) return {};
-    return resolve(render, geometry, *memo);
+    retired.reset();
+    if (!bank || bank->images.empty() || !geometry.width || !geometry.height) return {};
+    return resolve(render, geometry, *bank);
 }
 
 ImageFrame captureFrame(GhosttyRenderState render, GhosttyTerminal terminal, const CellGeometry& geometry,

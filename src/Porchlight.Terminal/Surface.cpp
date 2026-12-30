@@ -895,11 +895,13 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
 {
     if (!s || !changed) return PT_INVALID_ARG;
     return boundary([&] {
+        SharedPixelBank retired; // Release detached pixels after the state lock.
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
         auto before = s->state;
         if (!s->acceptsVt() && before.phase != PT_PHASE_ENDED) throw PT_INVALID_STATE;
         ghostty_terminal_reset(s->terminal);
+        retired = std::move(s->pixels);
         images::configure(s->terminal);
         s->replies.clear();
         if (before.phase == PT_PHASE_ENDED) {
