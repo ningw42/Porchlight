@@ -1,6 +1,7 @@
 #include "Target.h"
 #include "Fonts.h"
 #include "WindowsText.h"
+#include "TextCache.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -35,6 +36,7 @@ namespace {
         };
 
         ComPtr<IDWriteFactory> factory = createWriteFactory();
+        std::shared_ptr<text::ShapeCache> shapes = std::make_shared<text::ShapeCache>();
         std::array<Entry, 8> entries{};
         size_t next{};
 
@@ -78,6 +80,7 @@ namespace {
             fonts->collection = collection;
             fonts->collectionIdentity = std::move(identity);
             fonts->identity = ++nextFontIdentity;
+            fonts->cache = shapes;
             fonts->family = font.family;
             fonts->emSizePx = font.sizeDip * scaleY;
             fonts->weights[0] = DWRITE_FONT_WEIGHT(font.weight);

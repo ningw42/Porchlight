@@ -3,6 +3,8 @@
 #include <dcommon.h>
 #include <array>
 
+namespace text { class ShapeCache; }
+
 // DirectWrite implementation detail shared by measurement and shaping.
 struct Fonts {
     struct Glyph {
@@ -19,6 +21,7 @@ struct Fonts {
     ComPtr<IDWriteFontCollection> collection;
     ComPtr<IUnknown> collectionIdentity;
     uint64_t identity;
+    std::weak_ptr<text::ShapeCache> cache;
     std::wstring family;
     DWRITE_FONT_WEIGHT weights[2];
     float emSizePx;

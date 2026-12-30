@@ -16,7 +16,10 @@ using namespace std::chrono_literals;
 
 namespace {
     std::atomic<int> devices{}, liveBitmaps{}, failedBuffers{};
-    bool failAllocation;
+    bool failAllocation, forceLegacy, havePaint;
+    int paintRequests;
+    std::atomic<int> fallbackRequests{};
+    TextCachePolicy textBudget = defaultTextBudget;
     int uploads, peakBitmaps;
     // D3D11 can defer texture destruction. After simulated loss there is
     // no next readback on that device to flush those releases for us.
@@ -133,8 +136,11 @@ ComPtr<ID2D1Bitmap1> createImageBitmap(ID3D11Device* device, ID2D1DeviceContext*
     return bitmap;
 }
 
+TextCachePolicy textCachePolicy() noexcept { return textBudget; }
+
 TextFallback textFallback(const Fonts& fonts)
 {
+    ++fallbackRequests;
     if (pauseShaping) pausePlatformCall();
     checkHR(shapingFailure);
     WindowsText windows(fonts);
@@ -144,8 +150,17 @@ TextFallback textFallback(const Fonts& fonts)
     DWRITE_UNICODE_RANGE all{0, 0x10ffff};
     const wchar_t* families[]{onlyFamily, extraFamily};
     checkHR(builder->AddMapping(&all, 1, families, extraFamily ? 2 : 1, windows.collection.Get()));
-    TextFallback result;
+    TextFallback result{{}, L"Segoe UI Emoji", L"Segoe UI Symbol"};
     checkHR(builder->CreateFontFallback(result.mapping.Put()));
+    return result;
+}
+
+ComPtr<ID2D1DeviceContext7> paintContext(ID2D1DeviceContext* context)
+{
+    ++paintRequests;
+    if (forceLegacy) return {};
+    auto result = WindowsText::optional<ID2D1DeviceContext7>(context);
+    havePaint = result && result->GetPaintFeatureLevel() >= DWRITE_PAINT_FEATURE_LEVEL_COLR_V1;
     return result;
 }
 
@@ -380,6 +395,14 @@ static void asciiRows()
     for (uint32_t col : {0u, 1u, 2u, 5u, 7u}) assert((row.owner(col) == Columns{col, 1}));
 }
 
+static void assertFitted(const CellGeometry& g, const text::Run& run)
+{
+    auto box = g.bounds(0, run.cells);
+    auto ink = run.inkBounds;
+    assert(ink.left >= box.left && ink.right <= box.right && ink.left < ink.right);
+    assert(ink.top >= 0 && ink.bottom <= box.bottom && ink.top < ink.bottom);
+}
+
 static void unicodeRows()
 {
     GraphicsLifetime lifetime(GraphicsLifetime::Surface);
@@ -396,12 +419,38 @@ static void unicodeRows()
     for (uint32_t i = 0; i < runs.size(); ++i) {
         const auto& run = runs[i];
         assert(run.firstCluster == i && run.cells == input[i].cells && run.glyphCount);
-        auto box = g.bounds(0, run.cells);
-        auto ink = run.inkBounds;
-        assert(ink.left >= box.left && ink.right <= box.right && ink.left < ink.right);
-        assert(ink.top >= 0 && ink.bottom <= box.bottom && ink.top < ink.bottom);
+        assertFitted(g, run);
     }
     assert(!g.fallback && !runs[2].usedFallback && runs[2].presentation == text::Presentation::Monochrome);
+}
+
+static void emojiRows()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    onlyFamily = L"Consolas";
+    extraFamily = L"Segoe UI Emoji";
+    auto g = measure({{onlyFamily, 32}, 1.25f, 2});
+    g.width = 8;
+    g.height = 13;
+    const uint32_t textHeart[]{0x2764, 0xfe0e}, heart[]{0x2764, 0xfe0f}, key[]{'1', 0xfe0f, 0x20e3};
+    const uint32_t smile[]{0x1f600}, toned[]{0x261d, 0x1f3fb}, flag[]{0x1f1fa, 0x1f1f8};
+    const uint32_t joined[]{0x1f469, 0x200d, 0x1f4bb}, textDigit[]{'1', 0xfe0f, 0xfe0e};
+    const uint32_t bareKey[]{'1', 0x20e3}, eyeSpeech[]{0x1f441, 0x200d, 0x1f5e8};
+    const uint32_t colorLast[]{0x2764, 0xfe0e, 0xfe0f};
+    const text::Cluster input[]{{{0, 1}, textHeart}, {{1, 2}, heart}, {{3, 2}, key}, {{5, 2}, smile},
+        {{7, 1}, toned}, {{8, 2}, flag}, {{10, 2}, joined}, {{12, 2}, bareKey},
+        {{14, 2}, eyeSpeech}, {{16, 2}, colorLast}, {{18, 1}, textDigit}};
+    text::Row row(g, input);
+    auto runs = row.runs();
+    assert(!devices && runs.size() == std::size(input));
+    assert(runs.front().presentation == text::Presentation::Monochrome);
+    assert(runs.back().presentation == text::Presentation::Monochrome && !runs.back().usedFallback);
+    assert(runs[2].glyphCount == 1 && runs[7].glyphCount == 1); // Neither keycap splits out a digit.
+    for (const auto& run : runs.subspan(1, runs.size() - 2)) {
+        assert(run.presentation == text::Presentation::Color && run.usedFallback);
+        assertFitted(g, run);
+    }
+    onlyFamily = extraFamily = nullptr;
 }
 
 static void scriptRows()
@@ -476,6 +525,121 @@ struct ShapingPair {
     }
 };
 
+static void evictText(TextCachePolicy policy)
+{
+    textBudget = policy;
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    auto g = measure({{L"Consolas", 24}});
+    fallbackRequests = 0;
+    auto use = [&](uint32_t cp, uint32_t column, int expected) {
+        const text::Cluster input[]{{{column, 1}, {&cp, 1}}};
+        text::Row row(g, input);
+        assert(row.runs().size() == 1 && row.runs()[0].cells == input[0].cells);
+        assert(row.runs()[0].inkBounds.left >= column * g.width);
+        assert(fallbackRequests == expected && !devices);
+    };
+    use(0x3b1, 0, 1);
+    use(0x3b2, 1, 2);
+    use(0x3b1, 8, 2); // Rebased, and more recent than beta.
+    use(0x3b3, 9, 3);
+    use(0x3b1, 3, 3);
+    use(0x3b2, 1, 4);
+    textBudget = defaultTextBudget;
+}
+
+static void textLifetime()
+{
+    std::weak_ptr<const Fonts> measured;
+    const uint32_t smile[]{0x1f600};
+    const text::Cluster input[]{{{0, 2}, smile}};
+    CellGeometry retained{};
+    {
+        GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+        retained = measure({{L"Consolas", 24}});
+        measured = retained.fonts;
+        fallbackRequests = 0;
+        text::Row row(retained, input);
+        assert(fallbackRequests == 1 && !devices);
+    }
+    // An outstanding geometry may keep its faces, but not the shared LRU.
+    {
+        text::Row row(retained, input);
+        assert(fallbackRequests == 2 && !devices);
+    }
+    retained = {};
+    assert(measured.expired());
+}
+
+static void cacheKeys()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    auto g = measure({{L"Consolas", 24}});
+    const uint32_t a[]{0x628}, b[]{0x628, 0x628};
+    text::Cluster pair[]{{{0, 1}, a}, {{1, 1}, a}};
+    fallbackRequests = 0;
+    auto check = [&](std::span<const text::Cluster> input, int requests) {
+        text::Row row(g, input);
+        assert(!row.runs().empty() && fallbackRequests == requests);
+    };
+    check(pair, 1);
+    check(pair, 1);
+    text::Cluster single[]{{{0, 2}, b}}; // Same UTF-16, different ownership.
+    check(single, 2);
+    single[0].cells.count = 1;
+    check(single, 3);
+    single[0].italic = true;
+    check(single, 4);
+    single[0].bold = true;
+    check(single, 5);
+    ++g.width;
+    check(single, 6);
+    ++g.height;
+    check(single, 7);
+    g = measure({{L"Consolas", 24}});
+    check(pair, 7);
+}
+
+static void textAdmission(TextCachePolicy policy, int scalars, bool cached)
+{
+    textBudget = policy;
+    auto [s, other, target, sibling] = ShapingPair{};
+    std::string cluster = "\x1b[?25le";
+    for (int i = 1; i < scalars; ++i) cluster += "\u0301";
+    assert(write(s, cluster) == PT_OK);
+    fallbackRequests = 0;
+    auto draw = [&] {
+        pt_frame frame;
+        assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_OK);
+        return readPixels(target, frame);
+    };
+    auto first = draw();
+    assert(fallbackRequests == 1 && std::ranges::any_of(first, [](auto px) { return px != 0xff0c0c0c; }));
+    assert(draw() == first && fallbackRequests == (cached ? 1 : 2));
+    textBudget = defaultTextBudget;
+}
+
+static void cachedAfterLoss()
+{
+    auto [s, other, target, sibling] = ShapingPair{};
+    assert(write(s, "\x1b[?25l😀") == PT_OK);
+    pt_frame frame;
+    fallbackRequests = 0;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && fallbackRequests == 1);
+    auto original = readPixels(target, frame);
+    // A sibling with another target, position, palette and cursor still hits.
+    assert(write(other, "\x1b[2;4H\x1b[31;2m😀\x1b[2;4H") == PT_OK);
+    assert(pt_target_draw(sibling, other, 0, &frame) == PT_OK && fallbackRequests == 1);
+    failure = DXGI_ERROR_DEVICE_RESET;
+    assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_DEVICE_LOST);
+    failure = S_OK;
+    pt_target_destroy(&target);
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && devices == 2);
+    assert(readPixels(target, frame) == original && fallbackRequests == 1);
+    removal = DXGI_ERROR_DEVICE_REMOVED;
+    assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_DEVICE_LOST);
+}
+
 static void shapingErrors()
 {
     auto [s, other, target, sibling] = ShapingPair{};
@@ -500,6 +664,51 @@ static void shapingErrors()
     shapingFailure = S_OK;
     assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
     assert(readPixels(target, frame) == before && replies(s, "!\x1b[6n") == "\x1b[1;4R");
+}
+
+static void colorPaths()
+{
+    onlyFamily = L"Consolas";
+    extraFamily = L"Segoe UI Emoji";
+    geometry = DWRITE_PIXEL_GEOMETRY_FLAT;
+    level = 0;
+    std::vector<uint32_t> automatic;
+    for (bool legacy : {false, true}) {
+        forceLegacy = legacy;
+        paintRequests = 0;
+        auto [s, other, target, sibling] = ShapingPair{};
+        pt_appearance appearance{.font_size_dip = 36};
+        assert(pt_surface_set_appearance(s, &appearance, nullptr) == PT_OK);
+        auto paint = [&](std::string_view vt) {
+            assert(write(s, vt) == PT_OK);
+            pt_frame frame;
+            assert(pt_target_draw(target, s, 0, &frame) == PT_OK);
+            return readPixels(target, frame);
+        };
+        auto mono = paint("\x1b[?25l\x1b[?2027h\x1b[38;2;0;255;0;48;2;0;0;0m❤\ufe0e");
+        // Only the first cell has a black background: unrelated gray pixels must not count as ink.
+        assert(std::ranges::any_of(mono, [](auto p) { return (p & 0xff00) > 0x8000; }));
+        assert(std::ranges::all_of(mono, [](auto p) { return p == 0xff0c0c0c || !(p & 0xff00ff); }));
+        assert(!paintRequests);
+        auto color = paint("\r\x1b[38;2;255;255;255m❤\ufe0f😀");
+        assert(paintRequests && std::ranges::any_of(color, [](auto p) {
+            return int((p >> 16) & 255) - int(p & 255) > 80;
+        }));
+        auto faint = paint("\r\x1b[2m❤\ufe0f😀");
+        for (size_t i = 0; i < color.size(); ++i) {
+            if (color[i] == 0xff0c0c0c) continue; // Outside the black owner boxes.
+            for (int channel : {0, 8, 16}) {
+                int full = (color[i] >> channel) & 255, dim = (faint[i] >> channel) & 255;
+                assert(std::abs(full - 2 * dim) <= 4);
+            }
+        }
+        if (!legacy) automatic = color;
+        // The installed Fluent palette uses gradients absent from its legacy layers.
+        else if (havePaint) assert(color != automatic);
+    }
+    puts(havePaint ? "Color glyphs: paint and forced legacy." : "Color glyphs: legacy only.");
+    forceLegacy = false;
+    onlyFamily = extraFamily = nullptr;
 }
 
 static void joinedFallback()
@@ -603,15 +812,19 @@ static void concurrentShaping()
     pt_frame frame, second;
     assert(pt_target_draw(target, s, 0, &frame) == PT_OK);
     assert(pt_target_draw(sibling, other, 0, &second) == PT_OK && devices == 1);
+    fallbackRequests = 0;
     assert(write(s, "界") == PT_OK);
     drawWhilePaused(target, s, 0, [&] {
         assert(replies(s, "!\x1b[6n") == "\x1b[1;4R");
-        assert(write(other, "III") == PT_OK);
+        // Race the same cache miss. The second shaper must be able to publish
+        // and draw before the first shaper finishes its DirectWrite work.
+        pauseShaping = false;
+        assert(write(other, "界") == PT_OK);
         assert(pt_target_draw(sibling, other, 0, &second) == PT_OK && second.outcome == PT_FRAME_DRAWN);
         assert(devices == 1);
     }, pauseShaping);
     assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
-    assert(frame.state.revision == stateOf(s).revision);
+    assert(frame.state.revision == stateOf(s).revision && fallbackRequests == 2);
 }
 
 static void missingFamily()
@@ -1109,7 +1322,12 @@ int main()
 {
     measuredGeometry();
     asciiRows();
+    evictText({SIZE_MAX, 2});
+    evictText({1350, SIZE_MAX}); // Room for two small outline entries, but not three.
+    cacheKeys();
+    textLifetime();
     unicodeRows();
+    emojiRows();
     scriptRows();
     uniformFit();
     pngFailure();
@@ -1173,10 +1391,17 @@ int main()
     assert(devices == 2);
     pt_target_destroy(&b);
     assert(devices == 0);
+    colorPaths();
+    textAdmission(defaultTextBudget, 64, true);
+    textAdmission(defaultTextBudget, 65, false);
+    textAdmission({1, SIZE_MAX}, 2, false);
+    cachedAfterLoss();
     joinedFallback();
     mixedScripts();
     restrictedFallback();
+    textBudget = {}; // Force both draws of the same revision through the fault seam.
     shapingErrors();
+    textBudget = defaultTextBudget;
     concurrentShaping();
     hardwareIfAvailable();
     lossAfterSubmission(true);
