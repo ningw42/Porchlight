@@ -15,7 +15,7 @@ internal sealed partial class SurfaceController
     }
 
     private bool CanPaste => !disposed && !faulted && sink is not null && !IsHidden && IsInputEnabled
-        && InputMode != TerminalInputMode.Disabled && (presentation is null || viewport is not null)
+        && inputMode != TerminalInputMode.Disabled && (presentation is null || viewport is not null)
         && surface.State.Phase == TerminalPhase.Live;
 
     private bool CanType => CanPaste && HasFocus && IsWindowActive;
@@ -53,11 +53,11 @@ internal sealed partial class SurfaceController
         RequireUIThread(uiThread);
         ArgumentNullException.ThrowIfNull(text);
         ObjectDisposedException.ThrowIf(disposed, this);
-        return text.Length != 0 && SendInput(null, Encoding.UTF8.GetBytes(text), null);
+        return text.Length != 0 && SendInput(null, Encoding.UTF8.GetBytes(text), null).Sent;
     }
 
     internal bool CommitPaste(string text, long generation)
-        => SendInput(null, Encoding.UTF8.GetBytes(text), generation);
+        => SendInput(null, Encoding.UTF8.GetBytes(text), generation).Sent;
 
     private TerminalInputCoordinator? Keyboard()
     {
@@ -65,7 +65,7 @@ internal sealed partial class SurfaceController
         lock (gate)
         {
             if (!CanType) return null;
-            return input ??= new(this, keyboardLayout, inputGeneration);
+            return input ??= new(this, keyboardLayout, inputGeneration, post);
         }
     }
 
@@ -74,30 +74,30 @@ internal sealed partial class SurfaceController
     internal bool CharacterReceived(char character, byte scanCode, bool extended = false, ushort repeatCount = 1)
         => Keyboard()?.CharacterReceived(character, scanCode, extended, repeatCount) ?? false;
 
-    internal void SendKey(long generation, KeyEvent key, ReadOnlySpan<byte> text)
+    internal (bool Sent, KeyOutcome Outcome) SendKey(long generation, KeyEvent key, ReadOnlySpan<byte> text)
         => SendInput(key, text, generation);
 
-    private bool SendInput(KeyEvent? key, ReadOnlySpan<byte> text, long? generation)
+    private (bool Sent, KeyOutcome Outcome) SendInput(KeyEvent? key, ReadOnlySpan<byte> text, long? generation)
     {
         ITerminalByteSink target;
         byte[] encoded;
+        var outcome = KeyOutcome.None;
         lock (gate)
         {
-            if (!CanSend(generation)) return false;
+            if (!CanSend(generation)) return default;
             target = sink!;
             try
             {
-                var outcome = KeyOutcome.None;
                 encoded = key.HasValue
-                    ? surface.EncodeKey(key.Value, text, InputMode == TerminalInputMode.Win32WhenRequested, out outcome)
+                    ? surface.EncodeKey(key.Value, text, inputMode == TerminalInputMode.Win32WhenRequested, out outcome)
                     : surface.EncodePaste(text);
-                if (encoded.Length == 0) return false;
+                if (encoded.Length == 0) return (false, outcome);
                 if (!key.HasValue || outcome.HasFlag(KeyOutcome.ScrollToBottom))
                     Changed(surface.ScrollTo(ulong.MaxValue));
             }
-            catch (InvalidOperationException) when (faulted) { return false; }
+            catch (InvalidOperationException) when (faulted) { return default; }
         }
         target.SendUserInput(encoded, key.HasValue ? TerminalUserInputKind.Keyboard : TerminalUserInputKind.Paste);
-        return true;
+        return (true, outcome);
     }
 }

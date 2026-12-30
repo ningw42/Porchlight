@@ -3,8 +3,9 @@ using Porchlight.Terminal.WinUI;
 
 namespace Porchlight.Terminal.Playground;
 
-internal sealed class Specimen(ITerminalViewBinding binding) : ITerminalByteSink
+internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode inputMode) : ITerminalByteSink
 {
+    public TerminalInputMode InputMode => inputMode;
     public ITerminalViewBinding Binding => binding;
     public StringBuilder Replies { get; } = new();
     public event Action? InputSent;

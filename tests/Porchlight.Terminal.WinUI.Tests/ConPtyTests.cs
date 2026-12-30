@@ -16,7 +16,7 @@ public class ConPtyTests
     {
         using var surface = new SurfaceController(_ => { });
         await using var session = surface.Connect(TerminalStreamKind.Empty, (_, binding) =>
-            new LocalShellSession(new(rows, columns), binding, () => $"{Guid.NewGuid():N}.exe"));
+            new LocalShellSession(new(rows, columns), binding, () => $"{Guid.NewGuid():N}.exe", TerminalInputMode.Vt));
         var result = await session.Completion.WaitAsync(Limit);
         Assert.AreEqual(LocalShellExitKind.Faulted, result.Kind);
         Assert.IsInstanceOfType(result.Error, expectedError);
@@ -28,7 +28,7 @@ public class ConPtyTests
     {
         using var surface = new SurfaceController(_ => { });
         await using var session = surface.Connect(TerminalStreamKind.Empty, (state, binding) =>
-            new LocalShellSession(state.GridSize, binding, ShellCommand.Probe));
+            new LocalShellSession(state.GridSize, binding, ShellCommand.Probe, TerminalInputMode.Vt));
         var grid = surface.State.GridSize;
         WaitForRow(surface, session, $"READY {grid.Columns}x{grid.Rows}");
         session.SendUserInput("d"u8, TerminalUserInputKind.Keyboard);
@@ -48,12 +48,11 @@ public class ConPtyTests
     public async Task ProbeRoundTripsEncodedInputResizeAndAlternateScreenBeforeNaturalExit()
     {
         using var surface = new SurfaceController(_ => { });
-        surface.InputMode = TerminalInputMode.Vt;
         surface.HasFocus = surface.IsWindowActive = true;
         surface.SetViewport(new(800, 480, 1, 1));
         var grid = surface.State.GridSize;
         await using var session = surface.Connect(TerminalStreamKind.Empty, (state, binding) =>
-            new LocalShellSession(state.GridSize, binding, ShellCommand.Probe));
+            new LocalShellSession(state.GridSize, binding, ShellCommand.Probe, TerminalInputMode.Vt));
         WaitForRow(surface, session, $"READY {grid.Columns}x{grid.Rows}");
         Assert.IsTrue(surface.CharacterReceived('k', 0));
         WaitForRow(surface, session, "KEY k");
