@@ -1,5 +1,6 @@
 #pragma once
 #include "Graphics.h"
+#include <dwrite_2.h>
 #include <d3d11.h>
 #include <d2d1_1.h>
 
@@ -34,6 +35,12 @@ GpuBitmapCachePolicy gpuBitmapCachePolicy() noexcept;
 ComPtr<ID2D1Bitmap1> createImageBitmap(ID3D11Device* device, ID2D1DeviceContext* context,
     uint32_t width, uint32_t height, const uint8_t* premulBgra, uint32_t stride);
 
+struct TextFallback {
+    ComPtr<IDWriteFontFallback> mapping;
+    std::wstring emojiFamily, symbolFamily;
+};
+
+TextFallback textFallback(const Fonts& fonts);
 ComPtr<IDWriteFactory> createWriteFactory();
 ComPtr<IDWriteFontCollection> systemFontCollection(IDWriteFactory* factory);
 ComPtr<ID3D11Device> createDevice(D3D_DRIVER_TYPE type);

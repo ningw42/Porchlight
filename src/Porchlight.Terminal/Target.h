@@ -13,6 +13,13 @@ inline bool deviceLost(HRESULT hr, ID3D11Device* device)
         (hr == D2DERR_RECREATE_TARGET && device && FAILED(device->GetDeviceRemovedReason()));
 }
 
+struct PreparedText {
+    struct Data;
+    std::shared_ptr<const Data> data;
+};
+
+PreparedText prepareText(const RenderSnapshot& snapshot);
+
 struct RendererCore {
     std::mutex gpuMutex;
     std::atomic<HRESULT> lost{S_OK};
@@ -27,7 +34,7 @@ struct RendererCore {
     ImageBitmapCache imageCache;
 
     RendererCore(D3D_DRIVER_TYPE type, uint64_t generation);
-    void paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot);
+    void paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot, const PreparedText& text);
 
     HRESULT lossReason()
     {

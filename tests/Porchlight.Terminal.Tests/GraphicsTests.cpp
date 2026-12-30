@@ -1,9 +1,11 @@
 // Link the DLL's objects with controlled Windows inputs instead of Platform.obj.
 // No production test exports, preference changes or simulated draw operations.
-#include "Platform.h"
+#include "WindowsText.h"
 #include "WicPng.h"
+#include "Text.h"
 #include "Test.h"
 #include <dwrite_3.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -35,9 +37,10 @@ namespace {
     DWRITE_RENDERING_MODE renderingMode = DWRITE_RENDERING_MODE_DEFAULT;
     float level;
     HRESULT failure, creationFailure, removal, uploadFailure;
-    HRESULT factoryFailure, collectionFailure;
+    HRESULT factoryFailure, collectionFailure, shapingFailure;
     const wchar_t* onlyFamily;
-    bool pauseDraw, pauseMeasurement, allowHardware, hardwareAvailable;
+    const wchar_t* extraFamily;
+    bool pauseDraw, pauseMeasurement, pauseShaping, allowHardware, hardwareAvailable;
     enum class PngFault { None, IncompleteStream, AfterAllocation, WrongLength } pngFault;
     std::binary_semaphore paused{0}, resume{0};
 
@@ -130,6 +133,22 @@ ComPtr<ID2D1Bitmap1> createImageBitmap(ID3D11Device* device, ID2D1DeviceContext*
     return bitmap;
 }
 
+TextFallback textFallback(const Fonts& fonts)
+{
+    if (pauseShaping) pausePlatformCall();
+    checkHR(shapingFailure);
+    WindowsText windows(fonts);
+    if (!onlyFamily) return windows.systemFallback();
+    ComPtr<IDWriteFontFallbackBuilder> builder;
+    checkHR(windows.factory->CreateFontFallbackBuilder(builder.Put()));
+    DWRITE_UNICODE_RANGE all{0, 0x10ffff};
+    const wchar_t* families[]{onlyFamily, extraFamily};
+    checkHR(builder->AddMapping(&all, 1, families, extraFamily ? 2 : 1, windows.collection.Get()));
+    TextFallback result;
+    checkHR(builder->CreateFontFallback(result.mapping.Put()));
+    return result;
+}
+
 ComPtr<IDWriteFactory> createWriteFactory()
 {
     checkHR(factoryFailure);
@@ -151,8 +170,16 @@ ComPtr<IDWriteFontCollection> systemFontCollection(IDWriteFactory* factory)
         ComPtr<IDWriteFontCollection1> subset;
         checkHR(factory->QueryInterface(IID_PPV_ARGS(factory3.Put())));
         checkHR(factory3->GetSystemFontSet(system.Put()));
-        DWRITE_FONT_PROPERTY property{DWRITE_FONT_PROPERTY_ID_FAMILY_NAME, onlyFamily, L""};
-        checkHR(system->GetMatchingFonts(&property, 1, filtered.Put()));
+        ComPtr<IDWriteFontSetBuilder> builder;
+        checkHR(factory3->CreateFontSetBuilder(builder.Put()));
+        for (auto name : {onlyFamily, extraFamily}) {
+            if (!name) continue;
+            DWRITE_FONT_PROPERTY property{DWRITE_FONT_PROPERTY_ID_FAMILY_NAME, name, L""};
+            ComPtr<IDWriteFontSet> matches;
+            checkHR(system->GetMatchingFonts(&property, 1, matches.Put()));
+            checkHR(builder->AddFontSet(matches.Get()));
+        }
+        checkHR(builder->CreateFontSet(filtered.Put()));
         checkHR(factory3->CreateFontCollectionFromFontSet(filtered.Get(), subset.Put()));
         checkHR(subset->QueryInterface(IID_PPV_ARGS(collection.Put())));
     } else {
@@ -316,6 +343,241 @@ static void lossAfterSubmission(bool recoveryFirst)
     pt_target_destroy(&panel);
     pt_surface_destroy(&s);
     assert(devices == 0);
+}
+
+static void measuredGeometry()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    auto g = measure({{L"Consolas"}, 1.25f, 2});
+    assert(g.baseline > 0 && g.baseline < g.height && !g.fallback && !devices);
+    g.width = 2;
+    g.height = 3;
+    assert((g.bounds(UINT32_MAX, {UINT32_MAX, 2}, 2) ==
+        PixelBox{8589934590ull, 12884901885ull, 8589934594ull, 12884901891ull}));
+}
+
+static void asciiRows()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    auto g = measure({{L"Consolas", 24}});
+    const uint32_t a[]{'I'}, space[]{' '};
+    const text::Cluster input[]{{{1, 1}, a}, {{2, 1}, space}, {{3, 1}, a}, {{4, 1}, a}, {{5, 1}, a, true}};
+    text::Row row(g, input);
+    auto runs = row.runs();
+    assert(!devices && runs.size() == 2);
+    assert((runs[0].cells == Columns{1, 4} && runs[1].cells == Columns{5, 1}));
+    assert(runs[0].firstCluster == 0 && runs[0].clusterCount == 4 && runs[0].glyphCount == 3);
+    assert(!runs[0].usedFallback && runs[0].presentation == text::Presentation::Monochrome);
+    assert(runs[0].inkBounds.left >= g.width && runs[0].inkBounds.right <= g.width * 5);
+    for (uint32_t col : {0u, 1u, 2u, 5u, 7u}) assert((row.owner(col) == Columns{col, 1}));
+}
+
+static void unicodeRows()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    auto g = measure({{L"Consolas", 28}, 2, 1});
+    g.width = 7;
+    g.height = 10;
+    const uint32_t wide[]{0x754c}, marks[]{'e', 0x301, 0x302, 0x303}, tight[]{'W'};
+    const text::Cluster input[]{{{2, 2}, wide}, {{4, 1}, marks}, {{6, 1}, tight, true, true}};
+    text::Row row(g, input);
+    assert((row.owner(2) == Columns{2, 2} && row.owner(3) == row.owner(2)));
+    assert((row.owner(4) == Columns{4, 1} && row.owner(5) == Columns{5, 1}));
+    auto runs = row.runs();
+    assert(!devices && runs.size() == 3);
+    for (uint32_t i = 0; i < runs.size(); ++i) {
+        const auto& run = runs[i];
+        assert(run.firstCluster == i && run.cells == input[i].cells && run.glyphCount);
+        auto box = g.bounds(0, run.cells);
+        auto ink = run.inkBounds;
+        assert(ink.left >= box.left && ink.right <= box.right && ink.left < ink.right);
+        assert(ink.top >= 0 && ink.bottom <= box.bottom && ink.top < ink.bottom);
+    }
+    assert(!g.fallback && !runs[2].usedFallback && runs[2].presentation == text::Presentation::Monochrome);
+}
+
+static void scriptRows()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    auto g = measure({{L"Consolas", 28}});
+    const uint32_t deva[]{0x915, 0x94d, 0x200d, 0x937}, thai[]{0xe01, 0xe34, 0xe49};
+    const uint32_t arabic[]{0x628, 0x651, 0x64e}, hebrew[]{0x5e9, 0x5b8};
+    const text::Cluster input[]{{{0, 1}, deva}, {{2, 1}, thai}, {{4, 1}, arabic}, {{6, 1}, hebrew}};
+    text::Row row(g, input);
+    assert(row.runs().size() == std::size(input) && !devices);
+    for (const auto& run : row.runs()) {
+        assert(run.presentation == text::Presentation::Monochrome && run.usedFallback);
+        assert(run.glyphCount >= 2 && run.inkBounds.right > run.inkBounds.left);
+        auto box = g.bounds(0, run.cells);
+        assert(run.inkBounds.left >= box.left && run.inkBounds.right <= box.right);
+        assert(run.inkBounds.top >= 0 && run.inkBounds.bottom <= box.bottom);
+    }
+}
+
+static void uniformFit()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    auto check = [](CellGeometry g, const text::Cluster& glyph) {
+        auto bounds = [&] { return text::Row(g, {&glyph, 1}).runs().front().inkBounds; };
+        g.width = g.height = 128;
+        auto natural = bounds();
+        float width = natural.right - natural.left, height = natural.bottom - natural.top;
+        for (uint32_t size = 5; size < 40; ++size) {
+            g.width = size;
+            g.height = 44 - size;
+            auto ink = bounds();
+            float sx = (ink.right - ink.left) / width, sy = (ink.bottom - ink.top) / height;
+            assert(sx > 0 && sx <= 1.001f && std::abs(sx - sy) < 0.001f);
+            assert(ink.left >= g.width && ink.right <= 2 * g.width && ink.top >= 0 && ink.bottom <= g.height);
+            assert(std::abs(ink.right - ink.left - g.width) < 0.001f ||
+                std::abs(ink.bottom - ink.top - g.height) < 0.001f || std::abs(sx - 1) < 0.001f);
+        }
+    };
+    const uint32_t glyph[]{'W'}, marks[]{'e', 0x301, 0x302, 0x303, 0x323};
+    for (auto request : {FontRequest{{L"Consolas", 32}, 1.25f, 2}, FontRequest{{L"Consolas", 32}, 2, 1}}) {
+        auto g = measure(request);
+        check(g, {{1, 1}, glyph, true, true});
+        check(g, {{1, 1}, marks});
+    }
+}
+
+struct ShapingPair {
+    pt_surface *s, *other;
+    pt_target *target, *sibling;
+
+    ShapingPair()
+    {
+        pt_config config{12, 2};
+        s = openSurface(&config);
+        other = openSurface(&config);
+        assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+        assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &sibling) == PT_OK);
+    }
+
+    ~ShapingPair()
+    {
+        pt_target_destroy(&target);
+        pt_target_destroy(&sibling);
+        pt_surface_destroy(&s);
+        pt_surface_destroy(&other);
+        assert(!devices);
+    }
+};
+
+static void shapingErrors()
+{
+    auto [s, other, target, sibling] = ShapingPair{};
+    assert(write(s, "界") == PT_OK && write(other, "III III") == PT_OK);
+    auto revision = stateOf(s).revision;
+    pt_frame frame;
+    shapingFailure = E_FAIL;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_RENDER_FAILED && frame.graphics_hr == E_FAIL && !devices);
+    assert(frame.outcome == PT_FRAME_UNCHANGED && !frame.bind_swap_chain);
+    assert(pt_target_draw(sibling, other, 0, &frame) == PT_OK); // Fitting ASCII needs no mapping.
+    auto control = readPixels(sibling, frame);
+    shapingFailure = S_OK;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(frame.state.revision == revision);
+    auto before = readPixels(target, frame);
+    shapingFailure = E_FAIL;
+    assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_RENDER_FAILED && frame.graphics_hr == E_FAIL);
+    size_t len;
+    assert(pt_target_read_bgra(target, nullptr, 0, 0, &len) == PT_INVALID_ARG);
+    assert(pt_target_draw(sibling, other, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_UNCHANGED);
+    assert(readPixels(sibling, frame) == control);
+    shapingFailure = S_OK;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(readPixels(target, frame) == before && replies(s, "!\x1b[6n") == "\x1b[1;4R");
+}
+
+static void splitMarks()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    onlyFamily = L"Consolas";
+    extraFamily = L"Segoe UI";
+    auto g = measure({{onlyFamily, 32}});
+    g.width = 100;
+    // Only Consolas has the horizontal stroke, only Segoe UI the point below.
+    // A missing common face must not turn a mark into another advancing cell.
+    const uint32_t stroke[]{0x2500}, marked[]{0x2500, 0x05b8};
+    const text::Cluster input[]{{{0, 1}, stroke}, {{1, 1}, marked}};
+    text::Row row(g, input);
+    auto runs = row.runs();
+    assert(runs.size() == 2 && runs[1].usedFallback && runs[1].presentation == text::Presentation::Monochrome);
+    auto base = runs[0].inkBounds, combined = runs[1].inkBounds;
+    assert(combined.bottom > base.bottom && combined.right <= g.width + base.right + 0.01f);
+    onlyFamily = extraFamily = nullptr;
+}
+
+static void restrictedFallback()
+{
+    GraphicsLifetime lifetime(GraphicsLifetime::Surface);
+    onlyFamily = L"Consolas";
+    const uint32_t han[]{0x754c};
+    const text::Cluster cluster[]{{{0, 2}, han}};
+    auto checkRow = [&](const CellGeometry& g, text::Presentation expected, bool fallback) {
+        text::Row row(g, cluster);
+        assert(!g.fallback && row.runs().size() == 1);
+        const auto& run = row.runs().front();
+        assert(run.presentation == expected && run.usedFallback == fallback && run.glyphCount == 1);
+    };
+    auto primary = measure({{onlyFamily, 24}});
+    checkRow(primary, text::Presentation::Missing, false);
+    auto draw = [] {
+        const uint8_t family[] = "Consolas";
+        pt_appearance appearance{family, sizeof family - 1};
+        appearance.font_size_dip = 24;
+        pt_config config{2, 1, &appearance};
+        auto s = openSurface(&config);
+        pt_target* target;
+        assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+        assert(write(s, "\x1b[?25l界") == PT_OK);
+        pt_frame frame;
+        assert(pt_target_draw(target, s, 0, &frame) == PT_OK && !frame.state.font_fallback);
+        auto pixels = readPixels(target, frame);
+        assert(std::ranges::any_of(pixels, [](auto px) { return px != 0xff0c0c0c; }));
+        pt_surface_destroy(&s);
+        pt_target_destroy(&target);
+        return pixels;
+    };
+    auto missing = draw();
+    // The same primary family must not alias the previous filtered collection.
+    auto factory = createWriteFactory();
+    ComPtr<IDWriteFontCollection> system;
+    checkHR(factory->GetSystemFontCollection(system.Put()));
+    for (auto name : {L"Microsoft YaHei", L"Yu Gothic", L"Malgun Gothic", L"SimSun", L"MS Gothic"}) {
+        UINT32 index;
+        BOOL exists;
+        checkHR(system->FindFamilyName(name, &index, &exists));
+        if (exists) { extraFamily = name; break; }
+    }
+    assert(extraFamily);
+    checkRow(measure({{onlyFamily, 24}}), text::Presentation::Monochrome, true);
+    assert(draw() != missing);
+    checkRow(primary, text::Presentation::Missing, false);
+    onlyFamily = extraFamily = nullptr;
+}
+
+static void concurrentShaping()
+{
+    auto [s, other, target, sibling] = ShapingPair{};
+    pt_frame frame, second;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK);
+    assert(pt_target_draw(sibling, other, 0, &second) == PT_OK && devices == 1);
+    assert(write(s, "界") == PT_OK);
+    auto revision = stateOf(s).revision;
+    pauseShaping = true;
+    auto draw = std::async(std::launch::async, [&] { return pt_target_draw(target, s, 0, &frame); });
+    assert(paused.try_acquire_for(10s));
+    assert(replies(s, "!\x1b[6n") == "\x1b[1;4R");
+    assert(write(other, "III") == PT_OK);
+    assert(pt_target_draw(sibling, other, 0, &second) == PT_OK && second.outcome == PT_FRAME_DRAWN);
+    assert(devices == 1 && stateOf(s).revision > revision);
+    resume.release();
+    assert(draw.get() == PT_OK && frame.state.revision == revision);
+    pauseShaping = false;
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(frame.state.revision == stateOf(s).revision);
 }
 
 static void missingFamily()
@@ -811,6 +1073,11 @@ static void hardwareIfAvailable()
 
 int main()
 {
+    measuredGeometry();
+    asciiRows();
+    unicodeRows();
+    scriptRows();
+    uniformFit();
     pngFailure();
     pt_surface* s;
     pt_target *a, *b;
@@ -872,6 +1139,10 @@ int main()
     assert(devices == 2);
     pt_target_destroy(&b);
     assert(devices == 0);
+    splitMarks();
+    restrictedFallback();
+    shapingErrors();
+    concurrentShaping();
     hardwareIfAvailable();
     lossAfterSubmission(true);
     lossAfterSubmission(false);

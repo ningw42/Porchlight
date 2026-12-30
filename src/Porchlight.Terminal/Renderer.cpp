@@ -1,9 +1,11 @@
 #include "Target.h"
+#include "Fonts.h"
+#include "Text.h"
 #include <ghostty/vt/screen.h>
 #include <ghostty/vt/style.h>
 #include <ghostty/vt/sgr.h>
 #include <algorithm>
-#include <string>
+#include <memory_resource>
 #include <vector>
 
 namespace {
@@ -17,33 +19,84 @@ namespace {
         return a.r == b.r && a.g == b.g && a.b == b.b;
     }
 
-    struct Painter {
-        RendererCore& core;
-        GhosttyRenderState render;
-        const CellGeometry& g;
+    D2D1_RECT_F rect(PixelBox box)
+    {
+        return {float(box.left), float(box.top), float(box.right), float(box.bottom)};
+    }
+
+    struct Background {
+        Columns cells;
+        GhosttyColorRgb rgb;
+    };
+
+    struct Foreground {
+        Columns cells;
+        GhosttyColorRgb fg, bg;
+        bool faint;
+
+        text::Ink ink() const { return {color(fg), color(bg), faint}; }
+    };
+
+    struct Decoration {
+        Columns cells;
+        GhosttyStyleFlags flags;
+        D2D1_COLOR_F ink, underline;
+    };
+
+    struct PaintSpans {
+        std::vector<Background> backgrounds;
+        std::vector<Foreground> foregrounds;
+        std::vector<Decoration> decorations;
+
+        void background(uint32_t x, GhosttyColorRgb rgb)
+        {
+            if (!backgrounds.empty()) {
+                auto& last = backgrounds.back();
+                if (last.cells.first + last.cells.count == x && last.rgb == rgb) {
+                    ++last.cells.count;
+                    return;
+                }
+            }
+            backgrounds.push_back({{x, 1}, rgb});
+        }
+
+        void foreground(Columns cells, GhosttyStyle style, GhosttyColorRgb fg, GhosttyColorRgb bg,
+            const GhosttyRenderStateColors& colors)
+        {
+            Foreground next{cells, fg, bg, bool(style.flags & GHOSTTY_STYLE_FLAG_FAINT)};
+            if (style.flags & (GHOSTTY_STYLE_UNDERLINE_MASK | GHOSTTY_STYLE_FLAG_STRIKETHROUGH | GHOSTTY_STYLE_FLAG_OVERLINE)) {
+                auto underline = next.ink();
+                auto u = style.underline_color;
+                if (u.tag == GHOSTTY_STYLE_COLOR_PALETTE) underline.foreground = color(colors.palette[u.value.palette]);
+                if (u.tag == GHOSTTY_STYLE_COLOR_RGB) underline.foreground = color(u.value.rgb);
+                decorations.push_back({cells, style.flags, next.ink().resolved(), underline.resolved()});
+            }
+            if (!foregrounds.empty()) {
+                auto& last = foregrounds.back();
+                if (last.cells.first + last.cells.count == cells.first && last.fg == fg && last.bg == bg &&
+                    last.faint == next.faint) {
+                    last.cells.count += cells.count;
+                    return;
+                }
+            }
+            foregrounds.push_back(next);
+        }
+    };
+
+    struct Line {
+        text::Row row;
+        PaintSpans spans;
+    };
+
+    struct Reader {
         GhosttyRenderStateColors colors{sizeof colors};
         GhosttyRenderStateRowIterator rows{};
         GhosttyRenderStateRowCells cells{};
-        GhosttyRenderStateCursor cursor{sizeof cursor};
-        D2D1_RECT_F cursorRect{};
-        GhosttyStyle coveredStyle{};
-        std::wstring coveredText;
 
-        ~Painter()
+        ~Reader()
         {
             ghostty_render_state_row_cells_free(cells);
             ghostty_render_state_row_iterator_free(rows);
-        }
-
-        template<typename F>
-        void eachRow(F draw)
-        {
-            check(ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rows));
-            uint32_t y = 0;
-            while (ghostty_render_state_row_iterator_next(rows)) {
-                check(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells));
-                draw(y++);
-            }
         }
 
         template<typename T>
@@ -66,10 +119,102 @@ namespace {
             return value;
         }
 
-        D2D1_RECT_F rect(uint32_t x, uint32_t y, uint32_t span = 1) const
+        std::span<const uint32_t> grapheme(std::pmr::monotonic_buffer_resource& storage)
         {
-            return D2D1::RectF(float(x * g.width), float(y * g.height), float((x + span) * g.width), float((y + 1) * g.height));
+            uint32_t local[16];
+            GhosttyCodepointBuffer buffer{local, std::size(local)};
+            auto read = [&] { return ghostty_render_state_row_cells_get(cells,
+                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, &buffer); };
+            auto result = read();
+            if (result != GHOSTTY_OUT_OF_SPACE) check(result);
+            if (!buffer.len) return {};
+            auto copy = std::pmr::polymorphic_allocator<uint32_t>(&storage).allocate(buffer.len);
+            if (result == GHOSTTY_OUT_OF_SPACE) {
+                buffer = {copy, buffer.len};
+                check(read());
+            } else std::copy_n(local, buffer.len, copy);
+            return {copy, buffer.len};
         }
+
+        Line line(const CellGeometry& g, bool overImages)
+        {
+            GhosttyRow row;
+            bool placeholders;
+            check(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &row));
+            check(ghostty_row_get(row, GHOSTTY_ROW_DATA_KITTY_VIRTUAL_PLACEHOLDER, &placeholders));
+            std::pmr::monotonic_buffer_resource storage;
+            std::vector<text::Cluster> clusters;
+            PaintSpans paint;
+            uint32_t column = 0;
+            while (ghostty_render_state_row_cells_next(cells)) {
+                auto x = column++;
+                auto style = get<GhosttyStyle>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE);
+                bool specified;
+                auto bg = resolve(false, style, &specified);
+                if (bg != colors.background || (overImages && specified)) paint.background(x, bg);
+
+                auto cell = get<GhosttyCell>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW);
+                GhosttyCellWide wide;
+                check(ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide));
+                if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) continue;
+                Columns span{x, wide == GHOSTTY_CELL_WIDE_WIDE ? 2u : 1u};
+                std::span<const uint32_t> codes;
+                if (!(style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) {
+                    codes = grapheme(storage);
+                    if (placeholders && !codes.empty() && codes.front() == 0x10eeee) codes = {};
+                    paint.foreground(span, style, resolve(true, style), bg, colors);
+                }
+                // Even a suppressed wide glyph owns both halves for cursor placement.
+                if (!codes.empty() || span.count == 2)
+                    clusters.push_back({span, codes, bool(style.flags & GHOSTTY_STYLE_FLAG_BOLD),
+                        bool(style.flags & GHOSTTY_STYLE_FLAG_ITALIC)});
+            }
+            return {text::Row(g, clusters), std::move(paint)};
+        }
+    };
+}
+
+struct PreparedText::Data {
+    std::vector<Line> lines;
+    D2D1_COLOR_F background, cursorInk, contrast;
+    uint32_t cursorRow{}, cursorStyle{};
+    Columns covered;
+};
+
+PreparedText prepareText(const RenderSnapshot& snapshot)
+{
+    Reader reader;
+    auto& colors = reader.colors;
+    check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors));
+    check(ghostty_render_state_row_iterator_new(nullptr, &reader.rows));
+    check(ghostty_render_state_row_cells_new(nullptr, &reader.cells));
+    auto data = std::make_shared<PreparedText::Data>();
+    data->background = color(colors.background);
+    check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &reader.rows));
+    while (ghostty_render_state_row_iterator_next(reader.rows)) {
+        check(ghostty_render_state_row_get(reader.rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &reader.cells));
+        data->lines.push_back(reader.line(snapshot.geometry, snapshot.images.has(ImageLayer::BelowBackground)));
+    }
+    GhosttyRenderStateCursor cursor{sizeof cursor};
+    check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor));
+    if (cursor.visible && cursor.viewport_has_value) {
+        data->cursorRow = cursor.viewport_y;
+        data->covered = data->lines.at(data->cursorRow).row.owner(cursor.viewport_x);
+        data->cursorStyle = cursor.visual_style;
+        if (!snapshot.focused && data->cursorStyle == GHOSTTY_CURSOR_STYLE_BLOCK)
+            data->cursorStyle = GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
+        auto rgb = colors.cursor_has_value ? colors.cursor : colors.foreground;
+        data->cursorInk = color(rgb);
+        data->contrast = color(rgb == colors.background ? colors.foreground : colors.background);
+    }
+    return {std::move(data)};
+}
+
+namespace {
+    struct Painter {
+        RendererCore& core;
+        const CellGeometry& g;
+        const PreparedText::Data& frame;
 
         void fill(D2D1_RECT_F bounds, D2D1_COLOR_F ink)
         {
@@ -77,55 +222,9 @@ namespace {
             core.context->FillRectangle(bounds, core.brush.Get());
         }
 
-        GhosttyCellWide width()
+        void decorate(D2D1_RECT_F r, const Decoration& style)
         {
-            auto cell = get<GhosttyCell>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW);
-            GhosttyCellWide wide;
-            check(ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide));
-            return wide;
-        }
-
-        std::wstring grapheme()
-        {
-            uint8_t local[32];
-            GhosttyBuffer bytes{local, sizeof local};
-            auto read = [&] { return ghostty_render_state_row_cells_get(cells,
-                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &bytes); };
-            auto result = read();
-            std::vector<uint8_t> extra;
-            if (result == GHOSTTY_OUT_OF_SPACE) {
-                extra.resize(bytes.len);
-                bytes = {extra.data(), extra.size()};
-                result = read();
-            }
-            check(result);
-            if (!bytes.len || (bytes.len == 1 && bytes.ptr[0] == ' ')) return {};
-            std::wstring text(bytes.len, 0);
-            int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, reinterpret_cast<char*>(bytes.ptr),
-                int(bytes.len), text.data(), int(text.size()));
-            if (!length) throw PT_INTERNAL;
-            text.resize(length);
-            return text;
-        }
-
-        void glyph(D2D1_RECT_F bounds, GhosttyStyle style, const std::wstring& text, D2D1_COLOR_F ink)
-        {
-            if (text.empty()) return;
-            auto& format = g.fonts->faces[bool(style.flags & GHOSTTY_STYLE_FLAG_BOLD)][bool(style.flags & GHOSTTY_STYLE_FLAG_ITALIC)];
-            core.brush->SetColor(ink);
-            // DirectWrite uses the vertical em size. Scale about this cell's
-            // origin only, so asymmetric DPI never moves the next column.
-            float scale = g.scaleX / g.scaleY;
-            if (scale != 1) {
-                core.context->SetTransform(D2D1::Matrix3x2F::Scale(scale, 1, D2D1::Point2F(bounds.left, bounds.top)));
-                bounds.right = bounds.left + (bounds.right - bounds.left) / scale;
-            }
-            core.context->DrawText(text.data(), UINT32(text.size()), format.Get(), bounds, core.brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            if (scale != 1) core.context->SetTransform(D2D1::Matrix3x2F::Identity());
-        }
-
-        void decorate(D2D1_RECT_F r, GhosttyStyle style, D2D1_COLOR_F ink)
-        {
+            auto ink = style.ink;
             auto line = [&](float offset, float thickness) {
                 float top = std::clamp(r.top + offset, r.top, std::max(r.top, r.bottom - thickness));
                 fill({r.left, top, r.right, std::min(r.bottom, top + thickness)}, ink);
@@ -135,6 +234,7 @@ namespace {
             if (style.flags & GHOSTTY_STYLE_FLAG_OVERLINE) line(0, t);
             auto underline = GHOSTTY_STYLE_UNDERLINE(style);
             if (underline == GHOSTTY_SGR_UNDERLINE_NONE) return;
+            ink = style.underline;
             float offset = std::min(g.underline, r.bottom - r.top - t);
             if (underline == GHOSTTY_SGR_UNDERLINE_SINGLE || underline == GHOSTTY_SGR_UNDERLINE_DOUBLE) {
                 line(offset, t);
@@ -165,17 +265,15 @@ namespace {
             }
         }
 
-        void drawCursor(bool focused)
+        void drawCursor()
         {
-            auto r = cursorRect;
-            if (r.right == 0) return;
-            auto style = cursor.visual_style;
-            if (!focused && style == GHOSTTY_CURSOR_STYLE_BLOCK) style = GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
-            auto rgb = colors.cursor_has_value ? colors.cursor : colors.foreground;
-            auto ink = color(rgb);
+            if (!frame.covered.count) return;
+            auto r = rect(g.bounds(frame.cursorRow, frame.covered));
+            auto style = frame.cursorStyle;
+            auto ink = frame.cursorInk;
             if (style == GHOSTTY_CURSOR_STYLE_BLOCK) {
                 fill(r, ink);
-                glyph(r, coveredStyle, coveredText, color(rgb == colors.background ? colors.foreground : colors.background));
+                frame.lines[frame.cursorRow].row.draw(core, frame.cursorRow, frame.covered, {frame.contrast, ink});
             } else if (style == GHOSTTY_CURSOR_STYLE_BAR) {
                 r.right = std::min(r.right, r.left + g.barWidth);
                 fill(r, ink);
@@ -193,69 +291,17 @@ namespace {
 
         void text()
         {
-            check(ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor));
-            // A wrap spacer has no glyph, but the cursor can still land on it.
-            if (cursor.visible && cursor.viewport_has_value) {
-                if (cursor.wide_tail && cursor.viewport_x) --cursor.viewport_x;
-                cursorRect = rect(cursor.viewport_x, cursor.viewport_y, cursor.wide_tail ? 2 : 1);
+            for (uint32_t y = 0; y < frame.lines.size(); ++y) {
+                const auto& line = frame.lines[y];
+                for (const auto& paint : line.spans.foregrounds) line.row.draw(core, y, paint.cells, paint.ink());
+                for (const auto& d : line.spans.decorations) decorate(rect(g.bounds(y, d.cells)), d);
             }
-            eachRow([&](uint32_t y) {
-                GhosttyRow row;
-                bool placeholders;
-                check(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &row));
-                check(ghostty_row_get(row, GHOSTTY_ROW_DATA_KITTY_VIRTUAL_PLACEHOLDER, &placeholders));
-                uint32_t column = 0;
-                while (ghostty_render_state_row_cells_next(cells)) {
-                    auto x = column++;
-                    auto wide = width();
-                    if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) continue;
-                    auto style = get<GhosttyStyle>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE);
-                    auto bounds = rect(x, y, wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1);
-                    bool covered = cursor.visible && cursor.viewport_has_value && x == cursor.viewport_x && y == cursor.viewport_y;
-                    if (covered && wide == GHOSTTY_CELL_WIDE_WIDE) cursorRect = bounds;
-                    if (style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) continue;
-                    auto ink = color(resolve(true, style));
-                    if (style.flags & GHOSTTY_STYLE_FLAG_FAINT) {
-                        auto bg = color(resolve(false, style));
-                        ink.r = (ink.r + bg.r) / 2;
-                        ink.g = (ink.g + bg.g) / 2;
-                        ink.b = (ink.b + bg.b) / 2;
-                    }
-                    auto cluster = grapheme();
-                    if (placeholders && cluster.starts_with(L"\U0010eeee")) cluster.clear();
-                    glyph(bounds, style, cluster, ink);
-                    decorate(bounds, style, ink);
-                    if (covered) {
-                        coveredStyle = style;
-                        coveredText = std::move(cluster);
-                    }
-                }
-            });
         }
 
-        void backgrounds(bool overImages)
+        void backgrounds()
         {
-            eachRow([&](uint32_t y) {
-                uint32_t x = 0, start = 0;
-                auto previous = colors.background;
-                bool painting = false;
-                auto flush = [&] {
-                    if (painting) fill(rect(start, y, x - start), color(previous));
-                    start = x;
-                };
-                while (ghostty_render_state_row_cells_next(cells)) {
-                    bool specified;
-                    auto resolved = resolve(false, get<GhosttyStyle>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE), &specified);
-                    bool paint = resolved != colors.background || (overImages && specified);
-                    if (paint != painting || resolved != previous) {
-                        flush();
-                        previous = resolved;
-                        painting = paint;
-                    }
-                    ++x;
-                }
-                flush();
-            });
+            for (uint32_t y = 0; y < frame.lines.size(); ++y)
+                for (auto bg : frame.lines[y].spans.backgrounds) fill(rect(g.bounds(y, bg.cells)), color(bg.rgb));
         }
     };
 }
@@ -286,12 +332,9 @@ RendererCore::RendererCore(D3D_DRIVER_TYPE type, uint64_t generation) : generati
     checkHR(factory->CreateStrokeStyle(props, nullptr, 0, curly.Put()));
 }
 
-void RendererCore::paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot)
+void RendererCore::paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot, const PreparedText& text)
 {
-    Painter painter{*this, snapshot.render, snapshot.geometry};
-    check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_COLORS, &painter.colors));
-    check(ghostty_render_state_row_iterator_new(nullptr, &painter.rows));
-    check(ghostty_render_state_row_cells_new(nullptr, &painter.cells));
+    Painter painter{*this, snapshot.geometry, *text.data};
     auto params = textPreferences(snapshot.geometry.fonts->factory.Get());
     // Aliased DirectWrite params are incompatible with both antialiased modes.
     if (params && params->GetRenderingMode() == DWRITE_RENDERING_MODE_ALIASED) params.Reset();
@@ -312,13 +355,13 @@ void RendererCore::paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot)
         return hr;
     };
     try {
-        context->Clear(color(painter.colors.background));
+        context->Clear(text.data->background);
         drawImages(ImageLayer::BelowBackground);
-        painter.backgrounds(snapshot.images.has(ImageLayer::BelowBackground));
+        painter.backgrounds();
         drawImages(ImageLayer::BelowText);
         painter.text();
         drawImages(ImageLayer::AboveText);
-        painter.drawCursor(snapshot.focused);
+        painter.drawCursor();
     } catch (...) {
         // EndDraw can report device loss even if CPU-side painting failed first.
         auto hr = finish();

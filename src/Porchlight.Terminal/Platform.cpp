@@ -1,4 +1,4 @@
-#include "Platform.h"
+#include "WindowsText.h"
 #include "WicPng.h"
 
 bool decodePng(const uint8_t* data, size_t len, PngDecodeLimits limits,
@@ -20,6 +20,11 @@ ComPtr<ID2D1Bitmap1> createImageBitmap(ID3D11Device*, ID2D1DeviceContext* contex
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
     checkHR(context->CreateBitmap({width, height}, premulBgra, stride, &props, bitmap.Put()));
     return bitmap;
+}
+
+TextFallback textFallback(const Fonts& fonts)
+{
+    return WindowsText(fonts).systemFallback();
 }
 
 ComPtr<IDWriteFactory> createWriteFactory()

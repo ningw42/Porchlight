@@ -406,6 +406,17 @@ namespace {
         assert(p.solid(7, 0, dark) && p.solid(2, 1, dark));
     }
 
+    void underlineColors(uint32_t driver)
+    {
+        OffscreenFixture fixture(PT_CURSOR_BLOCK, driver);
+        auto p = fixture.paint("\x1b[?25l\x1b[4;58;5;4m \x1b[58;2;18;52;86m \x1b[2m \x1b[0;4;8;58;5;4m "
+            "\x1b[0;4;9;53;38;2;18;52;86;58;5;4m \x1b[59m ");
+        auto has = [&](uint32_t col, uint32_t ink) { return std::ranges::count(p.cell(col, 0), ink) >= p.cw; };
+        assert(has(0, 0xff81a2be) && has(1, rgb) && has(2, 0xff0f2031));
+        assert(p.solid(3, 0, dark));
+        assert(has(4, rgb) && has(4, 0xff81a2be) && has(5, rgb) && !has(5, 0xff81a2be));
+    }
+
     void cursors()
     {
         for (uint8_t style = 0; style <= PT_CURSOR_BLOCK_HOLLOW; ++style) {
@@ -441,6 +452,99 @@ namespace {
         assert(bar.at(bar.cw, 0) == white && bar.at(bar.cw + 2, 0) != white);
         auto wrapped = fixture.paint("\x1b[2J\x1b[1;16H界\x1b[1;16H\x1b[2 q");
         assert(wrapped.solid(15, 0, white));
+    }
+
+    void unicode(uint32_t driver)
+    {
+        OffscreenFixture f(PT_CURSOR_BLOCK, driver);
+        pt_appearance appearance{.font_size_dip = 24};
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        auto grid = [&] {
+            auto p = f.paint("\x1b[?25l\x1b[2J\x1b[H I I  I I I\r\n"
+                " 界I漢IＡIｱI\r\n e\u0301I \u0301I eI\r\n \x1b[1;3m界\x1b[0mI");
+            for (auto col : {3u, 6u, 9u, 11u}) {
+                assert(!p.solid(col, 1, dark));
+                assert(p.cell(col, 1) == p.cell(1, 0));
+            }
+            assert(!p.solid(10, 1, dark) && p.solid(12, 1, dark));
+            assert(!p.solid(1, 1, dark) && !p.solid(2, 1, dark));
+            assert(p.cell(1, 2) != p.cell(6, 2) && !p.solid(3, 2, dark));
+            assert(p.cell(2, 2) == p.cell(1, 0) && p.cell(4, 2) == p.cell(1, 0));
+            assert(!p.solid(1, 3, dark) && p.cell(3, 3) == p.cell(1, 0));
+            for (auto col : {3u, 6u, 8u, 10u}) assert(p.cell(col, 0) == p.cell(1, 0));
+        };
+        grid();
+        for (auto vp : {pt_viewport{560, 320, 1.25f, 2}, pt_viewport{560, 320, 2, 1}}) {
+            assert(pt_surface_set_viewport(f.s, &vp, nullptr) == PT_OK);
+            grid();
+        }
+
+        pt_changed_flags flags;
+        assert(pt_surface_resize(f.s, 16, 4, 6, 10, &flags) == PT_OK);
+        std::string marks = "e";
+        for (int i = 0; i < 20; ++i) marks += "\u0301"; // Exceed the stack buffer.
+        auto tight = f.paint("\x1b[2J\x1b[2;2H界 W " + marks + " I\x1b[3;9HI\x1b[4;7He");
+        assert(tight.cell(6, 1) != tight.cell(6, 3));
+        assert(tight.cw == 6 && tight.ch == 10);
+        for (auto col : {1u, 2u, 4u, 6u, 8u}) assert(!tight.solid(col, 1, dark));
+        for (auto col : {0u, 3u, 5u, 7u, 9u}) assert(tight.solid(col, 1, dark));
+        for (uint32_t col = 0; col < 8; ++col) assert(tight.solid(col, 0, dark) && tight.solid(col, 2, dark));
+        assert(tight.cell(8, 1) == tight.cell(8, 2));
+    }
+
+    void scripts(uint32_t driver)
+    {
+        OffscreenFixture f(PT_CURSOR_BLOCK, driver);
+        pt_appearance appearance{.font_size_dip = 28};
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        auto joined = f.paint("\x1b[?25l بببI\r\n ب ب ب I\r\n ب\u064eببI\r\n ب\x1b[31mب\x1b[0mبI");
+        for (auto row : {0u, 2u, 3u}) {
+            assert(joined.solid(0, row, dark) && joined.solid(5, row, dark));
+            assert(joined.cell(4, row) == joined.cell(7, 1));
+            for (uint32_t col = 1; col <= 3; ++col) assert(!joined.solid(col, row, dark));
+        }
+        // Context changes initial, medial and final forms without reordering cells.
+        for (uint32_t col = 1; col <= 3; ++col) assert(joined.cell(col, 0) != joined.cell(1, 1));
+        assert(joined.cell(1, 0) != joined.cell(1, 2));
+        assert(joined.cell(1, 0) == joined.cell(1, 3) && joined.cell(3, 0) == joined.cell(3, 3));
+        // A required lam-alef substitution must not disconnect earlier letters.
+        const uint8_t family[] = "Arial";
+        pt_appearance arabic{family, sizeof family - 1};
+        arabic.font_size_dip = 28;
+        assert(pt_surface_set_appearance(f.s, &arabic, nullptr) == PT_OK);
+        auto ligature = f.paint("\x1b[2J\x1b[H ببلاI\r\n ب     I\r\n ببب");
+        assert(ligature.cell(1, 0) == ligature.cell(1, 2));
+        assert(ligature.cell(1, 0) != ligature.cell(1, 1));
+        assert(ligature.cell(5, 0) == ligature.cell(7, 1));
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        struct Script { const char* marked; const char* base; };
+        const Script samples[]{{"कि", "क"}, {"क्ष", "क"}, {"क्\u200dष", "क"}, {"ש\u05b8", "ש"},
+            {"ก\u0e34\u0e49", "ก"}, {"ب\u0651\u064e", "ب"}};
+        for (auto [sample, base] : samples) {
+            auto p = f.paint(std::string("\x1b[2J\x1b[4;2H") + base + "\x1b[2;2H" + sample + "I");
+            // Ask Ghostty, not a separate width table, where the sentinel landed.
+            uint32_t last = stateOf(f.s).cursor_col - 1;
+            assert(last > 1 && last < 15 && !p.solid(1, 1, dark));
+            // Ghostty can give a spacing vowel its own column. Compare the entire owner range.
+            assert(p.cell(1, 1) != p.cell(1, 3) || (last > 2 && !p.solid(2, 1, dark)));
+            assert(p.solid(0, 1, dark) && p.solid(last + 1, 1, dark));
+            assert(p.cell(last, 1) == joined.cell(7, 1));
+            for (uint32_t col = 0; col < last; ++col) assert(p.solid(col, 0, dark) && p.solid(col, 2, dark));
+        }
+    }
+
+    void cursorReplay(uint32_t driver)
+    {
+        OffscreenFixture f(PT_CURSOR_BLOCK, driver);
+        for (std::string sample : {"I", "e\u0301", "界"}) {
+            auto p = f.paint("\x1b[2J\x1b[HII" + sample + "II\r\nII\x1b[48;2;255;255;255;38;2;12;12;12m" +
+                sample + "\x1b[0mII\x1b[1;3H");
+            assert(!p.solid(2, 0, white) && !p.solid(2, 0, dark));
+            for (uint32_t col = 0; col < 8; ++col) assert(p.cell(col, 0) == p.cell(col, 1));
+            if (sample == "界") assert(f.paint("\x1b[1;4H").data == p.data);
+        }
+        auto hidden = f.paint("\x1b[2J\x1b[H\x1b[8;4m界\x1b[1;2H");
+        assert(hidden.solid(0, 0, white) && hidden.solid(1, 0, white) && hidden.solid(2, 0, dark));
     }
 
     void synchronizedOutput()
@@ -632,9 +736,17 @@ void renderTests()
     kittyCheckpoints();
     composition();
     explicitGrid();
+    unicode(PT_DRIVER_WARP);
+    unicode(PT_DRIVER_AUTO);
+    scripts(PT_DRIVER_WARP);
+    scripts(PT_DRIVER_AUTO);
+    cursorReplay(PT_DRIVER_WARP);
+    cursorReplay(PT_DRIVER_AUTO);
     synchronizedOutput();
     cursors();
     decorations();
+    underlineColors(PT_DRIVER_WARP);
+    underlineColors(PT_DRIVER_AUTO);
     textStyles();
     recolor();
     fonts();
