@@ -12,6 +12,19 @@ From the repository root, run `.\Install-Porchlight.ps1` in PowerShell, then ope
 
 To update or switch architectures, close the installed window and rerun the script, or pass `-Restart` to close Porchlight if running and launch it after installation. Each install replaces the contents of `%LOCALAPPDATA%\Programs\Porchlight`; keep personal files outside that directory. Your settings are stored separately. Building or cleaning the checkout won’t change the installed copy. To uninstall, delete the `Porchlight` Start menu shortcut and the `%LOCALAPPDATA%\Programs\Porchlight` folder. This leaves your settings intact.
 
+## Opt in to pre-commit formatting
+
+To enable the hook for this clone, run from the repository root:
+
+```powershell
+dotnet tool restore
+dotnet husky install
+```
+
+CSharpier formats each staged C#, XAML, MSBuild or solution file at a target width of 120 columns. It formats the whole file, not just the changed lines. Husky.Net re-stages the result without adding unstaged edits.
+
+To preview formatting differences without changing a file, run `dotnet csharpier check <path>` after restoring the tools. Run `dotnet tool restore` again when the pinned versions change.
+
 ## Run a development build
 
 From the repository root:
