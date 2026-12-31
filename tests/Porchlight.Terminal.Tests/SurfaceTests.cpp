@@ -633,8 +633,14 @@ static void relativeScroll()
 {
     pt_config config{12, 4};
     auto s = openSurface(&config);
-    assert(write(s, "0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7") == PT_OK);
     pt_changed_flags flags;
+    auto empty = stateOf(s);
+    for (int64_t delta : {int64_t(-1), INT64_MIN, int64_t(1), INT64_MAX}) {
+        assert(pt_surface_scroll_by(s, delta, &flags) == PT_OK && !flags);
+        assert(stateOf(s).revision == empty.revision && stateOf(s).viewport_active);
+    }
+    assert(write(s, "0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7") == PT_OK);
+    assert(stateOf(s).viewport_active && rowText(s, 0) == "4");
     auto before = stateOf(s);
     assert(pt_surface_scroll_by(s, -2, &flags) == PT_OK && rowText(s, 0) == "2");
     assert(flags == (PT_CHANGED_FRAME | PT_CHANGED_STATE | PT_CHANGED_SCROLLBAR));
@@ -657,40 +663,42 @@ static pt_pointer_result pointer(pt_surface* s, pt_pointer_event event)
     return result;
 }
 
+static pt_pointer_result wheel(pt_surface* s, int32_t delta, uint32_t lines = 1)
+{
+    return pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = delta, .wheel_lines = lines});
+}
+
 static void wheelScroll()
 {
     pt_config config{12, 4};
     auto s = openSurface(&config);
-    auto wheel = [&](int delta, uint32_t lines = 1) {
-        return pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = delta, .wheel_lines = lines});
-    };
-    auto empty = wheel(20);
+    auto empty = wheel(s, 20);
     assert(empty.effects == PT_POINTER_HANDLED && !empty.changed);
     assert(write(s, numberedHistory()) == PT_OK);
     auto bottom = stateOf(s);
-    auto part = wheel(20, 3);
+    auto part = wheel(s, 20, 3);
     assert(part.effects == PT_POINTER_HANDLED && !part.changed && stateOf(s).revision == bottom.revision);
-    assert(wheel(20, 3).changed == (PT_CHANGED_FRAME | PT_CHANGED_STATE | PT_CHANGED_SCROLLBAR));
+    assert(wheel(s, 20, 3).changed == (PT_CHANGED_FRAME | PT_CHANGED_STATE | PT_CHANGED_SCROLLBAR));
     assert(stateOf(s).scroll_offset == bottom.scroll_offset - 1);
-    assert(!wheel(40).changed && !wheel(40).changed && wheel(40).changed);
-    assert(!wheel(-80).changed && wheel(120).changed); // Reverse immediately.
+    assert(!wheel(s, 40).changed && !wheel(s, 40).changed && wheel(s, 40).changed);
+    assert(!wheel(s, -80).changed && wheel(s, 120).changed); // Reverse immediately.
     assert(stateOf(s).scroll_offset == bottom.scroll_offset - 3);
-    assert(!wheel(80).changed && !wheel(20, 2).changed); // Setting change.
-    assert(!wheel(120, 0).effects && !wheel(40, 2).changed);
-    assert(wheel(120, PT_WHEEL_PAGE).changed && wheel(120, 500).changed);
+    assert(!wheel(s, 80).changed && !wheel(s, 20, 2).changed); // Setting change.
+    assert(!wheel(s, 120, 0).effects && !wheel(s, 40, 2).changed);
+    assert(wheel(s, 120, PT_WHEEL_PAGE).changed && wheel(s, 120, 500).changed);
     assert(stateOf(s).scroll_offset == bottom.scroll_offset - 11);
     pt_changed_flags flags;
-    assert(!wheel(80).changed && pt_surface_scroll_by(s, -1, &flags) == PT_OK && !wheel(40).changed);
+    assert(!wheel(s, 80).changed && pt_surface_scroll_by(s, -1, &flags) == PT_OK && !wheel(s, 40).changed);
     pointer(s, {.action = PT_POINTER_CANCEL});
-    assert(!wheel(80).changed && pt_surface_scroll_to(s, 1, &flags) == PT_OK && !wheel(40).changed);
-    assert(wheel(120).changed && !stateOf(s).scroll_offset);
+    assert(!wheel(s, 80).changed && pt_surface_scroll_to(s, 1, &flags) == PT_OK && !wheel(s, 40).changed);
+    assert(wheel(s, 120).changed && !stateOf(s).scroll_offset);
     assert(write(s, "\x1b[?1049h") == PT_OK);
     auto alt = stateOf(s);
-    assert(!wheel(INT32_MAX, UINT32_MAX - 1).changed && stateOf(s).revision == alt.revision);
-    assert(write(s, "\x1b[?1049l") == PT_OK && !wheel(80).changed);
-    assert(wheel(INT32_MIN, PT_WHEEL_PAGE).changed && stateOf(s).viewport_active);
-    assert(!wheel(-100).changed && write(s, "\r\n") == PT_OK);
-    assert(wheel(INT32_MAX, PT_WHEEL_PAGE).changed && !stateOf(s).scroll_offset);
+    assert(!wheel(s, INT32_MAX, UINT32_MAX - 1).changed && stateOf(s).revision == alt.revision);
+    assert(write(s, "\x1b[?1049l") == PT_OK && !wheel(s, 80).changed);
+    assert(wheel(s, INT32_MIN, PT_WHEEL_PAGE).changed && stateOf(s).viewport_active);
+    assert(!wheel(s, -100).changed && write(s, "\r\n") == PT_OK);
+    assert(wheel(s, INT32_MAX, PT_WHEEL_PAGE).changed && !stateOf(s).scroll_offset);
     pt_surface_destroy(&s);
 }
 
@@ -829,7 +837,7 @@ static void pressGuards()
     assert(write(s, "\x1b[?2026h") == PT_OK);
     reject(0, 0);
     assert(write(s, "\x1b[?2026l") == PT_OK);
-    pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = 120, .wheel_lines = 1});
+    wheel(s, 120);
     reject(0, 0);
     press.presented_scroll_offset = 0;
     assert(write(s, "\r\nsixth") == PT_OK && stateOf(s).mapping_epoch == shown.mapping_epoch);
@@ -876,6 +884,20 @@ static pt_surface* dragHistory()
     return s;
 }
 
+static void wheelBeforeDrag()
+{
+    auto s = dragHistory();
+    pointer(s, {.x_px = 1, .y_px = 79, .action = PT_POINTER_PRESS});
+    auto result = wheel(s, 120);
+    assert(stateOf(s).scroll_offset == 1 && !stateOf(s).has_selection);
+    assert(result.effects == (PT_POINTER_CAPTURE | PT_POINTER_HANDLED));
+    assert(!pointer(s, {.action = PT_POINTER_SYNC}).autoscroll_interval_ms);
+    // A stale tick for a different band must not turn that press into a drag either.
+    assert(!pointer(s, {.x_px = 19, .y_px = 0, .action = PT_POINTER_AUTOSCROLL_TICK}).changed);
+    assert(!pointer(s, {.action = PT_POINTER_SYNC}).autoscroll_interval_ms);
+    pt_surface_destroy(&s);
+}
+
 static void wheelDuringDrag()
 {
     auto s = dragHistory();
@@ -883,10 +905,25 @@ static void wheelDuringDrag()
     pointer(s, {.x_px = 9, .y_px = 70, .action = PT_POINTER_MOVE});
     assert(selected(s) == "2\n3\n4\n5");
     auto before = stateOf(s);
-    auto result = pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = 120, .wheel_lines = 1});
+    auto result = wheel(s, 120);
     assert(result.effects == (PT_POINTER_CAPTURE | PT_POINTER_HANDLED));
     assert(result.changed == (PT_CHANGED_SCROLLBAR | PT_CHANGED_SELECTION | PT_CHANGED_FRAME | PT_CHANGED_STATE));
     assert(stateOf(s).revision == before.revision + 1 && selected(s) == "2\n3\n4");
+    pt_surface_destroy(&s);
+}
+
+static void onePixelPanel()
+{
+    auto s = openSurface();
+    pt_viewport vp{120, 1, 1, 1};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(write(s, "one\r\ntwo\r\nthree") == PT_OK);
+    pt_changed_flags flags;
+    assert(pt_surface_scroll_to(s, 0, &flags) == PT_OK && !stateOf(s).scroll_offset);
+    pointer(s, {.x_px = 1, .action = PT_POINTER_PRESS});
+    assert(pointer(s, {.x_px = 19, .y_px = .75, .action = PT_POINTER_MOVE}).autoscroll_interval_ms);
+    pointer(s, {.x_px = 19, .y_px = 1, .action = PT_POINTER_AUTOSCROLL_TICK});
+    assert(stateOf(s).scroll_offset == 1 && rowText(s, 0) == "two");
     pt_surface_destroy(&s);
 }
 
@@ -942,20 +979,49 @@ static void dragAutoscroll()
 static void wheelLimits()
 {
     auto s = dragHistory();
-    auto wheel = [&](int delta) {
-        return pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = delta, .wheel_lines = 1});
-    };
     // Use a tick to restore room without explicitly repositioning or reversing the wheel.
-    assert(wheel(300).changed && !stateOf(s).scroll_offset);
+    assert(wheel(s, 300).changed && !stateOf(s).scroll_offset);
     pointer(s, {.x_px = 1, .y_px = 40, .action = PT_POINTER_PRESS});
-    auto tickThenWheel = [&](double y, int delta) {
+    auto tick = [&](double y) {
         pointer(s, {.x_px = 19, .y_px = y, .action = PT_POINTER_MOVE});
         pointer(s, {.x_px = 19, .y_px = y, .action = PT_POINTER_AUTOSCROLL_TICK});
-        assert(stateOf(s).scroll_offset == 1 && !wheel(delta).changed);
     };
-    tickThenWheel(79, 60);
-    assert(wheel(-180).changed && stateOf(s).viewport_active);
-    tickThenWheel(0, -60);
+    tick(79);
+    assert(stateOf(s).scroll_offset == 1 && !wheel(s, 60).changed);
+    // Hitting a limit by autoscroll also discards the outward half-row.
+    tick(0);
+    assert(!stateOf(s).scroll_offset);
+    tick(79);
+    assert(stateOf(s).scroll_offset == 1 && !wheel(s, 60).changed);
+    assert(wheel(s, -180).changed && stateOf(s).viewport_active);
+    tick(0);
+    assert(stateOf(s).scroll_offset == 1 && !wheel(s, -60).changed);
+    tick(79);
+    assert(stateOf(s).viewport_active);
+    tick(0);
+    assert(stateOf(s).scroll_offset == 1 && !wheel(s, -60).changed);
+    pt_surface_destroy(&s);
+}
+
+static void tickAfterScrollLimit()
+{
+    auto s = dragHistory();
+    pt_changed_flags flags;
+    pointer(s, {.x_px = 1, .y_px = 30, .action = PT_POINTER_PRESS});
+    pointer(s, {.x_px = 19, .action = PT_POINTER_MOVE});
+    auto tick = [&](double y) {
+        return pointer(s, {.x_px = 19, .y_px = y, .action = PT_POINTER_AUTOSCROLL_TICK});
+    };
+    assert(tick(0).autoscroll_interval_ms && !tick(0).autoscroll_interval_ms && !stateOf(s).scroll_offset);
+    assert(!tick(40).autoscroll_interval_ms);
+    assert(pt_surface_scroll_by(s, 1, &flags) == PT_OK && stateOf(s).scroll_offset == 1);
+    assert(!pointer(s, {.action = PT_POINTER_SYNC}).autoscroll_interval_ms);
+
+    pointer(s, {.x_px = 19, .action = PT_POINTER_MOVE});
+    assert(!tick(0).autoscroll_interval_ms && !stateOf(s).scroll_offset);
+    assert(tick(79).autoscroll_interval_ms && !stateOf(s).scroll_offset);
+    assert(tick(79).changed & PT_CHANGED_SCROLLBAR);
+    assert(stateOf(s).scroll_offset == 1);
     pt_surface_destroy(&s);
 }
 
@@ -1696,9 +1762,12 @@ int wmain()
     repeatClicks();
     rectangles();
     pressGuards();
+    wheelBeforeDrag();
     wheelDuringDrag();
     wheelLimits();
+    onePixelPanel();
     dragAutoscroll();
+    tickAfterScrollLimit();
     autoscrollReconciliation();
     pointerContracts();
     interactionPhases();

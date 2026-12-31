@@ -34,6 +34,7 @@ class SelectionGesture {
     uint64_t lastTime{};
     bool rectangle{};
 
+    bool dragged(GhosttyTerminal terminal) const;
     pt_changed_flags extend(const PointerGrid& grid, GhosttySelectionGestureEvent input);
 
 public:
@@ -43,6 +44,6 @@ public:
     bool valid(GhosttyTerminal terminal) const;
     bool active() const { return anchor != nullptr; }
     uint32_t autoscrollIntervalMs(const PointerGrid& grid) const;
-    pt_changed_flags followScroll(const PointerGrid& grid) { return extend(grid, drag); }
+    pt_changed_flags followScroll(const PointerGrid& grid);
     void handle(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);
 };

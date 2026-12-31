@@ -560,7 +560,8 @@ struct pt_surface {
 
     pt_changed_flags scrollBy(int64_t delta, bool followDrag = false)
     {
-        if (!delta) return 0;
+        // TOP would unpin even a viewport with no history.
+        if (!delta || (delta < 0 && !state.scroll_offset) || (delta > 0 && state.viewport_active)) return 0;
         GhosttyTerminalScrollViewport scroll{};
         // History is bounded by a uint32_t row limit. Never negate the caller's delta.
         if (delta <= -int64_t(state.scroll_offset)) scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP;
@@ -589,6 +590,11 @@ struct pt_surface {
         const auto units = wheelRemainder + int64_t(lines) * event.wheel_delta;
         result.changed = scrollBy(-(units / 120), true);
         wheelRemainder = units % 120;
+        discardOutwardRemainder();
+    }
+
+    void discardOutwardRemainder()
+    {
         if ((wheelRemainder > 0 && !state.scroll_offset) || (wheelRemainder < 0 && state.viewport_active))
             wheelRemainder = 0;
     }
@@ -634,6 +640,7 @@ struct pt_surface {
         }
         next.revision = state.revision + 1;
         state = next;
+        discardOutwardRemainder();
     }
 
     pt_changed_flags refresh() { return refresh(state); }

@@ -90,11 +90,11 @@ GhosttySelectionGestureAutoscroll PointerGrid::direction(double y) const
 
 GhosttySurfacePosition PointerGrid::dragPosition(GhosttySurfacePosition p) const
 {
-    // 1.1.0 tests y <= 1 but y > height - 1. Make both directions
-    // reachable at a monitor edge, even inside a trailing partial row.
+    // 1.1.0 tests y <= 1 before y > height - 1. A downward drag must
+    // clear both thresholds even when the panel is only one pixel high.
     auto edge = direction(p.y);
     if (edge == GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_UP) p.y = std::min(p.y, 0.);
-    if (edge == GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_DOWN) p.y = std::max(p.y, double(panelHeight));
+    if (edge == GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_DOWN) p.y = std::max({p.y, double(panelHeight), 2.});
     return p;
 }
 
@@ -129,6 +129,19 @@ uint32_t SelectionGesture::autoscrollIntervalMs(const PointerGrid& grid) const
     return uint32_t(std::max(12., 80. / (1 + outside / 24.)));
 }
 
+bool SelectionGesture::dragged(GhosttyTerminal terminal) const
+{
+    // Capture starts on press, but neither a wheel nor a tick may start a drag.
+    bool value{};
+    check(ghostty_selection_gesture_get(gesture, terminal, GHOSTTY_SELECTION_GESTURE_DATA_DRAGGED, &value));
+    return value;
+}
+
+pt_changed_flags SelectionGesture::followScroll(const PointerGrid& grid)
+{
+    return dragged(grid.terminal) ? extend(grid, drag) : 0;
+}
+
 pt_changed_flags SelectionGesture::extend(const PointerGrid& grid, GhosttySelectionGestureEvent input)
 {
     auto terminal = grid.terminal;
@@ -146,7 +159,6 @@ pt_changed_flags SelectionGesture::extend(const PointerGrid& grid, GhosttySelect
     set(input, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &point);
     set(input, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
     set(input, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE, &rectangle);
-    set(input, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS, nullptr);
     GhosttySelection range{};
     auto status = ghostty_selection_gesture_event(gesture, terminal, input, &range);
     if (status == GHOSTTY_NO_VALUE) return 0;
@@ -161,7 +173,6 @@ void SelectionGesture::handle(const PointerGrid& grid, const pt_pointer_event& e
     const GhosttySurfacePosition point{event.x_px, event.y_px};
     if (!active() && event.action != PT_POINTER_PRESS) return;
     GhosttyGridRef ref{};
-    GhosttySelection range{};
     switch (event.action) {
     case PT_POINTER_PRESS: {
         if (!grid.contains(point) || state.render_hold || (event.mapping_epoch && event.mapping_epoch != state.mapping_epoch) ||
@@ -187,8 +198,7 @@ void SelectionGesture::handle(const PointerGrid& grid, const pt_pointer_event& e
         set(press, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_TIME_NS, lastTime ? &lastTime : nullptr);
         set(press, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_INTERVAL_NS, &event.repeat_interval_ns);
         set(press, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE, &radius);
-        set(press, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_BEHAVIORS, nullptr);
-        set(press, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS, nullptr);
+        GhosttySelection range{};
         auto status = ghostty_selection_gesture_event(gesture, terminal, press, &range);
         if (status != GHOSTTY_NO_VALUE) check(status);
         result.changed = selection::install(terminal, status == GHOSTTY_SUCCESS ? &range : nullptr);
@@ -200,8 +210,11 @@ void SelectionGesture::handle(const PointerGrid& grid, const pt_pointer_event& e
         // coordinates. Treat a band crossing as movement, not another scroll.
         auto input = drag;
         if (event.action == PT_POINTER_AUTOSCROLL_TICK) {
-            if (!autoscrollIntervalMs(grid)) return;
-            if (grid.direction(position.y) == grid.direction(point.y)) input = tick;
+            if (!dragged(terminal)) return;
+            if (grid.direction(position.y) == grid.direction(point.y)) {
+                if (!autoscrollIntervalMs(grid)) return;
+                input = tick;
+            }
         }
         position = point;
         result.changed = extend(grid, input);
@@ -211,7 +224,7 @@ void SelectionGesture::handle(const PointerGrid& grid, const pt_pointer_event& e
         const bool inside = grid.contains(point);
         if (inside) check(ghostty_terminal_grid_ref(terminal, grid.cell(point), &ref));
         set(release, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, inside ? &ref : nullptr);
-        auto status = ghostty_selection_gesture_event(gesture, terminal, release, &range);
+        auto status = ghostty_selection_gesture_event(gesture, terminal, release, nullptr);
         if (status != GHOSTTY_NO_VALUE) check(status);
         ghostty_tracked_grid_ref_free(std::exchange(anchor, nullptr));
         break;
