@@ -89,6 +89,7 @@ internal sealed partial class SurfaceController
         ITerminalByteSink target;
         byte[] encoded;
         var outcome = KeyOutcome.None;
+        ChangedFlags changed = 0;
         lock (gate)
         {
             if (!CanSend(generation)) return default;
@@ -100,10 +101,11 @@ internal sealed partial class SurfaceController
                     : surface.EncodePaste(text);
                 if (encoded.Length == 0) return (false, outcome);
                 if (!key.HasValue || outcome.HasFlag(KeyOutcome.ScrollToBottom))
-                    Changed(surface.ScrollTo(ulong.MaxValue));
+                    changed = surface.ScrollTo(ulong.MaxValue);
             }
             catch (InvalidOperationException) when (faulted) { return default; }
         }
+        Changed(changed);
         target.SendUserInput(encoded, key.HasValue ? TerminalUserInputKind.Keyboard : TerminalUserInputKind.Paste);
         return (true, outcome);
     }
