@@ -264,9 +264,12 @@ internal sealed partial class SurfaceController : IDisposable
     internal void ScrollToBottom() => ScrollTo(ulong.MaxValue);
     internal void ScrollBy(long delta)
     {
-        var bar = State.Scrollbar;
-        var row = (Int128)bar.Offset + delta;
-        ScrollTo(row <= 0 ? 0 : row >= bar.Maximum ? ulong.MaxValue : (ulong)row);
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfFaulted();
+            Changed(surface.ScrollBy(delta));
+        }
     }
 
     internal TerminalAppearance Appearance { get; private set; } = new();

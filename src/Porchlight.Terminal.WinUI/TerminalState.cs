@@ -41,7 +41,8 @@ public readonly record struct TerminalState(
     TerminalGridSize GridSize, TerminalCursor Cursor, TerminalActiveScreen ActiveScreen,
     bool RenderHold, uint KittyKeyboardFlags, TerminalInputModes InputModes,
     TerminalScrollbar Scrollbar, TerminalCellSize CellSize, ulong Revision,
-    TerminalRestoreProgress Restoration, bool IsMeasured, bool UsedFontFallback)
+    TerminalRestoreProgress Restoration, bool IsMeasured, bool UsedFontFallback, bool HasSelection)
 {
+    internal uint MappingEpoch { get; init; }
     public TerminalPhase Phase => Restoration.Phase;
 }

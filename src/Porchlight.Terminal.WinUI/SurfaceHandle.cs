@@ -47,14 +47,23 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
     internal string ReadViewportRow(int row)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(row);
-        // A worker can publish a longer row between sizing and copying.
+        return ReadText((uint)row);
+    }
+
+    internal string ReadSelectedText() => ReadText(null);
+
+    private string ReadText(uint? row)
+    {
+        // A worker can change the row or selection between sizing and copying.
         byte[] bytes = [];
         while (true)
         {
             fixed (byte* buffer = bytes)
             {
-                var status = ReadRow(this, (uint)row, buffer, (nuint)bytes.Length, out var length);
-                if (status == Status.InvalidArgument) throw new ArgumentOutOfRangeException(nameof(row));
+                var status = row.HasValue
+                    ? ReadRow(this, row.Value, buffer, (nuint)bytes.Length, out var length)
+                    : ReadSelection(this, buffer, (nuint)bytes.Length, out length);
+                if (row.HasValue && status == Status.InvalidArgument) throw new ArgumentOutOfRangeException(nameof(row));
                 if (status == Status.Ok) return Encoding.UTF8.GetString(bytes, 0, checked((int)length));
                 bytes = AllocateOutput(status, length);
             }
@@ -106,6 +115,24 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         return changed;
     }
 
+    internal ChangedFlags ScrollBy(long delta)
+    {
+        Check(NativeMethods.ScrollBy(this, delta, out var changed));
+        return changed;
+    }
+
+    internal PointerResult Pointer(in PointerEvent input)
+    {
+        Check(NativeMethods.Pointer(this, in input, out var result));
+        return result;
+    }
+
+    internal ChangedFlags ClearSelection()
+    {
+        Check(NativeMethods.ClearSelection(this, out var changed));
+        return changed;
+    }
+
     internal bool TrySetAppearance(TerminalAppearance value, out LayoutResult result)
     {
         ArgumentNullException.ThrowIfNull(value);
@@ -122,6 +149,7 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
                 FontSizeDip = value.Font.SizeDip, FontWeight = value.Font.Weight,
                 Palette = palette, PaletteCount = (ushort)colors.Length, CustomColors = 1,
                 Foreground = value.Foreground, Background = value.Background, Cursor = value.Cursor,
+                CustomSelection = 1, Selection = value.Selection,
                 DefaultCursorStyle = value.DefaultCursorStyle, ScrollbackRows = value.ScrollbackRows,
                 DisableScrollback = (byte)(value.DisableScrollback ? 1 : 0)
             };

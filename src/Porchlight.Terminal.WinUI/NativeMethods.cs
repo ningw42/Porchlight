@@ -12,7 +12,7 @@ internal readonly record struct Viewport(uint WidthPx, uint HeightPx, float Scal
 internal enum ChangedFlags : uint
 {
     Frame = 1, Cursor = 2, GridSize = 4, Scrollbar = 8, Modes = 16,
-    Events = 32, ClipboardWrite = 64, CellSize = 128, State = 256, Stream = 512
+    Events = 32, ClipboardWrite = 64, CellSize = 128, State = 256, Stream = 512, Selection = 1024
 }
 
 internal static unsafe partial class NativeMethods
@@ -25,6 +25,33 @@ internal static unsafe partial class NativeMethods
     internal enum Driver : uint { Auto, Warp }
     internal enum FrameOutcome : uint { Unchanged, Drawn, Held, Waiting }
     internal const uint DrawForce = 1, DrawInspect = 2;
+    internal const uint WheelPage = uint.MaxValue;
+    internal enum PointerAction : uint { Press = 1, Move, Release, Wheel, AutoscrollTick, Cancel, Sync }
+    [Flags]
+    internal enum PointerFlags : ushort { None = 0, CheckScrollOffset = 1 }
+    [Flags]
+    internal enum PointerEffects : uint { None = 0, Handled = 1, Capture = 2, Autoscroll = 4 }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PointerEvent
+    {
+        public double XPx, YPx;
+        public ulong TimeNs, RepeatIntervalNs, PresentedScrollOffset;
+        public PointerAction Action;
+        public uint MappingEpoch;
+        public int WheelDelta;
+        public uint WheelLines;
+        public ushort RepeatWidthPx, RepeatHeightPx, Modifiers;
+        public PointerFlags Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PointerResult
+    {
+        public ChangedFlags Changed;
+        public PointerEffects Effects;
+        public uint MappingEpoch, AutoscrollIntervalMs;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct Appearance
@@ -42,7 +69,9 @@ internal static unsafe partial class NativeMethods
         public TerminalRgb Background;
         public byte Reserved2;
         public TerminalRgb Cursor;
-        public fixed byte Reserved3[5];
+        public byte CustomSelection;
+        public TerminalRgb Selection;
+        public byte Reserved3;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -93,7 +122,7 @@ internal static unsafe partial class NativeMethods
 
     static NativeMethods()
     {
-        if (AbiVersion() != 4)
+        if (AbiVersion() != 5)
             throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
     }
 
@@ -103,19 +132,19 @@ internal static unsafe partial class NativeMethods
         public ushort Columns, Rows, CursorColumn, CursorRow;
         public byte Visible, PendingWrap;
         public TerminalActiveScreen Screen;
-        public byte RenderHold, ViewportActive, Measured, FontFallback, Reserved0;
+        public byte RenderHold, ViewportActive, Measured, FontFallback, HasSelection;
         public uint KittyFlags;
         public TerminalInputModes Modes;
         public uint CellWidth, CellHeight;
         public TerminalPhase Phase;
-        public uint Reserved1;
+        public uint MappingEpoch;
         public ulong TotalRows, ScrollOffset, VisibleRows, Revision, SnapshotBytes, RestoredPrimaryRows;
 
         internal readonly TerminalState ToState() => new(new(Rows, Columns),
             new(CursorColumn, CursorRow, Visible != 0, PendingWrap != 0), Screen, RenderHold != 0,
             KittyFlags, Modes, new(TotalRows, VisibleRows, ScrollOffset, ViewportActive != 0),
             new(CellWidth, CellHeight), Revision, new(Phase, SnapshotBytes, RestoredPrimaryRows),
-            Measured != 0, FontFallback != 0);
+            Measured != 0, FontFallback != 0, HasSelection != 0) { MappingEpoch = MappingEpoch };
     }
 
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -160,6 +189,18 @@ internal static unsafe partial class NativeMethods
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_scroll_to")]
     internal static partial Status ScrollTo(SurfaceHandle surface, ulong firstRow, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_scroll_by")]
+    internal static partial Status ScrollBy(SurfaceHandle surface, long deltaRows, out ChangedFlags changed);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_pointer")]
+    internal static partial Status Pointer(SurfaceHandle surface, in PointerEvent input, out PointerResult result);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_read_selection_utf8")]
+    internal static partial Status ReadSelection(SurfaceHandle surface, byte* buffer, nuint cap, out nuint length);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_clear_selection")]
+    internal static partial Status ClearSelection(SurfaceHandle surface, out ChangedFlags changed);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_set_appearance")]
     internal static partial Status SetAppearance(SurfaceHandle surface, in Appearance appearance, out LayoutResult result);

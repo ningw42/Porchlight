@@ -17,12 +17,12 @@ static pt_frame draw(pt_target* target, pt_surface* s, uint32_t flags, uint32_t 
 
 static void lifecycle()
 {
-    assert(pt_abi_version() == 4);
+    assert(pt_abi_version() == 5);
     pt_surface* surface = nullptr;
     assert(pt_surface_create(nullptr, &surface) == PT_OK);
     pt_state state{};
     assert(pt_surface_get_state(surface, &state) == PT_OK);
-    assert(state.phase == PT_PHASE_UNOPENED);
+    assert(state.phase == PT_PHASE_UNOPENED && state.mapping_epoch == 1 && !state.has_selection);
     pt_changed_flags flags;
     assert(write(surface, "early") == PT_INVALID_STATE);
     assert(pt_surface_commit_initial_vt(surface, &flags) == PT_INVALID_STATE);
@@ -435,6 +435,7 @@ static void snapshotHandoff()
     uint8_t reply[32];
     assert(write(s, snapshot.bytes.substr(snapshot.ready) + "\x8c!\x1b[6n", &result, reply, sizeof reply, &flags) == PT_OK);
     auto live = stateOf(s);
+    assert(ready.mapping_epoch && live.mapping_epoch != ready.mapping_epoch);
     assert(live.phase == PT_PHASE_LIVE && live.snapshot_bytes == snapshot.bytes.size() && live.revision > ready.revision);
     assert((flags & PT_CHANGED_STREAM) && (flags & PT_CHANGED_FRAME) && rowText(s, 0) == " X界!");
     assert(!result.reply_remaining && std::string_view(reinterpret_cast<char*>(reply), result.reply_len) == "\x1b[1;6R");
@@ -474,7 +475,10 @@ static void validateAppearance()
     reject({._reserved0 = 1});
     reject({._reserved1 = 1});
     reject({._reserved2 = 1});
-    reject({._reserved3 = {0, 0, 0, 0, 1}});
+    reject({.custom_selection = 2});
+    reject({._reserved3 = 1});
+    pt_appearance black{.custom_selection = 1};
+    assert(pt_surface_set_appearance(s, &black, nullptr) == PT_OK);
     assert(write(s, "ok") == PT_OK && rowText(s, 0) == "ok");
     pt_surface_destroy(&s);
 }
@@ -622,6 +626,453 @@ static void snapshotFailures()
     suffix.back() ^= 1;
     assert(write(s, suffix + "BAD\x1b[6n") == PT_FAULTED);
     assert(rowText(s, 0) == "evidence" && stateOf(s).phase == PT_PHASE_READY);
+    pt_surface_destroy(&s);
+}
+
+static void relativeScroll()
+{
+    pt_config config{12, 4};
+    auto s = openSurface(&config);
+    assert(write(s, "0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7") == PT_OK);
+    pt_changed_flags flags;
+    auto before = stateOf(s);
+    assert(pt_surface_scroll_by(s, -2, &flags) == PT_OK && rowText(s, 0) == "2");
+    assert(flags == (PT_CHANGED_FRAME | PT_CHANGED_STATE | PT_CHANGED_SCROLLBAR));
+    assert(pt_surface_scroll_by(s, 1, &flags) == PT_OK && rowText(s, 0) == "3");
+    assert(pt_surface_scroll_by(s, INT64_MIN, &flags) == PT_OK && stateOf(s).scroll_offset == 0);
+    assert(pt_surface_scroll_by(s, -1, &flags) == PT_OK && !flags);
+    assert(pt_surface_scroll_by(s, INT64_MAX, &flags) == PT_OK && stateOf(s).viewport_active);
+    assert(pt_surface_scroll_by(s, 0, &flags) == PT_OK && !flags);
+    assert(stateOf(s).revision == before.revision + 4 && stateOf(s).mapping_epoch == before.mapping_epoch);
+    assert(write(s, "\r\n8") == PT_OK && rowText(s, 0) == "5");
+    pt_surface_destroy(&s);
+}
+
+static pt_pointer_result pointer(pt_surface* s, pt_pointer_event event)
+{
+    pt_pointer_result result{};
+    assert(pt_surface_pointer(s, &event, &result) == PT_OK);
+    assert(result.mapping_epoch == stateOf(s).mapping_epoch);
+    assert(bool(result.effects & PT_POINTER_AUTOSCROLL) == bool(result.autoscroll_interval_ms));
+    return result;
+}
+
+static void wheelScroll()
+{
+    pt_config config{12, 4};
+    auto s = openSurface(&config);
+    auto wheel = [&](int delta, uint32_t lines = 1) {
+        return pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = delta, .wheel_lines = lines});
+    };
+    auto empty = wheel(20);
+    assert(empty.effects == PT_POINTER_HANDLED && !empty.changed);
+    assert(write(s, numberedHistory()) == PT_OK);
+    auto bottom = stateOf(s);
+    auto part = wheel(20, 3);
+    assert(part.effects == PT_POINTER_HANDLED && !part.changed && stateOf(s).revision == bottom.revision);
+    assert(wheel(20, 3).changed == (PT_CHANGED_FRAME | PT_CHANGED_STATE | PT_CHANGED_SCROLLBAR));
+    assert(stateOf(s).scroll_offset == bottom.scroll_offset - 1);
+    assert(!wheel(40).changed && !wheel(40).changed && wheel(40).changed);
+    assert(!wheel(-80).changed && wheel(120).changed); // Reverse immediately.
+    assert(stateOf(s).scroll_offset == bottom.scroll_offset - 3);
+    assert(!wheel(80).changed && !wheel(20, 2).changed); // Setting change.
+    assert(!wheel(120, 0).effects && !wheel(40, 2).changed);
+    assert(wheel(120, PT_WHEEL_PAGE).changed && wheel(120, 500).changed);
+    assert(stateOf(s).scroll_offset == bottom.scroll_offset - 11);
+    pt_changed_flags flags;
+    assert(!wheel(80).changed && pt_surface_scroll_by(s, -1, &flags) == PT_OK && !wheel(40).changed);
+    pointer(s, {.action = PT_POINTER_CANCEL});
+    assert(!wheel(80).changed && pt_surface_scroll_to(s, 1, &flags) == PT_OK && !wheel(40).changed);
+    assert(wheel(120).changed && !stateOf(s).scroll_offset);
+    assert(write(s, "\x1b[?1049h") == PT_OK);
+    auto alt = stateOf(s);
+    assert(!wheel(INT32_MAX, UINT32_MAX - 1).changed && stateOf(s).revision == alt.revision);
+    assert(write(s, "\x1b[?1049l") == PT_OK && !wheel(80).changed);
+    assert(wheel(INT32_MIN, PT_WHEEL_PAGE).changed && stateOf(s).viewport_active);
+    assert(!wheel(-100).changed && write(s, "\r\n") == PT_OK);
+    assert(wheel(INT32_MAX, PT_WHEEL_PAGE).changed && !stateOf(s).scroll_offset);
+    pt_surface_destroy(&s);
+}
+
+static std::string selected(pt_surface* s)
+{
+    size_t n = SIZE_MAX;
+    auto status = pt_surface_read_selection_utf8(s, nullptr, 0, &n);
+    if (!n) {
+        assert(status == PT_OK);
+        return {};
+    }
+    assert(status == PT_BUFFER_TOO_SMALL && stateOf(s).has_selection);
+    std::string text(n, '?');
+    auto buf = reinterpret_cast<uint8_t*>(text.data());
+    assert(pt_surface_read_selection_utf8(s, buf, text.size() - 1, &n) == PT_BUFFER_TOO_SMALL && n == text.size());
+    assert(pt_surface_read_selection_utf8(s, buf, text.size(), &n) == PT_OK && n == text.size());
+    return text;
+}
+
+static void linearSelection()
+{
+    auto s = openSurface();
+    pt_changed_flags flags;
+    assert(pt_surface_resize(s, 6, 4, 10, 20, &flags) == PT_OK);
+    assert(write(s, "abcdefghi  \r\njkl") == PT_OK && selected(s).empty());
+    auto press = pointer(s, {.x_px = 1, .y_px = 10, .action = PT_POINTER_PRESS});
+    assert(press.effects == (PT_POINTER_HANDLED | PT_POINTER_CAPTURE) && !press.changed);
+    auto move = pointer(s, {.x_px = 29, .y_px = 50, .action = PT_POINTER_MOVE});
+    assert(move.changed == (PT_CHANGED_FRAME | PT_CHANGED_STATE | PT_CHANGED_SELECTION));
+    assert(selected(s) == "abcdefghi\njkl" && rowText(s, 0) == "abcdef" && rowText(s, 1) == "ghi");
+    auto before = stateOf(s);
+    assert(!pointer(s, {.x_px = 27.5, .y_px = 51, .action = PT_POINTER_MOVE}).changed);
+    auto release = pointer(s, {.x_px = 29, .y_px = 50, .action = PT_POINTER_RELEASE});
+    assert(release.effects == PT_POINTER_HANDLED && !release.changed && stateOf(s).revision == before.revision);
+    assert(selected(s) == "abcdefghi\njkl");
+    assert(pointer(s, {.x_px = 29, .y_px = 50, .action = PT_POINTER_PRESS}).changed & PT_CHANGED_SELECTION);
+    assert(!stateOf(s).has_selection && selected(s).empty());
+    pointer(s, {.x_px = -10, .y_px = -12, .action = PT_POINTER_MOVE});
+    assert(selected(s) == "abcdefghi\njkl");
+    pointer(s, {.action = PT_POINTER_CANCEL});
+    assert(selected(s) == "abcdefghi\njkl");
+    assert(pt_surface_clear_selection(s, &flags) == PT_OK && (flags & PT_CHANGED_SELECTION));
+    assert(selected(s).empty() && !stateOf(s).has_selection);
+    assert(pt_surface_clear_selection(s, &flags) == PT_OK && !flags);
+    pt_surface_destroy(&s);
+}
+
+static void repeatClicks()
+{
+    auto s = openSurface();
+    pt_changed_flags flags;
+    assert(pt_surface_resize(s, 8, 4, 10, 20, &flags) == PT_OK);
+    assert(write(s, "abc longword xyz\r\nnext row") == PT_OK);
+    auto press = [&](uint64_t time, double x = 52, double y = 10) {
+        return pointer(s, {.x_px = x, .y_px = y, .time_ns = time, .repeat_interval_ns = 500,
+            .action = PT_POINTER_PRESS, .repeat_width_px = 10, .repeat_height_px = 4});
+    };
+    auto up = [&] { pointer(s, {.x_px = 52, .y_px = 10, .action = PT_POINTER_RELEASE}); };
+    press(10);
+    up();
+    press(20, 52, 13); // Within the enclosing circle, outside the Windows rectangle.
+    assert(selected(s).empty());
+    up();
+    press(30, 57, 11);
+    assert(selected(s) == "longword");
+    up();
+    press(40, 52, 13);
+    assert(selected(s) == "abc longword xyz");
+    pointer(s, {.x_px = 22, .y_px = 51, .action = PT_POINTER_MOVE});
+    assert(selected(s) == "abc longword xyz\nnext row");
+    up();
+    for (auto time : {1000, 1600, 1599, 0, 0, 1700}) {
+        press(time);
+        assert(selected(s).empty());
+        up();
+    }
+    press(1800);
+    pointer(s, {.x_px = 62, .y_px = 30, .action = PT_POINTER_MOVE});
+    assert(selected(s) == "longword xyz");
+    pt_surface_destroy(&s);
+}
+
+static void rectangles()
+{
+    auto s = openSurface();
+    pt_changed_flags flags;
+    assert(pt_surface_resize(s, 6, 4, 10, 20, &flags) == PT_OK);
+    assert(write(s, "abcdefghijklmno   ") == PT_OK);
+    for (bool left : {true, false}) for (bool down : {true, false}) {
+        pointer(s, {.x_px = left ? 11. : 39., .y_px = down ? 10. : 50., .action = PT_POINTER_PRESS, .mods = PT_ALT});
+        pointer(s, {.x_px = left ? 39. : 11., .y_px = down ? 50. : 10., .action = PT_POINTER_MOVE});
+        pointer(s, {.action = PT_POINTER_RELEASE});
+        assert(selected(s) == "bcd\nhij\nno" && rowText(s, 1) == "ghijkl");
+    }
+    assert(pt_surface_reset(s, &flags) == PT_OK && write(s, "a界b\r\nc広d") == PT_OK);
+    for (double x : {11., 21.}) { // Start on either physical cell of the wide owner.
+        pointer(s, {.x_px = x, .y_px = 10, .action = PT_POINTER_PRESS});
+        pointer(s, {.x_px = 29, .y_px = 10, .action = PT_POINTER_MOVE});
+        assert(selected(s) == "界");
+        pointer(s, {.x_px = x, .y_px = 10, .action = PT_POINTER_PRESS, .mods = PT_ALT});
+        pointer(s, {.x_px = 29, .y_px = 30, .action = PT_POINTER_MOVE});
+        assert(selected(s) == "界\n広");
+    }
+    pt_surface_destroy(&s);
+}
+
+static void pressGuards()
+{
+    auto s = openSurface();
+    auto initial = stateOf(s);
+    auto w = initial.cell_width_px, h = initial.cell_height_px;
+    pt_viewport vp{10 * w + 1, 4 * h + 1, 1, 1};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(write(s, "first\r\nsecond\r\nthird\r\nfourth\r\nfifth") == PT_OK);
+    auto shown = stateOf(s);
+    assert(shown.mapping_epoch != initial.mapping_epoch);
+    pt_pointer_event press{.x_px = 0, .y_px = 0, .presented_scroll_offset = shown.scroll_offset,
+        .action = PT_POINTER_PRESS, .mapping_epoch = shown.mapping_epoch, .flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET};
+    auto reject = [&](double x, double y) {
+        auto event = press;
+        event.x_px = x;
+        event.y_px = y;
+        auto before = stateOf(s);
+        auto result = pointer(s, event);
+        assert(!result.effects && !result.changed && stateOf(s).revision == before.revision);
+        assert(stateOf(s).has_selection == before.has_selection);
+    };
+    assert(write(s, "!") == PT_OK && pointer(s, press).effects & PT_POINTER_CAPTURE);
+    pointer(s, {.x_px = 1e4, .y_px = 1e4, .action = PT_POINTER_MOVE});
+    pointer(s, {.action = PT_POINTER_RELEASE});
+    assert(selected(s) == "second\nthird\nfourth\nfifth!");
+    reject(-0.01, 0);
+    reject(0, -0.01);
+    reject(10. * w, 0);
+    reject(0, 4. * h);
+    assert(write(s, "\x1b[?2026h") == PT_OK);
+    reject(0, 0);
+    assert(write(s, "\x1b[?2026l") == PT_OK);
+    pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = 120, .wheel_lines = 1});
+    reject(0, 0);
+    press.presented_scroll_offset = 0;
+    assert(write(s, "\r\nsixth") == PT_OK && stateOf(s).mapping_epoch == shown.mapping_epoch);
+    assert(pointer(s, press).effects & PT_POINTER_CAPTURE);
+    pointer(s, {.x_px = 5. * w - 0.01, .y_px = 0, .action = PT_POINTER_MOVE});
+    assert(selected(s) == "first"); // VIEWPORT, not ACTIVE.
+    reject(-1, 0);
+    assert(!pointer(s, {.action = PT_POINTER_SYNC}).effects && selected(s) == "first");
+    assert(pointer(s, press).effects & PT_POINTER_CAPTURE);
+    vp.width_px++;
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(!pointer(s, {.action = PT_POINTER_SYNC}).effects && stateOf(s).mapping_epoch != shown.mapping_epoch);
+    reject(0, 0);
+    press.mapping_epoch = stateOf(s).mapping_epoch;
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    assert(pointer(s, press).effects & PT_POINTER_CAPTURE);
+    assert(write(s, "\x1b[?1049h") == PT_OK && stateOf(s).mapping_epoch != press.mapping_epoch);
+    assert(!pointer(s, {.action = PT_POINTER_SYNC}).effects);
+    pt_changed_flags flags;
+    auto alt = stateOf(s);
+    assert(pt_surface_reset(s, &flags) == PT_OK && stateOf(s).mapping_epoch != alt.mapping_epoch);
+    auto primary = stateOf(s);
+    assert(write(s, "\x1b" "cNEW") == PT_OK && stateOf(s).mapping_epoch != primary.mapping_epoch);
+    press = {.action = PT_POINTER_PRESS, .mapping_epoch = primary.mapping_epoch};
+    reject(0, 0);
+    press.mapping_epoch = 0;
+    assert(pointer(s, press).effects & PT_POINTER_CAPTURE);
+    auto epoch = stateOf(s).mapping_epoch;
+    assert(write(s, "\x1b[?1049hALT\x1b[?1049l") == PT_OK);
+    assert(stateOf(s).mapping_epoch != epoch && !pointer(s, {.action = PT_POINTER_SYNC}).effects);
+    assert(pt_surface_resize(s, 5, 5, 0, 12, &flags) == PT_OK);
+    reject(0, 0);
+    assert(pt_surface_resize(s, 5, 5, 12, 0, &flags) == PT_OK);
+    reject(0, 0);
+    pt_surface_destroy(&s);
+}
+
+static pt_surface* dragHistory()
+{
+    auto s = openSurface();
+    pt_changed_flags flags;
+    assert(pt_surface_resize(s, 8, 4, 10, 20, &flags) == PT_OK);
+    assert(write(s, "0\r\n1\r\n2\r\n3\r\n4\r\n5") == PT_OK);
+    return s;
+}
+
+static void wheelDuringDrag()
+{
+    auto s = dragHistory();
+    pointer(s, {.x_px = 1, .y_px = 10, .action = PT_POINTER_PRESS});
+    pointer(s, {.x_px = 9, .y_px = 70, .action = PT_POINTER_MOVE});
+    assert(selected(s) == "2\n3\n4\n5");
+    auto before = stateOf(s);
+    auto result = pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = 120, .wheel_lines = 1});
+    assert(result.effects == (PT_POINTER_CAPTURE | PT_POINTER_HANDLED));
+    assert(result.changed == (PT_CHANGED_SCROLLBAR | PT_CHANGED_SELECTION | PT_CHANGED_FRAME | PT_CHANGED_STATE));
+    assert(stateOf(s).revision == before.revision + 1 && selected(s) == "2\n3\n4");
+    pt_surface_destroy(&s);
+}
+
+static void dragAutoscroll()
+{
+    uint32_t expectedEdge{}, expectedOutside{}, expectedCap{};
+    for (float scale : {1.f, 1.25f, 1.5f, 2.f}) for (bool partial : {false, true}) {
+        auto s = openSurface();
+        pt_viewport vp{400, 300, 1, scale};
+        assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+        auto ch = stateOf(s).cell_height_px;
+        vp.height_px = ch * 6 + (partial ? ch - 1 : 0);
+        assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+        assert(write(s, numberedHistory()) == PT_OK);
+        auto bottom = stateOf(s).scroll_offset;
+        pt_changed_flags flags;
+        assert(pt_surface_scroll_by(s, -2, &flags) == PT_OK);
+        const double edge = vp.height_px - 1.;
+        auto drag = [&](double y, uint32_t action = PT_POINTER_MOVE) {
+            return pointer(s, {.x_px = 75, .y_px = y, .action = action});
+        };
+        pointer(s, {.x_px = 1, .y_px = 2. * ch, .action = PT_POINTER_PRESS});
+        auto inside = drag(edge - scale);
+        auto interval = drag(edge).autoscroll_interval_ms;
+        assert(inside.autoscroll_interval_ms == interval && interval > 0 && interval <= 250);
+        assert(pointer(s, {.action = PT_POINTER_SYNC}).autoscroll_interval_ms == interval);
+        auto before = stateOf(s);
+        auto tick = drag(edge, PT_POINTER_AUTOSCROLL_TICK);
+        assert((tick.changed & PT_CHANGED_SCROLLBAR) && (tick.changed & PT_CHANGED_SELECTION));
+        assert(stateOf(s).revision == before.revision + 1 && stateOf(s).scroll_offset == bottom - 1);
+        auto outside = drag(vp.height_px + 16. * scale).autoscroll_interval_ms;
+        auto cap = drag(vp.height_px + 1000. * scale).autoscroll_interval_ms;
+        assert(interval > outside && outside > cap && cap && cap == drag(1e6).autoscroll_interval_ms);
+        if (expectedEdge) assert(interval == expectedEdge && outside == expectedOutside && cap == expectedCap);
+        expectedEdge = interval;
+        expectedOutside = outside;
+        expectedCap = cap;
+        auto reentry = drag(edge / 2, PT_POINTER_AUTOSCROLL_TICK);
+        assert(!reentry.autoscroll_interval_ms && stateOf(s).scroll_offset == bottom - 1);
+        assert(drag(0).autoscroll_interval_ms && !drag(edge / 2).autoscroll_interval_ms);
+        assert(!drag(edge / 2, PT_POINTER_AUTOSCROLL_TICK).changed);
+        assert(drag(edge).autoscroll_interval_ms);
+        assert(!drag(edge, PT_POINTER_AUTOSCROLL_TICK).autoscroll_interval_ms && stateOf(s).viewport_active);
+        assert(drag(1.5 * scale).autoscroll_interval_ms == interval);
+        assert(drag(-16. * scale).autoscroll_interval_ms == outside);
+        assert(drag(0, PT_POINTER_AUTOSCROLL_TICK).autoscroll_interval_ms && stateOf(s).scroll_offset == bottom - 1);
+        assert(!drag(0, PT_POINTER_RELEASE).autoscroll_interval_ms);
+        assert(!drag(0, PT_POINTER_AUTOSCROLL_TICK).changed);
+        pt_surface_destroy(&s);
+    }
+}
+
+static void wheelLimits()
+{
+    auto s = dragHistory();
+    auto wheel = [&](int delta) {
+        return pointer(s, {.action = PT_POINTER_WHEEL, .wheel_delta = delta, .wheel_lines = 1});
+    };
+    // Use a tick to restore room without explicitly repositioning or reversing the wheel.
+    assert(wheel(300).changed && !stateOf(s).scroll_offset);
+    pointer(s, {.x_px = 1, .y_px = 40, .action = PT_POINTER_PRESS});
+    auto tickThenWheel = [&](double y, int delta) {
+        pointer(s, {.x_px = 19, .y_px = y, .action = PT_POINTER_MOVE});
+        pointer(s, {.x_px = 19, .y_px = y, .action = PT_POINTER_AUTOSCROLL_TICK});
+        assert(stateOf(s).scroll_offset == 1 && !wheel(delta).changed);
+    };
+    tickThenWheel(79, 60);
+    assert(wheel(-180).changed && stateOf(s).viewport_active);
+    tickThenWheel(0, -60);
+    pt_surface_destroy(&s);
+}
+
+static void autoscrollReconciliation()
+{
+    auto s = dragHistory();
+    pt_changed_flags flags;
+    pointer(s, {.x_px = 11, .y_px = 30, .action = PT_POINTER_PRESS, .mods = PT_ALT});
+    auto move = pointer(s, {.x_px = 11, .action = PT_POINTER_MOVE});
+    assert(move.autoscroll_interval_ms && !move.changed && !stateOf(s).has_selection);
+    auto before = stateOf(s);
+    pt_pointer_event tick{.x_px = 11, .action = PT_POINTER_AUTOSCROLL_TICK};
+    auto first = pointer(s, tick);
+    assert(first.changed == (PT_CHANGED_FRAME | PT_CHANGED_STATE | PT_CHANGED_SCROLLBAR));
+    assert(stateOf(s).revision == before.revision + 1 && stateOf(s).scroll_offset == 1);
+    assert(!pointer(s, tick).autoscroll_interval_ms && stateOf(s).scroll_offset == 0);
+    assert(!pointer(s, tick).changed);
+    assert(pt_surface_scroll_by(s, 1, &flags) == PT_OK);
+    assert(pointer(s, {.action = PT_POINTER_SYNC}).autoscroll_interval_ms);
+    assert(!pointer(s, {.action = PT_POINTER_CANCEL}).effects && !pointer(s, tick).changed);
+    assert(pt_surface_scroll_to(s, 0, &flags) == PT_OK);
+    pointer(s, {.x_px = 1, .action = PT_POINTER_PRESS});
+    assert(pointer(s, {.x_px = 35, .y_px = 79, .action = PT_POINTER_MOVE}).autoscroll_interval_ms);
+    pt_appearance limited{.scrollback_rows = 100};
+    assert(pt_surface_set_appearance(s, &limited, nullptr) == PT_OK);
+    assert(stateOf(s).mapping_epoch == before.mapping_epoch);
+    assert(write(s, numberedHistory(), nullptr, nullptr, 0, &flags) == PT_OK);
+    assert((flags & PT_CHANGED_STATE) && stateOf(s).mapping_epoch != before.mapping_epoch);
+    assert(!pointer(s, {.action = PT_POINTER_SYNC}).effects && !pointer(s, tick).changed);
+    pt_surface_destroy(&s);
+}
+
+static void pointerContracts()
+{
+    auto s = openSurface();
+    auto before = stateOf(s);
+    auto reject = [&](pt_pointer_event event) {
+        pt_pointer_result result{1, 2, 3, 4};
+        assert(pt_surface_pointer(s, &event, &result) == PT_INVALID_ARG);
+        assert(!result.changed && !result.effects && !result.mapping_epoch && !result.autoscroll_interval_ms);
+    };
+    reject({});
+    reject({.action = 8});
+    reject({.x_px = NAN, .action = PT_POINTER_PRESS});
+    reject({.y_px = INFINITY, .action = PT_POINTER_MOVE});
+    reject({.action = PT_POINTER_PRESS, .mods = 1024});
+    reject({.action = PT_POINTER_PRESS, .flags = 2});
+    reject({.action = PT_POINTER_PRESS, .wheel_delta = 1});
+    reject({.presented_scroll_offset = 1, .action = PT_POINTER_PRESS});
+    reject({.time_ns = 1, .action = PT_POINTER_WHEEL});
+    reject({.action = PT_POINTER_SYNC, .flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET});
+    pt_pointer_event press{.action = PT_POINTER_PRESS};
+    pt_pointer_result result{1, 2, 3, 4};
+    assert(pt_surface_pointer(nullptr, &press, &result) == PT_INVALID_ARG && !result.changed);
+    assert(pt_surface_pointer(s, nullptr, &result) == PT_INVALID_ARG);
+    assert(pt_surface_pointer(s, &press, nullptr) == PT_INVALID_ARG);
+    size_t length = 1;
+    assert(pt_surface_read_selection_utf8(s, nullptr, 1, &length) == PT_INVALID_ARG && !length);
+    assert(pt_surface_read_selection_utf8(s, nullptr, 0, nullptr) == PT_INVALID_ARG);
+    pt_changed_flags flags = 1;
+    assert(pt_surface_scroll_by(nullptr, 1, &flags) == PT_INVALID_ARG && !flags);
+    assert(pt_surface_scroll_by(s, 1, nullptr) == PT_INVALID_ARG);
+    assert(pt_surface_clear_selection(s, nullptr) == PT_INVALID_ARG);
+    flags = 1;
+    assert(pt_surface_clear_selection(nullptr, &flags) == PT_INVALID_ARG && !flags);
+    assert(stateOf(s).revision == before.revision && write(s, "still live") == PT_OK);
+    pt_surface_destroy(&s);
+}
+
+static void interactionPhases()
+{
+    pt_surface* s;
+    auto blocked = [&](pt_status expected = PT_INVALID_STATE) {
+        auto before = stateOf(s);
+        for (auto action : {PT_POINTER_PRESS, PT_POINTER_MOVE, PT_POINTER_RELEASE, PT_POINTER_WHEEL,
+                            PT_POINTER_AUTOSCROLL_TICK, PT_POINTER_CANCEL, PT_POINTER_SYNC}) {
+            pt_pointer_event event{.action = uint32_t(action)};
+            pt_pointer_result result{1, 2, 3, 4};
+            bool safe = expected != PT_FAULTED && (action == PT_POINTER_CANCEL || action == PT_POINTER_SYNC);
+            assert(pt_surface_pointer(s, &event, &result) == (safe ? PT_OK : expected));
+            assert(!result.changed && !result.effects && !result.autoscroll_interval_ms);
+            assert(result.mapping_epoch == (safe ? before.mapping_epoch : 0));
+        }
+        size_t length = 1;
+        pt_changed_flags flags = 1;
+        assert(pt_surface_read_selection_utf8(s, nullptr, 0, &length) == expected && !length);
+        assert(pt_surface_scroll_by(s, 1, &flags) == expected && !flags);
+        flags = 1;
+        assert(pt_surface_clear_selection(s, &flags) == expected && !flags);
+        assert(stateOf(s).revision == before.revision);
+    };
+    assert(pt_surface_create(nullptr, &s) == PT_OK);
+    blocked();
+    assert(pt_surface_begin(s, PT_SOURCE_VT_REPAINT, nullptr) == PT_OK);
+    blocked();
+    assert(pt_surface_end(s, PT_END_EOF, nullptr) == PT_OK);
+    blocked();
+    pt_surface_destroy(&s);
+    Snapshot snapshot("data");
+    s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    blocked();
+    assert(write(s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK && stateOf(s).phase == PT_PHASE_READY);
+    blocked();
+    assert(pt_surface_end(s, PT_END_CANCEL, nullptr) == PT_OK);
+    blocked();
+    pt_surface_destroy(&s);
+    s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(pt_surface_end(s, PT_END_EOF, nullptr) == PT_FAULTED);
+    blocked(PT_FAULTED);
+    pt_surface_destroy(&s);
+    s = openSurface();
+    assert(write(s, numberedHistory()) == PT_OK && pt_surface_end(s, PT_END_EOF, nullptr) == PT_OK);
+    pt_changed_flags flags;
+    assert(pt_surface_scroll_by(s, INT64_MIN, &flags) == PT_OK && flags);
+    pointer(s, {.action = PT_POINTER_PRESS});
+    pointer(s, {.x_px = 4. * stateOf(s).cell_width_px - .1, .action = PT_POINTER_MOVE});
+    assert(selected(s) == "0001" && pt_surface_clear_selection(s, &flags) == PT_OK && flags);
     pt_surface_destroy(&s);
 }
 
@@ -1239,6 +1690,18 @@ int wmain()
     kittyStorage();
     kittySnapshotContinuation();
     gridAndModes();
+    relativeScroll();
+    wheelScroll();
+    linearSelection();
+    repeatClicks();
+    rectangles();
+    pressGuards();
+    wheelDuringDrag();
+    wheelLimits();
+    dragAutoscroll();
+    autoscrollReconciliation();
+    pointerContracts();
+    interactionPhases();
     scrollback();
     validateAppearance();
     invalidInput();

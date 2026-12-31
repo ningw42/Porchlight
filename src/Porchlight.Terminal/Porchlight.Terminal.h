@@ -35,7 +35,9 @@ typedef struct pt_appearance {
     pt_rgb background;
     uint8_t _reserved2;
     pt_rgb cursor;
-    uint8_t _reserved3[5];
+    uint8_t custom_selection; // 0 selects the default highlight, independent of custom_colors.
+    pt_rgb selection;
+    uint8_t _reserved3;
 } pt_appearance;
 
 typedef struct pt_config {
@@ -58,10 +60,10 @@ typedef struct pt_state {
     uint16_t cols, rows, cursor_col, cursor_row;
     uint8_t cursor_visible, cursor_pending_wrap, active_screen, render_hold;
     uint8_t viewport_active; // Following live output, not scrolled into history.
-    uint8_t measured, font_fallback, _reserved0;
+    uint8_t measured, font_fallback, has_selection;
     uint32_t kitty_keyboard_flags, input_modes;
     uint32_t cell_width_px, cell_height_px;
-    uint32_t phase, _reserved1;
+    uint32_t phase, mapping_epoch;
     uint64_t total_rows, scroll_offset, visible_rows, revision, snapshot_bytes, restored_primary_rows;
 } pt_state;
 
@@ -77,7 +79,8 @@ enum {
     PT_CHANGED_FRAME = 1, PT_CHANGED_CURSOR = 2, PT_CHANGED_GRID_SIZE = 4,
     PT_CHANGED_SCROLLBAR = 8, PT_CHANGED_MODES = 16,
     PT_CHANGED_EVENTS = 32, PT_CHANGED_CLIPBOARD_WRITE = 64,
-    PT_CHANGED_CELL_SIZE = 128, PT_CHANGED_STATE = 256, PT_CHANGED_STREAM = 512
+    PT_CHANGED_CELL_SIZE = 128, PT_CHANGED_STATE = 256, PT_CHANGED_STREAM = 512,
+    PT_CHANGED_SELECTION = 1024
 };
 
 typedef struct pt_layout_result {
@@ -121,6 +124,41 @@ PT_API pt_status __cdecl pt_surface_set_viewport(pt_surface* surface, const pt_v
 PT_API pt_status __cdecl pt_surface_set_appearance(pt_surface* surface, const pt_appearance* appearance, pt_layout_result* out);
 // first_row is an absolute history offset; UINT64_MAX follows live output.
 PT_API pt_status __cdecl pt_surface_scroll_to(pt_surface* surface, uint64_t first_row, pt_changed_flags* changed);
+// Positive deltas scroll down. Reaching the bottom resumes following live output.
+PT_API pt_status __cdecl pt_surface_scroll_by(pt_surface* surface, int64_t delta_rows, pt_changed_flags* changed);
+
+enum {
+    PT_POINTER_PRESS = 1, PT_POINTER_MOVE = 2, PT_POINTER_RELEASE = 3, PT_POINTER_WHEEL = 4,
+    PT_POINTER_AUTOSCROLL_TICK = 5, PT_POINTER_CANCEL = 6, PT_POINTER_SYNC = 7
+};
+enum { PT_POINTER_FLAG_CHECK_SCROLL_OFFSET = 1 };
+enum { PT_POINTER_HANDLED = 1, PT_POINTER_CAPTURE = 2, PT_POINTER_AUTOSCROLL = 4 };
+#define PT_WHEEL_PAGE UINT32_MAX
+
+// Signed physical surface pixels. Zero unused action-specific fields.
+typedef struct pt_pointer_event {
+    double x_px, y_px;
+    uint64_t time_ns, repeat_interval_ns; // PRESS: monotonic; 0 time disables repeats.
+    uint64_t presented_scroll_offset; // PRESS with CHECK_SCROLL_OFFSET.
+    uint32_t action, mapping_epoch; // 0 epoch accepts the current mapping.
+    int32_t wheel_delta; // WHEEL: +120 scrolls up one detent.
+    uint32_t wheel_lines; // 0 disables; PT_WHEEL_PAGE scrolls a visible page.
+    uint16_t repeat_width_px, repeat_height_px; // PRESS: full double-click rectangle.
+    uint16_t mods, flags;
+} pt_pointer_event;
+
+typedef struct pt_pointer_result {
+    pt_changed_flags changed;
+    uint32_t effects; // HANDLED for this event; CAPTURE and AUTOSCROLL are desired levels.
+    uint32_t mapping_epoch, autoscroll_interval_ms;
+} pt_pointer_result;
+
+PT_API pt_status __cdecl pt_surface_pointer(pt_surface* surface, const pt_pointer_event* event, pt_pointer_result* out);
+
+// Same exact byte count and sizing probe as read_row_utf8. No selection returns zero bytes.
+PT_API pt_status __cdecl pt_surface_read_selection_utf8(const pt_surface* surface,
+    uint8_t* out_buf, size_t cap, size_t* out_len);
+PT_API pt_status __cdecl pt_surface_clear_selection(pt_surface* surface, pt_changed_flags* changed);
 
 typedef struct pt_focus_result {
     pt_changed_flags changed;

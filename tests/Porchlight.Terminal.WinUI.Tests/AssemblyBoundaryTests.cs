@@ -105,7 +105,7 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void StreamDrawAndInputOrdinalsMatchAbiV4()
+    public void StreamDrawAndInputOrdinalsMatchAbiV5()
     {
         Assert.AreEqual(0u, (uint)TerminalStreamKind.Empty);
         Assert.AreEqual(1u, (uint)TerminalStreamKind.VtRepaint);
@@ -120,6 +120,13 @@ public class AssemblyBoundaryTests
         Assert.AreEqual(2u, DrawInspect);
         Assert.AreEqual(3u, (uint)FrameOutcome.Waiting);
         Assert.AreEqual(512u, (uint)ChangedFlags.Stream);
+        Assert.AreEqual(1024u, (uint)ChangedFlags.Selection);
+        PointerAction[] actions = [PointerAction.Press, PointerAction.Move, PointerAction.Release,
+            PointerAction.Wheel, PointerAction.AutoscrollTick, PointerAction.Cancel, PointerAction.Sync];
+        CollectionAssert.AreEqual(new uint[] { 1, 2, 3, 4, 5, 6, 7 }, actions.Select(x => (uint)x).ToArray());
+        CollectionAssert.AreEqual(new uint[] { 1, 1, 2, 4, uint.MaxValue }, new uint[] {
+            (uint)PointerFlags.CheckScrollOffset, (uint)PointerEffects.Handled, (uint)PointerEffects.Capture,
+            (uint)PointerEffects.Autoscroll, WheelPage });
         Assert.AreEqual(64u, (uint)TerminalInputModes.ModifyOtherKeys2);
         Assert.AreEqual(128u, (uint)TerminalInputModes.AutoRepeat);
         KeyFlags[] flags = [KeyFlags.Extended, KeyFlags.Composing, KeyFlags.HasUnicodeChar,
@@ -131,9 +138,9 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void NativeLayoutsMatchAbiV4()
+    public void NativeLayoutsMatchAbiV5()
     {
-        Assert.AreEqual(4u, AbiVersion());
+        Assert.AreEqual(5u, AbiVersion());
         static void Layout<T>(int size, params (string Field, int Offset)[] fields)
         {
             Assert.AreEqual(size, Marshal.SizeOf<T>(), typeof(T).Name);
@@ -147,7 +154,7 @@ public class AssemblyBoundaryTests
         Layout<Appearance>(56, ("FontFamilyUtf8", 0), ("FontFamilyLength", 8), ("Palette", 16), ("FontSizeDip", 24),
             ("ScrollbackRows", 28), ("FontWeight", 32), ("PaletteCount", 34), ("DefaultCursorStyle", 36),
             ("DisableScrollback", 37), ("CustomColors", 38), ("Reserved0", 39), ("Foreground", 40), ("Reserved1", 43),
-            ("Background", 44), ("Reserved2", 47), ("Cursor", 48), ("Reserved3", 51));
+            ("Background", 44), ("Reserved2", 47), ("Cursor", 48), ("CustomSelection", 51), ("Selection", 52), ("Reserved3", 55));
         Layout<Config>(16, ("Columns", 0), ("Rows", 4), ("Appearance", 8));
         Layout<LayoutResult>(8, ("Changed", 0), ("GraphicsHR", 4));
         Layout<KeyEvent>(40, ("Code", 0), ("Action", 4), ("UnshiftedCodepoint", 8), ("Modifiers", 12),
@@ -158,9 +165,13 @@ public class AssemblyBoundaryTests
         Layout<SnapshotInfo>(16, ("TotalLength", 0), ("ReadyLength", 8));
         Layout<Snapshot>(88, ("Columns", 0), ("Rows", 2), ("CursorColumn", 4), ("CursorRow", 6), ("Visible", 8),
             ("PendingWrap", 9), ("Screen", 10), ("RenderHold", 11), ("ViewportActive", 12), ("Measured", 13),
-            ("FontFallback", 14), ("Reserved0", 15), ("KittyFlags", 16), ("Modes", 20), ("CellWidth", 24),
-            ("CellHeight", 28), ("Phase", 32), ("Reserved1", 36), ("TotalRows", 40), ("ScrollOffset", 48),
+            ("FontFallback", 14), ("HasSelection", 15), ("KittyFlags", 16), ("Modes", 20), ("CellWidth", 24),
+            ("CellHeight", 28), ("Phase", 32), ("MappingEpoch", 36), ("TotalRows", 40), ("ScrollOffset", 48),
             ("VisibleRows", 56), ("Revision", 64), ("SnapshotBytes", 72), ("RestoredPrimaryRows", 80));
+        Layout<PointerEvent>(64, ("XPx", 0), ("YPx", 8), ("TimeNs", 16), ("RepeatIntervalNs", 24),
+            ("PresentedScrollOffset", 32), ("Action", 40), ("MappingEpoch", 44), ("WheelDelta", 48),
+            ("WheelLines", 52), ("RepeatWidthPx", 56), ("RepeatHeightPx", 58), ("Modifiers", 60), ("Flags", 62));
+        Layout<PointerResult>(16, ("Changed", 0), ("Effects", 4), ("MappingEpoch", 8), ("AutoscrollIntervalMs", 12));
         Layout<Viewport>(16);
         // Check the record's wire order without relying on compiler-generated field names.
         Viewport viewport = new(120, 80, 2, 1.5f);
@@ -170,6 +181,30 @@ public class AssemblyBoundaryTests
         Assert.AreEqual(2f, BitConverter.ToSingle(bytes[8..]));
         Assert.AreEqual(1.5f, BitConverter.ToSingle(bytes[12..]));
         Layout<Frame>(120, ("State", 0), ("Viewport", 88), ("BindSwapChain", 104), ("Outcome", 112), ("GraphicsHR", 116));
+    }
+
+    [TestMethod]
+    public void SelectionRoundTripsThroughTheNativeAbi()
+    {
+        using var surface = new SurfaceHandle(() => Assert.Fail("Stream faulted"), SetViewport, SetAppearance);
+        surface.Begin(TerminalStreamKind.Empty);
+        var appearance = new TerminalAppearance();
+        Assert.AreEqual(new TerminalRgb(38, 79, 120), appearance.Selection);
+        var black = appearance with { Selection = new(0, 0, 0) };
+        Assert.AreNotEqual(appearance, black);
+        Assert.IsTrue(surface.TrySetAppearance(black, out _));
+        surface.Write("héllo"u8, [], out _);
+        var before = surface.State;
+        Assert.AreNotEqual(0u, before.MappingEpoch);
+        Assert.IsFalse(before.HasSelection);
+        var press = surface.Pointer(new() { Action = PointerAction.Press, MappingEpoch = before.MappingEpoch });
+        Assert.AreEqual(PointerEffects.Handled | PointerEffects.Capture, press.Effects);
+        var drag = surface.Pointer(new() { Action = PointerAction.Move, XPx = 5 * before.CellSize.WidthPx - 0.1 });
+        Assert.IsTrue(drag.Changed.HasFlag(ChangedFlags.Selection));
+        Assert.IsTrue(surface.State.HasSelection);
+        Assert.AreEqual("héllo", surface.ReadSelectedText());
+        Assert.IsTrue(surface.ClearSelection().HasFlag(ChangedFlags.Selection));
+        Assert.AreEqual("", surface.ReadSelectedText());
     }
 
     [TestMethod]
