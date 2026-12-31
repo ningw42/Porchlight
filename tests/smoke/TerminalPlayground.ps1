@@ -47,7 +47,7 @@ function Wait-For([string]$description, [scriptblock]$probe, [int]$seconds = 10)
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($guardForeground) {
-        throw "Timed out waiting for $description. Phase: $((Find-Control 'Phase').Current.Name); first row: $((Find-Control 'FirstRow').Current.Name); $((Find-Control 'Traffic').Current.Name); $((Find-Control 'Progress').Current.Name)"
+        throw "Timed out waiting for $description. Phase: $((Find-Control 'Phase').Current.Name); first row: $((Find-Control 'FirstRow').Current.Name); $((Find-Control 'Traffic').Current.Name); $((Find-Control 'FocusTraffic').Current.Name); $((Find-Control 'Progress').Current.Name)"
     }
     throw "Timed out waiting for $description"
 }
@@ -484,7 +484,7 @@ function Wait-Probe([string]$marker, [string]$traffic = '') {
         (Find-Control 'FirstRow').Current.Name -ceq $marker -and
             (!$traffic -or (Find-Control 'Traffic').Current.Name -ceq $traffic)
     }
-    Write-Verbose "Probe: $marker · $((Find-Control 'Traffic').Current.Name)"
+    Write-Verbose "Probe: $marker · $((Find-Control 'Traffic').Current.Name) · $((Find-Control 'FocusTraffic').Current.Name)"
 }
 
 function Start-Probe([switch]$Descendant) {
@@ -541,6 +541,13 @@ function Assert-KeyboardProbe {
         if ($modes -notlike "*Win32Input*Kitty $flags ·*") { throw "Unexpected $mode modes: $modes" }
         Send-ProbeKey K 0x100 0x00250001
         Wait-Probe "$mode PRESS"
+        if ($mode -eq 'WIN32') {
+            # ConPTY can request focus reports before WinUI first focuses the view.
+            $initial = (Find-Control 'FocusTraffic').Current.Name
+            if ($initial -eq 'Focus 0') { $count = 0 }
+            elseif ($initial -eq 'Focus 3' -and $modes -like '*FocusReporting*') { $count = 3 }
+            else { throw "Unexpected initial focus traffic: $initial ($modes)" }
+        }
         Send-ProbeKey K 0x100 0x40250001 # previous-state bit: repeat
         Wait-Probe "$mode REPEAT"
         Send-ProbeKey K 0x101 0xC0250001L
@@ -550,7 +557,8 @@ function Assert-KeyboardProbe {
     Wait-Probe 'FOCUS READY'
     $traffic = (Find-Control 'Traffic').Current.Name
     if ($traffic -notmatch '^Keyboard [1-9]\d* · Paste 0 · Replies 0$') { throw "Unexpected traffic: $traffic" }
-    $count = 0
+    $focus = (Find-Control 'FocusTraffic').Current.Name
+    if ($focus -ne "Focus $count") { throw "Focus changed during keyboard probe: expected Focus $count, got $focus" }
     foreach ($step in @(@('ToggleHidden', 'HIDDEN', 'VISIBLE'), @('ToggleCover', 'COVERED', 'FOCUS DONE'))) {
         Invoke-Button $step[0]
         Wait-Probe $step[1] $traffic
