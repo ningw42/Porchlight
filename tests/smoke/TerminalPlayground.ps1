@@ -192,11 +192,13 @@ function Assert-Unicode {
             if (((Cell 4 1) -ne $background).Count) { return $false }
             # Both hearts request green on black. ClearType fringes cannot add red or blue.
             $vs15 = Cell 1 2
-            if (($vs15 -gt 0x004000).Count -eq 0 -or $vs15.Where({ $_ -band 0xff00ff }).Count -or
+            if ($vs15 -notcontains 0x000000 -or ($vs15 -gt 0x004000).Count -eq 0 -or
+                $vs15.Where({ $_ -band 0xff00ff }).Count -or
                 ((Cell 2 2) -ne $background).Count) { return $false }
             foreach ($col in 3, 4) {
                 $vs16 = Cell $col 2
-                if (!$vs16.Where({ $ink = [Drawing.Color]::FromArgb($_); $ink.R -gt $ink.G + 64 }).Count) { return $false }
+                if ($vs16 -notcontains 0x000000 -or
+                    !$vs16.Where({ $ink = [Drawing.Color]::FromArgb($_); $ink.R -gt $ink.G + 64 }).Count) { return $false }
             }
             # Both cursor halves must match explicit white fill and contrast glyph ink below.
             foreach ($col in 1, 2) {

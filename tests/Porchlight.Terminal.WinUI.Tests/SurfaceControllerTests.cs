@@ -136,13 +136,19 @@ public class SurfaceControllerTests
             Assert.IsTrue(UnicodeCell(10, 1).All(p => p == DefaultBackground));
 
             static System.Drawing.Color Rgb(uint pixel) => System.Drawing.Color.FromArgb(unchecked((int)pixel));
-            var vs15 = UnicodeCell(1, 2).Select(Rgb).ToArray();
-            Assert.IsTrue(vs15.Any(p => p.G > 64) && vs15.All(p => p.R == 0 && p.B == 0),
+            const uint black = 0xff000000;
+            var vs15 = UnicodeCell(1, 2);
+            Assert.Contains(black, vs15, "Missing VS15 background");
+            Assert.IsTrue(vs15.Any(p => Rgb(p).G > 64) && vs15.Select(Rgb).All(p => p.R == 0 && p.B == 0),
                 "VS15 must use only green foreground ink on black");
             Assert.IsTrue(UnicodeCell(2, 2).All(p => p == DefaultBackground));
             foreach (int col in new[] { 3, 4 })
-                Assert.IsTrue(UnicodeCell(col, 2).Select(Rgb).Any(p => p.R > p.G + 64),
+            {
+                var vs16 = UnicodeCell(col, 2);
+                Assert.Contains(black, vs16, $"Missing VS16 background in column {col}");
+                Assert.IsTrue(vs16.Select(Rgb).Any(p => p.R > p.G + 64),
                     $"Missing intrinsic red VS16 ink in column {col}");
+            }
             return state.CellSize;
         }
 
