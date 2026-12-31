@@ -20,7 +20,7 @@ Check a box only after the Playground builds, runs and passes that milestone’s
 - [ ] **5. Everyday terminal fidelity**
   - [x] **5.1 Unicode text rendering** (requires M2, M3) — Shape CJK, emoji and other grapheme clusters with font fallback while preserving Ghostty’s cell widths and positions. [Qualification](../../tests/TESTING.md#terminal-foundation) passed on native ARM64 and x64.
   - [x] **5.2 Keyboard and focus** (requires M4) — Handle Windows and Kitty keyboard modes, modifiers, key repeats and releases, and application-requested focus reports. [Qualification](../../tests/TESTING.md#terminal-foundation) passed on native ARM64 and x64.
-  - [ ] **5.3 Scrollback and selection** (requires M5.1) — Support wheel scrolling, cell hit testing, character, word and line selection across wrapped rows, and autoscroll while dragging.
+  - [ ] **5.3 Scrollback and selection** (requires M5.1) — Support wheel scrolling, cell hit testing, character, word and line selection across wrapped rows, and autoscroll while dragging. [Desktop and attended qualification](../../tests/TESTING.md#playground-desktop-regression) pending.
   - [ ] **5.4 Mouse reporting** (requires M5.3) — Report clicks, motion and wheel events in application mouse modes, including SGR encoding. Allow modifier overrides for local selection and scrolling.
   - [ ] **5.5 Clipboard and hyperlinks** (requires M5.3) — Copy selected text, paste, and route OSC 52 clipboard writes and OSC 8 link activation through host authorization.
   - [ ] **5.6 IME composition** (requires M5.1, M5.2) — Render pre-edit text, position the candidate window at the caret, and handle commit and cancellation without duplicate input.

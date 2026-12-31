@@ -219,6 +219,48 @@ function Assert-Unicode {
     Write-Host 'Unicode columns, VS15 foreground, VS16 color, clean neighbors, wide cursor and underline passed.'
 }
 
+function Assert-SelectionSample {
+    # Drive only fixture controls. Real pointer gestures require an attended run.
+    Invoke-Button 'SelectionSample'
+    $null = Wait-For 'read-only selection history at the measured wrap margin' {
+        if ((Find-Control 'GridSize').Current.Name -notmatch '^(\d+) × (\d+)$') { return }
+        $columns = [int]$Matches[1]
+        $first = (Find-Control 'FirstRow').Current.Name
+        $first -cmatch '^start -+ soft$' -and $first.Length -eq $columns -and
+            (Find-Control 'RowPreview').Current.Name -clike '0001  alpha  bravo*' -and
+            (Find-Control 'ScrollInfo').Current.Name -match '^Scroll 0 / [1-9]' -and (Get-PresentedRevision)
+    }
+    if ((Find-Control 'HasSelection').Current.Name -cne 'Selection: no') { throw 'New sample already selected.' }
+    foreach ($id in 'InspectSelection', 'ClearSelection', 'PasteSample') {
+        $control = Find-Control $id
+        if (!$control -or $control.Current.IsEnabled) { throw "Expected disabled $id on unselected read-only history." }
+    }
+    $full = Find-Control 'SelectionFullScreen'
+    if (!$full.Current.IsEnabled) { throw 'Fullscreen edge check unavailable.' }
+    Invoke-Button 'Release'
+    $null = Wait-For 'edge check blocked during synchronized output' {
+        (Find-Control 'ScreenModes').Current.Name -like '*Hold on' -and !$full.Current.IsEnabled
+    }
+    Invoke-Button 'Release'
+    $null = Wait-For 'edge check available after release' {
+        (Find-Control 'ScreenModes').Current.Name -like '*Hold off' -and $full.Current.IsEnabled -and (Get-PresentedRevision)
+    }
+    $range = (Find-Control 'TerminalScrollBar').GetCurrentPattern([RangeValuePattern]::Pattern)
+    Invoke-Button 'VerticalSmallIncrease'
+    $null = Wait-For 'continuation of softwrap on the next physical row' {
+        (Find-Control 'FirstRow').Current.Name -ceq 'wrap end' -and $range.Current.Value -eq 1 -and
+            (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 1 / *' -and (Get-PresentedRevision)
+    }
+    Invoke-Button 'ScrollBottom'
+    $null = Wait-For 'committed bottom of the 503-row selection specimen' {
+        if ((Find-Control 'ScrollInfo').Current.Name -notmatch '^Scroll (\d+) / \1 · (\d+) visible$') { return }
+        $offset = [int]$Matches[1]
+        $offset + [int]$Matches[2] -eq 503 -and $range.Current.Value -eq $offset -and
+            (Find-Control 'FirstRow').Current.Name -clike ('{0:D4}  alpha*' -f ($offset - 1)) -and (Get-PresentedRevision)
+    }
+    Write-Host 'Read-only selection specimen, wrapped word, selection controls and committed scroll range passed.'
+}
+
 function Assert-KittyFrame([Collections.Generic.List[int]]$markerInk, [string]$step, [int]$rgb) {
     $null = Wait-For "Kitty $step with both markers" {
         if ((Find-Control 'FirstRow').Current.Name -cne 'BEFORE' -or
@@ -492,6 +534,7 @@ function Start-Probe([switch]$Descendant) {
     $null = Wait-For 'probe startup' { (Find-Control 'FirstRow').Current.Name -like 'READY *' }
     $grid = (Find-Control 'GridSize').Current.Name
     Wait-Probe "READY $($grid.Replace(' × ', 'x'))" 'Keyboard 0 · Paste 0 · Replies 0'
+    if (Find-Control 'InspectSelection') { throw 'Selection inspection exposed on a live ConPTY view.' }
     if ((Find-Control 'Progress').Current.Name -ne "ConPTY $grid · 0 resizes" -or
         (Find-Control 'Release').Current.IsEnabled -or (Find-Control 'Alternate').Current.IsEnabled) {
         throw 'Unexpected initial resize or specimen injection enabled.'
@@ -617,6 +660,7 @@ function Assert-LocalShell {
     $null = Wait-For 'ended shell' {
         (Find-Control 'Phase').Current.Name -eq 'Ended' -and (Find-Control 'Progress').Current.Name -eq 'Exited 23'
     }
+    if (Find-Control 'InspectSelection') { throw 'Selection inspection exposed on an exited ConPTY view.' }
     Assert-Reaped $processes
     Invoke-Button 'ScrollTop'
     Wait-Probe '0001 history'
@@ -686,6 +730,7 @@ try {
     Assert-Snapshot $false
     Assert-Unicode
     Assert-Kitty
+    Assert-SelectionSample
     Assert-LocalShell
     Assert-KeyboardProbe
     $processes = Start-Probe -Descendant

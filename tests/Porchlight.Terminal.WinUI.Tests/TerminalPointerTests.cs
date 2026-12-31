@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Terminal.Playground;
 
 namespace Porchlight.Terminal.WinUI.Tests;
 
@@ -65,6 +66,15 @@ public class TerminalPointerTests
     private bool Press(SurfaceController view, PointerPosition point, bool alt = false)
         => view.PointerPressed(1, point, alt, () => { }, () => Capture(view));
 
+    private void Click(SurfaceController view, PointerPosition point)
+    {
+        platform.TimeNs += 100_000_000;
+        Assert.IsTrue(Press(view, point));
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(1, point, leftButtonPressed: false));
+        Assert.IsFalse(captured);
+    }
+
     [TestMethod]
     public void NormalReleasePreservesWordAndLineClicksAndSelectionPaintsOnlyOnCommit()
     {
@@ -74,17 +84,9 @@ public class TerminalPointerTests
         Draw();
         var original = display.Pixels;
         var point = new PointerPosition(2, 8);
-        void Click()
-        {
-            platform.TimeNs += 100_000_000;
-            Assert.IsTrue(Press(view, point));
-            Assert.IsTrue(captured);
-            Assert.IsTrue(view.PointerUpdated(1, point, leftButtonPressed: false));
-            Assert.IsFalse(captured);
-        }
-        Click();
+        Click(view, point);
         Assert.AreEqual("", view.ReadSelectedText());
-        Click();
+        Click(view, point);
         Assert.IsTrue(view.State.HasSelection);
         Assert.AreEqual("hello", view.ReadSelectedText());
         Assert.IsFalse(view.PresentedState!.Value.HasSelection);
@@ -92,7 +94,7 @@ public class TerminalPointerTests
         Draw();
         Assert.IsTrue(view.PresentedState!.Value.HasSelection);
         Assert.AreEqual(DefaultSelection, display.Pixels[0]);
-        Click();
+        Click(view, point);
         Assert.AreEqual("hello world", view.ReadSelectedText());
         view.ClearSelection();
         Assert.IsFalse(view.State.HasSelection);
@@ -100,6 +102,46 @@ public class TerminalPointerTests
         Assert.AreEqual(DefaultSelection, display.Pixels[0]);
         Draw();
         CollectionAssert.AreEqual(original, display.Pixels);
+    }
+
+    [TestMethod]
+    [DataRow(32, "start --------------------- soft")]
+    [DataRow(10, "start soft")]
+    public void PlaygroundSelectionSampleSplitsOneWordAcrossTheFirstTwoRows(int columns, string firstRow)
+    {
+        using var view = Create();
+        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
+        var cell = view.State.CellSize;
+        view.SetViewport(Panel with { WidthPx = (uint)columns * cell.WidthPx });
+        source.Write(Specimen.Selection(view.State.GridSize.Columns));
+        view.ScrollToTop();
+        Draw();
+        Assert.AreEqual(firstRow, view.ReadViewportRow(0));
+        Assert.AreEqual("wrap end", view.ReadViewportRow(1));
+        var point = new PointerPosition(cell.WidthPx / 2.0, cell.HeightPx * 1.5);
+        foreach (var expected in new[] { "", "softwrap", firstRow + "wrap end" })
+        {
+            Click(view, point);
+            Assert.AreEqual(expected, view.ReadSelectedText());
+        }
+    }
+
+    [TestMethod]
+    public void PlaygroundSelectionHistoryHasAlignedBoxColumnsAndAnEndMarker()
+    {
+        using var view = Create();
+        var sample = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Disabled));
+        sample.Binding.Write(Specimen.Selection(view.State.GridSize.Columns));
+        Draw();
+        var state = display.Last.State;
+        Assert.AreEqual(503UL, state.Scrollbar.TotalRows);
+        Assert.AreEqual("END", view.ReadViewportRow(state.GridSize.Rows - 1));
+        var (width, height) = state.CellSize;
+        Assert.IsTrue(Press(view, new(6 * width + 0.1, height / 2.0), alt: true));
+        var end = new PointerPosition(11 * width - 0.1, 2.5 * height);
+        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: false));
+        Assert.AreEqual("alpha\nalpha\nalpha", view.ReadSelectedText());
     }
 
     [TestMethod]

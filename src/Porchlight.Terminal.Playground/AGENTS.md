@@ -3,6 +3,7 @@
 ## Specimens
 
 - Feed Unicode as VT with grapheme clustering enabled. Let the text advance to the markers so width errors stay visible. Focus the view for solid block-cursor replay.
+- Read selection text only on demand from a known specimen. Never inspect ConPTY selections, even after exit; selection presence and clearing need no text.
 - Feed Kitty graphics as ordinary VT. Switch between distinct live views without replaying the upload: reusing one surface or re-sending the PNG would hide image isolation failures.
 
 ## Local shell ownership
@@ -15,5 +16,6 @@
 
 ## Transport and qualification
 
+- Split the selection word at the measured margin. Keep [edge qualification](../../tests/TESTING.md#attended-selection-checks) controls beside the full-height panel; the native surface alone chooses the activation band and speed.
 - Use one bounded FIFO with separate counts for keyboard, paste, replies and focus reports. Charge in-flight records until written; replaying a partial record can duplicate commands.
 - Assign the Job Object at process creation so descendants cannot escape during startup. Keep the [probe](../../tests/TESTING.md#terminal-foundation) independent of profiles, clipboard state and external shells.
