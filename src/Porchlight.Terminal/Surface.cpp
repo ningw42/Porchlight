@@ -119,23 +119,12 @@ namespace {
     }
 }
 
-GhosttyMods modifiers(uint16_t bits)
-{
-    if (bits & ~(PT_SHIFT | PT_CTRL | PT_ALT | PT_SUPER | PT_CAPS_LOCK | PT_NUM_LOCK |
-                 PT_RIGHT_SHIFT | PT_RIGHT_CTRL | PT_RIGHT_ALT | PT_RIGHT_SUPER)) throw PT_INVALID_ARG;
-    GhosttyMods mods = 0;
-    if (bits & PT_SHIFT) mods |= GHOSTTY_MODS_SHIFT;
-    if (bits & PT_CTRL) mods |= GHOSTTY_MODS_CTRL;
-    if (bits & PT_ALT) mods |= GHOSTTY_MODS_ALT;
-    if (bits & PT_SUPER) mods |= GHOSTTY_MODS_SUPER;
-    if (bits & PT_CAPS_LOCK) mods |= GHOSTTY_MODS_CAPS_LOCK;
-    if (bits & PT_NUM_LOCK) mods |= GHOSTTY_MODS_NUM_LOCK;
-    if (bits & PT_RIGHT_SHIFT) mods |= GHOSTTY_MODS_SHIFT_SIDE;
-    if (bits & PT_RIGHT_CTRL) mods |= GHOSTTY_MODS_CTRL_SIDE;
-    if (bits & PT_RIGHT_ALT) mods |= GHOSTTY_MODS_ALT_SIDE;
-    if (bits & PT_RIGHT_SUPER) mods |= GHOSTTY_MODS_SUPER_SIDE;
-    return mods;
-}
+// Both key and pointer events pass checked modifier masks directly to Ghostty.
+static_assert(PT_SHIFT == GHOSTTY_MODS_SHIFT && PT_CTRL == GHOSTTY_MODS_CTRL &&
+              PT_ALT == GHOSTTY_MODS_ALT && PT_SUPER == GHOSTTY_MODS_SUPER &&
+              PT_CAPS_LOCK == GHOSTTY_MODS_CAPS_LOCK && PT_NUM_LOCK == GHOSTTY_MODS_NUM_LOCK &&
+              PT_RIGHT_SHIFT == GHOSTTY_MODS_SHIFT_SIDE && PT_RIGHT_CTRL == GHOSTTY_MODS_CTRL_SIDE &&
+              PT_RIGHT_ALT == GHOSTTY_MODS_ALT_SIDE && PT_RIGHT_SUPER == GHOSTTY_MODS_SUPER_SIDE);
 
 enum class KeyProtocol { Legacy, Win32, ModifyOtherKeys, Kitty };
 
@@ -355,7 +344,6 @@ struct pt_surface {
         state.phase = phase;
         if (!eligible()) pointer.cancel(terminal);
         else if (phase == PT_PHASE_ENDED) pointer.cancelApplication();
-        else pointer.observe(terminal, true);
         auto flags = advance() | PT_CHANGED_STREAM;
         if (changed) *changed = flags;
     }
@@ -464,7 +452,6 @@ struct pt_surface {
         appearance.applyScrollback(terminal);
         ++layoutGeneration;
         state.phase = PT_PHASE_LIVE;
-        pointer.observe(terminal, true);
         state.snapshot_bytes = snapshot.offset;
     } catch (...) {
         faulted = true;
@@ -972,7 +959,7 @@ pt_status __cdecl pt_surface_scroll_to(pt_surface* s, uint64_t first_row, pt_cha
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
         if (!s->canUpdateTerminal()) throw PT_INVALID_STATE;
-        s->pointer.resetWheel();
+        s->pointer.resetLocalWheel();
         GhosttyTerminalScrollViewport scroll{};
         if (first_row == UINT64_MAX) scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
         else {
@@ -991,7 +978,7 @@ pt_status __cdecl pt_surface_scroll_by(pt_surface* s, int64_t delta, pt_changed_
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         s->requireEligible();
-        s->pointer.resetWheel();
+        s->pointer.resetLocalWheel();
         *changed = s->scrollBy(delta);
     });
 }
@@ -1001,7 +988,6 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
     if (out) memset(out, 0, offsetof(pt_pointer_result, bytes));
     if (!s || !event || !out || !PointerInteraction::validEvent(*event)) return PT_INVALID_ARG;
     return boundary([&] {
-        modifiers(event->mods);
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
         if (event->action != PT_POINTER_CANCEL && event->action != PT_POINTER_SYNC && event->action != PT_POINTER_EXIT)
@@ -1024,7 +1010,6 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
             *out = {};
             out->changed = s->publishInteraction();
             out->mapping_epoch = s->state.mapping_epoch;
-            if (status == PT_BUFFER_TOO_SMALL) throw PT_INTERNAL;
             throw;
         }
         s->pointer.levels(grid, *out);
@@ -1134,7 +1119,6 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
         if (!s->acceptsVt() && before.phase != PT_PHASE_ENDED) throw PT_INVALID_STATE;
         s->pointer.cancel(s->terminal);
         ghostty_terminal_reset(s->terminal);
-        s->pointer.observe(s->terminal, true);
         retired = std::move(s->pixels);
         images::configure(s->terminal);
         s->replies.clear();
@@ -1154,6 +1138,7 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         PT_KEY_FLAG_ALLOW_WIN32_INPUT | PT_KEY_FLAG_COMPOSED_TEXT | PT_KEY_FLAG_ALT_NUMPAD_CANDIDATE;
     if (!s || !key || (!out_buf && cap) || !out || (!key->utf8 && key->utf8_len) ||
         key->virtual_key > 0xff || key->scan_code > 0xff || (key->flags & ~knownFlags) ||
+        ((key->mods | key->consumed_mods) & ~knownModifiers) ||
         key->unshifted_codepoint > 0x10ffff || (key->unshifted_codepoint >= 0xd800 && key->unshifted_codepoint <= 0xdfff))
         return PT_INVALID_ARG;
     return boundary([&] {
@@ -1172,8 +1157,8 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         case PT_RELEASE: action = GHOSTTY_KEY_ACTION_RELEASE; break;
         default: throw PT_INVALID_ARG;
         }
-        auto mods = modifiers(key->mods);
-        auto consumed = modifiers(key->consumed_mods);
+        auto mods = GhosttyMods(key->mods);
+        auto consumed = GhosttyMods(key->consumed_mods);
         if (s->faulted) throw PT_FAULTED;
         if (!s->acceptsInput()) return;
 

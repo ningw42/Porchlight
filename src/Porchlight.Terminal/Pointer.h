@@ -8,8 +8,6 @@ extern "C" {
 #include <array>
 #include <span>
 
-GhosttyMods modifiers(uint16_t bits);
-
 namespace selection {
     bool current(GhosttyTerminal terminal, GhosttySelection& out);
     pt_changed_flags install(GhosttyTerminal terminal, const GhosttySelection* next);
@@ -64,8 +62,8 @@ struct MouseMode {
     bool drag{}, hover{};
     bool operator==(const MouseMode&) const = default;
     bool active() const { return press[0] != 0; }
-    bool legacy() const { return press[4] == 0x80; } // CSI M, button, raw column 96 (not UTF-8 C2 80).
-    bool x10() const;
+    bool legacyFormat() const { return press[4] == 0x80; } // CSI M, button, raw column 96 (not UTF-8 C2 80).
+    bool x10Tracking() const;
 };
 
 class MouseEncoder {
@@ -94,12 +92,18 @@ struct MouseChord {
     void update(MousePacket packet);
 };
 
-struct WheelCarry {
+class WheelCarry {
     uint32_t wheelLines{};
     int64_t localVertical{}, appVertical{}, appHorizontal{}, alternateVertical{};
 
+public:
     bool pending() const { return localVertical || appVertical || appHorizontal || alternateVertical; }
+    bool hasAlternate() const { return alternateVertical != 0; }
+    void clearAlternate() { alternateVertical = 0; }
     void clearApplication() { appVertical = appHorizontal = alternateVertical = 0; }
+    void resetLocal() { wheelLines = 0; localVertical = 0; }
+    int64_t appDetents(int32_t delta, bool horizontal);
+    int64_t alternateDetents(int32_t delta);
     void discardOutwardRemainder(const pt_state& state);
     int64_t localScroll(const pt_state& state, const pt_pointer_event& event, pt_pointer_result& result);
 };
@@ -112,17 +116,18 @@ class PointerInteraction {
     MouseChord chord;
     WheelCarry carry;
 
+    void sampleMode(GhosttyTerminal terminal);
     MousePacket prepare(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);
 
 public:
     static bool validEvent(const pt_pointer_event& event);
     void initialize();
-    void observe(GhosttyTerminal terminal, bool force = false);
+    void observe(GhosttyTerminal terminal);
     void cancelApplication();
     void destroy(GhosttyTerminal terminal) { local.destroy(terminal); }
     void cancel(GhosttyTerminal terminal);
     bool valid(GhosttyTerminal terminal) const { return local.valid(terminal); }
-    void resetWheel() { carry = {}; }
+    void resetLocalWheel() { carry.resetLocal(); }
     void discardOutwardRemainder(const pt_state& state) { carry.discardOutwardRemainder(state); }
     pt_changed_flags followScroll(const PointerGrid& grid) { return local.active() ? local.followScroll(grid) : 0; }
     int64_t wheel(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);

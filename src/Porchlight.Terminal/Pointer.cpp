@@ -233,6 +233,7 @@ bool PointerInteraction::validEvent(const pt_pointer_event& e)
     constexpr auto buttons = PT_BUTTON_LEFT | PT_BUTTON_MIDDLE | PT_BUTTON_RIGHT | PT_BUTTON_X1 | PT_BUTTON_X2;
     constexpr auto flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET | PT_POINTER_FLAG_ALLOW_REPORT | PT_POINTER_FLAG_HORIZONTAL;
     if (!std::isfinite(e.x_px) || !std::isfinite(e.y_px) || (e.buttons & ~buttons) || (e.flags & ~flags)) return false;
+    if (e.mods & ~knownModifiers) return false;
     if (e.presented_scroll_offset && !(e.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET)) return false;
     if (e.action != PT_POINTER_BEGIN && (e.time_ns || e.repeat_interval_ns || e.repeat_width_px || e.repeat_height_px))
         return false;
@@ -256,7 +257,7 @@ bool PointerGrid::canReport(const pt_pointer_event& event) const
     return (event.flags & PT_POINTER_FLAG_ALLOW_REPORT) && state.phase == PT_PHASE_LIVE && state.viewport_active;
 }
 
-bool MouseMode::x10() const
+bool MouseMode::x10Tracking() const
 {
     // Only mode 9 strips Ctrl: button 0 in SGR (including pixels), 32
     // in URxvt, or a literal space after CSI M in both byte formats.
@@ -338,7 +339,7 @@ void PointerInteraction::cancel(GhosttyTerminal terminal)
 {
     local.reset(terminal);
     cancelApplication();
-    resetWheel();
+    carry.resetLocal();
 }
 
 static bool alternateScroll(GhosttyTerminal terminal)
@@ -348,14 +349,19 @@ static bool alternateScroll(GhosttyTerminal terminal)
     return config.value;
 }
 
-void PointerInteraction::observe(GhosttyTerminal terminal, bool force)
+void PointerInteraction::observe(GhosttyTerminal terminal)
 {
-    if (!force && !chord.observed && !live.hasLastCell() && !carry.pending()) return;
-    if (carry.alternateVertical && !alternateScroll(terminal)) carry.alternateVertical = 0;
+    if (chord.observed || live.hasLastCell() || carry.pending()) sampleMode(terminal);
+}
+
+void PointerInteraction::sampleMode(GhosttyTerminal terminal)
+{
+    if (carry.hasAlternate() && !alternateScroll(terminal)) carry.clearAlternate();
     auto next = probe.probe(terminal);
     if (mode != next) {
         cancelApplication();
-        resetWheel();
+        // Only an idle local wheel can change routes under a mode switch.
+        if (!local.active()) carry.resetLocal();
         mode = next;
     }
 }
@@ -372,11 +378,11 @@ struct MousePacket {
     bool append(GhosttyMouseAction action, GhosttyMouseButton button)
     {
         if (!safe && action != GHOSTTY_MOUSE_ACTION_RELEASE) return false;
-        if (button >= GHOSTTY_MOUSE_BUTTON_EIGHT && (mode.legacy() || mode.x10())) return false;
+        if (button >= GHOSTTY_MOUSE_BUTTON_EIGHT && (mode.legacyFormat() || mode.x10Tracking())) return false;
         auto space = std::span(result.bytes).subspan(result.byte_count);
-        auto count = live.encode(action, button, event.buttons != 0, modifiers(event.mods), position, space);
+        auto count = live.encode(action, button, event.buttons != 0, GhosttyMods(event.mods), position, space);
         if (!count) return false;
-        if (mode.legacy() && std::ranges::any_of(space.first(count), [](uint8_t byte) { return byte > 0x7f; }))
+        if (mode.legacyFormat() && std::ranges::any_of(space.first(count), [](uint8_t byte) { return byte > 0x7f; }))
             throw PT_INTERNAL;
         result.byte_count += uint16_t(count);
         result.copies = 1;
@@ -390,7 +396,7 @@ MousePacket PointerInteraction::prepare(const PointerGrid& grid, const pt_pointe
     if (!state.cell_width_px || !state.cell_height_px) throw PT_INTERNAL;
     live.sync(grid.terminal, {sizeof(GhosttyMouseEncoderSize), grid.width, grid.height, state.cell_width_px, state.cell_height_px});
     result.effects = PT_POINTER_HANDLED;
-    if (!mode.legacy()) return {live, mode, event, result, {float(event.x_px), float(event.y_px)}, true};
+    if (!mode.legacyFormat()) return {live, mode, event, result, {float(event.x_px), float(event.y_px)}, true};
 
     // ConPTY decodes input as UTF-8. Clamp each axis in double precision,
     // then use cell centers so 759.99999 cannot round up to column 96.
@@ -432,7 +438,7 @@ void MouseChord::update(MousePacket packet)
 void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
 {
     if (event.action == PT_POINTER_BEGIN || event.action == PT_POINTER_UPDATE || event.action == PT_POINTER_HOVER)
-        observe(grid.terminal, true);
+        sampleMode(grid.terminal);
     const bool app = grid.canReport(event) && mode.active() && !(event.mods & PT_SHIFT);
     switch (event.action) {
     case PT_POINTER_CANCEL:
@@ -501,9 +507,25 @@ namespace {
     }
 }
 
+int64_t WheelCarry::appDetents(int32_t delta, bool horizontal)
+{
+    const auto steps = detents(horizontal ? appHorizontal : appVertical, delta);
+    resetLocal();
+    clearAlternate();
+    return steps;
+}
+
+int64_t WheelCarry::alternateDetents(int32_t delta)
+{
+    const auto steps = detents(alternateVertical, delta);
+    resetLocal();
+    appVertical = appHorizontal = 0;
+    return steps;
+}
+
 int64_t PointerInteraction::wheel(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
 {
-    observe(grid.terminal, true);
+    sampleMode(grid.terminal);
     const auto& state = grid.state;
     const bool horizontal = event.flags & PT_POINTER_FLAG_HORIZONTAL;
     const bool zoom = (event.mods & (PT_CTRL | PT_SHIFT)) == PT_CTRL;
@@ -513,17 +535,24 @@ int64_t PointerInteraction::wheel(const PointerGrid& grid, const pt_pointer_even
     }
     const bool app = !local.active() && grid.canReport(event) && (chord.observed || !(event.mods & PT_SHIFT));
     if (app && mode.active()) {
-        if (!grid.targeted(event)) return 0;
-        if (mode.x10()) {
+        if (mode.x10Tracking()) {
             if (!zoom) {
-                resetWheel();
+                carry.resetLocal();
                 result.effects = PT_POINTER_HANDLED;
             }
             return 0;
         }
-        const auto steps = detents(horizontal ? carry.appHorizontal : carry.appVertical, event.wheel_delta);
-        carry.localVertical = carry.alternateVertical = 0;
+        if (!grid.targeted(event)) return 0;
+        // Validate the burst before touching the result or last safe cell.
+        // Filtered legacy samples neither contribute to nor consume a detent.
+        auto next = carry;
+        const auto steps = next.appDetents(event.wheel_delta, horizontal);
         auto packet = prepare(grid, event, result);
+        if (!packet.safe) {
+            carry.resetLocal(); // The route changed even though no app units were accepted.
+            return 0;
+        }
+        carry = next;
         if (!steps) return 0;
         auto button = horizontal ? (steps > 0 ? GHOSTTY_MOUSE_BUTTON_SEVEN : GHOSTTY_MOUSE_BUTTON_SIX) :
                                    (steps > 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE);
@@ -532,8 +561,7 @@ int64_t PointerInteraction::wheel(const PointerGrid& grid, const pt_pointer_even
     }
     if ((!local.active() && zoom) || horizontal) return 0;
     if (app && state.active_screen == PT_ALTERNATE && alternateScroll(grid.terminal)) {
-        const auto steps = detents(carry.alternateVertical, event.wheel_delta);
-        carry.localVertical = carry.appVertical = carry.appHorizontal = 0;
+        const auto steps = carry.alternateDetents(event.wheel_delta);
         result.effects = PT_POINTER_HANDLED;
         if (steps) {
             result.bytes[0] = 0x1b;

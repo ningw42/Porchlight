@@ -1381,6 +1381,28 @@ static void appWheel()
     pt_surface_destroy(&s);
 }
 
+static void legacyWheelCarry()
+{
+    auto s = mouseSurface("\x1b[?1003h");
+    packet(turn(s, 60, 0, false, 760), ""); // Column 96 cannot contribute to the next report.
+    packet(turn(s, 60), "");
+    packet(turn(s, 60, 0, false, 760), ""); // Nor can it consume the existing half-detent.
+    rejectPointer(s, {.x_px = 760, .action = PT_POINTER_WHEEL, .wheel_delta = 512 * 120 + 60,
+        .flags = PT_POINTER_FLAG_ALLOW_REPORT});
+    packet(turn(s, 60), "\x1b[M\x60!!");
+    packet(turn(s, 180, 0, true, 4, 1520), ""); // Row 96, horizontal axis.
+    packet(turn(s, 60, 0, true), "");
+    packet(turn(s, -60, 0, true, 4, 1520), "");
+    packet(turn(s, 60, 0, true), "\x1b[Mc!!");
+
+    assert(write(s, "\x1b[120;1H\r\n") == PT_OK && stateOf(s).scroll_offset);
+    packet(turn(s, 60, PT_SHIFT), "");
+    packet(turn(s, 60, 0, false, 760), ""); // Still an app route: discard incompatible local carry.
+    packet(turn(s, 60, PT_SHIFT), "");
+    assert(stateOf(s).viewport_active);
+    pt_surface_destroy(&s);
+}
+
 static void alternateWheel()
 {
     auto s = mouseSurface("\x1b[?1049;1007;9001h\x1b[?1lalt");
@@ -1418,6 +1440,60 @@ static void alternateWheel()
     pt_surface_destroy(&s);
 }
 
+static void scrollRequestCarry()
+{
+    auto s = dragHistory();
+    pt_changed_flags changed;
+    auto atBottom = [&] {
+        assert(pt_surface_scroll_to(s, UINT64_MAX, &changed) == PT_OK && !changed);
+        assert(pt_surface_scroll_by(s, 1, &changed) == PT_OK && !changed);
+    };
+    assert(write(s, "\x1b[?1002;1006h") == PT_OK);
+    packet(turn(s, 60), "");
+    packet(turn(s, -60, 0, true), "");
+    atBottom();
+    packet(turn(s, 60), "\x1b[<64;1;1M");
+    packet(turn(s, -60, 0, true), "\x1b[<66;1;1M");
+    packet(turn(s, 60), "");
+    assert(pt_surface_scroll_by(s, -1, &changed) == PT_OK && !stateOf(s).viewport_active);
+    assert(pt_surface_scroll_to(s, UINT64_MAX, &changed) == PT_OK && stateOf(s).viewport_active);
+    packet(turn(s, 60), ""); // Entering history really did invalidate the app carry.
+    assert(write(s, "\x1b[?1002l\x1b[?1049;1007h\x1b[?1l") == PT_OK);
+    packet(turn(s, 60), "");
+    atBottom();
+    packet(turn(s, 60), "\x1b[A");
+    pt_surface_destroy(&s);
+}
+
+static void x10WheelFiltering()
+{
+    auto s = dragHistory();
+    auto bottom = stateOf(s).scroll_offset;
+    assert(write(s, "\x1b[?9;1006h") == PT_OK);
+    packet(turn(s, 60, PT_SHIFT), "");
+    packet(turn(s, 120, 0, false, -1), ""); // Filter even in the dead zone; discard local carry.
+    packet(turn(s, 60, PT_SHIFT), "");
+    assert(stateOf(s).scroll_offset == bottom);
+    packet(mouse(s, PT_POINTER_BEGIN, PT_BUTTON_LEFT, 1, 10), "\x1b[<0;1;1M", captured);
+    packet(turn(s, 120, 0, false, -1), "", captured);
+    assert(write(s, "\x1b[?2026h") == PT_OK && stateOf(s).render_hold);
+    packet(turn(s, 120), "", captured);
+    assert(write(s, "\x1b[?2026l") == PT_OK);
+    packet(mouse(s, PT_POINTER_UPDATE, 0, 1, 10), "");
+
+    packet(turn(s, 60, PT_SHIFT), "");
+    assert(stateOf(s).scroll_offset == bottom);
+    packet(mouse(s, PT_POINTER_BEGIN, PT_BUTTON_LEFT, 1, 10), "\x1b[<0;1;1M", captured);
+    packet(turn(s, 120, PT_CTRL, false, -1), "", PT_POINTER_CAPTURE);
+    assert(write(s, "\x1b[?2026h") == PT_OK);
+    packet(turn(s, 120, PT_CTRL), "", PT_POINTER_CAPTURE);
+    assert(write(s, "\x1b[?2026l") == PT_OK);
+    packet(mouse(s, PT_POINTER_UPDATE, 0, 1, 10), "");
+    packet(turn(s, 60, PT_SHIFT), ""); // Ctrl+wheel left the local half-detent alone.
+    assert(stateOf(s).scroll_offset == bottom - 1);
+    pt_surface_destroy(&s);
+}
+
 static void wheelOwnership()
 {
     auto s = dragHistory();
@@ -1447,9 +1523,12 @@ static void wheelOwnership()
         .mods = PT_CTRL, .flags = PT_POINTER_FLAG_ALLOW_REPORT});
     packet(disabled, "", scrolling);
     assert(disabled.autoscroll_interval_ms == drag.autoscroll_interval_ms);
-    packet(turn(s, 120, PT_CTRL), "", scrolling | PT_POINTER_HANDLED);
+    packet(turn(s, 60, PT_CTRL), "", scrolling | PT_POINTER_HANDLED);
+    assert(stateOf(s).scroll_offset == bottom);
+    assert(write(s, "\x1b[?1002l") == PT_OK); // A local drag cannot switch wheel routes.
+    packet(turn(s, 60, PT_CTRL), "", scrolling | PT_POINTER_HANDLED);
     assert(stateOf(s).scroll_offset == bottom - 1 && selected(s) == "1\n2\n3\n4");
-    assert(write(s, "\x1b[?1002l\x1b[?1003h") == PT_OK);
+    assert(write(s, "\x1b[?1003h") == PT_OK);
     packet(pointer(s, {.action = PT_POINTER_SYNC}), "", scrolling);
     packet(mouse(s, PT_POINTER_UPDATE, 0, 9, 10), "");
     assert(selected(s) == "1\n2\n3\n4");
@@ -2229,7 +2308,10 @@ int wmain()
     mouseInvalidation();
     mouseOwnership();
     appWheel();
+    scrollRequestCarry();
+    legacyWheelCarry();
     alternateWheel();
+    x10WheelFiltering();
     wheelOwnership();
     linearSelection();
     repeatClicks();
