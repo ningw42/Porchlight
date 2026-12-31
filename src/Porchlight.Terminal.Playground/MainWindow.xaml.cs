@@ -66,7 +66,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private enum Sample { Repaint, Appearance, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe }
+    private enum Sample { Repaint, Appearance, Unicode, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe }
 
     private async void SelectSource(Sample sample)
     {
@@ -92,6 +92,7 @@ public sealed partial class MainWindow : Window
     private void StartCold(object sender, RoutedEventArgs args) => SelectSource(Sample.Cold);
     private void StartSpecimen(object sender, RoutedEventArgs args) => SelectSource(Sample.Repaint);
     private void StartAppearance(object sender, RoutedEventArgs args) => SelectSource(Sample.Appearance);
+    private void StartUnicode(object sender, RoutedEventArgs args) => SelectSource(Sample.Unicode);
     private void StartKitty(object sender, RoutedEventArgs args) => SelectSource(Sample.Kitty);
 
     private void Observe(TerminalView terminal)
@@ -159,6 +160,13 @@ public sealed partial class MainWindow : Window
                 diagnostics.Start();
             }
         }
+        else if (sample == Sample.Unicode)
+        {
+            view.Appearance = new() { Font = new(SizeDip: 20) };
+            specimen = OpenReadOnlySpecimen(view, Specimen.Unicode);
+            // A focused view paints the solid block instead of the inactive outline.
+            view.Loaded += (sender, _) => ((TerminalView)sender).Focus(FocusState.Programmatic);
+        }
         else if (kitty)
         {
             specimen = OpenKitty(view, KittySpecimen.Red);
@@ -190,10 +198,16 @@ public sealed partial class MainWindow : Window
         Host.Children.Add(view);
     }
 
-    private static Specimen OpenKitty(TerminalView terminal, ReadOnlySpan<byte> command)
+    private static Specimen OpenReadOnlySpecimen(TerminalView terminal, ReadOnlySpan<byte> bytes)
     {
         var source = terminal.Connect(TerminalStreamKind.Empty, (_, binding) => new Specimen(binding, TerminalInputMode.Disabled));
-        source.Binding.Write(KittySpecimen.Markers);
+        source.Binding.Write(bytes);
+        return source;
+    }
+
+    private static Specimen OpenKitty(TerminalView terminal, ReadOnlySpan<byte> command)
+    {
+        var source = OpenReadOnlySpecimen(terminal, KittySpecimen.Markers);
         source.Binding.Write(command);
         return source;
     }
@@ -301,7 +315,7 @@ public sealed partial class MainWindow : Window
     private void Replay()
     {
         // Resetting the existing specimen also works while collapsed.
-        if (!LiveSpecimen || otherKitty is not null || view.State.Restoration.SnapshotBytes != 0)
+        if (!LiveSpecimen || specimen?.InputMode != TerminalInputMode.Vt)
             Mount();
         else
         {

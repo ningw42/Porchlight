@@ -2,6 +2,7 @@
 
 ## Specimens
 
+- Feed Unicode as VT with grapheme clustering enabled. Let the text advance to the markers so width errors stay visible. Focus the view for solid block-cursor replay.
 - Feed Kitty graphics as ordinary VT. Switch between distinct live views without replaying the upload: reusing one surface or re-sending the PNG would hide image isolation failures.
 
 ## Local shell ownership

@@ -22,6 +22,7 @@
 
 ## Rendering
 
+- Ghostty owns graphemes, cell spans and physical columns. Fit fallback ink to those cells. Replay the same shaped owner under either half of a block cursor, preserving intrinsic emoji colors.
 - Keep image storage bounded per screen. Only accept direct Kitty uploads; never open terminal-supplied files or shared memory. Keep image payloads out of logs.
 - Presentation memory should scale with visible views, not retained panes. Mark a snapshot clean only after successful submission.
 - Exercise the live renderer in [offscreen tests](../../tests/TESTING.md#terminal-foundation) without WinUI or a multiplexer.
@@ -43,7 +44,8 @@
 
 ## Windows renderer
 
-- Measure outside the surface lock and recheck the layout generation before committing. Share a bounded cache of metrics and formats by resolved font, scale and explicit height; report fallback per request.
+- Measure outside the surface lock and recheck the layout generation before committing. Report primary-family substitution only, not per-glyph fallback.
+- Shape immutable rows before taking the GPU lock. Share bounded font metrics and shaping caches across surfaces and device generations. Exclude terminal cell colors and GPU resources; shaped glyphs may retain the font’s own palette colors.
 - DirectWrite supplies cell metrics. Direct2D paints in physical pixels on a shared D3D11 device, into either an offscreen texture or a DXGI composition swap chain.
 - Automatic and strict WARP renderers are separate. Each target owns its buffers and stays on one device generation. Device loss invalidates the whole generation; other draw failures discard only that target’s buffers.
 - Lock target → render state → surface state. Release surface state between Ghostty’s begin-update and end-update so VT ingestion can continue. Take the GPU lock last.

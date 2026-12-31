@@ -16,6 +16,7 @@
                 <Button AutomationProperties.AutomationId="StartShell" Content="Local shell" Click="StartShell" />
                 <Button AutomationProperties.AutomationId="StartProbe" Content="TUI probe" Click="StartProbe" />
                 <Button x:Name="CloseShell" AutomationProperties.AutomationId="CloseShell" Content="Close shell" Click="StartSpecimen" IsEnabled="False" />
+                <Button AutomationProperties.AutomationId="UnicodeSample" Content="Unicode" Click="StartUnicode" />
             </StackPanel>
             <Button Grid.Column="1" x:Name="PasteSample" AutomationProperties.AutomationId="PasteSample"
                     Content="Paste sample" Click="PasteFixedText" />
