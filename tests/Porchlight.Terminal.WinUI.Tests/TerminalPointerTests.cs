@@ -14,13 +14,21 @@ public class TerminalPointerTests
     private bool captured;
     private static readonly Viewport Panel = new(320, 120, 1, 1);
     private static readonly byte[] History = Encoding.UTF8.GetBytes(string.Join("\r\n",
-        Enumerable.Range(0, 40).Select(i => $"row {i:D2}")));
+        Enumerable.Range(0, 40).Select(i => $"\x1b[48;2;32;64;{i}m \x1b[0mrow {i:D2}")));
 
     private SurfaceController Create()
     {
         var view = new SurfaceController(ui.Enqueue, display, pointerPlatform: platform);
         view.SetViewport(Panel);
         return view;
+    }
+
+    private ITerminalViewBinding OpenHistory(SurfaceController view)
+    {
+        var source = view.OpenReadOnly(TerminalStreamKind.Empty);
+        source.Write(History);
+        Draw();
+        return source;
     }
 
     private void Dispatch()
@@ -34,21 +42,24 @@ public class TerminalPointerTests
         display.Tick();
     }
 
+    private void AssertCommittedTopRow(SurfaceController view, ulong offset)
+    {
+        Assert.AreEqual(offset, view.PresentedState!.Value.Scrollbar.Offset);
+        Assert.AreEqual(display.Last.State, view.PresentedState);
+        // The first column precedes the drag endpoint and retains its row marker.
+        Assert.AreEqual(0xff204000u | (uint)offset, display.Pixels[0]);
+    }
+
     private IDisposable Capture(SurfaceController view)
     {
         Assert.IsFalse(captured);
         captured = true;
-        return new Lease(() =>
+        return new PointerLease(() =>
         {
             Assert.IsTrue(captured);
             captured = false;
             view.PointerCanceled(1); // WinUI can synchronously report PointerCaptureLost.
         });
-    }
-
-    private sealed class Lease(Action release) : IDisposable
-    {
-        public void Dispose() => release();
     }
 
     private bool Press(SurfaceController view, PointerPosition point, bool alt = false)
@@ -95,9 +106,7 @@ public class TerminalPointerTests
     public void DragTimerUsesLatestPointAndIgnoresQueuedTicksAcrossBandAndCaptureChanges()
     {
         using var view = Create();
-        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
-        source.Write(History);
-        Draw();
+        using var source = OpenHistory(view);
         var before = display.Last.State;
         var offset = before.Scrollbar.Offset;
         var pixels = display.Pixels;
@@ -119,8 +128,7 @@ public class TerminalPointerTests
         Assert.AreEqual(before, view.PresentedState);
         Assert.AreSame(pixels, display.Pixels);
         Draw();
-        Assert.AreEqual(offset - 1, display.Last.State.Scrollbar.Offset);
-        Assert.AreEqual(display.Last.State, view.PresentedState);
+        AssertCommittedTopRow(view, offset - 1);
         Assert.IsTrue(display.Pixels.Contains(DefaultSelection));
         Assert.IsTrue(view.PointerUpdated(1, inside, leftButtonPressed: true));
         Assert.IsNull(platform.Tick);
@@ -149,8 +157,34 @@ public class TerminalPointerTests
         public TerminalInputMode InputMode => mode;
         public Action? OnReply { get; set; }
         public void SendProtocolReply(ReadOnlySpan<byte> bytes) => OnReply?.Invoke();
-        public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report) { }
+        public Action<bool>? OnFocus { get; set; }
+        public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report) => OnFocus?.Invoke(focused);
         public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind) => Assert.Fail();
+    }
+
+    [TestMethod]
+    public void RestoringEligibilityDuringCaptureLossCannotReviveAKeyboardPaste()
+    {
+        var layout = new FakeKeyboardLayout { State = KeyboardState.LeftCtrl };
+        using var view = new SurfaceController(ui.Enqueue, display, keyboardLayout: layout, pointerPlatform: platform);
+        view.SetViewport(Panel);
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b, TerminalInputMode.Vt));
+        var events = new List<string>();
+        sink.OnFocus = focused => events.Add(focused ? "gain" : "loss");
+        view.IsWindowActive = view.HasFocus = true;
+        Draw();
+        TerminalPasteRequestedEventArgs? ticket = null;
+        view.PasteRequested += (_, args) => { ticket = args; args.Handled = true; };
+        view.KeyDown(new(Windows.System.VirtualKey.V, 0x2f));
+        Assert.IsNotNull(ticket);
+        Assert.IsTrue(view.PointerPressed(1, new(2, 8), false, () => { }, () => new PointerLease(() =>
+        {
+            events.Add("release");
+            view.IsInputEnabled = true;
+        })));
+        view.IsInputEnabled = false;
+        CollectionAssert.AreEqual(new[] { "gain", "release", "loss", "gain" }, events);
+        Assert.IsFalse(ticket.TryPaste("stale"));
     }
 
     private void StartDrag(SurfaceController view)
@@ -226,9 +260,7 @@ public class TerminalPointerTests
     {
         using var view = Create();
         Assert.IsTrue(view.TrySetAppearance(new() { ScrollbackRows = 100 }));
-        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
-        source.Write(History);
-        Draw();
+        using var source = OpenHistory(view);
         StartDrag(view);
         var epoch = view.State.MappingEpoch;
         var output = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("more\r\n", 5000)));
@@ -277,8 +309,9 @@ public class TerminalPointerTests
         Draw();
         Assert.AreEqual(end ? TerminalPhase.Ended : TerminalPhase.Live, view.PresentedState!.Value.Phase);
         Assert.IsFalse(view.State.Scrollbar.IsPinnedToBottom);
-        var endPoint = new PointerPosition(3 * view.State.CellSize.WidthPx - 0.1, 8);
-        Assert.IsTrue(Press(view, new(1, 8)));
+        var width = view.State.CellSize.WidthPx;
+        var endPoint = new PointerPosition(4 * width - 0.1, 8);
+        Assert.IsTrue(Press(view, new(width + 0.1, 8)));
         Assert.IsTrue(view.PointerUpdated(1, endPoint, leftButtonPressed: true));
         Assert.IsTrue(view.PointerUpdated(1, endPoint, leftButtonPressed: false));
         Assert.AreEqual("row", view.ReadSelectedText());
@@ -318,9 +351,7 @@ public class TerminalPointerTests
     public void HeldWheelAndAutoscrollRevealTogetherOnlyAfterSuccessfulRecovery()
     {
         using var view = Create();
-        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
-        source.Write(History);
-        Draw();
+        using var source = OpenHistory(view);
         var original = display.Last.State;
         var pixels = display.Pixels;
         StartDrag(view);
@@ -342,8 +373,7 @@ public class TerminalPointerTests
         Assert.IsNull(platform.Tick);
         display.AfterDraw = () => view.ScrollToBottom(); // The surface can advance before the commit callback.
         display.Tick();
-        Assert.AreEqual(offset, display.Last.State.Scrollbar.Offset);
-        Assert.AreEqual(display.Last.State, view.PresentedState);
+        AssertCommittedTopRow(view, offset);
         Assert.IsTrue(display.Last.State.HasSelection);
         Assert.IsTrue(display.Pixels.Contains(DefaultSelection));
         Assert.IsTrue(view.State.Scrollbar.IsPinnedToBottom);
@@ -354,9 +384,7 @@ public class TerminalPointerTests
     public void FailedCaptureCancelsClickAndOnlyTheOwnerMayChangeADrag()
     {
         using var view = Create();
-        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
-        source.Write(History);
-        Draw();
+        using var source = OpenHistory(view);
         var point = new PointerPosition(2, 40);
         Assert.IsFalse(view.PointerPressed(1, point, false, () => { }, () => null));
         Assert.IsFalse(view.PointerUpdated(1, new(2, 0), leftButtonPressed: true));
@@ -442,12 +470,10 @@ public class TerminalPointerTests
     }
 
     [TestMethod]
-    public void SyncStopsAndRestartsAtScrollLimitThenResetRetiresTheGesture()
+    public void SyncStopsAndRestartsAtScrollLimit()
     {
         using var view = Create();
-        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
-        source.Write(History);
-        Draw();
+        using var source = OpenHistory(view);
         StartDrag(view);
         view.ScrollToTop();
         Dispatch();
@@ -459,9 +485,47 @@ public class TerminalPointerTests
         platform.Tick();
         Assert.AreEqual(0UL, view.State.Scrollbar.Offset);
         Assert.IsNull(platform.Tick);
+    }
+
+    [TestMethod]
+    public void UiResetImmediatelyFreesCaptureForTheNextPressWithoutAPresenter()
+    {
+        using var view = new SurfaceController(ui.Enqueue, pointerPlatform: platform);
+        view.SetViewport(Panel);
+        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
+        source.Write(History);
+        StartDrag(view);
+        var stale = platform.Tick!;
         source.Reset();
-        Dispatch();
         Assert.IsFalse(captured);
+        Assert.IsNull(platform.Tick);
+        Assert.IsTrue(Press(view, new(2, 40)));
+        stale();
+        Assert.IsTrue(captured);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ResetRetiresAutoscrollOnTheUiThreadAndRequiresANewMapping(bool worker)
+    {
+        using var view = Create();
+        using var source = OpenHistory(view);
+        StartDrag(view);
+        Dispatch(); // Already have a frame request when Reset changes the mapping.
+        if (worker)
+        {
+            Task.Run(source.Reset).GetAwaiter().GetResult();
+            Assert.IsTrue(captured);
+            Dispatch();
+        }
+        else source.Reset();
+        Assert.IsFalse(captured);
+        Assert.IsNull(platform.Tick);
+        Assert.AreNotEqual(view.PresentedState!.Value.MappingEpoch, view.State.MappingEpoch);
+        Assert.IsFalse(Press(view, new(2, 40)));
+        display.Tick();
+        Assert.IsTrue(Press(view, new(2, 40)));
     }
 
     [TestMethod]
@@ -487,15 +551,22 @@ public class TerminalPointerTests
             ui.Enqueue(action);
         }, display, pointerPlatform: platform);
         view.SetViewport(Panel);
-        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
-        source.Write(History);
-        Draw();
+        using var source = OpenHistory(view);
         checkWorker = () => Assert.IsTrue(Task.Run(() => view.State).Wait(TimeSpan.FromSeconds(3)));
+        view.IsWindowActive = true;
+        Assert.IsTrue(view.PointerPressed(1, new(2, 40), false, () => view.HasFocus = true, () => Capture(view)));
+        Draw();
         Assert.IsTrue(view.PointerWheel(120));
         Draw();
-        StartDrag(view);
+        Assert.IsTrue(view.PointerUpdated(1, new(20, 0), leftButtonPressed: true));
         Draw();
         view.ClearSelection();
+        Draw();
+        view.ScrollBy(-1);
+        Draw();
+        view.ScrollToTop();
+        Draw();
+        source.Reset();
         checkWorker = null;
     }
 
@@ -517,6 +588,28 @@ public class TerminalPointerTests
         Assert.AreEqual(commit, view.PointerWheel(120));
         Assert.AreEqual(commit, Press(view, point));
         Assert.AreEqual(commit, captured);
+    }
+
+    [TestMethod]
+    public void PressInPartialColumnFocusesWithoutCapturingOrClearingTheSelection()
+    {
+        using var view = Create();
+        var width = view.State.CellSize.WidthPx;
+        view.SetViewport(Panel with { WidthPx = 12 * width + 1 });
+        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
+        source.Write("hello"u8);
+        Draw();
+        Assert.IsTrue(Press(view, new(1, 8)));
+        var end = new PointerPosition(5 * width - 0.1, 8);
+        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: false));
+        Assert.AreEqual("hello", view.ReadSelectedText());
+
+        bool focused = false;
+        Assert.IsFalse(view.PointerPressed(1, new(12 * width + 0.5, 8), false,
+            () => focused = true, () => throw new AssertFailedException("Dead zone requested capture")));
+        Assert.IsTrue(focused);
+        Assert.AreEqual("hello", view.ReadSelectedText());
     }
 
     [TestMethod]
@@ -545,9 +638,7 @@ public class TerminalPointerTests
         Assert.AreEqual(before, view.PresentedState);
         Assert.AreSame(pixels, display.Pixels);
         display.Tick();
-        Assert.AreEqual(offset - 1, display.Last.State.Scrollbar.Offset);
-        Assert.AreEqual(display.Last.State, view.PresentedState);
-        Assert.IsFalse(pixels.SequenceEqual(display.Pixels));
+        AssertCommittedTopRow(view, offset - 1);
         platform.WheelLines = uint.MaxValue;
         Assert.IsTrue(view.PointerWheel(120));
         Assert.AreEqual(offset - 1 - before.Scrollbar.VisibleRows, view.State.Scrollbar.Offset);

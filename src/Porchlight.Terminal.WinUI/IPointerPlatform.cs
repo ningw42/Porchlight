@@ -8,6 +8,12 @@ internal readonly record struct PointerPosition(double XPx, double YPx)
 
 internal readonly record struct ClickMetrics(ulong TimeNs, ulong IntervalNs, ushort WidthPx, ushort HeightPx);
 
+internal sealed class PointerLease(Action release) : IDisposable
+{
+    private Action? cleanup = release;
+    public void Dispose() => Interlocked.Exchange(ref cleanup, null)?.Invoke();
+}
+
 internal interface IPointerPlatform
 {
     uint WheelLines { get; }

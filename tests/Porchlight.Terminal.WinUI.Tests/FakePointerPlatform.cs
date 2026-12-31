@@ -13,11 +13,6 @@ internal sealed class FakePointerPlatform : IPointerPlatform
         if (Tick is not null) throw new InvalidOperationException("Timer already running.");
         IntervalMs = intervalMs;
         Tick = tick;
-        return new Timer(this);
-    }
-
-    private sealed class Timer(FakePointerPlatform owner) : IDisposable
-    {
-        public void Dispose() => owner.Tick = null;
+        return new PointerLease(() => Tick = null);
     }
 }

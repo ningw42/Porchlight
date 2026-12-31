@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
+using Windows.Foundation;
 
 namespace Porchlight.Terminal.WinUI;
 
@@ -27,30 +28,18 @@ internal sealed partial class WinUIPointerPlatform : IPointerPlatform
     }
 
     public IDisposable StartTimer(uint intervalMs, Action tick)
-        => new Timer(DispatcherQueue.GetForCurrentThread().CreateTimer(), intervalMs, tick);
-
-    private sealed class Timer : IDisposable
     {
-        private readonly DispatcherQueueTimer timer;
-        private readonly Action tick;
-
-        internal Timer(DispatcherQueueTimer timer, uint intervalMs, Action tick)
-        {
-            this.timer = timer;
-            this.tick = tick;
-            timer.Interval = TimeSpan.FromMilliseconds(intervalMs);
-            timer.IsRepeating = true;
-            timer.Tick += OnTick;
-            timer.Start();
-        }
-
-        private void OnTick(DispatcherQueueTimer sender, object args) => tick();
-
-        public void Dispose()
+        var timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+        TypedEventHandler<DispatcherQueueTimer, object> onTick = (_, _) => tick();
+        timer.Interval = TimeSpan.FromMilliseconds(intervalMs);
+        timer.IsRepeating = true;
+        timer.Tick += onTick;
+        timer.Start();
+        return new PointerLease(() =>
         {
             timer.Stop();
-            timer.Tick -= OnTick;
-        }
+            timer.Tick -= onTick;
+        });
     }
 
     [LibraryImport("user32.dll")]

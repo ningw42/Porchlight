@@ -95,9 +95,12 @@ public sealed partial class TerminalView : UserControl, IDisposable
         }
         if (point.PointerDeviceType != PointerDeviceType.Mouse || !point.Properties.IsLeftButtonPressed) return;
         var pointer = e.Pointer;
-        e.Handled = controller.PointerPressed(pointer.PointerId, Position(point),
-            e.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu), () => Focus(FocusState.Pointer),
-            () => DrawingArea.CapturePointer(pointer) ? new PointerCapture(DrawingArea, pointer) : null);
+        bool focused = false;
+        bool handled = controller.PointerPressed(pointer.PointerId, Position(point),
+            e.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu), () => focused = Focus(FocusState.Pointer),
+            () => DrawingArea.CapturePointer(pointer)
+                ? new PointerLease(() => DrawingArea.ReleasePointerCapture(pointer)) : null);
+        e.Handled = handled || focused;
     }
 
     private void OnPointerUpdated(object sender, PointerRoutedEventArgs e)
@@ -106,11 +109,6 @@ public sealed partial class TerminalView : UserControl, IDisposable
         // With another button held, WinUI reports left-button release as a move.
         var point = e.GetCurrentPoint(Panel);
         e.Handled = controller.PointerUpdated(e.Pointer.PointerId, Position(point), point.Properties.IsLeftButtonPressed);
-    }
-
-    private sealed class PointerCapture(UIElement area, Pointer pointer) : IDisposable
-    {
-        public void Dispose() => area.ReleasePointerCapture(pointer);
     }
 
     public TerminalState? PresentedState => controller.PresentedState;
