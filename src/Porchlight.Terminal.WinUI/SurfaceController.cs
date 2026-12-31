@@ -527,6 +527,7 @@ internal sealed partial class SurfaceController : IDisposable
             sink = null;
             if (focus != Focus.None) focus = Focus.VisualOnly;
             pendingGain = default;
+            pendingFocusLoss = null;
             InvalidateInput();
             Monitor.PulseAll(gate);
         }

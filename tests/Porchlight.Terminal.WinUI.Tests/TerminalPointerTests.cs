@@ -187,6 +187,24 @@ public class TerminalPointerTests
         Assert.IsFalse(ticket.TryPaste("stale"));
     }
 
+    [TestMethod]
+    public void DetachingDuringCaptureReleaseDiscardsPendingFocusLoss()
+    {
+        using var view = Create();
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b, TerminalInputMode.Vt));
+        var focus = new List<bool>();
+        sink.OnFocus = focus.Add;
+        view.IsWindowActive = view.HasFocus = true;
+        Draw();
+        Assert.IsTrue(view.PointerPressed(1, new(2, 8), false, () => { },
+            () => new PointerLease(sink.Binding.Dispose)));
+
+        view.IsInputEnabled = false;
+        Dispatch();
+        Assert.AreEqual(TerminalPhase.Ended, view.State.Phase);
+        CollectionAssert.AreEqual(new[] { true }, focus);
+    }
+
     private void StartDrag(SurfaceController view)
     {
         Assert.IsTrue(Press(view, new(2, 40)));
