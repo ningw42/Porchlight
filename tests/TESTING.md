@@ -58,7 +58,7 @@ The script posts `WM_KEYDOWN` and `WM_KEYUP` for **K** to the focused input site
 5. **Fractional and mixed DPI.** Move the window between differently scaled displays, including 125% or 150%. Reopen **Selection** to split the word at the new width. Repeat hit testing, equal-distance acceleration and both fullscreen fits. Record unavailable displays, fits or devices as pending, not passed.
 6. **Exited view.** Open **TUI probe**, wait for `READY`, type `q` and wait for `Ended` / `Exited 23`. Wheel through history, select and clear. Expect selection status and highlight changes but no **Inspect** action. Do not use an interactive shell for inspection.
 
-Record the commit, native architecture, build and suite outcomes, devices, scales, fit remainders and observed edge/stop behavior. Tune only the native band and interval constants in [`Pointer.cpp`](../src/Porchlight.Terminal/Pointer.cpp) from attended feedback. Rebuild and repeat headless, desktop and attended checks after changes. Leave M5.3 open until all host checks pass; report the other architecture separately.
+Record the commit, native architecture, build and suite outcomes, devices, scales, fit remainders and observed edge/stop behavior. Tune only the native band and interval constants in [`Pointer.cpp`](../src/Porchlight.Terminal/Pointer.cpp) from attended feedback. Rebuild and repeat headless, desktop and attended checks after changes. Track live mixed-DPI and native x64 results separately in the [M5.3 roadmap](../docs/roadmaps/terminal-surface.md#milestones). Single-display and headless scale checks do not cover moving between displays.
 
 ## Desktop smoke tests
 
