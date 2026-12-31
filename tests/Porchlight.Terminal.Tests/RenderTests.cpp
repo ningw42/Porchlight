@@ -182,7 +182,7 @@ namespace {
         OffscreenFixture f;
         f.focus();
         // A selection matching the default background still obscures the lowest image.
-        applySelectionAppearance(f.s, {12, 12, 12});
+        applyDefaultsWithSelection(f.s, {12, 12, 12});
         auto before = f.paint("   M\x1b[4m \x1b[0mMM\r"
             "\x1b_Ga=T,f=24,i=1,s=1,v=1,c=7,r=1,C=1,z=-1073741825;/wAA\x1b\\"
             "\x1b[3G\x1b_Ga=T,f=24,i=2,s=1,v=1,c=3,r=1,C=1,z=-1;AAD/\x1b\\"
@@ -328,16 +328,13 @@ namespace {
     void wideSelection()
     {
         OffscreenFixture f;
-        applySelectionAppearance(f.s, {18, 52, 86});
+        applyDefaultsWithSelection(f.s, {18, 52, 86});
         // On the first row both ink and explicit underline match the dark highlight.
         auto before = f.paint("\x1b[?25la\x1b[4;38;2;18;52;86;58;2;18;52;86m界\x1b[0mb\r\nc\x1b[4m広\x1b[0md"
             "\r\na\x1b[4;38;2;255;255;255;48;2;18;52;86m界\x1b[0mb\r\nc\x1b[4;48;2;18;52;86m広\x1b[0md");
         for (bool rectangle : {false, true}) for (auto col : {1u, 2u}) {
             selectCells(f.s, {col, 0}, {col, rectangle ? 1u : 0u}, rectangle);
-            uint8_t bytes[16];
-            size_t length;
-            assert(pt_surface_read_selection_utf8(f.s, bytes, sizeof bytes, &length) == PT_OK);
-            assert(std::string_view(reinterpret_cast<char*>(bytes), length) == (rectangle ? "界\n広" : "界"));
+            assert(selectionText(f.s) == (rectangle ? "界\n広" : "界"));
             Pixels selected(f.target, f.draw());
             for (uint32_t x = 0; x < 4; ++x) {
                 assert(selected.cell(x, 0) == selected.cell(x, 2));
@@ -350,17 +347,14 @@ namespace {
     void staggeredRectangle()
     {
         OffscreenFixture f;
-        applySelectionAppearance(f.s, {18, 52, 86});
+        applyDefaultsWithSelection(f.s, {18, 52, 86});
         // Columns 2..3 touch a tail and a lead. Ghostty expands the middle row's
         // selection to include the first owner; the second owner still needs its tail.
         auto before = f.paint("\x1b[?25labcdef\r\na界広b\r\nghijkl\r\na\x1b[48;2;18;52;86m界広\x1b[0mb");
         selectCells(f.s, {2, 0}, {3, 2}, true);
         Pixels selected(f.target, f.draw());
         for (uint32_t x = 0; x < 6; ++x) assert(selected.cell(x, 1) == selected.cell(x, 3));
-        uint8_t bytes[16];
-        size_t length;
-        assert(pt_surface_read_selection_utf8(f.s, bytes, sizeof bytes, &length) == PT_OK);
-        assert(std::string_view(reinterpret_cast<char*>(bytes), length) == "cd\n界広\nij");
+        assert(selectionText(f.s) == "cd\n界広\nij");
         f.clearAndCheckRestored(before);
     }
 
@@ -395,7 +389,7 @@ namespace {
         for (auto col : {0u, 4u}) assert(selected.cell(col, 0) == before.cell(col, 0));
         assert(selected.solid(1, 1, dark));
 
-        applySelectionAppearance(f.s, {18, 52, 86});
+        applyDefaultsWithSelection(f.s, {18, 52, 86});
         Pixels changed(f.target, f.draw());
         for (auto col : {1u, 2u, 3u}) assert(changed.solid(col, 0, rgb));
         f.clearAndCheckRestored(before);
@@ -623,6 +617,25 @@ namespace {
         return std::max({r, g, b}) - std::min({r, g, b}) > 64;
     }
 
+    void adjacentAsciiSelection()
+    {
+        const uint8_t consolas[] = "Consolas";
+        for (auto font : {pt_appearance{}, pt_appearance{consolas, sizeof consolas - 1}}) for (bool bright : {false, true}) {
+            OffscreenFixture f;
+            font.custom_selection = bright;
+            font.selection = {255, 255, 255};
+            assert(pt_surface_set_appearance(f.s, &font, nullptr) == PT_OK);
+            auto before = f.paint("\x1b[?25lWWWW\r\n\x1b[2mWWWW\x1b[0m\r\nYYYY\r\n____");
+            for (auto row : {0u, 1u, 2u, 3u}) {
+                selectCells(f.s, {1, row}, {1, row});
+                Pixels selected(f.target, f.draw());
+                assert(selected.cell(1, row) != before.cell(1, row));
+                for (auto x : {0u, 2u, 3u}) assert(selected.cell(x, row) == before.cell(x, row));
+                f.clearAndCheckRestored(before);
+            }
+        }
+    }
+
     void selectionShaping()
     {
         OffscreenFixture f;
@@ -781,6 +794,8 @@ namespace {
             if (sample == "❤\ufe0f" || sample == "😀")
                 assert(std::ranges::any_of(p.cell(2, 0), chromatic));
         }
+        auto gap = f.paint("\x1b[2J\x1b[HW W\x1b[1;2H");
+        assert(gap.solid(1, 0, white));
         auto hidden = f.paint("\x1b[2J\x1b[H\x1b[8;4m界\x1b[1;2H");
         assert(hidden.solid(0, 0, white) && hidden.solid(1, 0, white) && hidden.solid(2, 0, dark));
     }
@@ -789,7 +804,7 @@ namespace {
     {
         OffscreenFixture f;
         f.focus();
-        applySelectionAppearance(f.s, {255, 255, 255});
+        applyDefaultsWithSelection(f.s, {255, 255, 255});
         auto before = f.paint("  M \r\n  \x1b[38;2;255;255;255;48;2;0;0;0mM\x1b[0m\x1b[1;2H");
         selectCells(f.s, {0, 0}, {3, 0});
         Pixels blank(f.target, f.draw());
@@ -1062,6 +1077,7 @@ void renderTests()
     wideSelection();
     staggeredRectangle();
     selectionContrast();
+    adjacentAsciiSelection();
     selectionShaping();
     recolor();
     fonts();

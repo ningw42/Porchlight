@@ -875,7 +875,7 @@ static void concurrentSelection()
     fallbackRequests = 0;
     // Pause on the first row, before the renderer has read the second row's selection.
     auto frame = drawWhilePaused(target, s, 0, [&] {
-        applySelectionAppearance(s, {18, 52, 86});
+        applyDefaultsWithSelection(s, {18, 52, 86});
         selectCells(s, {2, 1}, {3, 1});
     }, pauseShaping);
     auto checkBlanks = [&](uint32_t first, uint32_t color) {

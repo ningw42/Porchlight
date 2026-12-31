@@ -43,8 +43,26 @@ namespace {
         Columns cells;
         GhosttyColorRgb fg, bg;
         bool faint;
+        Columns highlight;
+        GhosttyColorRgb highlightInk;
 
-        text::Ink ink() const { return {color(fg), color(bg), faint}; }
+        bool continues(const Foreground& next) const
+        {
+            return cells.first + cells.count == next.cells.first && fg == next.fg &&
+                faint == next.faint && (!faint || bg == next.bg);
+        }
+
+        void draw(RendererCore& core, const text::Row& row, uint32_t y, GhosttyColorRgb selectionColor) const
+        {
+            text::Ink normal{color(fg), color(bg), faint};
+            if (!highlight.count) return row.draw(core, y, cells, cells, normal);
+
+            // All three clips share the same source span, including the glyphs at the edges.
+            const auto end = highlight.first + highlight.count;
+            row.draw(core, y, cells, {cells.first, highlight.first - cells.first}, normal);
+            row.draw(core, y, cells, highlight, {color(highlightInk), color(selectionColor), faint});
+            row.draw(core, y, cells, {end, cells.first + cells.count - end}, normal);
+        }
     };
 
     struct Decoration {
@@ -58,6 +76,7 @@ namespace {
         std::vector<Foreground> foregrounds;
         std::vector<Decoration> decorations;
         Columns selection;
+        GhosttyColorRgb selectionColor;
 
         bool selected(uint32_t owner) const
         {
@@ -77,28 +96,35 @@ namespace {
         }
 
         void foreground(Columns cells, GhosttyStyle style, GhosttyColorRgb fg, GhosttyColorRgb bg,
-            const GhosttyRenderStateColors& colors, bool selected)
+            const GhosttyRenderStateColors& colors)
         {
-            if (selected) fg = contrastingInk(fg, bg);
-            Foreground next{cells, fg, bg, bool(style.flags & GHOSTTY_STYLE_FLAG_FAINT)};
+            // Group by the original terminal ink, independently of selection.
+            const bool faint = style.flags & GHOSTTY_STYLE_FLAG_FAINT;
+            Foreground next{cells, fg, bg, faint};
+            if (foregrounds.empty() || !foregrounds.back().continues(next)) foregrounds.push_back(next);
+            else foregrounds.back().cells.count += cells.count;
+
+            const bool highlighted = selected(cells.first);
+            if (highlighted) {
+                auto& span = foregrounds.back();
+                bg = selectionColor;
+                fg = contrastingInk(fg, bg);
+                if (fg != span.fg || (faint && bg != span.bg)) {
+                    if (!span.highlight.count) span.highlight.first = cells.first;
+                    span.highlight.count += cells.count;
+                    span.highlightInk = fg;
+                }
+            }
             if (style.flags & (GHOSTTY_STYLE_UNDERLINE_MASK | GHOSTTY_STYLE_FLAG_STRIKETHROUGH | GHOSTTY_STYLE_FLAG_OVERLINE)) {
-                auto underline = next.ink();
+                text::Ink ink{color(fg), color(bg), faint};
+                auto underline = ink;
                 auto u = style.underline_color;
                 if (u.tag == GHOSTTY_STYLE_COLOR_PALETTE || u.tag == GHOSTTY_STYLE_COLOR_RGB) {
                     auto rgb = u.tag == GHOSTTY_STYLE_COLOR_PALETTE ? colors.palette[u.value.palette] : u.value.rgb;
-                    underline.foreground = color(selected ? contrastingInk(rgb, bg) : rgb);
+                    underline.foreground = color(highlighted ? contrastingInk(rgb, bg) : rgb);
                 }
-                decorations.push_back({cells, style.flags, next.ink().resolved(), underline.resolved()});
+                decorations.push_back({cells, style.flags, ink.resolved(), underline.resolved()});
             }
-            if (!foregrounds.empty()) {
-                auto& last = foregrounds.back();
-                if (last.cells.first + last.cells.count == cells.first && last.fg == fg && last.bg == bg &&
-                    last.faint == next.faint) {
-                    last.cells.count += cells.count;
-                    return;
-                }
-            }
-            foregrounds.push_back(next);
         }
     };
 
@@ -165,6 +191,7 @@ namespace {
             std::pmr::monotonic_buffer_resource storage;
             std::vector<text::Cluster> clusters;
             PaintSpans paint;
+            paint.selectionColor = snapshot.selectionColor;
             GhosttyRenderStateRowSelection range{sizeof range};
             auto result = ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &range);
             if (result != GHOSTTY_NO_VALUE) {
@@ -181,9 +208,10 @@ namespace {
                 // The formatter uses the leading column even when a rectangle cuts through a wide glyph.
                 const auto owner = wide == GHOSTTY_CELL_WIDE_SPACER_TAIL && x ? x - 1 : x;
                 const bool selected = paint.selected(owner);
-                bool specified = selected;
-                auto bg = selected ? snapshot.selectionColor : resolve(false, style, &specified);
-                if (bg != colors.background || (overImages && specified)) paint.background(x, bg);
+                bool specified;
+                auto bg = resolve(false, style, &specified);
+                auto fill = selected ? paint.selectionColor : bg;
+                if (fill != colors.background || (overImages && (selected || specified))) paint.background(x, fill);
 
                 if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) continue;
                 Columns span{x, wide == GHOSTTY_CELL_WIDE_WIDE ? 2u : 1u};
@@ -191,7 +219,7 @@ namespace {
                 if (!(style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) {
                     codes = grapheme(storage);
                     if (placeholders && !codes.empty() && codes.front() == 0x10eeee) codes = {};
-                    paint.foreground(span, style, resolve(true, style), bg, colors, selected);
+                    paint.foreground(span, style, resolve(true, style), bg, colors);
                 }
                 // Even a suppressed wide glyph owns both halves for cursor placement.
                 if (!codes.empty() || span.count == 2)
@@ -308,7 +336,7 @@ namespace {
             auto ink = frame.cursorInk;
             if (style == GHOSTTY_CURSOR_STYLE_BLOCK) {
                 fill(r, ink);
-                frame.lines[frame.cursorRow].row.draw(core, frame.cursorRow, frame.covered, {frame.contrast, ink});
+                frame.lines[frame.cursorRow].row.draw(core, frame.cursorRow, frame.covered, frame.covered, {frame.contrast, ink});
             } else if (style == GHOSTTY_CURSOR_STYLE_BAR) {
                 r.right = std::min(r.right, r.left + g.barWidth);
                 fill(r, ink);
@@ -328,7 +356,7 @@ namespace {
         {
             for (uint32_t y = 0; y < frame.lines.size(); ++y) {
                 const auto& line = frame.lines[y];
-                for (const auto& paint : line.spans.foregrounds) line.row.draw(core, y, paint.cells, paint.ink());
+                for (const auto& paint : line.spans.foregrounds) paint.draw(core, line.row, y, line.spans.selectionColor);
                 for (const auto& d : line.spans.decorations) decorate(rect(g.bounds(y, d.cells)), d);
             }
         }
