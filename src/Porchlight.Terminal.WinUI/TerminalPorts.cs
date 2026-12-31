@@ -1,11 +1,11 @@
 namespace Porchlight.Terminal.WinUI;
 
-public enum TerminalUserInputKind : byte { Keyboard = 0, Paste = 1 }
+public enum TerminalUserInputKind : byte { Keyboard = 0, Paste = 1, Pointer = 2 }
 
 /// <summary>Host-owned transport. Spans are borrowed only for the duration of the call.</summary>
 public interface ITerminalByteSink
 {
-    /// <summary>Transport keyboard capability, read once on Connect and immutable for the connection.</summary>
+    /// <summary>Transport input capability, read once on Connect and immutable for the connection.</summary>
     TerminalInputMode InputMode => TerminalInputMode.Vt;
 
     /// <summary>UI thread only. Copy before returning; never block on transport I/O.</summary>

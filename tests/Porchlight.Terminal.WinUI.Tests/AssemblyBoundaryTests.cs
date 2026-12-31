@@ -201,11 +201,13 @@ public class AssemblyBoundaryTests
         var before = surface.State;
         Assert.AreNotEqual(0u, before.MappingEpoch);
         Assert.IsFalse(before.HasSelection);
-        var press = surface.Pointer(new() { Action = PointerAction.Begin, Buttons = PointerButtons.Left, MappingEpoch = before.MappingEpoch });
+        Assert.IsTrue(surface.TryPointer(new() { Action = PointerAction.Begin, Buttons = PointerButtons.Left,
+            MappingEpoch = before.MappingEpoch }, out var press));
         Assert.AreEqual(PointerEffects.Handled | PointerEffects.Capture, press.Effects);
-        var drag = surface.Pointer(new() { Action = PointerAction.Update, Buttons = PointerButtons.Left, XPx = 5 * before.CellSize.WidthPx - 0.1 });
+        Assert.IsTrue(surface.TryPointer(new() { Action = PointerAction.Update, Buttons = PointerButtons.Left,
+            XPx = 5 * before.CellSize.WidthPx - 0.1 }, out var drag));
         Assert.IsTrue(drag.Changed.HasFlag(ChangedFlags.Selection));
-        var release = surface.Pointer(new() { Action = PointerAction.Update });
+        Assert.IsTrue(surface.TryPointer(new() { Action = PointerAction.Update }, out var release));
         Assert.AreEqual(PointerEffects.Handled, release.Effects);
         foreach (var result in new[] { press, drag, release })
         {

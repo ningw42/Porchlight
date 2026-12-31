@@ -28,11 +28,8 @@ internal sealed partial class SurfaceController
     {
         // A worker can reset or retire the stream. Drop the entire generation
         // without touching the UI-owned coordinator or waiting for a UI tick.
-        lock (gate)
-        {
-            inputGeneration++;
-            input = null;
-        }
+        inputGeneration++;
+        input = null;
     }
 
     internal bool RequestPaste(long generation, bool shift)

@@ -84,6 +84,66 @@ public class ConPtyTests
     }
 
     [TestMethod]
+    public async Task MouseReportsReachRawVtWithoutCorruptingTheLegacyBoundary()
+    {
+        using var view = MouseView();
+        await using var session = view.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, ShellCommand.MouseProbe, TerminalInputMode.Win32WhenRequested));
+        WaitForRow(view, session, "LEGACY READY");
+        Click(view, 95);
+        Click(view, 96, suppressed: true);
+        Click(view, 3); // The child's next bytes must be this sentinel, not a replacement character.
+        WaitForRow(view, session, "UTF8 READY");
+        Click(view, 96);
+        WaitForRow(view, session, "SGR READY");
+        Assert.IsTrue(view.State.InputModes.HasFlag(TerminalInputModes.Win32Input));
+        Click(view, 96);
+        Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 0), await session.Completion.WaitAsync(Limit));
+        Assert.AreEqual("MOUSE DONE", view.ReadViewportRow(0));
+        Assert.AreEqual(58L, session.Telemetry.PointerBytes);
+        Assert.AreEqual(0L, session.Telemetry.KeyboardBytes);
+        Assert.AreEqual(0L, session.Telemetry.PasteBytes);
+    }
+
+    [TestMethod]
+    public async Task SgrPressAndReleaseReachWin32MouseRecords()
+    {
+        using var view = MouseView();
+        await using var session = view.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, ShellCommand.Win32MouseProbe, TerminalInputMode.Win32WhenRequested));
+        WaitForRow(view, session, "WIN32 MOUSE READY");
+        Click(view, 4);
+        Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 0), await session.Completion.WaitAsync(Limit));
+        Assert.AreEqual("WIN32 MOUSE DONE", view.ReadViewportRow(0));
+        Assert.AreEqual(18L, session.Telemetry.PointerBytes);
+    }
+
+    private static SurfaceController MouseView()
+    {
+        var view = new SurfaceController(_ => { }, pointerPlatform: new FakePointerPlatform());
+        view.SetViewport(new(800, 480, 1, 1));
+        var (width, height) = view.State.CellSize;
+        view.SetViewport(new(120 * width, 24 * height, 1, 1));
+        Assert.AreEqual(new TerminalGridSize(24, 120), view.State.GridSize);
+        return view;
+    }
+
+    private static void Click(SurfaceController view, int column, bool suppressed = false)
+    {
+        var (width, height) = view.State.CellSize;
+        var point = new PointerPosition((column - 0.5) * width, 1.5 * height);
+        bool captured = false;
+        Assert.IsTrue(view.PointerPressed(new(1, point, NativeMethods.PointerButtons.Left), () => { }, () =>
+        {
+            captured = true;
+            return new PointerLease(() => captured = false);
+        }));
+        Assert.AreEqual(!suppressed, captured);
+        Assert.AreEqual(!suppressed, view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.IsFalse(captured);
+    }
+
+    [TestMethod]
     public async Task ChildQueriesMeasuredSizeAndPlacesKittyPngBeforeAndAfterResize()
     {
         var ui = new System.Collections.Concurrent.ConcurrentQueue<Action>();
@@ -172,12 +232,8 @@ public class ConPtyTests
     private static void WaitForRow(SurfaceController surface, LocalShellSession session, string expected, int row = 0)
     {
         // Keep the test on the controller's UI thread until the last input.
-        var until = DateTime.UtcNow + Limit;
-        while (DateTime.UtcNow < until && !session.Completion.IsCompleted)
-        {
-            if (surface.ReadViewportRow(row) == expected) return;
-            Thread.Sleep(15);
-        }
+        if (SpinWait.SpinUntil(() => surface.ReadViewportRow(row) == expected || session.Completion.IsCompleted, Limit)
+            && surface.ReadViewportRow(row) == expected) return;
         var rows = Enumerable.Range(0, surface.State.GridSize.Rows).Select(surface.ReadViewportRow);
         Assert.Fail($"Expected {expected}; {session.Telemetry}; {surface.State}; " +
             (session.Completion.IsCompleted ? session.Completion.Result.ToString() : "running") + "\n" + string.Join("\n", rows));

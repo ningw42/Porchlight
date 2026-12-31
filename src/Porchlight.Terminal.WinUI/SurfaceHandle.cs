@@ -121,13 +121,33 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         return changed;
     }
 
-    internal PointerResult Pointer(in PointerEvent input)
+    // Pointer delivery is committed under the controller gate. Let the caller
+    // publish a writer fault after dropping it, even with a synchronous post.
+    internal bool TryPointer(in PointerEvent input, out PointerResult result)
     {
-        Check(NativeMethods.Pointer(this, in input, out var result));
+        var status = NativeMethods.Pointer(this, in input, out result);
+        if (status == Status.Faulted) return false;
+        Check(status);
         if (result.ByteCount > PointerPacketBytes || result.Copies > PointerMaxCopies ||
             (result.ByteCount == 0) != (result.Copies == 0))
             throw new InvalidOperationException("Invalid terminal pointer packet.");
-        return result;
+        return true;
+    }
+
+    // The packet is caller-owned. Expand a burst only after the delivery commit,
+    // outside the controller gate, so it occupies a single transport record.
+    internal static void DeliverPointerReport(ITerminalByteSink target, PointerResult result)
+    {
+        var packet = new ReadOnlySpan<byte>(result.Bytes, result.ByteCount);
+        if (result.Copies == 1)
+        {
+            target.SendUserInput(packet, TerminalUserInputKind.Pointer);
+            return;
+        }
+        var burst = new byte[packet.Length * result.Copies];
+        for (int i = 0; i < burst.Length; i += packet.Length)
+            packet.CopyTo(burst.AsSpan(i));
+        target.SendUserInput(burst, TerminalUserInputKind.Pointer);
     }
 
     internal ChangedFlags ClearSelection()

@@ -227,13 +227,15 @@ public class LocalShellSessionTests
         session.OnFocusChanged(false, "\x1b[O"u8);
         session.OnFocusChanged(true, []);
         session.SendUserInput("cd"u8, TerminalUserInputKind.Paste);
+        session.SendUserInput("xyz"u8, TerminalUserInputKind.Pointer);
+        Assert.AreEqual(3L, session.Telemetry.PointerBytes);
         Assert.AreEqual(3, session.Telemetry.FocusBytes);
         Assert.AreEqual(6, session.Telemetry.ReplyBytes);
         Assert.AreEqual(6, session.Telemetry.LastReplyBytes);
         Assert.AreEqual(2, session.Telemetry.PasteBytes);
         Assert.AreEqual(2, session.Telemetry.KeyboardBytes);
         console.Writable.TrySetResult();
-        foreach (byte expected in "ab\u001b[1;1R\x1b[Ocd"u8.ToArray())
+        foreach (byte expected in "ab\u001b[1;1R\x1b[Ocdxyz"u8.ToArray())
             Assert.AreEqual(expected, await console.Input.Reader.ReadAsync().AsTask().WaitAsync(Limit));
         console.Exit(0);
         await session.Completion.WaitAsync(Limit);
