@@ -10,6 +10,11 @@
 - Probe full layout text without mutating Windows dead-key state. Derive AltGr and consumed modifiers from raw probes; leave protocol decisions to the native surface, not mode snapshots.
 - Keep workers independent of XAML and UI progress. Host callbacks, presentation and teardown must run outside the stream lock so protocol replies can finish.
 
+## Pointer lifetime
+
+- Scroll and select on visible, uncovered read-only and committed ended screens regardless of keyboard focus. Cancel capture and timers on hide, cover, unload, reset, fault or disposal without clearing a valid selection.
+- Release pointer ownership before disposing capture: synchronous capture loss must not cancel the next click in a repeat sequence. Reconcile worker-side anchor loss without waiting for motion.
+
 ## Presentation
 
 - Convert panel dimensions to physical pixels once. Let the native surface derive the grid. Neither a state change nor a successful write proves a frame is ready to reveal.
@@ -27,6 +32,11 @@
 
 - Correlate characters by physical key on the UI thread. Preserve release eligibility across deferred repeats; drop the whole generation on interruption, including worker reset or retirement.
 - Bind activation to the loaded view’s XAML root and input island, not the host window. A missing listener or invisible host counts as inactive.
+
+## Pointer coordination
+
+- `IPointerPlatform` supplies Windows metrics, time and timer leases. Keep the WinUI pointer in a press-scoped capture lease. A separate pointer generation rejects stale ticks independently of typing and presentation.
+- Send fractional panel pixels and the presented mapping and offset to ABI v5. Only successful frame commits move the scrollbar.
 
 ## WinUI composition
 

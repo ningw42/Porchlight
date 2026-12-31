@@ -48,6 +48,18 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
         " \x1b[48;2;255;255;255;38;2;12;12;12m界\x1b[0m   |  \x1b[4;58;2;255;128;0me\u0301\u0302\u0308 漢字\x1b[0m"u8 +
         "\x1b[2 q\x1b[4;3H"u8; // Steady block on the wide tail, above an explicit contrast control.
 
+    internal static byte[] Selection(int columns)
+    {
+        // Split one word at the measured margin without inserting a hard break.
+        var text = new StringBuilder("\x1b[?2027h");
+        int labelWidth = columns - " soft".Length;
+        if (labelWidth >= 0) text.Append("start ".PadRight(labelWidth, '-'), 0, labelWidth).Append(' ');
+        text.Append("softwrap end\r\n");
+        for (int i = 1; i <= 500; i++)
+            text.Append($"{i:D4}  alpha  bravo  界  e\u0301  😀\r\n");
+        return Encoding.UTF8.GetBytes(text.Append("END").ToString());
+    }
+
     internal static string History(int columns, int count)
     {
         var text = new StringBuilder();

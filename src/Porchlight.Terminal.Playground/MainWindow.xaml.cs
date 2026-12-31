@@ -3,6 +3,7 @@ using Windows.ApplicationModel.DataTransfer;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 using Porchlight.Terminal.WinUI;
 
 namespace Porchlight.Terminal.Playground;
@@ -15,10 +16,13 @@ public sealed partial class MainWindow : Window
     private (TerminalView View, Specimen Source, bool Faulted)? otherKitty;
     private LocalShellSession? shell;
     private readonly DispatcherTimer diagnostics = new() { Interval = TimeSpan.FromMilliseconds(150) };
-    private bool switching, closing, faulted, showRows;
+    private bool switching, closing, faulted;
+    private Sample currentSample;
     private ITerminalViewBinding SpecimenStream => specimen!.Binding;
     private bool LiveSpecimen => !faulted && specimen is not null && view.State.Phase == TerminalPhase.Live;
-    private bool CanScroll => !faulted && view.State.Phase is TerminalPhase.Live or TerminalPhase.Ended;
+    private bool CanScroll(TerminalState state) => !faulted && state.Phase is TerminalPhase.Live or TerminalPhase.Ended;
+    private bool CanClearSelection(TerminalState state) => CanScroll(state) && state.HasSelection;
+    private bool CanInspectSelection(TerminalState state) => specimen is not null && CanClearSelection(state);
     private readonly Queue<byte[]> chunks = new();
     private int run;
 
@@ -66,7 +70,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private enum Sample { Repaint, Appearance, Unicode, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe }
+    private enum Sample { Repaint, Appearance, Unicode, Selection, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe }
 
     private async void SelectSource(Sample sample)
     {
@@ -94,6 +98,7 @@ public sealed partial class MainWindow : Window
     private void StartAppearance(object sender, RoutedEventArgs args) => SelectSource(Sample.Appearance);
     private void StartUnicode(object sender, RoutedEventArgs args) => SelectSource(Sample.Unicode);
     private void StartKitty(object sender, RoutedEventArgs args) => SelectSource(Sample.Kitty);
+    private void StartSelection(object sender, RoutedEventArgs args) => SelectSource(Sample.Selection);
 
     private void Observe(TerminalView terminal)
     {
@@ -105,13 +110,24 @@ public sealed partial class MainWindow : Window
             else if (otherKitty is { } other && terminal == other.View)
                 otherKitty = (terminal, other.Source, true);
         };
-        terminal.StateChanged += RefreshIfCurrent;
-        terminal.FrameCommitted += RefreshIfCurrent;
-        terminal.PresentationFailed += (_, e) => { if (terminal == view && !faulted) Phase.Text = e.Message; };
-
-        void RefreshIfCurrent(object? sender, EventArgs args)
+        terminal.StateChanged += (_, _) => { if (terminal == view) Refresh(); };
+        terminal.FrameCommitted += (_, _) => { if (terminal == view) Refresh(frameCommitted: true); };
+        terminal.PresentationFailed += (_, e) =>
         {
-            if (terminal == view) Refresh();
+            if (terminal != view || faulted) return;
+            Refresh();
+            Phase.Text = e.Message;
+        };
+    }
+
+    private void WhenMeasured(TerminalView terminal, Action<TerminalView> start)
+    {
+        terminal.StateChanged += OnMeasured;
+        void OnMeasured(object? sender, EventArgs args)
+        {
+            if (closing || view != terminal || !terminal.State.IsMeasured) return;
+            terminal.StateChanged -= OnMeasured;
+            start(terminal);
         }
     }
 
@@ -124,10 +140,14 @@ public sealed partial class MainWindow : Window
         chunks.Clear();
         specimen = null;
         faulted = false;
-        showRows = sample != Sample.Shell;
-        FirstRow.Text = RowPreview.Text = "";
+        currentSample = sample;
+        FirstRow.Text = RowPreview.Text = SelectedText.Text = PanelFit.Text = "";
         bool keyProbe = sample == Sample.KeyboardProbe;
         bool local = keyProbe || sample is Sample.Shell or Sample.Probe;
+        InspectSelectionButton.Visibility = local ? Visibility.Collapsed : Visibility.Visible;
+        InspectSelectionButton.IsEnabled = ClearSelectionButton.IsEnabled = false;
+        FullScreenButton.Visibility = sample == Sample.Selection ? Visibility.Visible : Visibility.Collapsed;
+        FullScreenButton.IsEnabled = false;
         ToggleCover.Visibility = keyProbe ? Visibility.Visible : Visibility.Collapsed;
         ToggleCover.Content = "Cover";
         CloseShell.IsEnabled = local;
@@ -141,12 +161,8 @@ public sealed partial class MainWindow : Window
         if (local || sample == Sample.Repaint) view.PasteRequested += PasteFromClipboard;
         if (local)
         {
-            var current = view;
-            current.StateChanged += WhenMeasured;
-            void WhenMeasured(object? sender, EventArgs args)
+            WhenMeasured(view, current =>
             {
-                if (closing || view != current || !current.State.IsMeasured) return;
-                current.StateChanged -= WhenMeasured;
                 (Func<string> Command, TerminalInputMode Mode) transport = sample switch
                 {
                     Sample.Probe => (ShellCommand.Probe, TerminalInputMode.Vt),
@@ -158,7 +174,15 @@ public sealed partial class MainWindow : Window
                 ToggleHidden.IsEnabled = true;
                 current.Focus(FocusState.Programmatic);
                 diagnostics.Start();
-            }
+            });
+        }
+        else if (sample == Sample.Selection)
+        {
+            WhenMeasured(view, current =>
+            {
+                specimen = OpenReadOnlySpecimen(current, Specimen.Selection(current.GridSize.Columns));
+                current.ScrollToTop();
+            });
         }
         else if (sample == Sample.Unicode)
         {
@@ -385,12 +409,58 @@ public sealed partial class MainWindow : Window
 
     private void ScrollTop(object sender, RoutedEventArgs args)
     {
-        if (CanScroll) ApplyToView(view.ScrollToTop);
+        if (CanScroll(view.State)) ApplyToView(view.ScrollToTop);
     }
 
     private void ScrollBottom(object sender, RoutedEventArgs args)
     {
-        if (CanScroll) ApplyToView(view.ScrollToBottom);
+        if (CanScroll(view.State)) ApplyToView(view.ScrollToBottom);
+    }
+
+    private void ClearSelection(object sender, RoutedEventArgs args)
+    {
+        if (CanClearSelection(view.State)) ApplyToView(view.ClearSelection);
+    }
+
+    private void InspectSelection(object sender, object args)
+    {
+        // Require positive specimen ownership, even after a ConPTY child exits.
+        SelectedText.Text = CanInspectSelection(view.State) ? view.ReadSelectedText() : "";
+    }
+
+    private void ForgetSelection(object sender, object args) => SelectedText.Text = "";
+
+    private bool CanEnterFullScreen(TerminalState state) => currentSample == Sample.Selection && !faulted &&
+        !view.IsHidden && !state.RenderHold && state.ActiveScreen == TerminalActiveScreen.Primary && view.PresentedState is not null;
+
+    private void ToggleFullScreen(object sender, RoutedEventArgs args)
+    {
+        // Keep the same mounted panel flush with both monitor edges. Move the
+        // diagnostics to a side column so they never intercept an edge drag.
+        bool full = AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen;
+        if (full && !CanEnterFullScreen(view.State)) return;
+        PanelFit.Text = "";
+        AppWindow.SetPresenter(full ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
+        Layout.Padding = new(full ? 0 : 16);
+        Layout.RowSpacing = full ? 0 : 8;
+        foreach (var child in Layout.Children)
+            if (child != Host && child != SelectionTools) child.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumn(SelectionTools, full ? 1 : 0);
+        Grid.SetRow(SelectionTools, full ? 3 : 6);
+        SelectionTools.Orientation = full ? Orientation.Vertical : Orientation.Horizontal;
+        SelectionTools.Width = full ? 180 : double.NaN; // Changing status text must not resize the grid during a drag.
+        SelectionSample.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+        FullScreenButton.Content = full ? "Windowed" : "Full screen";
+        FullScreenFontSize.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
+        if (full) FullScreenFontSize.Value = view.Appearance.Font.SizeDip;
+    }
+
+    private void ChangeFullScreenFontSize(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (!double.IsFinite(args.NewValue)) return;
+        var current = view.Appearance;
+        var font = current.Font with { SizeDip = (float)args.NewValue };
+        ApplyToView(() => view.Appearance = current with { Font = font });
     }
 
     private void ToggleAlternate(object sender, RoutedEventArgs args)
@@ -421,7 +491,7 @@ public sealed partial class MainWindow : Window
         specimen?.Binding.Write(view.State.RenderHold ? "\x1b[?2026l"u8 : "\x1b[?2026h"u8);
     private void ExitAlternate(object sender, RoutedEventArgs args) => specimen?.Binding.Write("\x1b[?1049l"u8);
 
-    private void Refresh()
+    private void Refresh(bool frameCommitted = false)
     {
         var state = view.State;
         var frame = view.PresentedState;
@@ -430,10 +500,26 @@ public sealed partial class MainWindow : Window
         CursorPosition.Text = $"{state.Cursor.Column}, {state.Cursor.Row}";
         ScreenModes.Text = $"{state.ActiveScreen} · {state.InputModes} · Kitty {state.KittyKeyboardFlags} · Hold {(state.RenderHold ? "on" : "off")}";
         // A shell can echo sensitive input. Only inspect deterministic sources.
+        bool showRows = currentSample != Sample.Shell;
         RowPreview.Text = showRows && state.GridSize.Rows > 2 ? view.ReadViewportRow(2) : "";
         FirstRow.Text = showRows ? view.ReadViewportRow(0) : "";
         RefreshTraffic();
-        ScrollTopButton.IsEnabled = ScrollBottomButton.IsEnabled = CanScroll;
+        ScrollTopButton.IsEnabled = ScrollBottomButton.IsEnabled = CanScroll(state);
+        SelectionStatus.Text = state.HasSelection ? "Selection: yes" : "Selection: no";
+        ClearSelectionButton.IsEnabled = CanClearSelection(state);
+        InspectSelectionButton.IsEnabled = CanInspectSelection(state);
+        if (currentSample == Sample.Selection)
+        {
+            bool full = AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+            FullScreenButton.IsEnabled = full || CanEnterFullScreen(state);
+            if (!full || frame is not { } presented) PanelFit.Text = "";
+            else if (frameCommitted)
+            {
+                // A resize can change the client height before its grid is presented.
+                var tail = AppWindow.ClientSize.Height - presented.GridSize.Rows * presented.CellSize.HeightPx;
+                PanelFit.Text = tail >= 0 && tail < presented.CellSize.HeightPx ? $"{tail} px below grid\nScroll {presented.Scrollbar.Offset}" : "";
+            }
+        }
         ChangeFontButton.IsEnabled = PaletteButton.IsEnabled = ChangeCursorButton.IsEnabled = !faulted;
         PasteSample.IsEnabled = !faulted && !view.IsHidden && view.IsInputEnabled && state.Phase == TerminalPhase.Live
             && (shell is not null || specimen?.InputMode == TerminalInputMode.Vt);

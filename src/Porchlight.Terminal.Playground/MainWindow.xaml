@@ -3,8 +3,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 
     Title="Porchlight Terminal Playground">
-    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="16" RowSpacing="8"
-          RowDefinitions="Auto,Auto,Auto,*,Auto,Auto">
+    <Grid x:Name="Layout" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="16" RowSpacing="8"
+          ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto">
         <Grid.Resources>
             <!-- Capture the actual disabled track and enabled thumb in either theme. -->
             <SolidColorBrush x:Key="ScrollBarBackgroundDisabled" Color="#23E568" />
@@ -84,5 +84,25 @@
             <TextBlock Grid.Row="1" x:Name="FirstRow" AutomationProperties.AutomationId="FirstRow" TextTrimming="CharacterEllipsis" />
             <TextBlock Grid.Row="1" Grid.Column="1" x:Name="ScrollInfo" AutomationProperties.AutomationId="ScrollInfo" />
         </Grid>
+        <StackPanel Grid.Row="6" x:Name="SelectionTools" Orientation="Horizontal" Spacing="8">
+            <Button x:Name="SelectionSample" AutomationProperties.AutomationId="SelectionSample" Content="Selection" Click="StartSelection" />
+            <TextBlock x:Name="SelectionStatus" AutomationProperties.AutomationId="HasSelection" VerticalAlignment="Center" />
+            <Button x:Name="ClearSelectionButton" AutomationProperties.AutomationId="ClearSelection" Content="Clear selection"
+                    Click="ClearSelection" IsEnabled="False" />
+            <Button x:Name="InspectSelectionButton" AutomationProperties.AutomationId="InspectSelection" Content="Inspect" IsEnabled="False">
+                <Button.Flyout>
+                    <Flyout Opening="InspectSelection" Closed="ForgetSelection">
+                        <ScrollViewer MaxWidth="480" MaxHeight="280" HorizontalScrollBarVisibility="Auto">
+                            <TextBlock x:Name="SelectedText" AutomationProperties.AutomationId="SelectedText" FontFamily="Cascadia Mono, Consolas" />
+                        </ScrollViewer>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+            <Button x:Name="FullScreenButton" AutomationProperties.AutomationId="SelectionFullScreen" Content="Full screen"
+                    Click="ToggleFullScreen" Visibility="Collapsed" />
+            <TextBlock x:Name="PanelFit" AutomationProperties.AutomationId="PanelFit" VerticalAlignment="Center" />
+            <NumberBox x:Name="FullScreenFontSize" Header="Font size (DIP)" Minimum="8" Maximum="40" SmallChange="0.5"
+                       SpinButtonPlacementMode="Inline" Visibility="Collapsed" ValueChanged="ChangeFullScreenFontSize" />
+        </StackPanel>
     </Grid>
 </Window>

@@ -20,6 +20,7 @@
 - For [terminal qualification](TESTING.md#terminal-foundation), keep the shared VT specimen byte-exact. Test pixels offscreen without XAML; use the Playground for live composition. Start continuous HWND capture before cold attachment and check every delivered frame including the thumb. UI Automation alone misses transient mismatches.
 - Compare Unicode ink with same-frame controls, not fixed glyph artwork. Use green on black for VS15 and VS16 so ClearType cannot mimic a red emoji.
 - Check Kitty image pixels and both text markers in the same frame. Blank reserved rows can pass text-only checks. Reuse the same image ID across views and distinguish clearing placements from freeing data.
+- Check the selection specimen and committed scroll offsets through UI Automation. Keep [physical pointer and fullscreen edge checks](TESTING.md#attended-selection-checks) attended; do not inject pointer input.
 - Exercise ConPTY backpressure and shutdown through the scripted console; prove actual process cleanup with the inbox probe. Post plain keys only to the verified foreground Playground input site. Confirm Win32 records, Kitty events and focus bytes in the ConPTY child, not just in host counters. Leave modifiers and layout to headless tests, and use fixed paste text without clipboard access.
 - Disable or record notifications in every automated app launch, including previews. Check HKCU registration around [desktop smoke tests](TESTING.md#desktop-smoke-tests) with `MachineSpaces.ps1`.
 

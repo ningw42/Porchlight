@@ -31,8 +31,10 @@
 
 ## Ghostty integration
 
-- ABI v4 resolves Kitty → modifyOtherKeys 2 → allowed Win32 → legacy VT under the surface lock. Strip layout-consumed AltGr only for legacy VT and modifyOtherKeys 2. Keep Windows layout APIs outside the DLL.
+- ABI v5 owns hit testing, wheel remainders and drag cadence. Pass OS metrics and time through the C API; keep `user32` out of the DLL. Guard presses by presented mapping and scroll offset, not output revision.
+- Resolve Kitty → modifyOtherKeys 2 → allowed Win32 → legacy VT under the surface lock. Strip layout-consumed AltGr only for legacy VT and modifyOtherKeys 2. Keep Windows layout APIs outside the DLL.
 - Commit cursor focus and encode any live DECSET 1004 report together. Enabling the mode is not a focus edge.
+- Track the original press cell separately: Ghostty 1.1.0 can retain a gesture after pruning the anchor, and an autoscroll tick can move history without producing a selection.
 - Scroll offsets and limits count physical rows. Remove Ghostty’s byte cap when limiting by rows; pruning evicts complete history pages.
 - Ghostty ends synchronized output on resize. Preserve the hold across host layout changes until the program releases it.
 
@@ -45,6 +47,7 @@
 ## Windows renderer
 
 - Measure outside the surface lock and recheck the layout generation before committing. Report primary-family substitution only, not per-glyph fallback.
+- Paint selection from row ranges, not shaping runs. Use the leading column for both halves of a wide owner; preserve contextual forms, selected-ink contrast, intrinsic emoji colors and cursor priority.
 - Shape immutable rows before taking the GPU lock. Share bounded font metrics and shaping caches across surfaces and device generations. Exclude terminal cell colors and GPU resources; shaped glyphs may retain the font’s own palette colors.
 - DirectWrite supplies cell metrics. Direct2D paints in physical pixels on a shared D3D11 device, into either an offscreen texture or a DXGI composition swap chain.
 - Automatic and strict WARP renderers are separate. Each target owns its buffers and stays on one device generation. Device loss invalidates the whole generation; other draw failures discard only that target’s buffers.
