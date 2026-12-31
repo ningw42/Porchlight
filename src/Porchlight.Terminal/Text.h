@@ -37,6 +37,6 @@ namespace text {
         Row(const CellGeometry& geometry, std::span<const Cluster> clusters);
         std::span<const Run> runs() const noexcept;
         Columns owner(uint32_t column) const noexcept;
-        void draw(RendererCore& core, uint32_t row, Columns range, Ink ink) const;
+        void draw(RendererCore& core, uint32_t row, Columns source, Columns range, Ink ink) const;
     };
 }

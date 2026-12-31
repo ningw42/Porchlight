@@ -216,6 +216,7 @@ struct TerminalReader {
 
 struct Checkpoint {
     CellGeometry geometry{};
+    GhosttyColorRgb selectionColor{};
     HRESULT measurementFailure{};
     std::vector<std::string> rows;
     GhosttyRenderState render{};
@@ -689,6 +690,7 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
                 source.get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS), geometry);
         }
         captured->geometry = geometry;
+        captured->selectionColor = appearance.selection;
         captured->measurementFailure = measurementFailure;
     }
     // Only the worker touches the decoder's terminal, strictly between calls.
@@ -1105,10 +1107,12 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, Fra
         return;
     }
     geometry = s->geometry;
+    selectionColor = s->appearance.selection;
     if (inspect) {
         checkpoint = s->checkpoint;
         // The detached colors and the measured font are one appearance.
         geometry = checkpoint->geometry;
+        selectionColor = checkpoint->selectionColor;
         pt_surface::describeGeometry(frame.state, geometry);
     }
     if (!frame.state.measured) {

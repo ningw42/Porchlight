@@ -169,7 +169,7 @@ namespace text {
         };
     }
 
-    void Row::draw(RendererCore& core, uint32_t row, Columns range, Ink ink) const
+    void Row::draw(RendererCore& core, uint32_t row, Columns source, Columns range, Ink ink) const
     {
         if (!range.count || data->runs.empty()) return;
         const auto& g = data->g;
@@ -185,10 +185,11 @@ namespace text {
             auto clip = g.bounds(row, {left, uint32_t(right - left)});
             uint32_t first = 0, count = it->glyphCount, column = it->cells.first;
             if (!batch.asciiColumns.empty()) {
-                // Recolor just the intersecting glyphs, anchored at their own columns.
+                // ClearType filters across cell edges. Reuse the original glyphs and origin
+                // on both sides of a selection boundary; only the output clip changes.
                 const auto& columns = batch.asciiColumns;
-                auto from = std::ranges::lower_bound(columns, left);
-                auto to = std::ranges::lower_bound(columns, right);
+                auto from = std::ranges::lower_bound(columns, source.first);
+                auto to = std::ranges::lower_bound(columns, uint64_t(source.first) + source.count);
                 if (from == to) continue;
                 column = *from;
                 first = uint32_t(from - columns.begin());

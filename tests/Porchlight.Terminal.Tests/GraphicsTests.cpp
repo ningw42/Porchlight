@@ -752,6 +752,17 @@ static void colorPaths()
                 assert(std::abs(full - 2 * dim) <= 4);
             }
         }
+        // Selection changes the backdrop and text ink, not the font's intrinsic palette.
+        appearance.custom_selection = 1;
+        appearance.selection = {255, 255, 255};
+        assert(pt_surface_set_appearance(s, &appearance, nullptr) == PT_OK);
+        assert(write(s, "\r\n\x1b[2;38;2;0;0;0;48;2;255;255;255m❤\ufe0f😀") == PT_OK);
+        selectCells(s, {0, 0}, {3, 0});
+        pt_frame selected;
+        assert(pt_target_draw(target, s, 0, &selected) == PT_OK && selected.outcome == PT_FRAME_DRAWN);
+        auto highlighted = readPixels(target, selected);
+        auto secondRow = highlighted.begin() + highlighted.size() / 2;
+        assert(std::equal(highlighted.begin(), secondRow, secondRow, highlighted.end()));
         if (!legacy) automatic = color;
         // The installed Fluent palette uses gradients absent from its legacy layers.
         else if (havePaint) assert(color != automatic);
@@ -854,6 +865,39 @@ static void restrictedFallback()
     assert(draw() != missing);
     checkRow(primary, text::Presentation::Missing, false);
     onlyFamily = extraFamily = nullptr;
+}
+
+static void concurrentSelection()
+{
+    auto [s, other, target, sibling] = ShapingPair{};
+    assert(write(s, "\x1b[?25lببب\r\n    ") == PT_OK);
+    selectCells(s, {1, 1}, {2, 1});
+    fallbackRequests = 0;
+    // Pause on the first row, before the renderer has read the second row's selection.
+    auto frame = drawWhilePaused(target, s, 0, [&] {
+        applyDefaultsWithSelection(s, {18, 52, 86});
+        selectCells(s, {2, 1}, {3, 1});
+    }, pauseShaping);
+    auto checkBlanks = [&](uint32_t first, uint32_t color) {
+        auto pixels = readPixels(target, frame);
+        for (uint32_t y = frame.state.cell_height_px; y < frame.viewport.height_px; ++y) {
+            for (uint32_t x = 0; x < frame.viewport.width_px; ++x) {
+                auto col = x / frame.state.cell_width_px;
+                bool selected = col == first || col == first + 1;
+                assert(pixels[y * frame.viewport.width_px + x] == (selected ? color : 0xff0c0c0c));
+            }
+        }
+    };
+    checkBlanks(1, 0xff264f78);
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(frame.state.revision == stateOf(s).revision);
+    checkBlanks(2, 0xff123456);
+
+    // Neither a new selection color nor a paint boundary inside the Arabic run is a cache miss.
+    selectCells(s, {1, 0}, {1, 0});
+    assert(pt_target_draw(target, s, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
+    assert(frame.state.has_selection);
+    assert(fallbackRequests == 1);
 }
 
 static void concurrentShaping()
@@ -1458,6 +1502,7 @@ int main()
     shapingErrors();
     textBudget = defaultTextBudget;
     concurrentShaping();
+    concurrentSelection();
     hardwareIfAvailable();
     lossAfterSubmission(true);
     lossAfterSubmission(false);

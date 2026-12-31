@@ -72,6 +72,39 @@ inline pt_state stateOf(pt_surface* s)
     return state;
 }
 
+inline void applyDefaultsWithSelection(pt_surface* s, pt_rgb color)
+{
+    pt_appearance appearance{.custom_selection = 1, .selection = color};
+    assert(pt_surface_set_appearance(s, &appearance, nullptr) == PT_OK);
+}
+
+struct CellPoint { uint32_t col, row; };
+
+// Drag from the left half of the first cell to the right half of the last.
+inline void selectCells(pt_surface* s, CellPoint first, CellPoint last, bool rectangle = false)
+{
+    auto state = stateOf(s);
+    pt_pointer_event event{.x_px = (first.col + 0.1) * state.cell_width_px, .y_px = (first.row + 0.5) * state.cell_height_px,
+        .action = PT_POINTER_PRESS};
+    if (rectangle) event.mods = PT_ALT;
+    pt_pointer_result result;
+    assert(pt_surface_pointer(s, &event, &result) == PT_OK && (result.effects & PT_POINTER_CAPTURE));
+    event.x_px = (last.col + 0.9) * state.cell_width_px;
+    event.y_px = (last.row + 0.5) * state.cell_height_px;
+    event.action = PT_POINTER_MOVE;
+    assert(pt_surface_pointer(s, &event, &result) == PT_OK);
+    event.action = PT_POINTER_RELEASE;
+    assert(pt_surface_pointer(s, &event, &result) == PT_OK && stateOf(s).has_selection);
+}
+
+inline std::string selectionText(pt_surface* s)
+{
+    uint8_t bytes[256];
+    size_t len;
+    assert(pt_surface_read_selection_utf8(s, bytes, sizeof bytes, &len) == PT_OK);
+    return {reinterpret_cast<char*>(bytes), len};
+}
+
 inline std::string rowText(pt_surface* s, uint32_t row)
 {
     uint8_t bytes[256];

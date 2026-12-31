@@ -20,6 +20,7 @@ struct RenderSnapshot {
     FrameStamp stamp;
     GhosttyRenderState render{}; // null for held and unchanged frames
     CellGeometry geometry{};
+    GhosttyColorRgb selectionColor{};
     uint64_t gridWidth{}, gridHeight{};
     bool focused{};
 
