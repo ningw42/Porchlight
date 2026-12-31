@@ -85,15 +85,15 @@ inline void selectCells(pt_surface* s, CellPoint first, CellPoint last, bool rec
 {
     auto state = stateOf(s);
     pt_pointer_event event{.x_px = (first.col + 0.1) * state.cell_width_px, .y_px = (first.row + 0.5) * state.cell_height_px,
-        .action = PT_POINTER_PRESS};
+        .action = PT_POINTER_BEGIN, .buttons = PT_BUTTON_LEFT};
     if (rectangle) event.mods = PT_ALT;
     pt_pointer_result result;
     assert(pt_surface_pointer(s, &event, &result) == PT_OK && (result.effects & PT_POINTER_CAPTURE));
     event.x_px = (last.col + 0.9) * state.cell_width_px;
     event.y_px = (last.row + 0.5) * state.cell_height_px;
-    event.action = PT_POINTER_MOVE;
+    event.action = PT_POINTER_UPDATE;
     assert(pt_surface_pointer(s, &event, &result) == PT_OK);
-    event.action = PT_POINTER_RELEASE;
+    event.buttons = 0;
     assert(pt_surface_pointer(s, &event, &result) == PT_OK && stateOf(s).has_selection);
 }
 

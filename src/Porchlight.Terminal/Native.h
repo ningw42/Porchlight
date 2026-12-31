@@ -7,6 +7,9 @@
 
 struct Checkpoint;
 
+inline constexpr uint16_t knownModifiers = PT_SHIFT | PT_CTRL | PT_ALT | PT_SUPER | PT_CAPS_LOCK | PT_NUM_LOCK |
+    PT_RIGHT_SHIFT | PT_RIGHT_CTRL | PT_RIGHT_ALT | PT_RIGHT_SUPER;
+
 struct FrameStamp {
     uint64_t surfaceId{}, revision{};
     bool operator==(const FrameStamp&) const = default;

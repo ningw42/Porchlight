@@ -124,6 +124,9 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
     internal PointerResult Pointer(in PointerEvent input)
     {
         Check(NativeMethods.Pointer(this, in input, out var result));
+        if (result.ByteCount > PointerPacketBytes || result.Copies > PointerMaxCopies ||
+            (result.ByteCount == 0) != (result.Copies == 0))
+            throw new InvalidOperationException("Invalid terminal pointer packet.");
         return result;
     }
 

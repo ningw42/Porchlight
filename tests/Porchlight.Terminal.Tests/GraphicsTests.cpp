@@ -987,7 +987,7 @@ static void measurementFailure()
     s = openSurface(&config);
     auto initial = stateOf(s);
     assert(!initial.measured && !initial.cell_width_px && !initial.cell_height_px && initial.cols == 10 && initial.rows == 3);
-    pt_pointer_event press{.action = PT_POINTER_PRESS, .mapping_epoch = initial.mapping_epoch};
+    pt_pointer_event press{.action = PT_POINTER_BEGIN, .mapping_epoch = initial.mapping_epoch, .buttons = PT_BUTTON_LEFT};
     pt_pointer_result result{};
     assert(pt_surface_pointer(s, &press, &result) == PT_OK && !result.effects && !result.changed);
     assert(replies(s, "\rX\x1b[6n") == "\x1b[1;2R");
