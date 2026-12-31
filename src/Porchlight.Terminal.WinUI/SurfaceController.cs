@@ -27,10 +27,11 @@ internal sealed partial class SurfaceController : IDisposable
 
     internal SurfaceController(Action<Action> post, IPresentation? presentation = null,
         SurfaceHandle.MeasureViewport? measureViewport = null, SurfaceHandle.MeasureAppearance? measureAppearance = null,
-        IKeyboardLayout? keyboardLayout = null)
+        IKeyboardLayout? keyboardLayout = null, IPointerPlatform? pointerPlatform = null)
     {
         this.post = post;
         this.keyboardLayout = keyboardLayout ?? new Win32KeyboardLayout();
+        this.pointerPlatform = pointerPlatform ?? new WinUIPointerPlatform();
         this.presentation = presentation;
         surface = new SurfaceHandle(Fault, measureViewport ?? NativeMethods.SetViewport,
             measureAppearance ?? NativeMethods.SetAppearance);
@@ -190,7 +191,7 @@ internal sealed partial class SurfaceController : IDisposable
                 // Cancellation can win just before native entry or interrupt a restore.
                 return;
             }
-            lock (gate) Changed(changed);
+            Changed(changed);
             if (result.Length == 0) return;
             try
             {
@@ -285,7 +286,7 @@ internal sealed partial class SurfaceController : IDisposable
             return false;
         }
         Appearance = appearance;
-        lock (gate) Changed(result.Changed);
+        Changed(result.Changed);
         ReconcileViewState();
         return true;
     }
@@ -304,7 +305,7 @@ internal sealed partial class SurfaceController : IDisposable
             {
                 if (surface.TrySetViewport(vp, out var result))
                 {
-                    lock (gate) Changed(result.Changed);
+                    Changed(result.Changed);
                 }
                 else measurementFailure = result.GraphicsHR;
             }
@@ -349,6 +350,9 @@ internal sealed partial class SurfaceController : IDisposable
 
     private void ReconcileViewState()
     {
+        if (!CanReceiveInput) CancelPointer();
+        else SyncPointer();
+
         // Commit one notification at a time. Recheck after each host callback:
         // it may synchronously hide, resize, detach or dispose this view.
         while (true)
@@ -436,6 +440,9 @@ internal sealed partial class SurfaceController : IDisposable
             faulted = true;
             InvalidateInput();
         }
+        // SurfaceHandle can report a fault inside a locked operation. Only
+        // release UI resources inline when no outer stream lock is held.
+        if (Environment.CurrentManagedThreadId == uiThread && !Monitor.IsEntered(gate)) ReleasePointer();
         post(() =>
         {
             if (disposed) return;
@@ -448,9 +455,14 @@ internal sealed partial class SurfaceController : IDisposable
 
     private void Changed(ChangedFlags flags)
     {
-        if (disposed || flags == 0) return;
-        bool queued = pending != 0;
-        pending |= flags;
+        if (flags == 0) return;
+        bool queued;
+        lock (gate)
+        {
+            if (disposed) return;
+            queued = pending != 0;
+            pending |= flags;
+        }
         if (!queued) post(DispatchChanges);
     }
 
@@ -464,6 +476,7 @@ internal sealed partial class SurfaceController : IDisposable
             pending = 0;
         }
         if ((flags & (ChangedFlags.GridSize | ChangedFlags.CellSize | ChangedFlags.Stream)) != 0) ReconcileViewState();
+        else if ((flags & (ChangedFlags.State | ChangedFlags.Scrollbar)) != 0) SyncPointer();
         if (disposed) return;
         if ((flags & ChangedFlags.Frame) != 0) UpdatePresentation();
         else if (tick is not null && State.RenderHold) CancelFrame();
@@ -489,7 +502,7 @@ internal sealed partial class SurfaceController : IDisposable
         try
         {
             var changed = surface.End(NativeMethods.EndReason.Cancel);
-            lock (gate) Changed(changed);
+            Changed(changed);
         }
         finally { surface.DangerousRelease(); }
     }

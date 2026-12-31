@@ -1,6 +1,8 @@
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 
 namespace Porchlight.Terminal.WinUI;
 
@@ -33,14 +35,16 @@ public sealed partial class TerminalView : UserControl, IDisposable
         };
         Panel.SizeChanged += (_, _) => SampleViewport();
         Panel.CompositionScaleChanged += (_, _) => SampleViewport();
-        DrawingArea.PointerPressed += (_, e) =>
+        DrawingArea.PointerPressed += OnPointerPressed;
+        DrawingArea.PointerMoved += OnPointerUpdated;
+        DrawingArea.PointerReleased += OnPointerUpdated;
+        DrawingArea.PointerWheelChanged += (_, e) =>
         {
-            if (disposed || IsHidden || !IsInputEnabled) return;
-            var point = e.GetCurrentPoint(DrawingArea);
-            if (point.Properties.IsPrimary && (point.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch
-                || point.Properties.IsLeftButtonPressed))
-                e.Handled = Focus(FocusState.Pointer);
+            var properties = e.GetCurrentPoint(Panel).Properties;
+            if (!properties.IsHorizontalMouseWheel) e.Handled = controller.PointerWheel(properties.MouseWheelDelta);
         };
+        DrawingArea.PointerCaptureLost += (_, e) => controller.PointerCanceled(e.Pointer.PointerId);
+        DrawingArea.PointerCanceled += (_, e) => controller.PointerCanceled(e.Pointer.PointerId);
         PreviewKeyDown += (_, e) =>
         {
             var status = e.KeyStatus;
@@ -75,6 +79,38 @@ public sealed partial class TerminalView : UserControl, IDisposable
             controller.HasFocus = true;
         };
         LostFocus += (_, _) => controller.HasFocus = false;
+    }
+
+    private PointerPosition Position(PointerPoint point) => PointerPosition.FromDips(
+        point.Position.X, point.Position.Y, Panel.CompositionScaleX, Panel.CompositionScaleY);
+
+    private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(Panel);
+        if (!point.Properties.IsPrimary) return;
+        if (point.PointerDeviceType == PointerDeviceType.Touch)
+        {
+            if (controller.CanHandlePointer) e.Handled = Focus(FocusState.Pointer);
+            return;
+        }
+        if (point.PointerDeviceType != PointerDeviceType.Mouse || !point.Properties.IsLeftButtonPressed) return;
+        var pointer = e.Pointer;
+        e.Handled = controller.PointerPressed(pointer.PointerId, Position(point),
+            e.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu), () => Focus(FocusState.Pointer),
+            () => DrawingArea.CapturePointer(pointer) ? new PointerCapture(DrawingArea, pointer) : null);
+    }
+
+    private void OnPointerUpdated(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        // With another button held, WinUI reports left-button release as a move.
+        var point = e.GetCurrentPoint(Panel);
+        e.Handled = controller.PointerUpdated(e.Pointer.PointerId, Position(point), point.Properties.IsLeftButtonPressed);
+    }
+
+    private sealed class PointerCapture(UIElement area, Pointer pointer) : IDisposable
+    {
+        public void Dispose() => area.ReleasePointerCapture(pointer);
     }
 
     public TerminalState? PresentedState => controller.PresentedState;
@@ -114,6 +150,9 @@ public sealed partial class TerminalView : UserControl, IDisposable
         => controller.OpenReadOnly(kind);
 
     public string ReadViewportRow(int row) => controller.ReadViewportRow(row);
+    public bool HasSelection => State.HasSelection;
+    public string ReadSelectedText() => controller.ReadSelectedText();
+    public void ClearSelection() => controller.ClearSelection();
 
     /// <summary>
     /// Connect once on the UI thread, before writing. Workers may start during open, but must
