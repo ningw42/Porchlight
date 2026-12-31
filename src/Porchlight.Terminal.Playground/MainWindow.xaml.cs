@@ -110,14 +110,14 @@ public sealed partial class MainWindow : Window
             else if (otherKitty is { } other && terminal == other.View)
                 otherKitty = (terminal, other.Source, true);
         };
-        terminal.StateChanged += RefreshIfCurrent;
-        terminal.FrameCommitted += RefreshIfCurrent;
-        terminal.PresentationFailed += (_, e) => { if (terminal == view && !faulted) Phase.Text = e.Message; };
-
-        void RefreshIfCurrent(object? sender, EventArgs args)
+        terminal.StateChanged += (_, _) => { if (terminal == view) Refresh(); };
+        terminal.FrameCommitted += (_, _) => { if (terminal == view) Refresh(frameCommitted: true); };
+        terminal.PresentationFailed += (_, e) =>
         {
-            if (terminal == view) Refresh();
-        }
+            if (terminal != view || faulted) return;
+            Refresh();
+            Phase.Text = e.Message;
+        };
     }
 
     private void WhenMeasured(TerminalView terminal, Action<TerminalView> start)
@@ -183,7 +183,6 @@ public sealed partial class MainWindow : Window
                 specimen = OpenReadOnlySpecimen(current, Specimen.Selection(current.GridSize.Columns));
                 current.ScrollToTop();
             });
-            view.FrameCommitted += ShowFullScreenFit;
         }
         else if (sample == Sample.Unicode)
         {
@@ -434,15 +433,6 @@ public sealed partial class MainWindow : Window
     private bool CanEnterFullScreen(TerminalState state) => currentSample == Sample.Selection && !faulted &&
         !view.IsHidden && !state.RenderHold && state.ActiveScreen == TerminalActiveScreen.Primary && view.PresentedState is not null;
 
-    private void ShowFullScreenFit(object? sender, EventArgs args)
-    {
-        if (!ReferenceEquals(sender, view) || AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen ||
-            view.PresentedState is not { } frame) return;
-        // In this layout the panel spans the client height, already in physical pixels.
-        var tail = AppWindow.ClientSize.Height - frame.GridSize.Rows * frame.CellSize.HeightPx;
-        PanelFit.Text = tail >= 0 && tail < frame.CellSize.HeightPx ? $"{tail} px below grid\nScroll {frame.Scrollbar.Offset}" : "";
-    }
-
     private void ToggleFullScreen(object sender, RoutedEventArgs args)
     {
         // Keep the same mounted panel flush with both monitor edges. Move the
@@ -501,7 +491,7 @@ public sealed partial class MainWindow : Window
         specimen?.Binding.Write(view.State.RenderHold ? "\x1b[?2026l"u8 : "\x1b[?2026h"u8);
     private void ExitAlternate(object sender, RoutedEventArgs args) => specimen?.Binding.Write("\x1b[?1049l"u8);
 
-    private void Refresh()
+    private void Refresh(bool frameCommitted = false)
     {
         var state = view.State;
         var frame = view.PresentedState;
@@ -519,7 +509,17 @@ public sealed partial class MainWindow : Window
         ClearSelectionButton.IsEnabled = CanClearSelection(state);
         InspectSelectionButton.IsEnabled = CanInspectSelection(state);
         if (currentSample == Sample.Selection)
-            FullScreenButton.IsEnabled = CanEnterFullScreen(state) || AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+        {
+            bool full = AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+            FullScreenButton.IsEnabled = full || CanEnterFullScreen(state);
+            if (!full || frame is not { } presented) PanelFit.Text = "";
+            else if (frameCommitted)
+            {
+                // A resize can change the client height before its grid is presented.
+                var tail = AppWindow.ClientSize.Height - presented.GridSize.Rows * presented.CellSize.HeightPx;
+                PanelFit.Text = tail >= 0 && tail < presented.CellSize.HeightPx ? $"{tail} px below grid\nScroll {presented.Scrollbar.Offset}" : "";
+            }
+        }
         ChangeFontButton.IsEnabled = PaletteButton.IsEnabled = ChangeCursorButton.IsEnabled = !faulted;
         PasteSample.IsEnabled = !faulted && !view.IsHidden && view.IsInputEnabled && state.Phase == TerminalPhase.Live
             && (shell is not null || specimen?.InputMode == TerminalInputMode.Vt);

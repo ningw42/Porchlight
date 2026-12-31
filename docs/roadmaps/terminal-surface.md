@@ -22,7 +22,7 @@ Check a box only after the Playground builds, runs and passes that milestone’s
   - [x] **5.2 Keyboard and focus** (requires M4) — Handle Windows and Kitty keyboard modes, modifiers, key repeats and releases, and application-requested focus reports. [Qualification](../../tests/TESTING.md#terminal-foundation) passed on native ARM64 and x64.
   - [ ] **5.3 Scrollback and selection** (requires M5.1) — Wheel scrolling, cell hit testing, wrapped and rectangular selection, and drag autoscroll are implemented. [#307](https://github.com/ningw42/Porchlight/issues/307) tracks the remaining qualification; neither outstanding check blocks review or merge.
     - [x] Native ARM64 build, [headless suites and Playground regression](../../tests/TESTING.md#terminal-foundation).
-    - [x] [Attended single-display checks](../../tests/TESTING.md#attended-selection-checks) on ARM64 at 150%, including exact-fit and partial-row fullscreen edges. Retain the existing native autoscroll settings.
+    - [x] [Single-display run at `04f2efc`](https://github.com/ningw42/Porchlight/pull/311) on ARM64 at 150%: mouse wheel, precision touchpad, windowed acceleration and both fullscreen edges (0 and 14 px below the grid). Autoscroll stopped on re-entry, release and at scroll limits. Retain the existing native settings.
     - [ ] Live mixed-DPI checks across differently scaled displays.
     - [ ] Native x64 qualification on x64 hardware.
   - [ ] **5.4 Mouse reporting** (requires M5.3) — Report clicks, motion and wheel events in application mouse modes, including SGR encoding. Allow modifier overrides for local selection and scrolling.
