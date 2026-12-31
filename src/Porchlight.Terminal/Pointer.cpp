@@ -1,8 +1,10 @@
 #include "Pointer.h"
 #include <ghostty/vt/formatter.h>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <memory>
+#include <string_view>
 #include <utility>
 
 bool selection::current(GhosttyTerminal terminal, GhosttySelection& out)
@@ -168,18 +170,11 @@ pt_changed_flags SelectionGesture::extend(const PointerGrid& grid, GhosttySelect
 
 void SelectionGesture::handle(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
 {
-    const auto& state = grid.state;
     auto terminal = grid.terminal;
     const GhosttySurfacePosition point{event.x_px, event.y_px};
-    if (!active() && event.action != PT_POINTER_PRESS) return;
+    if (!active() && event.action != PT_POINTER_BEGIN) return;
     GhosttyGridRef ref{};
-    switch (event.action) {
-    case PT_POINTER_PRESS: {
-        if (!grid.contains(point) || state.render_hold || (event.mapping_epoch && event.mapping_epoch != state.mapping_epoch) ||
-            ((event.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET) && event.presented_scroll_offset != state.scroll_offset)) {
-            if (active()) reset(terminal);
-            return;
-        }
+    if (event.action == PT_POINTER_BEGIN) {
         position = point;
         auto hit = grid.cell(point);
         // Ghostty tests radial distance from the first click. Windows also bounds
@@ -202,10 +197,14 @@ void SelectionGesture::handle(const PointerGrid& grid, const pt_pointer_event& e
         auto status = ghostty_selection_gesture_event(gesture, terminal, press, &range);
         if (status != GHOSTTY_NO_VALUE) check(status);
         result.changed = selection::install(terminal, status == GHOSTTY_SUCCESS ? &range : nullptr);
-        break;
-    }
-    case PT_POINTER_MOVE:
-    case PT_POINTER_AUTOSCROLL_TICK: {
+    } else if (event.action == PT_POINTER_UPDATE && !(event.buttons & PT_BUTTON_LEFT)) {
+        const bool inside = grid.contains(point);
+        if (inside) check(ghostty_terminal_grid_ref(terminal, grid.cell(point), &ref));
+        set(release, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, inside ? &ref : nullptr);
+        auto status = ghostty_selection_gesture_event(gesture, terminal, release, nullptr);
+        if (status != GHOSTTY_NO_VALUE) check(status);
+        ghostty_tracked_grid_ref_free(std::exchange(anchor, nullptr));
+    } else {
         // A tick scrolls in the previous direction *before* it processes its
         // coordinates. Treat a band crossing as movement, not another scroll.
         auto input = drag;
@@ -218,18 +217,356 @@ void SelectionGesture::handle(const PointerGrid& grid, const pt_pointer_event& e
         }
         position = point;
         result.changed = extend(grid, input);
-        break;
-    }
-    case PT_POINTER_RELEASE: {
-        const bool inside = grid.contains(point);
-        if (inside) check(ghostty_terminal_grid_ref(terminal, grid.cell(point), &ref));
-        set(release, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, inside ? &ref : nullptr);
-        auto status = ghostty_selection_gesture_event(gesture, terminal, release, nullptr);
-        if (status != GHOSTTY_NO_VALUE) check(status);
-        ghostty_tracked_grid_ref_free(std::exchange(anchor, nullptr));
-        break;
-    }
-    default: return;
     }
     result.effects = PT_POINTER_HANDLED;
+}
+
+bool PointerGrid::targeted(const pt_pointer_event& event) const
+{
+    return !state.render_hold && contains({event.x_px, event.y_px}) &&
+        (!event.mapping_epoch || event.mapping_epoch == state.mapping_epoch) &&
+        (!(event.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET) || event.presented_scroll_offset == state.scroll_offset);
+}
+
+bool PointerInteraction::validEvent(const pt_pointer_event& e)
+{
+    constexpr auto buttons = PT_BUTTON_LEFT | PT_BUTTON_MIDDLE | PT_BUTTON_RIGHT | PT_BUTTON_X1 | PT_BUTTON_X2;
+    constexpr auto flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET | PT_POINTER_FLAG_ALLOW_REPORT | PT_POINTER_FLAG_HORIZONTAL;
+    if (!std::isfinite(e.x_px) || !std::isfinite(e.y_px) || (e.buttons & ~buttons) || (e.flags & ~flags)) return false;
+    if (e.presented_scroll_offset && !(e.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET)) return false;
+    if (e.action != PT_POINTER_BEGIN && (e.time_ns || e.repeat_interval_ns || e.repeat_width_px || e.repeat_height_px))
+        return false;
+    if (e.action != PT_POINTER_WHEEL && (e.wheel_delta || e.wheel_lines || (e.flags & PT_POINTER_FLAG_HORIZONTAL)))
+        return false;
+    switch (e.action) {
+    case PT_POINTER_BEGIN: return std::has_single_bit(e.buttons);
+    case PT_POINTER_UPDATE: return !(e.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET);
+    case PT_POINTER_WHEEL:
+    case PT_POINTER_HOVER: return !e.buttons;
+    case PT_POINTER_EXIT:
+    case PT_POINTER_AUTOSCROLL_TICK:
+    case PT_POINTER_SYNC:
+    case PT_POINTER_CANCEL: return !e.buttons && !e.flags;
+    default: return false;
+    }
+}
+
+bool PointerGrid::canReport(const pt_pointer_event& event) const
+{
+    return (event.flags & PT_POINTER_FLAG_ALLOW_REPORT) && state.phase == PT_PHASE_LIVE && state.viewport_active;
+}
+
+bool MouseMode::x10() const
+{
+    // Only mode 9 strips Ctrl: button 0 in SGR (including pixels), 32
+    // in URxvt, or a literal space after CSI M in both byte formats.
+    std::string_view bytes(reinterpret_cast<const char*>(press.data()), press.size());
+    return bytes.starts_with("\x1b[<0;") || bytes.starts_with("\x1b[32;") || bytes.starts_with("\x1b[M ");
+}
+
+MouseEncoder::~MouseEncoder()
+{
+    ghostty_mouse_event_free(input);
+    ghostty_mouse_encoder_free(encoder);
+}
+
+void MouseEncoder::initialize(bool trackLastCell)
+{
+    check(ghostty_mouse_encoder_new(nullptr, &encoder));
+    check(ghostty_mouse_event_new(nullptr, &input));
+    check(ghostty_mouse_encoder_set(encoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell));
+}
+
+void MouseEncoder::reset()
+{
+    check(ghostty_mouse_encoder_reset(encoder));
+    lastCell = false;
+}
+
+void MouseEncoder::sync(GhosttyTerminal terminal, const GhosttyMouseEncoderSize& size)
+{
+    check(ghostty_mouse_encoder_set_from_terminal(encoder, terminal));
+    check(ghostty_mouse_encoder_set(encoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size));
+}
+
+size_t MouseEncoder::encode(GhosttyMouseAction action, GhosttyMouseButton button, bool held, GhosttyMods mods,
+    GhosttyMousePosition position, std::span<uint8_t> bytes)
+{
+    check(ghostty_mouse_encoder_set(encoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &held));
+    check(ghostty_mouse_event_set_action(input, action));
+    check(button == GHOSTTY_MOUSE_BUTTON_UNKNOWN ? ghostty_mouse_event_clear_button(input) :
+        ghostty_mouse_event_set_button(input, button));
+    check(ghostty_mouse_event_set_mods(input, mods));
+    check(ghostty_mouse_event_set_position(input, position));
+    size_t count{};
+    auto status = ghostty_mouse_encoder_encode(encoder, input, bytes.data(), bytes.size(), &count);
+    if (status == GHOSTTY_OUT_OF_SPACE || count > bytes.size()) throw PT_INTERNAL;
+    check(status);
+    if (count) lastCell = true;
+    return count;
+}
+
+MouseMode MouseEncoder::probe(GhosttyTerminal terminal)
+{
+    // Column 96 distinguishes raw 0x80 from UTF-8 C2 80. Position and Ctrl
+    // distinguish the other formats and X10. Motion separates 1000/1002/1003.
+    sync(terminal, {sizeof(GhosttyMouseEncoderSize), 128 * 8, 2 * 16, 8, 16});
+    MouseMode next;
+    if (encode(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT, true, GHOSTTY_MODS_CTRL, {764, 8}, next.press)) {
+        uint8_t scratch[24];
+        next.drag = encode(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_LEFT, true, 0, {12, 8}, scratch) != 0;
+        next.hover = encode(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, false, 0, {20, 8}, scratch) != 0;
+    }
+    return next;
+}
+
+void PointerInteraction::initialize()
+{
+    local.initialize();
+    probe.initialize(false);
+    live.initialize(true);
+}
+
+void PointerInteraction::cancelApplication()
+{
+    chord = {};
+    carry.clearApplication();
+    live.reset();
+}
+
+void PointerInteraction::cancel(GhosttyTerminal terminal)
+{
+    local.reset(terminal);
+    cancelApplication();
+    resetWheel();
+}
+
+static bool alternateScroll(GhosttyTerminal terminal)
+{
+    GhosttyTerminalModeConfig config{GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL, false};
+    check(ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &config));
+    return config.value;
+}
+
+void PointerInteraction::observe(GhosttyTerminal terminal, bool force)
+{
+    if (!force && !chord.observed && !live.hasLastCell() && !carry.pending()) return;
+    if (carry.alternateVertical && !alternateScroll(terminal)) carry.alternateVertical = 0;
+    auto next = probe.probe(terminal);
+    if (mode != next) {
+        cancelApplication();
+        resetWheel();
+        mode = next;
+    }
+}
+
+// All transitions in a physical snapshot share one position and one packet.
+struct MousePacket {
+    MouseEncoder& live;
+    const MouseMode& mode;
+    const pt_pointer_event& event;
+    pt_pointer_result& result;
+    GhosttyMousePosition position;
+    bool safe;
+
+    bool append(GhosttyMouseAction action, GhosttyMouseButton button)
+    {
+        if (!safe && action != GHOSTTY_MOUSE_ACTION_RELEASE) return false;
+        if (button >= GHOSTTY_MOUSE_BUTTON_EIGHT && (mode.legacy() || mode.x10())) return false;
+        auto space = std::span(result.bytes).subspan(result.byte_count);
+        auto count = live.encode(action, button, event.buttons != 0, modifiers(event.mods), position, space);
+        if (!count) return false;
+        if (mode.legacy() && std::ranges::any_of(space.first(count), [](uint8_t byte) { return byte > 0x7f; }))
+            throw PT_INTERNAL;
+        result.byte_count += uint16_t(count);
+        result.copies = 1;
+        return true;
+    }
+};
+
+MousePacket PointerInteraction::prepare(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
+{
+    const auto& state = grid.state;
+    if (!state.cell_width_px || !state.cell_height_px) throw PT_INTERNAL;
+    live.sync(grid.terminal, {sizeof(GhosttyMouseEncoderSize), grid.width, grid.height, state.cell_width_px, state.cell_height_px});
+    result.effects = PT_POINTER_HANDLED;
+    if (!mode.legacy()) return {live, mode, event, result, {float(event.x_px), float(event.y_px)}, true};
+
+    // ConPTY decodes input as UTF-8. Clamp each axis in double precision,
+    // then use cell centers so 759.99999 cannot round up to column 96.
+    auto cell = grid.cell({event.x_px, event.y_px}).value.coordinate;
+    if (cell.x >= 95 || cell.y >= 95) return {live, mode, event, result, chord.lastSafe, false};
+    GhosttyMousePosition position{float((cell.x + 0.5) * state.cell_width_px), float((cell.y + 0.5) * state.cell_height_px)};
+    if (chord.observed || event.action == PT_POINTER_BEGIN) chord.lastSafe = position;
+    return {live, mode, event, result, position, true};
+}
+
+void MouseChord::update(MousePacket packet)
+{
+    const auto current = packet.event.buttons;
+    constexpr GhosttyMouseButton buttons[]{GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_MIDDLE,
+        GHOSTTY_MOUSE_BUTTON_RIGHT, GHOSTTY_MOUSE_BUTTON_EIGHT, GHOSTTY_MOUSE_BUTTON_NINE};
+    const auto released = observed & ~current;
+    const auto pressed = current & ~observed;
+    for (uint8_t bit = PT_BUTTON_LEFT; bit <= PT_BUTTON_X2; bit <<= 1) {
+        if (!(released & reported & bit)) continue;
+        packet.append(GHOSTTY_MOUSE_ACTION_RELEASE, buttons[std::countr_zero(bit)]);
+        reported &= ~bit;
+    }
+    for (uint8_t bit = PT_BUTTON_LEFT; bit <= PT_BUTTON_X2; bit <<= 1) {
+        if (!(pressed & bit) || !packet.append(GHOSTTY_MOUSE_ACTION_PRESS, buttons[std::countr_zero(bit)])) continue;
+        reported |= bit;
+        auto it = std::ranges::find(recent, bit);
+        std::rotate(recent.begin(), it, it + 1);
+    }
+    if (!released && !pressed && reported) {
+        auto it = std::ranges::find_if(recent, [&](uint8_t bit) { return reported & bit; });
+        packet.append(GHOSTTY_MOUSE_ACTION_MOTION, buttons[std::countr_zero(*it)]);
+    }
+    // A filtered first press never acquires capture. Once captured, keep it
+    // even when only filtered buttons remain; those must never become hover.
+    if (!current || (!observed && !reported)) *this = {};
+    else observed = current;
+}
+
+void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
+{
+    if (event.action == PT_POINTER_BEGIN || event.action == PT_POINTER_UPDATE || event.action == PT_POINTER_HOVER)
+        observe(grid.terminal, true);
+    const bool app = grid.canReport(event) && mode.active() && !(event.mods & PT_SHIFT);
+    switch (event.action) {
+    case PT_POINTER_CANCEL:
+        cancel(grid.terminal);
+        break;
+    case PT_POINTER_EXIT:
+        if (!local.active() && !chord.observed) live.reset();
+        break;
+    case PT_POINTER_BEGIN:
+        if (chord.observed) return;
+        if (!grid.targeted(event)) {
+            if (local.active()) local.reset(grid.terminal);
+            return;
+        }
+        if (app && !local.active()) {
+            chord.update(prepare(grid, event, result));
+            if (chord.observed) {
+                local.reset(grid.terminal);
+                result.changed = selection::install(grid.terminal, nullptr);
+            }
+        } else if (event.buttons == PT_BUTTON_LEFT) local.handle(grid, event, result);
+        break;
+    case PT_POINTER_HOVER:
+        if (app && mode.hover && !local.active() && !chord.observed && grid.targeted(event)) {
+            prepare(grid, event, result).append(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN);
+        }
+        break;
+    case PT_POINTER_UPDATE:
+        if (chord.observed) {
+            if (!grid.canReport(event)) cancelApplication();
+            else chord.update(prepare(grid, event, result));
+            break;
+        }
+        [[fallthrough]];
+    case PT_POINTER_AUTOSCROLL_TICK:
+        local.handle(grid, event, result);
+        break;
+    }
+}
+
+void PointerInteraction::levels(const PointerGrid& grid, pt_pointer_result& result) const
+{
+    if (chord.observed) result.effects |= PT_POINTER_CAPTURE;
+    if (local.active()) {
+        result.effects |= PT_POINTER_CAPTURE;
+        result.autoscroll_interval_ms = local.autoscrollIntervalMs(grid);
+        if (result.autoscroll_interval_ms) result.effects |= PT_POINTER_AUTOSCROLL;
+    }
+    result.mapping_epoch = grid.state.mapping_epoch;
+}
+
+namespace {
+    int64_t accumulate(int64_t remainder, int64_t delta)
+    {
+        if ((remainder < 0 && delta > 0) || (remainder > 0 && delta < 0)) return delta;
+        return remainder + delta;
+    }
+
+    int64_t detents(int64_t& remainder, int32_t delta)
+    {
+        const auto units = accumulate(remainder, delta);
+        const auto steps = units / 120;
+        if (std::abs(steps) > PT_POINTER_MAX_COPIES) throw PT_INVALID_ARG;
+        remainder = units % 120;
+        return steps;
+    }
+}
+
+int64_t PointerInteraction::wheel(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
+{
+    observe(grid.terminal, true);
+    const auto& state = grid.state;
+    const bool horizontal = event.flags & PT_POINTER_FLAG_HORIZONTAL;
+    const bool zoom = (event.mods & (PT_CTRL | PT_SHIFT)) == PT_CTRL;
+    if (chord.observed && !grid.canReport(event)) {
+        cancelApplication();
+        return 0;
+    }
+    const bool app = !local.active() && grid.canReport(event) && (chord.observed || !(event.mods & PT_SHIFT));
+    if (app && mode.active()) {
+        if (!grid.targeted(event)) return 0;
+        if (mode.x10()) {
+            if (!zoom) {
+                resetWheel();
+                result.effects = PT_POINTER_HANDLED;
+            }
+            return 0;
+        }
+        const auto steps = detents(horizontal ? carry.appHorizontal : carry.appVertical, event.wheel_delta);
+        carry.localVertical = carry.alternateVertical = 0;
+        auto packet = prepare(grid, event, result);
+        if (!steps) return 0;
+        auto button = horizontal ? (steps > 0 ? GHOSTTY_MOUSE_BUTTON_SEVEN : GHOSTTY_MOUSE_BUTTON_SIX) :
+                                   (steps > 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE);
+        if (packet.append(GHOSTTY_MOUSE_ACTION_PRESS, button)) result.copies = uint16_t(std::abs(steps));
+        return 0;
+    }
+    if ((!local.active() && zoom) || horizontal) return 0;
+    if (app && state.active_screen == PT_ALTERNATE && alternateScroll(grid.terminal)) {
+        const auto steps = detents(carry.alternateVertical, event.wheel_delta);
+        carry.localVertical = carry.appVertical = carry.appHorizontal = 0;
+        result.effects = PT_POINTER_HANDLED;
+        if (steps) {
+            result.bytes[0] = 0x1b;
+            result.bytes[1] = (state.input_modes & PT_DECCKM) ? 'O' : '[';
+            result.bytes[2] = steps > 0 ? 'A' : 'B';
+            result.byte_count = 3;
+            result.copies = uint16_t(std::abs(steps));
+        }
+        return 0;
+    }
+    return carry.localScroll(state, event, result);
+}
+
+int64_t WheelCarry::localScroll(const pt_state& state, const pt_pointer_event& event, pt_pointer_result& result)
+{
+    clearApplication();
+    if (wheelLines != event.wheel_lines) localVertical = 0;
+    wheelLines = event.wheel_lines;
+    if (wheelLines && state.active_screen == PT_PRIMARY) result.effects = PT_POINTER_HANDLED;
+    if (!result.effects || state.total_rows == state.visible_rows) {
+        localVertical = 0;
+        return 0;
+    }
+    // One detent is 120 units; the page sentinel also saturates at visible rows.
+    const auto lines = std::min<uint64_t>(wheelLines, state.visible_rows);
+    const auto units = accumulate(localVertical, int64_t(lines) * event.wheel_delta);
+    localVertical = units % 120;
+    discardOutwardRemainder(state);
+    return -(units / 120);
+}
+
+void WheelCarry::discardOutwardRemainder(const pt_state& state)
+{
+    if ((localVertical > 0 && !state.scroll_offset) || (localVertical < 0 && state.viewport_active))
+        localVertical = 0;
 }

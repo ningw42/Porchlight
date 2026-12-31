@@ -26,9 +26,12 @@ internal static unsafe partial class NativeMethods
     internal enum FrameOutcome : uint { Unchanged, Drawn, Held, Waiting }
     internal const uint DrawForce = 1, DrawInspect = 2;
     internal const uint WheelPage = uint.MaxValue;
-    internal enum PointerAction : uint { Press = 1, Move, Release, Wheel, AutoscrollTick, Cancel, Sync }
+    internal const int PointerPacketBytes = 256, PointerMaxCopies = 512;
+    internal enum PointerAction : uint { Begin = 1, Update, Hover, Wheel, Exit, AutoscrollTick, Sync, Cancel }
     [Flags]
-    internal enum PointerFlags : ushort { None = 0, CheckScrollOffset = 1 }
+    internal enum PointerButtons : byte { None = 0, Left = 1, Middle = 2, Right = 4, X1 = 8, X2 = 16 }
+    [Flags]
+    internal enum PointerFlags : byte { None = 0, CheckScrollOffset = 1, AllowReport = 2, Horizontal = 4 }
     [Flags]
     internal enum PointerEffects : uint { None = 0, Handled = 1, Capture = 2, Autoscroll = 4 }
 
@@ -43,6 +46,7 @@ internal static unsafe partial class NativeMethods
         public uint WheelLines;
         public ushort RepeatWidthPx, RepeatHeightPx, Modifiers;
         public PointerFlags Flags;
+        public PointerButtons Buttons;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -51,6 +55,8 @@ internal static unsafe partial class NativeMethods
         public ChangedFlags Changed;
         public PointerEffects Effects;
         public uint MappingEpoch, AutoscrollIntervalMs;
+        public ushort ByteCount, Copies;
+        public fixed byte Bytes[PointerPacketBytes];
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -122,7 +128,7 @@ internal static unsafe partial class NativeMethods
 
     static NativeMethods()
     {
-        if (AbiVersion() != 5)
+        if (AbiVersion() != 6)
             throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
     }
 

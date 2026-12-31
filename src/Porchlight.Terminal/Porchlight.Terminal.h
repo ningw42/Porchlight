@@ -128,31 +128,39 @@ PT_API pt_status __cdecl pt_surface_scroll_to(pt_surface* surface, uint64_t firs
 PT_API pt_status __cdecl pt_surface_scroll_by(pt_surface* surface, int64_t delta_rows, pt_changed_flags* changed);
 
 enum {
-    PT_POINTER_PRESS = 1, PT_POINTER_MOVE = 2, PT_POINTER_RELEASE = 3, PT_POINTER_WHEEL = 4,
-    PT_POINTER_AUTOSCROLL_TICK = 5, PT_POINTER_CANCEL = 6, PT_POINTER_SYNC = 7
+    PT_POINTER_BEGIN = 1, PT_POINTER_UPDATE = 2, PT_POINTER_HOVER = 3, PT_POINTER_WHEEL = 4,
+    PT_POINTER_EXIT = 5, PT_POINTER_AUTOSCROLL_TICK = 6, PT_POINTER_SYNC = 7, PT_POINTER_CANCEL = 8
 };
-enum { PT_POINTER_FLAG_CHECK_SCROLL_OFFSET = 1 };
+enum { PT_BUTTON_LEFT = 1, PT_BUTTON_MIDDLE = 2, PT_BUTTON_RIGHT = 4, PT_BUTTON_X1 = 8, PT_BUTTON_X2 = 16 };
+enum { PT_POINTER_FLAG_CHECK_SCROLL_OFFSET = 1, PT_POINTER_FLAG_ALLOW_REPORT = 2, PT_POINTER_FLAG_HORIZONTAL = 4 };
 enum { PT_POINTER_HANDLED = 1, PT_POINTER_CAPTURE = 2, PT_POINTER_AUTOSCROLL = 4 };
 #define PT_WHEEL_PAGE UINT32_MAX
+#define PT_POINTER_PACKET_BYTES 256u
+#define PT_POINTER_MAX_COPIES 512u
 
 // Signed physical surface pixels. Zero unused action-specific fields.
 typedef struct pt_pointer_event {
     double x_px, y_px;
-    uint64_t time_ns, repeat_interval_ns; // PRESS: monotonic; 0 time disables repeats.
-    uint64_t presented_scroll_offset; // PRESS with CHECK_SCROLL_OFFSET.
+    uint64_t time_ns, repeat_interval_ns; // BEGIN: monotonic; 0 time disables repeats.
+    uint64_t presented_scroll_offset; // BEGIN, HOVER or WHEEL with CHECK_SCROLL_OFFSET.
     uint32_t action, mapping_epoch; // 0 epoch accepts the current mapping.
-    int32_t wheel_delta; // WHEEL: +120 scrolls up one detent.
-    uint32_t wheel_lines; // 0 disables; PT_WHEEL_PAGE scrolls a visible page.
-    uint16_t repeat_width_px, repeat_height_px; // PRESS: full double-click rectangle.
-    uint16_t mods, flags;
+    int32_t wheel_delta; // WHEEL: +120 up or right.
+    uint32_t wheel_lines; // Local only: 0 disables; PT_WHEEL_PAGE scrolls a visible page.
+    uint16_t repeat_width_px, repeat_height_px; // BEGIN: full double-click rectangle.
+    uint16_t mods;
+    uint8_t flags, buttons; // BEGIN: one button. UPDATE: complete post-event mask. Otherwise zero.
 } pt_pointer_event;
 
 typedef struct pt_pointer_result {
     pt_changed_flags changed;
     uint32_t effects; // HANDLED for this event; CAPTURE and AUTOSCROLL are desired levels.
     uint32_t mapping_epoch, autoscroll_interval_ms;
+    uint16_t byte_count, copies; // Both zero, or send bytes[0..byte_count) copies times.
+    uint8_t bytes[PT_POINTER_PACKET_BYTES];
 } pt_pointer_result;
 
+// Atomic: no sizing pass or retry. Cancellation is silent; unexpected capture
+// loss does not guarantee a balancing release to the application.
 PT_API pt_status __cdecl pt_surface_pointer(pt_surface* surface, const pt_pointer_event* event, pt_pointer_result* out);
 
 // Same exact byte count and sizing probe as read_row_utf8. No selection returns zero bytes.

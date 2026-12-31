@@ -918,8 +918,11 @@ namespace {
         static_assert(PT_DEVICE_LOST == 6 && PT_RENDER_FAILED == 7 && PT_CHANGED_CELL_SIZE == 128 && PT_CHANGED_STATE == 256);
         static_assert(PT_INVALID_STATE == 8 && PT_CANCELLED == 9 && PT_CHANGED_STREAM == 512);
         static_assert(PT_CHANGED_SELECTION == 1024 && PT_WHEEL_PAGE == UINT32_MAX);
-        static_assert(PT_POINTER_PRESS == 1 && PT_POINTER_MOVE == 2 && PT_POINTER_RELEASE == 3 && PT_POINTER_WHEEL == 4);
-        static_assert(PT_POINTER_AUTOSCROLL_TICK == 5 && PT_POINTER_CANCEL == 6 && PT_POINTER_SYNC == 7);
+        static_assert(PT_POINTER_BEGIN == 1 && PT_POINTER_UPDATE == 2 && PT_POINTER_HOVER == 3 && PT_POINTER_WHEEL == 4);
+        static_assert(PT_POINTER_EXIT == 5 && PT_POINTER_AUTOSCROLL_TICK == 6 && PT_POINTER_SYNC == 7 && PT_POINTER_CANCEL == 8);
+        static_assert(PT_BUTTON_LEFT == 1 && PT_BUTTON_MIDDLE == 2 && PT_BUTTON_RIGHT == 4 && PT_BUTTON_X1 == 8 && PT_BUTTON_X2 == 16);
+        static_assert(PT_POINTER_FLAG_ALLOW_REPORT == 2 && PT_POINTER_FLAG_HORIZONTAL == 4);
+        static_assert(PT_POINTER_PACKET_BYTES == 256 && PT_POINTER_MAX_COPIES == 512);
         static_assert(PT_POINTER_FLAG_CHECK_SCROLL_OFFSET == 1 && PT_POINTER_HANDLED == 1 &&
                       PT_POINTER_CAPTURE == 2 && PT_POINTER_AUTOSCROLL == 4);
         static_assert(sizeof(pt_pointer_event) == 64 && alignof(pt_pointer_event) == 8);
@@ -929,7 +932,10 @@ namespace {
         static_assert(offsetof(pt_pointer_event, mapping_epoch) == 44 && offsetof(pt_pointer_event, wheel_delta) == 48);
         static_assert(offsetof(pt_pointer_event, wheel_lines) == 52 && offsetof(pt_pointer_event, repeat_width_px) == 56);
         static_assert(offsetof(pt_pointer_event, repeat_height_px) == 58 && offsetof(pt_pointer_event, mods) == 60);
-        static_assert(offsetof(pt_pointer_event, flags) == 62 && sizeof(pt_pointer_result) == 16);
+        static_assert(offsetof(pt_pointer_event, flags) == 62 && offsetof(pt_pointer_event, buttons) == 63);
+        static_assert(sizeof(pt_pointer_result) == 276 && alignof(pt_pointer_result) == 4);
+        static_assert(offsetof(pt_pointer_result, byte_count) == 16 && offsetof(pt_pointer_result, copies) == 18);
+        static_assert(offsetof(pt_pointer_result, bytes) == 20 && sizeof(pt_pointer_result::bytes) == 256);
         static_assert(offsetof(pt_pointer_result, changed) == 0 && offsetof(pt_pointer_result, effects) == 4);
         static_assert(offsetof(pt_pointer_result, mapping_epoch) == 8 && offsetof(pt_pointer_result, autoscroll_interval_ms) == 12);
         static_assert(PT_SOURCE_SNAPSHOT == 2 && PT_PHASE_CANCELLED == 6 && PT_END_CANCEL == 1);

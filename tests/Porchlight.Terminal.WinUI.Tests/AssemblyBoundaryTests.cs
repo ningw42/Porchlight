@@ -105,7 +105,7 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void StreamDrawAndInputOrdinalsMatchAbiV5()
+    public void StreamDrawAndInputOrdinalsMatchAbiV6()
     {
         Assert.AreEqual(0u, (uint)TerminalStreamKind.Empty);
         Assert.AreEqual(1u, (uint)TerminalStreamKind.VtRepaint);
@@ -121,12 +121,15 @@ public class AssemblyBoundaryTests
         Assert.AreEqual(3u, (uint)FrameOutcome.Waiting);
         Assert.AreEqual(512u, (uint)ChangedFlags.Stream);
         Assert.AreEqual(1024u, (uint)ChangedFlags.Selection);
-        PointerAction[] actions = [PointerAction.Press, PointerAction.Move, PointerAction.Release,
-            PointerAction.Wheel, PointerAction.AutoscrollTick, PointerAction.Cancel, PointerAction.Sync];
-        CollectionAssert.AreEqual(new uint[] { 1, 2, 3, 4, 5, 6, 7 }, actions.Select(x => (uint)x).ToArray());
-        CollectionAssert.AreEqual(new uint[] { 1, 1, 2, 4, uint.MaxValue }, new uint[] {
-            (uint)PointerFlags.CheckScrollOffset, (uint)PointerEffects.Handled, (uint)PointerEffects.Capture,
-            (uint)PointerEffects.Autoscroll, WheelPage });
+        PointerAction[] actions = [PointerAction.Begin, PointerAction.Update, PointerAction.Hover,
+            PointerAction.Wheel, PointerAction.Exit, PointerAction.AutoscrollTick, PointerAction.Sync, PointerAction.Cancel];
+        CollectionAssert.AreEqual(new uint[] { 1, 2, 3, 4, 5, 6, 7, 8 }, actions.Select(x => (uint)x).ToArray());
+        PointerButtons[] buttons = [PointerButtons.Left, PointerButtons.Middle, PointerButtons.Right, PointerButtons.X1, PointerButtons.X2];
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 4, 8, 16 }, buttons.Select(x => (byte)x).ToArray());
+        CollectionAssert.AreEqual(new uint[] { 1, 2, 4, 1, 2, 4, uint.MaxValue, 256, 512 }, new uint[] {
+            (uint)PointerFlags.CheckScrollOffset, (uint)PointerFlags.AllowReport, (uint)PointerFlags.Horizontal,
+            (uint)PointerEffects.Handled, (uint)PointerEffects.Capture, (uint)PointerEffects.Autoscroll,
+            WheelPage, PointerPacketBytes, PointerMaxCopies });
         Assert.AreEqual(64u, (uint)TerminalInputModes.ModifyOtherKeys2);
         Assert.AreEqual(128u, (uint)TerminalInputModes.AutoRepeat);
         KeyFlags[] flags = [KeyFlags.Extended, KeyFlags.Composing, KeyFlags.HasUnicodeChar,
@@ -138,9 +141,9 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void NativeLayoutsMatchAbiV5()
+    public void NativeLayoutsMatchAbiV6()
     {
-        Assert.AreEqual(5u, AbiVersion());
+        Assert.AreEqual(6u, AbiVersion());
         static void Layout<T>(int size, params (string Field, int Offset)[] fields)
         {
             Assert.AreEqual(size, Marshal.SizeOf<T>(), typeof(T).Name);
@@ -170,8 +173,9 @@ public class AssemblyBoundaryTests
             ("VisibleRows", 56), ("Revision", 64), ("SnapshotBytes", 72), ("RestoredPrimaryRows", 80));
         Layout<PointerEvent>(64, ("XPx", 0), ("YPx", 8), ("TimeNs", 16), ("RepeatIntervalNs", 24),
             ("PresentedScrollOffset", 32), ("Action", 40), ("MappingEpoch", 44), ("WheelDelta", 48),
-            ("WheelLines", 52), ("RepeatWidthPx", 56), ("RepeatHeightPx", 58), ("Modifiers", 60), ("Flags", 62));
-        Layout<PointerResult>(16, ("Changed", 0), ("Effects", 4), ("MappingEpoch", 8), ("AutoscrollIntervalMs", 12));
+            ("WheelLines", 52), ("RepeatWidthPx", 56), ("RepeatHeightPx", 58), ("Modifiers", 60), ("Flags", 62), ("Buttons", 63));
+        Layout<PointerResult>(276, ("Changed", 0), ("Effects", 4), ("MappingEpoch", 8), ("AutoscrollIntervalMs", 12),
+            ("ByteCount", 16), ("Copies", 18), ("Bytes", 20));
         Layout<Viewport>(16);
         // Check the record's wire order without relying on compiler-generated field names.
         Viewport viewport = new(120, 80, 2, 1.5f);
@@ -197,10 +201,17 @@ public class AssemblyBoundaryTests
         var before = surface.State;
         Assert.AreNotEqual(0u, before.MappingEpoch);
         Assert.IsFalse(before.HasSelection);
-        var press = surface.Pointer(new() { Action = PointerAction.Press, MappingEpoch = before.MappingEpoch });
+        var press = surface.Pointer(new() { Action = PointerAction.Begin, Buttons = PointerButtons.Left, MappingEpoch = before.MappingEpoch });
         Assert.AreEqual(PointerEffects.Handled | PointerEffects.Capture, press.Effects);
-        var drag = surface.Pointer(new() { Action = PointerAction.Move, XPx = 5 * before.CellSize.WidthPx - 0.1 });
+        var drag = surface.Pointer(new() { Action = PointerAction.Update, Buttons = PointerButtons.Left, XPx = 5 * before.CellSize.WidthPx - 0.1 });
         Assert.IsTrue(drag.Changed.HasFlag(ChangedFlags.Selection));
+        var release = surface.Pointer(new() { Action = PointerAction.Update });
+        Assert.AreEqual(PointerEffects.Handled, release.Effects);
+        foreach (var result in new[] { press, drag, release })
+        {
+            Assert.AreEqual((ushort)0, result.ByteCount);
+            Assert.AreEqual((ushort)0, result.Copies);
+        }
         Assert.IsTrue(surface.State.HasSelection);
         Assert.AreEqual("héllo", surface.ReadSelectedText());
         Assert.IsTrue(surface.ClearSelection().HasFlag(ChangedFlags.Selection));

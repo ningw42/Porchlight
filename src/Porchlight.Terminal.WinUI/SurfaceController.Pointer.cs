@@ -42,7 +42,7 @@ internal sealed partial class SurfaceController
         var click = pointerPlatform.GetClickMetrics(viewport?.ScaleX ?? 1, viewport?.ScaleY ?? 1);
         var result = SendPointer(new()
         {
-            Action = PointerAction.Press, XPx = point.XPx, YPx = point.YPx,
+            Action = PointerAction.Begin, Buttons = PointerButtons.Left, XPx = point.XPx, YPx = point.YPx,
             TimeNs = click.TimeNs, RepeatIntervalNs = click.IntervalNs,
             RepeatWidthPx = click.WidthPx, RepeatHeightPx = click.HeightPx,
             Modifiers = alt ? (ushort)KeyModifiers.Alt : (ushort)0,
@@ -78,7 +78,7 @@ internal sealed partial class SurfaceController
         dragPoint = point;
         return ApplyPointer(new()
         {
-            Action = leftButtonPressed ? PointerAction.Move : PointerAction.Release,
+            Action = PointerAction.Update, Buttons = leftButtonPressed ? PointerButtons.Left : PointerButtons.None,
             XPx = point.XPx, YPx = point.YPx
         });
     }
