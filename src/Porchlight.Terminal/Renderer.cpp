@@ -1,6 +1,7 @@
 #include "Target.h"
 #include "Fonts.h"
 #include "Text.h"
+#include <ghostty/vt/color.h>
 #include <ghostty/vt/screen.h>
 #include <ghostty/vt/style.h>
 #include <ghostty/vt/sgr.h>
@@ -17,6 +18,15 @@ namespace {
     bool operator==(GhosttyColorRgb a, GhosttyColorRgb b)
     {
         return a.r == b.r && a.g == b.g && a.b == b.b;
+    }
+
+    GhosttyColorRgb contrastingInk(GhosttyColorRgb fg, GhosttyColorRgb bg)
+    {
+        // Preserve readable program colors. Apply faint only after choosing the base ink.
+        constexpr double minimumContrast = 4.5;
+        if (ghostty_color_contrast(&fg, &bg) >= minimumContrast) return fg;
+        constexpr GhosttyColorRgb black{}, white{255, 255, 255};
+        return ghostty_color_contrast(&black, &bg) >= minimumContrast ? black : white;
     }
 
     D2D1_RECT_F rect(PixelBox box)
@@ -47,6 +57,12 @@ namespace {
         std::vector<Background> backgrounds;
         std::vector<Foreground> foregrounds;
         std::vector<Decoration> decorations;
+        Columns selection;
+
+        bool selected(uint32_t owner) const
+        {
+            return owner >= selection.first && owner < selection.first + selection.count;
+        }
 
         void background(uint32_t x, GhosttyColorRgb rgb)
         {
@@ -61,14 +77,17 @@ namespace {
         }
 
         void foreground(Columns cells, GhosttyStyle style, GhosttyColorRgb fg, GhosttyColorRgb bg,
-            const GhosttyRenderStateColors& colors)
+            const GhosttyRenderStateColors& colors, bool selected)
         {
+            if (selected) fg = contrastingInk(fg, bg);
             Foreground next{cells, fg, bg, bool(style.flags & GHOSTTY_STYLE_FLAG_FAINT)};
             if (style.flags & (GHOSTTY_STYLE_UNDERLINE_MASK | GHOSTTY_STYLE_FLAG_STRIKETHROUGH | GHOSTTY_STYLE_FLAG_OVERLINE)) {
                 auto underline = next.ink();
                 auto u = style.underline_color;
-                if (u.tag == GHOSTTY_STYLE_COLOR_PALETTE) underline.foreground = color(colors.palette[u.value.palette]);
-                if (u.tag == GHOSTTY_STYLE_COLOR_RGB) underline.foreground = color(u.value.rgb);
+                if (u.tag == GHOSTTY_STYLE_COLOR_PALETTE || u.tag == GHOSTTY_STYLE_COLOR_RGB) {
+                    auto rgb = u.tag == GHOSTTY_STYLE_COLOR_PALETTE ? colors.palette[u.value.palette] : u.value.rgb;
+                    underline.foreground = color(selected ? contrastingInk(rgb, bg) : rgb);
+                }
                 decorations.push_back({cells, style.flags, next.ink().resolved(), underline.resolved()});
             }
             if (!foregrounds.empty()) {
@@ -136,8 +155,9 @@ namespace {
             return {copy, buffer.len};
         }
 
-        Line line(const CellGeometry& g, bool overImages)
+        Line line(const RenderSnapshot& snapshot)
         {
+            const bool overImages = snapshot.images.has(ImageLayer::BelowBackground);
             GhosttyRow row;
             bool placeholders;
             check(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &row));
@@ -145,31 +165,40 @@ namespace {
             std::pmr::monotonic_buffer_resource storage;
             std::vector<text::Cluster> clusters;
             PaintSpans paint;
+            GhosttyRenderStateRowSelection range{sizeof range};
+            auto result = ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &range);
+            if (result != GHOSTTY_NO_VALUE) {
+                check(result);
+                paint.selection = {range.start_x, range.end_x - range.start_x + 1u};
+            }
             uint32_t column = 0;
             while (ghostty_render_state_row_cells_next(cells)) {
                 auto x = column++;
-                auto style = get<GhosttyStyle>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE);
-                bool specified;
-                auto bg = resolve(false, style, &specified);
-                if (bg != colors.background || (overImages && specified)) paint.background(x, bg);
-
                 auto cell = get<GhosttyCell>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW);
                 GhosttyCellWide wide;
                 check(ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide));
+                auto style = get<GhosttyStyle>(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE);
+                // The formatter uses the leading column even when a rectangle cuts through a wide glyph.
+                const auto owner = wide == GHOSTTY_CELL_WIDE_SPACER_TAIL && x ? x - 1 : x;
+                const bool selected = paint.selected(owner);
+                bool specified = selected;
+                auto bg = selected ? snapshot.selectionColor : resolve(false, style, &specified);
+                if (bg != colors.background || (overImages && specified)) paint.background(x, bg);
+
                 if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) continue;
                 Columns span{x, wide == GHOSTTY_CELL_WIDE_WIDE ? 2u : 1u};
                 std::span<const uint32_t> codes;
                 if (!(style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) {
                     codes = grapheme(storage);
                     if (placeholders && !codes.empty() && codes.front() == 0x10eeee) codes = {};
-                    paint.foreground(span, style, resolve(true, style), bg, colors);
+                    paint.foreground(span, style, resolve(true, style), bg, colors, selected);
                 }
                 // Even a suppressed wide glyph owns both halves for cursor placement.
                 if (!codes.empty() || span.count == 2)
                     clusters.push_back({span, codes, bool(style.flags & GHOSTTY_STYLE_FLAG_BOLD),
                         bool(style.flags & GHOSTTY_STYLE_FLAG_ITALIC)});
             }
-            return {text::Row(g, clusters), std::move(paint)};
+            return {text::Row(snapshot.geometry, clusters), std::move(paint)};
         }
     };
 }
@@ -193,19 +222,25 @@ PreparedText prepareText(const RenderSnapshot& snapshot)
     check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &reader.rows));
     while (ghostty_render_state_row_iterator_next(reader.rows)) {
         check(ghostty_render_state_row_get(reader.rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &reader.cells));
-        data->lines.push_back(reader.line(snapshot.geometry, snapshot.images.has(ImageLayer::BelowBackground)));
+        data->lines.push_back(reader.line(snapshot));
     }
     GhosttyRenderStateCursor cursor{sizeof cursor};
     check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor));
     if (cursor.visible && cursor.viewport_has_value) {
         data->cursorRow = cursor.viewport_y;
-        data->covered = data->lines.at(data->cursorRow).row.owner(cursor.viewport_x);
+        const auto& line = data->lines.at(data->cursorRow);
+        data->covered = line.row.owner(cursor.viewport_x);
         data->cursorStyle = cursor.visual_style;
         if (!snapshot.focused && data->cursorStyle == GHOSTTY_CURSOR_STYLE_BLOCK)
             data->cursorStyle = GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
         auto rgb = colors.cursor_has_value ? colors.cursor : colors.foreground;
+        auto contrast = rgb == colors.background ? colors.foreground : colors.background;
+        if (line.spans.selected(data->covered.first)) {
+            rgb = contrastingInk(rgb, snapshot.selectionColor);
+            contrast = contrastingInk(contrast, rgb);
+        }
         data->cursorInk = color(rgb);
-        data->contrast = color(rgb == colors.background ? colors.foreground : colors.background);
+        data->contrast = color(contrast);
     }
     return {std::move(data)};
 }

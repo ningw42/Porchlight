@@ -17,6 +17,7 @@ std::string_view kittyGraysSnapshot()
 
 namespace {
     constexpr uint32_t dark = 0xff0c0c0c, white = 0xffffffff, rgb = 0xff123456;
+    constexpr uint32_t defaultSelection = 0xff264f78;
 
     struct Pixels {
         uint32_t width, height, cw, ch;
@@ -69,6 +70,13 @@ namespace {
             if (status) std::fprintf(stderr, "%s (hr=%08x)\n", pt_result_string(status), unsigned(frame.graphics_hr));
             assert(status == PT_OK && frame.outcome == outcome && !frame.bind_swap_chain && !frame.graphics_hr);
             return frame;
+        }
+
+        void clearAndCheckRestored(const Pixels& before)
+        {
+            pt_changed_flags flags;
+            assert(pt_surface_clear_selection(s, &flags) == PT_OK);
+            assert(Pixels(target, draw()).data == before.data);
         }
 
         Pixels paint(std::string_view vt)
@@ -167,6 +175,27 @@ namespace {
         auto tie = fixture.paint("\r\x1b[?25l\x1b_Ga=p,i=2,c=1,r=1,C=1,z=3\x1b\\"
             "\x1b_Ga=p,i=1,c=1,r=1,C=1,z=3\x1b\\");
         assert(tie.solid(0, 0, blue));
+    }
+
+    void selectionLayers()
+    {
+        OffscreenFixture f;
+        f.focus();
+        // A selection matching the default background still obscures the lowest image.
+        applySelectionAppearance(f.s, {12, 12, 12});
+        auto before = f.paint("   M\x1b[4m \x1b[0mMM\r"
+            "\x1b_Ga=T,f=24,i=1,s=1,v=1,c=7,r=1,C=1,z=-1073741825;/wAA\x1b\\"
+            "\x1b[3G\x1b_Ga=T,f=24,i=2,s=1,v=1,c=3,r=1,C=1,z=-1;AAD/\x1b\\"
+            "\x1b[6G\x1b_Ga=p,i=1,c=2,r=1,C=1,z=1\x1b\\\x1b[7G");
+        assert(before.solid(1, 0, red));
+        selectCells(f.s, {1, 0}, {6, 0});
+        Pixels selected(f.target, f.draw());
+        assert(selected.solid(0, 0, red) && selected.solid(1, 0, dark));
+        assert(selected.solid(2, 0, blue) && !selected.solid(3, 0, blue) && !selected.solid(4, 0, blue));
+        assert(selected.solid(5, 0, red));
+        assert(selected.at(6 * selected.cw, 0) == white && !selected.solid(6, 0, white));
+        for (uint32_t x = 2; x <= 6; ++x) assert(selected.cell(x, 0) == before.cell(x, 0));
+        f.clearAndCheckRestored(before);
     }
 
     void kittyPlaceholders()
@@ -294,6 +323,82 @@ namespace {
         assert(p.solid(10, 2, white) && p.solid(11, 2, dark));
         for (uint32_t y = 0; y < vp.height_px; ++y) assert(p.at(vp.width_px - 1, y) == dark);
         for (uint32_t x = 0; x < vp.width_px; ++x) assert(p.at(x, vp.height_px - 1) == dark);
+    }
+
+    void wideSelection()
+    {
+        OffscreenFixture f;
+        applySelectionAppearance(f.s, {18, 52, 86});
+        // On the first row both ink and explicit underline match the dark highlight.
+        auto before = f.paint("\x1b[?25la\x1b[4;38;2;18;52;86;58;2;18;52;86m界\x1b[0mb\r\nc\x1b[4m広\x1b[0md"
+            "\r\na\x1b[4;38;2;255;255;255;48;2;18;52;86m界\x1b[0mb\r\nc\x1b[4;48;2;18;52;86m広\x1b[0md");
+        for (bool rectangle : {false, true}) for (auto col : {1u, 2u}) {
+            selectCells(f.s, {col, 0}, {col, rectangle ? 1u : 0u}, rectangle);
+            uint8_t bytes[16];
+            size_t length;
+            assert(pt_surface_read_selection_utf8(f.s, bytes, sizeof bytes, &length) == PT_OK);
+            assert(std::string_view(reinterpret_cast<char*>(bytes), length) == (rectangle ? "界\n広" : "界"));
+            Pixels selected(f.target, f.draw());
+            for (uint32_t x = 0; x < 4; ++x) {
+                assert(selected.cell(x, 0) == selected.cell(x, 2));
+                assert(selected.cell(x, 1) == (rectangle ? selected.cell(x, 3) : before.cell(x, 1)));
+            }
+            f.clearAndCheckRestored(before);
+        }
+    }
+
+    void staggeredRectangle()
+    {
+        OffscreenFixture f;
+        applySelectionAppearance(f.s, {18, 52, 86});
+        // Columns 2..3 touch a tail and a lead. Ghostty expands the middle row's
+        // selection to include the first owner; the second owner still needs its tail.
+        auto before = f.paint("\x1b[?25labcdef\r\na界広b\r\nghijkl\r\na\x1b[48;2;18;52;86m界広\x1b[0mb");
+        selectCells(f.s, {2, 0}, {3, 2}, true);
+        Pixels selected(f.target, f.draw());
+        for (uint32_t x = 0; x < 6; ++x) assert(selected.cell(x, 1) == selected.cell(x, 3));
+        uint8_t bytes[16];
+        size_t length;
+        assert(pt_surface_read_selection_utf8(f.s, bytes, sizeof bytes, &length) == PT_OK);
+        assert(std::string_view(reinterpret_cast<char*>(bytes), length) == "cd\n界広\nij");
+        f.clearAndCheckRestored(before);
+    }
+
+    void selectionContrast()
+    {
+        OffscreenFixture f;
+        pt_appearance appearance{.font_size_dip = 24, .custom_selection = 1, .selection = {255, 255, 255}};
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        // Compare with explicit black-on-white ink, including a half-strength stroke and
+        // both halves of a decorated wide owner. Already legible blue must stay blue.
+        auto before = f.paint("\x1b[?25lM\x1b[2mM\x1b[22;4;38;2;255;255;255m界\x1b[24;38;2;0;0;160mM"
+            "\r\n\x1b[48;2;255;255;255;38;2;0;0;0mM\x1b[2mM\x1b[22;4m界\x1b[24;38;2;0;0;160mM"
+            "\r\n\x1b[48;2;204;204;204;38;2;0;0;0mM\x1b[2mM");
+        selectCells(f.s, {0, 0}, {4, 0});
+        Pixels bright(f.target, f.draw());
+        for (uint32_t x = 0; x < 5; ++x) assert(bright.cell(x, 0) == bright.cell(x, 1));
+        assert(!bright.solid(1, 0, white) && bright.cell(1, 0) != bright.cell(0, 0));
+        appearance.selection = {204, 204, 204}; // Matches the default foreground exactly.
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        Pixels matching(f.target, f.draw());
+        for (auto x : {0u, 1u}) assert(matching.cell(x, 0) == matching.cell(x, 2));
+        f.clearAndCheckRestored(before);
+    }
+
+    void selectionAppearance()
+    {
+        OffscreenFixture f;
+        auto before = f.paint("\x1b[?25lA\x1b[3G\x1b[44m \x1b[7m \x1b[0mZ");
+        selectCells(f.s, {1, 0}, {3, 0});
+        Pixels selected(f.target, f.draw());
+        for (auto col : {1u, 2u, 3u}) assert(selected.solid(col, 0, defaultSelection));
+        for (auto col : {0u, 4u}) assert(selected.cell(col, 0) == before.cell(col, 0));
+        assert(selected.solid(1, 1, dark));
+
+        applySelectionAppearance(f.s, {18, 52, 86});
+        Pixels changed(f.target, f.draw());
+        for (auto col : {1u, 2u, 3u}) assert(changed.solid(col, 0, rgb));
+        f.clearAndCheckRestored(before);
     }
 
     void recolor()
@@ -518,6 +623,30 @@ namespace {
         return std::max({r, g, b}) - std::min({r, g, b}) > 64;
     }
 
+    void selectionShaping()
+    {
+        OffscreenFixture f;
+        pt_appearance appearance{.font_size_dip = 28, .custom_selection = 1, .selection = {0, 0, 0}};
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        // The middle beh must stay medial with its mark, not be reshaped in isolation.
+        auto before = f.paint("\x1b[?25l\x1b[?2027hIبب\u064eبI\r\nIب\x1b[48;2;0;0;0mب\u064e\x1b[0mبI"
+            "\r\nIe\u0301😀I\r\nI\x1b[48;2;0;0;0me\u0301😀\x1b[0mI");
+        auto check = [&](uint32_t row, uint32_t first, uint32_t last) {
+            selectCells(f.s, {first, row}, {last, row});
+            Pixels selected(f.target, f.draw());
+            for (uint32_t x = 0; x < 5; ++x) {
+                bool inside = first <= x && x <= last;
+                assert(selected.cell(x, row) == (inside ? selected.cell(x, row + 1) : before.cell(x, row)));
+                if (inside) assert(selected.cell(x, row) != before.cell(x, row));
+            }
+            f.clearAndCheckRestored(before);
+            return selected;
+        };
+        check(0, 2, 2);
+        auto emoji = check(2, 1, 3);
+        assert(std::ranges::any_of(emoji.cell(2, 2), chromatic));
+    }
+
     void emoji(uint32_t driver)
     {
         OffscreenFixture f(PT_CURSOR_BLOCK, driver);
@@ -654,6 +783,41 @@ namespace {
         }
         auto hidden = f.paint("\x1b[2J\x1b[H\x1b[8;4m界\x1b[1;2H");
         assert(hidden.solid(0, 0, white) && hidden.solid(1, 0, white) && hidden.solid(2, 0, dark));
+    }
+
+    void selectionCursor()
+    {
+        OffscreenFixture f;
+        f.focus();
+        applySelectionAppearance(f.s, {255, 255, 255});
+        auto before = f.paint("  M \r\n  \x1b[38;2;255;255;255;48;2;0;0;0mM\x1b[0m\x1b[1;2H");
+        selectCells(f.s, {0, 0}, {3, 0});
+        Pixels blank(f.target, f.draw());
+        assert(blank.solid(0, 0, white) && blank.solid(1, 0, 0xff000000));
+        auto glyph = f.paint("\x1b[1;3H");
+        assert(glyph.solid(1, 0, white) && glyph.cell(2, 0) == glyph.cell(2, 1));
+        assert(f.paint("\x1b[1;2H").data == blank.data);
+        f.clearAndCheckRestored(before);
+    }
+
+    void heldSelection()
+    {
+        OffscreenFixture f;
+        auto before = f.paint("\x1b[?25lA B");
+        selectCells(f.s, {0, 0}, {2, 0});
+        // A hold starts before the pending selection frame can be submitted.
+        assert(write(f.s, "\x1b[?2026h") == PT_OK);
+        auto held = f.draw(PT_FRAME_HELD, PT_DRAW_FORCE);
+        assert(held.state.has_selection && Pixels(f.target, held).data == before.data);
+        auto visible = f.paint("\x1b[?2026l");
+        assert(visible.solid(1, 0, defaultSelection));
+
+        assert(write(f.s, "\x1b[?2026h") == PT_OK);
+        pt_changed_flags flags;
+        assert(pt_surface_clear_selection(f.s, &flags) == PT_OK && !(flags & PT_CHANGED_FRAME));
+        held = f.draw(PT_FRAME_HELD, PT_DRAW_FORCE);
+        assert(!held.state.has_selection && Pixels(f.target, held).data == visible.data);
+        assert(f.paint("\x1b[?2026l").data == before.data);
     }
 
     void synchronizedOutput()
@@ -870,6 +1034,7 @@ void renderTests()
     kittyLifecycle(PT_DRIVER_AUTO);
     kittyFormats();
     kittyLayers();
+    selectionLayers();
     kittyPlaceholders();
     kittyGeometry();
     kittyCheckpoints();
@@ -885,12 +1050,19 @@ void renderTests()
     scripts(PT_DRIVER_AUTO);
     cursorReplay(PT_DRIVER_WARP);
     cursorReplay(PT_DRIVER_AUTO);
+    selectionCursor();
+    heldSelection();
     synchronizedOutput();
     cursors();
     decorations();
     underlineColors(PT_DRIVER_WARP);
     underlineColors(PT_DRIVER_AUTO);
     textStyles();
+    selectionAppearance();
+    wideSelection();
+    staggeredRectangle();
+    selectionContrast();
+    selectionShaping();
     recolor();
     fonts();
     specimen(PT_DRIVER_WARP);
