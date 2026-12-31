@@ -533,7 +533,8 @@ function Start-Probe([switch]$Descendant) {
     Invoke-Button 'StartProbe'
     $null = Wait-For 'probe startup' { (Find-Control 'FirstRow').Current.Name -like 'READY *' }
     $grid = (Find-Control 'GridSize').Current.Name
-    Wait-Probe "READY $($grid.Replace(' × ', 'x'))" 'Keyboard 0 · Paste 0 · Replies 0'
+    # Packaged OpenConsole requests primary device attributes (ESC[?62;22c) on startup.
+    Wait-Probe "READY $($grid.Replace(' × ', 'x'))" 'Keyboard 0 · Paste 0 · Replies 9'
     if (Find-Control 'InspectSelection') { throw 'Selection inspection exposed on a live ConPTY view.' }
     if ((Find-Control 'Progress').Current.Name -ne "ConPTY $grid · 0 resizes" -or
         (Find-Control 'Release').Current.IsEnabled -or (Find-Control 'Alternate').Current.IsEnabled) {
@@ -549,9 +550,9 @@ function Start-Probe([switch]$Descendant) {
     # Pin process identities while live, including the headless console host.
     $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)")
     $consoleHosts = 'conhost.exe', 'OpenConsole.exe'
-    $hosts = @($children | Where-Object Name -in $consoleHosts)
+    $hosts = @($children | Where-Object Name -eq 'OpenConsole.exe')
     $roots = @($children | Where-Object Name -eq 'powershell.exe')
-    if (!$hosts.Count -or $roots.Count -ne 1) { throw 'Cannot identify the Playground console and probe.' }
+    if ($hosts.Count -ne 1 -or $roots.Count -ne 1) { throw 'Cannot identify the Playground console and probe.' }
     $rootId = $roots[0].ProcessId
     $members = @($hosts + $roots)
     if ($Descendant) {
@@ -599,7 +600,7 @@ function Assert-KeyboardProbe {
     # focus markers likewise require exact CSI O / CSI I at console stdin.
     Wait-Probe 'FOCUS READY'
     $traffic = (Find-Control 'Traffic').Current.Name
-    if ($traffic -notmatch '^Keyboard [1-9]\d* · Paste 0 · Replies 0$') { throw "Unexpected traffic: $traffic" }
+    if ($traffic -notmatch '^Keyboard [1-9]\d* · Paste 0 · Replies 9$') { throw "Unexpected traffic: $traffic" }
     $focus = (Find-Control 'FocusTraffic').Current.Name
     if ($focus -ne "Focus $count") { throw "Focus changed during keyboard probe: expected Focus $count, got $focus" }
     foreach ($step in @(@('ToggleHidden', 'HIDDEN', 'VISIBLE'), @('ToggleCover', 'COVERED', 'FOCUS DONE'))) {
@@ -627,12 +628,12 @@ function Assert-LocalShell {
     # Let WinUI produce the character from WM_KEYDOWN (VK_K, scan 0x25). A direct
     # WM_CHAR would miss PreviewKeyDown suppressing the character.
     Send-ProbeKey K 0x100 0x00250001
-    Wait-Probe 'KEY k' 'Keyboard 1 · Paste 0 · Replies 5'
+    Wait-Probe 'KEY k' 'Keyboard 1 · Paste 0 · Replies 14'
     Send-ProbeKey K 0x101 0xC0250001L # WM_KEYUP after the character reached ConPTY
     Invoke-Button 'PasteSample'
-    Wait-Probe 'PASTE plain' 'Keyboard 1 · Paste 10 · Replies 5'
+    Wait-Probe 'PASTE plain' 'Keyboard 1 · Paste 10 · Replies 14'
     Invoke-Button 'PasteSample'
-    Wait-Probe 'PASTE bracketed' 'Keyboard 1 · Paste 32 · Replies 5'
+    Wait-Probe 'PASTE bracketed' 'Keyboard 1 · Paste 32 · Replies 14'
     $grid = (Find-Control 'GridSize').Current.Name
     $history = (Find-Control 'ScrollInfo').Current.Name
     $cursor = (Find-Control 'CursorPosition').Current.Name
@@ -655,8 +656,13 @@ function Assert-LocalShell {
             (Find-Control 'RowPreview').Current.Name -ceq 'PRIMARY sentinel' -and
             (Find-Control 'CursorPosition').Current.Name -eq $cursor -and (Find-Control 'ScrollInfo').Current.Name -eq $history
     }
+    # OpenConsole may resynchronize its cursor on resize. The encoded CPR length depends on the grid.
+    $traffic = (Find-Control 'Traffic').Current.Name
+    if ($traffic -notmatch '^Keyboard 4 · Paste 32 · Replies (\d+)$' -or [int]$Matches[1] -lt 14) {
+        throw "Unexpected traffic after resize: $traffic"
+    }
     Send-ProbeKey q
-    Wait-Probe 'DONE' 'Keyboard 5 · Paste 32 · Replies 5'
+    Wait-Probe 'DONE' ($traffic -replace '^Keyboard 4', 'Keyboard 5')
     $null = Wait-For 'ended shell' {
         (Find-Control 'Phase').Current.Name -eq 'Ended' -and (Find-Control 'Progress').Current.Name -eq 'Exited 23'
     }
@@ -667,6 +673,12 @@ function Assert-LocalShell {
     Invoke-Button 'ScrollBottom'
     Wait-Probe 'DONE'
     Write-Host 'ConPTY typing, automatic reply, plain/bracketed paste, TUI resize, primary return and scrollable exit passed.'
+
+    $processes = Start-Probe
+    Send-ProbeKey i
+    Assert-KittyFrame ([Collections.Generic.List[int]]::new()) 'ConPTY size replies, query and PNG' 0xff0000
+    Invoke-Button 'CloseShell'
+    Assert-Reaped $processes
 
     $processes = Start-Probe -Descendant
     Invoke-Button 'CloseShell'

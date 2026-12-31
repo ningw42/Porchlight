@@ -1297,7 +1297,7 @@ static void captureFailure()
     size_t len;
     assert(pt_target_read_bgra(target, nullptr, 0, 0, &len) == PT_INVALID_ARG);
     assert(readPixels(sibling, frame) == before);
-    assert(replies(unmeasured, "live\x1b[6n") == "\x1b[1;5R");
+    assert(replies(unmeasured, "live\x1b[14t\x1b[16t\x1b[6n") == "\x1b[1;5R");
     assert(pt_target_draw(target, live, 0, &frame) == PT_OK && frame.outcome == PT_FRAME_DRAWN);
     assert(readPixels(target, frame) == before && uploads == count && devices == 1);
     pt_surface_destroy(&unmeasured);

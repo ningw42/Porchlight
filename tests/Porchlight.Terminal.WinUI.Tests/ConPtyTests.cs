@@ -84,6 +84,47 @@ public class ConPtyTests
     }
 
     [TestMethod]
+    public async Task ChildQueriesMeasuredSizeAndPlacesKittyPngBeforeAndAfterResize()
+    {
+        var ui = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+        var display = new HeadlessPresentation();
+        using var surface = new SurfaceController(ui.Enqueue, display);
+        Viewport viewport = new(801, 481, 1, 1);
+        surface.SetViewport(viewport);
+        await using var session = surface.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, ShellCommand.Probe, TerminalInputMode.Vt));
+        var grid = surface.State.GridSize;
+        WaitForRow(surface, session, $"READY {grid.Columns}x{grid.Rows}");
+
+        void CheckImage()
+        {
+            var state = surface.State;
+            var (cw, ch) = state.CellSize;
+            var size = $"SIZE {state.GridSize.Columns}x{state.GridSize.Rows} {cw}x{ch}";
+            session.SendUserInput("i"u8, TerminalUserInputKind.Keyboard);
+            WaitForRow(surface, session, size, 5);
+            while (ui.TryDequeue(out var callback)) callback();
+            display.Tick();
+            Assert.AreEqual("BEFORE", surface.ReadViewportRow(0));
+            Assert.AreEqual("AFTER", surface.ReadViewportRow(4));
+            int stride = (int)viewport.WidthPx;
+            for (int y = (int)ch; y < 4 * ch; y++)
+                Assert.IsFalse(display.Pixels.AsSpan(y * stride, 8 * (int)cw).ContainsAnyExcept(0xffff0000u));
+            Assert.AreEqual(24 * (int)cw * (int)ch, display.Pixels.Count(pixel => pixel == 0xffff0000u));
+        }
+
+        CheckImage();
+        viewport = new(960, 721, 1.5f, 1.5f);
+        surface.SetViewport(viewport);
+        var resized = surface.State.GridSize;
+        Assert.AreNotEqual(grid, resized);
+        Assert.IsTrue(SpinWait.SpinUntil(() => session.Telemetry.LastGridSize == resized, Limit));
+        CheckImage();
+        session.SendUserInput("q"u8, TerminalUserInputKind.Keyboard);
+        Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 23), await session.Completion.WaitAsync(Limit));
+    }
+
+    [TestMethod]
     public async Task ProbeRoundTripsEncodedInputResizeAndAlternateScreenBeforeNaturalExit()
     {
         using var surface = new SurfaceController(_ => { });
@@ -93,9 +134,12 @@ public class ConPtyTests
         await using var session = surface.Connect(TerminalStreamKind.Empty, (state, binding) =>
             new LocalShellSession(state.GridSize, binding, ShellCommand.Probe, TerminalInputMode.Vt));
         WaitForRow(surface, session, $"READY {grid.Columns}x{grid.Rows}");
+        // OpenConsole requests primary device attributes before launching the child.
+        long startup = "\x1b[?62;22c"u8.Length;
+        Assert.AreEqual(startup, session.Telemetry.ReplyBytes);
         Assert.IsTrue(surface.CharacterReceived('k', 0));
         WaitForRow(surface, session, "KEY k");
-        Assert.AreEqual(5L, session.Telemetry.ReplyBytes);
+        Assert.AreEqual(startup + 5, session.Telemetry.ReplyBytes);
         Assert.AreEqual(1L, session.Telemetry.KeyboardBytes);
         Assert.IsTrue(surface.TryPaste("Porchlight"));
         WaitForRow(surface, session, "PASTE plain");
@@ -103,7 +147,7 @@ public class ConPtyTests
         Assert.IsTrue(surface.TryPaste("Porchlight"));
         WaitForRow(surface, session, "PASTE bracketed");
         Assert.AreEqual(32L, session.Telemetry.PasteBytes);
-        Assert.AreEqual(5L, session.Telemetry.ReplyBytes);
+        Assert.AreEqual(startup + 5, session.Telemetry.ReplyBytes);
         Assert.IsTrue(surface.CharacterReceived('a', 0));
         WaitForRow(surface, session, $"ALT {grid.Columns}x{grid.Rows}");
         Assert.AreEqual(TerminalActiveScreen.Alternate, surface.State.ActiveScreen);
@@ -125,13 +169,13 @@ public class ConPtyTests
         Assert.AreEqual("0001 history", surface.ReadViewportRow(0));
     }
 
-    private static void WaitForRow(SurfaceController surface, LocalShellSession session, string expected)
+    private static void WaitForRow(SurfaceController surface, LocalShellSession session, string expected, int row = 0)
     {
         // Keep the test on the controller's UI thread until the last input.
         var until = DateTime.UtcNow + Limit;
         while (DateTime.UtcNow < until && !session.Completion.IsCompleted)
         {
-            if (surface.ReadViewportRow(0) == expected) return;
+            if (surface.ReadViewportRow(row) == expected) return;
             Thread.Sleep(15);
         }
         var rows = Enumerable.Range(0, surface.State.GridSize.Rows).Select(surface.ReadViewportRow);

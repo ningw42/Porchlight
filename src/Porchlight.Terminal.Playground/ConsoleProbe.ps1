@@ -90,7 +90,7 @@ Status "READY $([Console]::WindowWidth)x$([Console]::WindowHeight)"
 while (($key = $stdin.ReadByte()) -ge 0) {
     switch -CaseSensitive ([char]$key) {
         'k' {
-            # ConPTY answers CPR itself but forwards the keyboard-flags query to the terminal.
+            # Check the keyboard-flags reply at the child, not just on the host.
             [Console]::Write("$esc[?u")
             Expect "$esc[?0u"
             Status 'KEY k'
@@ -100,6 +100,26 @@ while (($key = $stdin.ReadByte()) -ge 0) {
             Expect "$esc[200~Porchlight$esc[201~"
             [Console]::Write("$esc[?2004l")
             Status 'PASTE bracketed'
+        }
+        'i' {
+            if ($env:TERM_PROGRAM -cne 'ghostty' -or $env:TERM -cne 'xterm-256color') { throw 'Wrong terminal identity' }
+            # Read the cell first, then check text pixels and characters against the live console grid.
+            [Console]::Write("$esc[16t$esc[14t$esc[18t${esc}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA$esc\")
+            Expect "$esc[6;"
+            $cell = ''
+            while (($byte = $stdin.ReadByte()) -ne [int][char]'t') {
+                if ($byte -lt 0 -or $cell.Length -ge 20) { throw 'Missing cell size' }
+                $cell += [char]$byte
+            }
+            if ($cell -notmatch '^([1-9]\d*);([1-9]\d*)$') { throw 'Invalid cell size' }
+            $ch, $cw = [int]$Matches[1], [int]$Matches[2]
+            $h, $w = [Console]::WindowHeight, [Console]::WindowWidth
+            Expect "$esc[4;$($h * $ch);$($w * $cw)t$esc[8;${h};${w}t"
+            Expect "${esc}_Gi=31;OK$esc\"
+            $red = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg=='
+            [Console]::Write("$esc[?25l$esc[2J$esc[2;1H${esc}_Ga=T,f=100,i=1,c=8,r=3,C=1;$red$esc\")
+            Expect "${esc}_Gi=1;OK$esc\"
+            [Console]::Write("$esc[HBEFORE$esc[5;1HAFTER$esc[6;1HSIZE ${w}x$h ${cw}x$ch$esc[2;1H")
         }
         'a' { [Console]::Write("$esc[?1049h"); Draw 'ALT' }
         'r' { Draw 'RESIZED' }

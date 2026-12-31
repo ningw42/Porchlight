@@ -39,7 +39,9 @@ Build the standalone replacement [terminal view and surface](docs/adr/0001-termi
 
 Click the initial specimen to type. Watch the keyboard, paste and reply byte counts; the specimen does not echo input. **Paste sample** sends fixed text without touching the clipboard. Ctrl+V and Ctrl+Shift+V request clipboard text from the Playground.
 
-**Local shell** starts PowerShell 7, Windows PowerShell or Command Prompt, in that order of availability. Type `exit` to leave the final screen scrollable. **Close shell**, changing specimens or closing the window stops the local process tree. **TUI probe** checks raw VT; **Key probe** checks Win32 and Kitty key events and focus reports. See [Playground qualification](tests/TESTING.md#terminal-foundation).
+**Local shell** starts PowerShell 7, Windows PowerShell or Command Prompt, in that order of availability. Type `exit` to leave the final screen scrollable. **Close shell**, changing specimens or closing the window stops the local process tree. The Playground uses Microsoft’s packaged ConPTY because the inbox console host can drop Kitty graphics. Only the child environment advertises `TERM=xterm-256color` and `TERM_PROGRAM=ghostty`.
+
+**TUI probe** checks raw VT. Type **i** at **READY** to check size replies and an inline PNG. **Key probe** checks Win32 and Kitty key events and focus reports. See [Playground qualification](tests/TESTING.md#terminal-foundation) and the [offline Pi check](tests/TESTING.md#attended-pi-check).
 
 **Selection** opens read-only numbered history. Double-click either half of `softwrap` across the first two rows, then choose **Inspect**. **Clear selection** also works on exited shells, but selection text inspection is for specimens only. See [attended edge checks](tests/TESTING.md#attended-selection-checks) for **Full screen**.
 

@@ -1,6 +1,4 @@
-CreatePseudoConsole
-ResizePseudoConsole
-ClosePseudoConsole
+COORD
 CreateJobObject
 SetInformationJobObject
 QueryInformationJobObject

@@ -15,7 +15,31 @@ internal sealed class Win32PseudoConsole : IPseudoConsole
 {
     private SafeFileHandle job = null!;
     private NamedPipeServerStream input = null!, output = null!;
-    private ClosePseudoConsoleSafeHandle console = null!;
+    private ConsoleHandle console = null!;
+
+    // Inbox ConPTY can discard Kitty APCs. Use the packaged host for the entire handle lifetime.
+    [DllImport("conpty.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    private static extern int ConptyCreatePseudoConsole(COORD size, SafePipeHandle input, SafePipeHandle output,
+        uint flags, out ConsoleHandle console);
+
+    [DllImport("conpty.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    private static extern int ConptyResizePseudoConsole(ConsoleHandle console, COORD size);
+
+    [DllImport("conpty.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    private static extern void ConptyClosePseudoConsole(nint console);
+
+    private sealed class ConsoleHandle() : SafeHandleZeroOrMinusOneIsInvalid(true)
+    {
+        protected override bool ReleaseHandle()
+        {
+            ConptyClosePseudoConsole(handle);
+            return true;
+        }
+    }
+
     public WaitHandle Exited { get; private set; } = null!;
     public int ExitCode
     {
@@ -38,7 +62,7 @@ internal sealed class Win32PseudoConsole : IPseudoConsole
 
         using (var reader = Connect(PipeDirection.Out, out input))
         using (var writer = Connect(PipeDirection.In, out output))
-            PInvoke.CreatePseudoConsole(size, reader.SafePipeHandle, writer.SafePipeHandle, 0, out console).ThrowOnFailure();
+            Marshal.ThrowExceptionForHR(ConptyCreatePseudoConsole(size, reader.SafePipeHandle, writer.SafePipeHandle, 0, out console));
 
         Exited = Launch(commandLine);
     }
@@ -68,6 +92,17 @@ internal sealed class Win32PseudoConsole : IPseudoConsole
         internal ProcessSignal(HANDLE handle) => SafeWaitHandle = new((nint)handle, true);
     }
 
+    private static string ShellEnvironment()
+    {
+        // Match herdr-core without changing the host or inheriting its terminal identity.
+        var variables = new System.Diagnostics.ProcessStartInfo().Environment;
+        variables["TERM"] = "xterm-256color";
+        variables["TERM_PROGRAM"] = "ghostty";
+        variables.Remove("TERM_PROGRAM_VERSION");
+        return string.Join('\0', variables.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(pair => $"{pair.Key}={pair.Value}")) + "\0\0";
+    }
+
     private unsafe WaitHandle Launch(string commandLine)
     {
         nuint bytes = 0;
@@ -91,10 +126,11 @@ internal sealed class Win32PseudoConsole : IPseudoConsole
                 // standard streams instead of letting the console initialize them.
                 startup.StartupInfo.dwFlags = STARTUPINFOW_FLAGS.STARTF_USESTDHANDLES;
                 PROCESS_INFORMATION process;
+                fixed (char* environment = ShellEnvironment())
                 fixed (char* command = (commandLine + '\0').ToCharArray())
                     Check(PInvoke.CreateProcess(null, command, null, null, false,
-                        PROCESS_CREATION_FLAGS.EXTENDED_STARTUPINFO_PRESENT,
-                        null, null, &startup.StartupInfo, &process));
+                        PROCESS_CREATION_FLAGS.EXTENDED_STARTUPINFO_PRESENT | PROCESS_CREATION_FLAGS.CREATE_UNICODE_ENVIRONMENT,
+                        environment, null, &startup.StartupInfo, &process));
                 PInvoke.CloseHandle(process.hThread);
                 return new ProcessSignal(process.hProcess);
             }
@@ -110,7 +146,7 @@ internal sealed class Win32PseudoConsole : IPseudoConsole
         return bytes.Length;
     }
 
-    public void Resize(TerminalGridSize grid) => PInvoke.ResizePseudoConsole(console, Size(grid)).ThrowOnFailure();
+    public void Resize(TerminalGridSize grid) => Marshal.ThrowExceptionForHR(ConptyResizePseudoConsole(console, Size(grid)));
     public void TerminateTree() => Check(PInvoke.TerminateJobObject(job, 1));
     public void Close() => console.Dispose();
     public void AbortOutput() => output.Dispose();

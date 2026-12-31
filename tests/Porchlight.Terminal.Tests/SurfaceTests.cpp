@@ -1653,6 +1653,32 @@ static void reflow()
     pt_surface_destroy(&s);
 }
 
+static void sizeReports()
+{
+    auto s = openSurface();
+    pt_changed_flags flags;
+    assert(pt_surface_resize(s, 93, 27, 11, 19, &flags) == PT_OK);
+    assert(replies(s, "\x1b[14t\x1b[1") == "\x1b[4;513;1023t");
+    assert(replies(s, "6t\x1b[18t\x1b[19t") == "\x1b[6;19;11t\x1b[8;27;93t\x1b[9;27;93t");
+    assert(replies(s, "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\") == "\x1b_Gi=31;OK\x1b\\");
+    pt_surface_destroy(&s);
+
+    // The first live queries in the FINISH buffer see the new layout, not
+    // the snapshot's grid or leftover panel pixels outside whole cells.
+    Snapshot snapshot("\x1b[?2048h", {16, 4});
+    s = openSurface(nullptr, PT_SOURCE_SNAPSHOT);
+    assert(replies(s, snapshot.bytes.substr(0, snapshot.ready)).empty());
+    pt_viewport vp{1027, 741, 1.5f, 1.5f};
+    assert(pt_surface_set_viewport(s, &vp, nullptr) == PT_OK);
+    auto reply = replies(s, snapshot.bytes.substr(snapshot.ready) + "\x1b[14t\x1b[16t\x1b[18t");
+    auto layout = stateOf(s);
+    auto pair = [](uint32_t height, uint32_t width) { return std::to_string(height) + ";" + std::to_string(width) + "t"; };
+    assert(layout.rows != 4 && layout.cols != 16);
+    assert(reply == "\x1b[4;" + pair(layout.rows * layout.cell_height_px, layout.cols * layout.cell_width_px) +
+        "\x1b[6;" + pair(layout.cell_height_px, layout.cell_width_px) + "\x1b[8;" + pair(layout.rows, layout.cols));
+    pt_surface_destroy(&s);
+}
+
 static void focusReporting()
 {
     auto s = openSurface();
@@ -1733,6 +1759,7 @@ int wmain()
 {
     kittySnapshot(); // Snapshot encoding can be the first use of Ghostty.
     layout();
+    sizeReports();
     focusReporting();
     reflow();
     enableScrollbackDuringReflow();

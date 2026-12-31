@@ -303,6 +303,18 @@ struct pt_surface {
         }
     }
 
+    static bool reportSize(GhosttyTerminal terminal, void* data, GhosttySizeReportSize* size) noexcept
+    {
+        // The first live query can share a write with FINISH, before the
+        // adopted grid has replaced the last published checkpoint.
+        const auto& cell = static_cast<pt_surface*>(data)->geometry;
+        if (!cell.width || !cell.height) return false;
+        size->cell_width = cell.width;
+        size->cell_height = cell.height;
+        return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ROWS, &size->rows) == GHOSTTY_SUCCESS &&
+            ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &size->columns) == GHOSTTY_SUCCESS;
+    }
+
     static void renderHold(GhosttyTerminal, void* data, bool held) noexcept
     {
         static_cast<pt_surface*>(data)->held = held;
@@ -412,6 +424,7 @@ struct pt_surface {
             held = reader().mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT);
         }
         check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_RESET, reinterpret_cast<const void*>(&fullReset)));
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SIZE, reinterpret_cast<const void*>(&reportSize)));
         // Mode 2048 may report a resize. Only live VT may produce replies.
         check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(&writePty)));
     }

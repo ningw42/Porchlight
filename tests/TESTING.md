@@ -29,7 +29,7 @@ Build and run on the host’s native architecture. Repeat on the other architect
 
 For selection, native tests cover atomic and fractional scrolling, stale presses, tracked anchors, wrapped and rectangular extraction, edge activation and capped acceleration at 100/125/150/200% scale. WARP checks wide owners, contextual shaping, contrast, layering and pixel restoration. Managed tests use a manual pointer clock, timer and capture leases to check cancellation and selection/scroll commits. They check the Playground’s split word, box columns and final `END` marker without XAML or desktop input.
 
-The managed suite also exercises blocked writes, reply overflow, resize races, drain-gated close and startup faults with a scripted console. Real ConPTY runs the bundled Windows PowerShell probe, including a descendant with a separate console to check Job Object cleanup.
+The managed suite also exercises blocked writes, reply overflow, resize races, drain-gated close and startup faults with a scripted console. The packaged ConPTY runs the bundled Windows PowerShell probe, including a descendant with a separate console to check Job Object cleanup. Before and after a resize from 100% to 150% scale, the child checks the shell identity, cell and grid dimensions, text area pixels and Kitty acknowledgements. The test checks the resulting offscreen pixels, not just the replies.
 
 ### Playground desktop regression
 
@@ -45,7 +45,19 @@ For **Selection**, UI Automation checks the read-only controls, measured split i
 
 The script posts `WM_KEYDOWN` and `WM_KEYUP` for **K** to the focused input site of the verified foreground Playground. Use a layout where unmodified **K** types `k`. The probe must receive exactly one `k` through WinUI character translation. Other letters use direct `WM_CHAR` commits; modifiers and layouts are checked headlessly. To try the probe manually: wait for **READY**, type **k** (echo after an automatic reply), click **Paste sample** twice (plain, then bracketed), type **a**, resize, type **r** to redraw with the new dimensions, **b** to return and **q** to exit with code 23. Check the primary sentinel and scroll to line 0001. On fresh probes **d** starts an independent descendant; the script checks for surviving probe, descendant or console host processes after pane and window close. No automated step reads or changes the clipboard.
 
+On a fresh **TUI probe**, type **i**. The child checks the replies to `CSI 16 t`, `CSI 14 t`, `CSI 18 t` and a Kitty capability query, then transmits a PNG. Only after the upload acknowledgement does it draw `BEFORE`, `AFTER` and `SIZE columns×rows width×height`. Compare the dimensions to the Playground counters. The desktop suite checks the red patch and marker ink in the same frame. OpenConsole itself requests device attributes at startup and can request cursor position on resize.
+
 **Key probe** uses the shell’s Win32-capable transport. The script posts a plain **K** down, repeat and up twice, waiting for child acknowledgments. The child checks console records first, then exact Kitty sequences with flags 10. ConPTY can request focus reports before WinUI first focuses the view, so the initial count may include one focus-in. Hide/show and cover/uncover must each deliver one DECSET 1004 loss/gain pair through ConPTY (12 additional focus bytes), with no change to keyboard, paste or reply counts. Keep the Playground foreground throughout; activation is discovered by the view.
+
+### Attended Pi check
+
+Pi is not a build or automated test dependency. With Pi on PATH (tested with 1.12.0), maximize the Playground, choose **Local shell** and run this from the checkout root:
+
+```powershell
+pwsh -NoProfile -File .\tests\smoke\TerminalPi.ps1
+```
+
+The [fixture](smoke/TerminalPi.ps1) starts unmodified Pi offline with a temporary agent directory and a synthetic session containing a PNG tool result. Leave image detection on automatic. No login or model request is needed; a missing-model warning is harmless. Check for a single solid red rectangle between `M58BEFORE` and `M58AFTER`. Resize the window and check again for missing or duplicate images and stray protocol text. Press **Ctrl+D** at the empty Pi prompt to exit and let the script remove its temporary files.
 
 ### Attended selection checks
 
