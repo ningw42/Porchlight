@@ -738,6 +738,21 @@ namespace {
     {
         static_assert(PT_DEVICE_LOST == 6 && PT_RENDER_FAILED == 7 && PT_CHANGED_CELL_SIZE == 128 && PT_CHANGED_STATE == 256);
         static_assert(PT_INVALID_STATE == 8 && PT_CANCELLED == 9 && PT_CHANGED_STREAM == 512);
+        static_assert(PT_CHANGED_SELECTION == 1024 && PT_WHEEL_PAGE == UINT32_MAX);
+        static_assert(PT_POINTER_PRESS == 1 && PT_POINTER_MOVE == 2 && PT_POINTER_RELEASE == 3 && PT_POINTER_WHEEL == 4);
+        static_assert(PT_POINTER_AUTOSCROLL_TICK == 5 && PT_POINTER_CANCEL == 6 && PT_POINTER_SYNC == 7);
+        static_assert(PT_POINTER_FLAG_CHECK_SCROLL_OFFSET == 1 && PT_POINTER_HANDLED == 1 &&
+                      PT_POINTER_CAPTURE == 2 && PT_POINTER_AUTOSCROLL == 4);
+        static_assert(sizeof(pt_pointer_event) == 64 && alignof(pt_pointer_event) == 8);
+        static_assert(offsetof(pt_pointer_event, x_px) == 0 && offsetof(pt_pointer_event, y_px) == 8);
+        static_assert(offsetof(pt_pointer_event, time_ns) == 16 && offsetof(pt_pointer_event, repeat_interval_ns) == 24);
+        static_assert(offsetof(pt_pointer_event, presented_scroll_offset) == 32 && offsetof(pt_pointer_event, action) == 40);
+        static_assert(offsetof(pt_pointer_event, mapping_epoch) == 44 && offsetof(pt_pointer_event, wheel_delta) == 48);
+        static_assert(offsetof(pt_pointer_event, wheel_lines) == 52 && offsetof(pt_pointer_event, repeat_width_px) == 56);
+        static_assert(offsetof(pt_pointer_event, repeat_height_px) == 58 && offsetof(pt_pointer_event, mods) == 60);
+        static_assert(offsetof(pt_pointer_event, flags) == 62 && sizeof(pt_pointer_result) == 16);
+        static_assert(offsetof(pt_pointer_result, changed) == 0 && offsetof(pt_pointer_result, effects) == 4);
+        static_assert(offsetof(pt_pointer_result, mapping_epoch) == 8 && offsetof(pt_pointer_result, autoscroll_interval_ms) == 12);
         static_assert(PT_SOURCE_SNAPSHOT == 2 && PT_PHASE_CANCELLED == 6 && PT_END_CANCEL == 1);
         static_assert(PT_DRAW_INSPECT == 2 && PT_FRAME_WAITING == 3);
         static_assert(sizeof(pt_rgb) == 3 && alignof(pt_rgb) == 1);
@@ -751,7 +766,8 @@ namespace {
         static_assert(offsetof(pt_appearance, _reserved0) == 39 && offsetof(pt_appearance, foreground) == 40);
         static_assert(offsetof(pt_appearance, _reserved1) == 43 && offsetof(pt_appearance, background) == 44);
         static_assert(offsetof(pt_appearance, _reserved2) == 47);
-        static_assert(offsetof(pt_appearance, cursor) == 48 && offsetof(pt_appearance, _reserved3) == 51);
+        static_assert(offsetof(pt_appearance, cursor) == 48 && offsetof(pt_appearance, custom_selection) == 51);
+        static_assert(offsetof(pt_appearance, selection) == 52 && offsetof(pt_appearance, _reserved3) == 55);
         static_assert(sizeof(pt_config) == 16 && alignof(pt_config) == 8 && offsetof(pt_config, appearance) == 8);
         static_assert(offsetof(pt_config, cols) == 0 && offsetof(pt_config, rows) == 4);
         static_assert(PT_MODIFY_OTHER_KEYS_2 == 64 && PT_AUTOREPEAT == 128);
@@ -776,7 +792,7 @@ namespace {
         static_assert(offsetof(pt_state, cursor_visible) == 8 && offsetof(pt_state, cursor_pending_wrap) == 9);
         static_assert(offsetof(pt_state, active_screen) == 10 && offsetof(pt_state, render_hold) == 11);
         static_assert(offsetof(pt_state, measured) == 13 && offsetof(pt_state, font_fallback) == 14);
-        static_assert(offsetof(pt_state, _reserved0) == 15 && offsetof(pt_state, _reserved1) == 36);
+        static_assert(offsetof(pt_state, has_selection) == 15 && offsetof(pt_state, mapping_epoch) == 36);
         static_assert(offsetof(pt_state, input_modes) == 20 && offsetof(pt_state, cell_height_px) == 28);
         static_assert(offsetof(pt_state, kitty_keyboard_flags) == 16 && offsetof(pt_state, cell_width_px) == 24);
         static_assert(offsetof(pt_state, phase) == 32 && offsetof(pt_state, total_rows) == 40);

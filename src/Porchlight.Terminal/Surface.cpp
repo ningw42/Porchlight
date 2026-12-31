@@ -1,4 +1,5 @@
 #include "Snapshot.h"
+#include "Pointer.h"
 #include "Images.h"
 extern "C" {
 #include <ghostty/vt/focus.h>
@@ -6,6 +7,7 @@ extern "C" {
 #include <ghostty/vt/paste.h>
 }
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <exception>
 #include <memory>
@@ -21,6 +23,7 @@ namespace {
         FontSpec font;
         GhosttyColorRgb palette[256];
         GhosttyColorRgb background{12, 12, 12}, foreground{204, 204, 204}, cursor{255, 255, 255};
+        GhosttyColorRgb selection{38, 79, 120};
         GhosttyCursorStyle cursorStyle{GHOSTTY_CURSOR_STYLE_BLOCK};
         size_t scrollback{10000};
 
@@ -29,8 +32,7 @@ namespace {
             ghostty_color_palette_default(palette);
             if (!a) return;
             if (!(a->font_size_dip >= 0 && a->font_size_dip <= 256) || a->font_weight > 1000 ||
-                a->_reserved0 || a->_reserved1 || a->_reserved2 ||
-                std::ranges::any_of(a->_reserved3, [](uint8_t value) { return value != 0; }) ||
+                a->_reserved0 || a->_reserved1 || a->_reserved2 || a->_reserved3 || a->custom_selection > 1 ||
                 a->default_cursor_style > PT_CURSOR_BLOCK_HOLLOW || a->custom_colors > 1 || a->disable_scrollback > 1 ||
                 (a->palette_count != 0 && a->palette_count != 16 && a->palette_count != 256) ||
                 (a->palette != nullptr) != (a->palette_count != 0)) throw PT_INVALID_ARG;
@@ -50,6 +52,7 @@ namespace {
                 GHOSTTY_CURSOR_STYLE_UNDERLINE, GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW};
             cursorStyle = styles[a->default_cursor_style];
             auto rgb = [](pt_rgb value) { return GhosttyColorRgb{value.r, value.g, value.b}; };
+            if (a->custom_selection) selection = rgb(a->selection);
             if (a->custom_colors) {
                 foreground = rgb(a->foreground);
                 background = rgb(a->background);
@@ -163,6 +166,12 @@ struct TerminalReader {
         return KeyProtocol::Legacy;
     }
 
+    uint8_t activeScreen() const
+    {
+        return get<GhosttyTerminalScreen>(GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN) ==
+            GHOSTTY_TERMINAL_SCREEN_ALTERNATE ? uint8_t(PT_ALTERNATE) : uint8_t(PT_PRIMARY);
+    }
+
     void readScrollbar(pt_state& next) const
     {
         auto scrollbar = get<GhosttyTerminalScrollbar>(GHOSTTY_TERMINAL_DATA_SCROLLBAR);
@@ -181,8 +190,7 @@ struct TerminalReader {
         next.cursor_row = get<uint16_t>(GHOSTTY_TERMINAL_DATA_CURSOR_Y);
         next.cursor_visible = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE);
         next.cursor_pending_wrap = get<bool>(GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
-        next.active_screen = get<GhosttyTerminalScreen>(GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN) ==
-            GHOSTTY_TERMINAL_SCREEN_ALTERNATE ? uint8_t(PT_ALTERNATE) : uint8_t(PT_PRIMARY);
+        next.active_screen = activeScreen();
         next.kitty_keyboard_flags = get<uint8_t>(GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS);
         next.input_modes = 0;
         if (mode(GHOSTTY_MODE_CURSOR_KEYS)) next.input_modes |= PT_DECCKM;
@@ -257,7 +265,7 @@ struct pt_surface {
     std::shared_ptr<SnapshotRestore> restore;
     std::shared_ptr<const Checkpoint> checkpoint;
     GhosttyTerminal terminal{};
-    pt_state state{};
+    pt_state state{.mapping_epoch = 1};
 
     GhosttyFormatter formatter{};
     GhosttyKeyEncoder encoder{};
@@ -266,8 +274,19 @@ struct pt_surface {
     bool retainReplies{};
     bool faulted{};
     bool endedBeforeCommit{};
+    SelectionGesture gesture;
+    uint32_t wheelLines{};
+    int64_t wheelRemainder{};
 
-    // Ghostty invokes both effects synchronously under the caller's lock.
+    bool mappingReset{};
+
+    void cancelInteraction()
+    {
+        gesture.reset(terminal);
+        wheelRemainder = 0;
+    }
+
+    // Ghostty invokes these effects synchronously under the caller's lock.
     static void writePty(GhosttyTerminal, void* data, const uint8_t* bytes, size_t len) noexcept
     {
         auto& s = *static_cast<pt_surface*>(data);
@@ -286,6 +305,11 @@ struct pt_surface {
     static void renderHold(GhosttyTerminal, void* data, bool held) noexcept
     {
         static_cast<pt_surface*>(data)->held = held;
+    }
+
+    static void fullReset(GhosttyTerminal, void* data) noexcept
+    {
+        static_cast<pt_surface*>(data)->mappingReset = true;
     }
 
     void installHostOptions(GhosttyTerminal dest, GhosttyFormatter& format)
@@ -344,6 +368,7 @@ struct pt_surface {
         if (restore) restore->end(SnapshotRestore::End::Cancel);
         ghostty_render_state_free(render);
         ghostty_key_encoder_free(encoder);
+        gesture.destroy(terminal);
         ghostty_formatter_free(formatter);
         ghostty_terminal_free(terminal);
     }
@@ -385,14 +410,37 @@ struct pt_surface {
         } else {
             held = reader().mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT);
         }
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_RESET, reinterpret_cast<const void*>(&fullReset)));
         // Mode 2048 may report a resize. Only live VT may produce replies.
         check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(&writePty)));
+    }
+
+    void writeVt(std::span<const uint8_t> bytes) try
+    {
+        mappingReset = false;
+        // There is no screen-switch callback in 1.1.0. Sample before another
+        // DEC private mode can switch back in the same write. Ghostty alone
+        // interprets the bytes, including split sequences and literal '?'.
+        while (!mappingReset) {
+            auto marker = std::ranges::find(bytes, '?');
+            if (marker == bytes.end()) break;
+            auto count = size_t(marker - bytes.begin()) + 1;
+            ghostty_terminal_vt_write(terminal, bytes.data(), count);
+            bytes = bytes.subspan(count);
+            if (reader().activeScreen() != state.active_screen) mappingReset = true;
+        }
+        if (!bytes.empty()) ghostty_terminal_vt_write(terminal, bytes.data(), bytes.size());
+    } catch (...) {
+        // An observation failure must not allow replay of a consumed prefix.
+        faulted = true;
+        throw PT_FAULTED;
     }
 
     void adopt(DecodedSnapshot& snapshot) try
     {
         // The worker has exited and released the decoder. Retire the old
         // handles with the snapshot, after the writer releases the state lock.
+        cancelInteraction();
         std::swap(terminal, snapshot.terminal);
         std::swap(formatter, snapshot.formatter);
         pixels = std::move(snapshot.pixels);
@@ -460,7 +508,7 @@ struct pt_surface {
                 if (replacement) appearance = std::move(*replacement);
                 viewport = vp;
                 auto before = state;
-                publish(state);
+                publish(state, bounds != nullptr);
                 return changes(before);
             }
             // Let reflow retain newly wrapped rows, but never evict history before
@@ -479,7 +527,7 @@ struct pt_surface {
                 appearance = std::move(*replacement);
             }
             viewport = vp;
-            return refresh();
+            return refresh(state, bounds != nullptr);
         }
     }
 
@@ -489,11 +537,74 @@ struct pt_surface {
             state.visible_rows != next.visible_rows || state.viewport_active != next.viewport_active;
     }
 
+    void requireEligible() const
+    {
+        if (faulted) throw PT_FAULTED;
+        if (!eligible()) throw PT_INVALID_STATE;
+    }
+
+    pt_changed_flags publishInteraction(pt_changed_flags flags = 0, bool followDrag = false)
+    {
+        auto next = state;
+        reader().readScrollbar(next);
+        if (scrollbarChanged(state, next)) {
+            flags |= PT_CHANGED_SCROLLBAR;
+            if (followDrag && gesture.active()) flags |= gesture.followScroll({terminal, next, viewport});
+        }
+        if (!flags && gesture.valid(terminal)) return 0;
+        GhosttySelection range{};
+        next.has_selection = selection::current(terminal, range);
+        publish(next);
+        return revisionFlags() | flags;
+    }
+
+    pt_changed_flags scrollBy(int64_t delta, bool followDrag = false)
+    {
+        // TOP would unpin even a viewport with no history.
+        if (!delta || (delta < 0 && !state.scroll_offset) || (delta > 0 && state.viewport_active)) return 0;
+        GhosttyTerminalScrollViewport scroll{};
+        // History is bounded by a uint32_t row limit. Never negate the caller's delta.
+        if (delta <= -int64_t(state.scroll_offset)) scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP;
+        else if (delta >= int64_t(state.total_rows - state.visible_rows - state.scroll_offset))
+            scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
+        else {
+            scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
+            scroll.value.delta = delta;
+        }
+        check(ghostty_terminal_scroll_viewport(terminal, scroll));
+        return publishInteraction(0, followDrag);
+    }
+
+    void wheel(const pt_pointer_event& event, pt_pointer_result& result)
+    {
+        if (wheelLines != event.wheel_lines || (wheelRemainder < 0 && event.wheel_delta > 0) ||
+            (wheelRemainder > 0 && event.wheel_delta < 0)) wheelRemainder = 0;
+        wheelLines = event.wheel_lines;
+        if (wheelLines && state.active_screen == PT_PRIMARY) result.effects = PT_POINTER_HANDLED;
+        if (!result.effects || state.total_rows == state.visible_rows) {
+            wheelRemainder = 0;
+            return;
+        }
+        // One detent is 120 units; the page sentinel also saturates at visible rows.
+        const auto lines = std::min<uint64_t>(wheelLines, state.visible_rows);
+        const auto units = wheelRemainder + int64_t(lines) * event.wheel_delta;
+        result.changed = scrollBy(-(units / 120), true);
+        wheelRemainder = units % 120;
+        discardOutwardRemainder();
+    }
+
+    void discardOutwardRemainder()
+    {
+        if ((wheelRemainder > 0 && !state.scroll_offset) || (wheelRemainder < 0 && state.viewport_active))
+            wheelRemainder = 0;
+    }
+
     pt_changed_flags changes(const pt_state& before) const
     {
         if (before.revision == state.revision) return 0;
         auto changed = revisionFlags();
         if (before.phase != state.phase || before.snapshot_bytes != state.snapshot_bytes) changed |= PT_CHANGED_STREAM;
+        if (before.has_selection != state.has_selection) changed |= PT_CHANGED_SELECTION;
         if (scrollbarChanged(before, state)) changed |= PT_CHANGED_SCROLLBAR;
         if (before.cell_width_px != state.cell_width_px || before.cell_height_px != state.cell_height_px)
             changed |= PT_CHANGED_CELL_SIZE;
@@ -517,21 +628,31 @@ struct pt_surface {
         next.font_fallback = cell.fallback;
     }
 
-    void publish(pt_state next)
+    void publish(pt_state next, bool remap = false)
     {
-        next.revision = state.revision + 1;
         describeGeometry(next, geometry);
+        next.mapping_epoch = state.mapping_epoch;
+        if (state.revision && (remap || state.active_screen != next.active_screen || state.cols != next.cols ||
+            state.rows != next.rows || state.cell_width_px != next.cell_width_px ||
+            state.cell_height_px != next.cell_height_px || !gesture.valid(terminal))) {
+            cancelInteraction();
+            if (!++next.mapping_epoch) ++next.mapping_epoch;
+        }
+        next.revision = state.revision + 1;
         state = next;
+        discardOutwardRemainder();
     }
 
     pt_changed_flags refresh() { return refresh(state); }
 
-    pt_changed_flags refresh(pt_state before) try
+    pt_changed_flags refresh(pt_state before, bool remap = false) try
     {
         auto next = state;
         next.render_hold = held;
         reader().readState(next);
-        publish(next);
+        GhosttySelection range{};
+        next.has_selection = selection::current(terminal, range);
+        publish(next, remap);
         return changes(before);
     } catch (...) {
         // A failed snapshot must never make consumed VT look retryable.
@@ -585,7 +706,7 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
     publish(next);
 }
 
-uint32_t __cdecl pt_abi_version() { return 4; }
+uint32_t __cdecl pt_abi_version() { return 5; }
 
 const char* __cdecl pt_result_string(pt_status status)
 {
@@ -642,6 +763,7 @@ pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface** out)
             s->measurementFailure = hr;
         }
         s->configureGridAndReplies();
+        s->gesture.initialize();
         check(ghostty_key_encoder_new(nullptr, &s->encoder));
         check(ghostty_render_state_new(nullptr, &s->render));
         s->refresh();
@@ -758,10 +880,10 @@ pt_status __cdecl pt_surface_write(pt_surface* s, const uint8_t* data, size_t le
         }
         if (!bytes.empty()) {
             s->retainReplies = out != nullptr;
-            ghostty_terminal_vt_write(s->terminal, bytes.data(), bytes.size());
+            s->writeVt(bytes);
             s->retainReplies = false;
         }
-        auto flags = s->refresh(before);
+        auto flags = s->refresh(before, restore != nullptr || s->mappingReset);
         if (s->faulted) throw PT_FAULTED;
         if (changed) *changed = flags;
         if (out) s->drain(reply_buf, reply_cap, *out);
@@ -822,8 +944,9 @@ pt_status __cdecl pt_surface_resize(pt_surface* s, uint32_t cols, uint32_t rows,
             }
             s->validateGrid(cols, rows, geometry);
             s->resize(cols, rows, geometry);
+            const bool hadViewport = s->viewport.width_px != 0;
             s->viewport = {};
-            *changed = s->refresh();
+            *changed = s->refresh(s->state, hadViewport);
             return;
         }
     });
@@ -859,6 +982,7 @@ pt_status __cdecl pt_surface_scroll_to(pt_surface* s, uint64_t first_row, pt_cha
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
         if (!s->canUpdateTerminal()) throw PT_INVALID_STATE;
+        s->wheelRemainder = 0;
         GhosttyTerminalScrollViewport scroll{};
         if (first_row == UINT64_MAX) scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
         else {
@@ -866,11 +990,86 @@ pt_status __cdecl pt_surface_scroll_to(pt_surface* s, uint64_t first_row, pt_cha
             scroll.value.row = first_row;
         }
         check(ghostty_terminal_scroll_viewport(s->terminal, scroll));
-        pt_state next = s->state;
-        s->reader().readScrollbar(next);
-        if (!pt_surface::scrollbarChanged(s->state, next)) return;
-        s->state = next;
-        *changed = s->advance() | PT_CHANGED_SCROLLBAR;
+        *changed = s->publishInteraction();
+    });
+}
+
+pt_status __cdecl pt_surface_scroll_by(pt_surface* s, int64_t delta, pt_changed_flags* changed)
+{
+    if (changed) *changed = 0;
+    if (!s || !changed) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        s->requireEligible();
+        s->wheelRemainder = 0;
+        *changed = s->scrollBy(delta);
+    });
+}
+
+pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* event, pt_pointer_result* out)
+{
+    if (out) *out = {};
+    if (!s || !event || !out || event->action < PT_POINTER_PRESS || event->action > PT_POINTER_SYNC ||
+        !std::isfinite(event->x_px) || !std::isfinite(event->y_px) ||
+        (event->flags & ~PT_POINTER_FLAG_CHECK_SCROLL_OFFSET) ||
+        (!event->flags && event->presented_scroll_offset) ||
+        (event->action != PT_POINTER_PRESS && (event->flags || event->time_ns || event->repeat_interval_ns ||
+            event->repeat_width_px || event->repeat_height_px)) ||
+        (event->action != PT_POINTER_WHEEL && (event->wheel_delta || event->wheel_lines))) return PT_INVALID_ARG;
+    return boundary([&] {
+        modifiers(event->mods);
+        std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
+        const PointerGrid grid(s->terminal, s->state, s->viewport);
+        if (event->action == PT_POINTER_CANCEL) {
+            s->cancelInteraction();
+        } else if (event->action != PT_POINTER_SYNC) {
+            s->requireEligible();
+            try {
+                if (event->action == PT_POINTER_WHEEL) s->wheel(*event, *out);
+                else {
+                    s->gesture.handle(grid, *event, *out);
+                    // A tick can scroll even when the drag returns GHOSTTY_NO_VALUE.
+                    if (out->changed || event->action == PT_POINTER_AUTOSCROLL_TICK)
+                        out->changed = s->publishInteraction(out->changed);
+                }
+            } catch (...) {
+                // A wheel or tick may already have moved before selection allocation failed.
+                s->cancelInteraction();
+                *out = {};
+                out->changed = s->publishInteraction();
+                out->mapping_epoch = s->state.mapping_epoch;
+                throw;
+            }
+        }
+        if (s->gesture.active()) {
+            out->effects |= PT_POINTER_CAPTURE;
+            out->autoscroll_interval_ms = s->gesture.autoscrollIntervalMs(grid);
+            if (out->autoscroll_interval_ms) out->effects |= PT_POINTER_AUTOSCROLL;
+        }
+        out->mapping_epoch = s->state.mapping_epoch;
+    });
+}
+
+pt_status __cdecl pt_surface_read_selection_utf8(const pt_surface* s, uint8_t* buf, size_t cap, size_t* len)
+{
+    if (len) *len = 0;
+    if (!s || !len || (!buf && cap)) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        s->requireEligible();
+        selection::read(s->terminal, buf, cap, len);
+    });
+}
+
+pt_status __cdecl pt_surface_clear_selection(pt_surface* s, pt_changed_flags* changed)
+{
+    if (changed) *changed = 0;
+    if (!s || !changed) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        s->requireEligible();
+        *changed = s->publishInteraction(selection::install(s->terminal, nullptr));
     });
 }
 
@@ -951,6 +1150,7 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
         if (s->faulted) throw PT_FAULTED;
         auto before = s->state;
         if (!s->acceptsVt() && before.phase != PT_PHASE_ENDED) throw PT_INVALID_STATE;
+        s->cancelInteraction();
         ghostty_terminal_reset(s->terminal);
         retired = std::move(s->pixels);
         images::configure(s->terminal);
@@ -959,7 +1159,7 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
             s->state.phase = PT_PHASE_LIVE;
             s->endedBeforeCommit = false;
         }
-        *changed = s->refresh(before);
+        *changed = s->refresh(before, true);
     });
 }
 
