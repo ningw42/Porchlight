@@ -120,6 +120,16 @@ namespace {
         }
         assert(!linkPointer(f.s, next.state, PT_POINTER_HOVER, 0, 1).changed);
         assert(linkPointer(f.s, next.state, PT_POINTER_HOVER, 2, 1).changed & PT_CHANGED_FRAME);
+        auto cleared = f.draw();
+        assert(Pixels(f.target, cleared).data == before.data);
+        assert(linkPointer(f.s, cleared.state, PT_POINTER_HOVER, 13, 0).effects & PT_POINTER_LINK_HOVER);
+        auto highlighted = f.draw().state;
+        pt_pointer_event discard{.action = PT_POINTER_DISCARD_FRAME};
+        pt_pointer_result result{};
+        assert(pt_surface_pointer(f.s, &discard, &result) == PT_OK);
+        assert(!result.effects && (result.changed & PT_CHANGED_FRAME) && result.mapping_epoch == highlighted.mapping_epoch);
+        assert(stateOf(f.s).revision == highlighted.revision + 1);
+        assert(linkPointer(f.s, highlighted, PT_POINTER_BEGIN, 13, 0).effects == PT_POINTER_HANDLED);
         assert(Pixels(f.target, f.draw()).data == before.data);
     }
 
@@ -162,7 +172,9 @@ namespace {
         assert(write(f.s, "\x1b]8;;https://a.test/\xc0\x80\aX\x1b]8;;\a") == PT_OK);
         auto malformed = f.draw();
         assert(!linkPointer(f.s, malformed.state, PT_POINTER_HOVER, 1, 0).effects);
-        assert(!(linkPointer(f.s, malformed.state, PT_POINTER_BEGIN, 1, 0).effects & PT_POINTER_CAPTURE));
+        assert(linkPointer(f.s, malformed.state, PT_POINTER_BEGIN, 1, 0).effects == PT_POINTER_HANDLED);
+        assert(write(f.s, "\x1b[H  ") == PT_OK);
+        assert(linkPointer(f.s, malformed.state, PT_POINTER_BEGIN, 1, 0).effects == PT_POINTER_HANDLED);
 
         Snapshot snapshot(link + "\r\n2\r\n3\r\n4\r\n5", {16, 4});
         OffscreenFixture restored(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
@@ -184,6 +196,18 @@ namespace {
         assert(!linkPointer(restored.s, history, PT_POINTER_UPDATE, 0, 0).effects);
         assert(linkPointer(restored.s, history, PT_POINTER_BEGIN, 0, 0).effects & PT_POINTER_CAPTURE);
         assert(linkPointer(restored.s, history, PT_POINTER_UPDATE, 0, 0).effects & PT_POINTER_LINK);
+    }
+
+    void linkRemap()
+    {
+        OffscreenFixture f;
+        assert(write(f.s, "\x1b[1;14H\x1b]8;;https://a.test\aX\x1b]8;;\a") == PT_OK);
+        auto original = f.draw().state;
+        assert(linkPointer(f.s, original, PT_POINTER_HOVER, 13, 0).effects & PT_POINTER_LINK_HOVER);
+        pt_changed_flags flags;
+        assert(pt_surface_resize(f.s, 8, 4, 0, 0, &flags) == PT_OK);
+        assert(linkPointer(f.s, original, PT_POINTER_BEGIN, 13, 0).effects == PT_POINTER_HANDLED);
+        assert(!linkPointer(f.s, f.draw().state, PT_POINTER_BEGIN, 13, 0).effects);
     }
 
     void linkActivation()
@@ -1232,6 +1256,7 @@ void renderTests()
     linkUnderline();
     linkBounds();
     linkEvidence();
+    linkRemap();
     linkActivation();
     readback();
 }

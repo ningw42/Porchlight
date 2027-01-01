@@ -229,7 +229,12 @@ void SelectionGesture::handle(const PointerGrid& grid, const pt_pointer_event& e
 
 bool PointerGrid::targeted(const pt_pointer_event& event) const
 {
-    return !state.render_hold && contains({event.x_px, event.y_px}) &&
+    return matchesMapping(event) && contains({event.x_px, event.y_px});
+}
+
+bool PointerGrid::matchesMapping(const pt_pointer_event& event) const
+{
+    return !state.render_hold &&
         (!event.mapping_epoch || event.mapping_epoch == state.mapping_epoch) &&
         (!(event.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET) || event.presented_scroll_offset == state.scroll_offset);
 }
@@ -368,6 +373,24 @@ static bool alternateScroll(GhosttyTerminal terminal)
 void PointerInteraction::observe(GhosttyTerminal terminal)
 {
     if (chord.observed || live.hasLastCell() || carry.pending()) sampleMode(terminal);
+}
+
+void PointerInteraction::observeLinkPress(GhosttyTerminal terminal, const pt_state& state)
+{
+    if (links.active()) links.observe(terminal, state);
+}
+
+void PointerInteraction::observeState(GhosttyTerminal terminal, const pt_state& before, const pt_state& next)
+{
+    if (before.viewport_active && !next.viewport_active) cancelApplication();
+    if (next.scroll_offset != before.scroll_offset) links.cancel();
+    else links.observe(terminal, next);
+    carry.discardOutwardRemainder(next);
+}
+
+void PointerInteraction::captureLinks(GhosttyTerminal terminal, const pt_state& state, RenderSnapshot& snapshot) const
+{
+    snapshot.underline = links.capture(terminal, state, snapshot.links);
 }
 
 void PointerInteraction::sampleMode(GhosttyTerminal terminal)

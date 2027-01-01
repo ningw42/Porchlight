@@ -1,5 +1,6 @@
 #include "Pointer.h"
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 namespace {
@@ -21,20 +22,22 @@ namespace {
         return wide;
     }
 
-    void readUri(const GhosttyGridRef& ref, std::string& uri)
+    // An explicit but malformed URI still occupies the cell. Only absence is a miss.
+    bool readUri(const GhosttyGridRef& ref, std::string& uri)
     {
         size_t size{};
         auto status = ghostty_grid_ref_hyperlink_uri(&ref, nullptr, 0, &size);
         if (status != GHOSTTY_OUT_OF_SPACE) check(status);
         if (size > maxBytes) throw PT_BUFFER_TOO_SMALL;
         uri.resize(size);
-        if (!size) return;
+        if (!size) return false;
         check(ghostty_grid_ref_hyperlink_uri(&ref, reinterpret_cast<uint8_t*>(uri.data()), size, &size));
         if (uri.find('\0') != std::string::npos ||
             !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, uri.data(), int(size), nullptr, 0)) uri.clear();
+        return true;
     }
 
-    std::string liveUri(GhosttyTerminal terminal, GhosttyPointCoordinate cell)
+    std::optional<std::string> liveUri(GhosttyTerminal terminal, GhosttyPointCoordinate cell)
     {
         auto ref = refAt(terminal, cell);
         if (width(ref) == GHOSTTY_CELL_WIDE_SPACER_TAIL && cell.x) {
@@ -42,7 +45,7 @@ namespace {
             ref = refAt(terminal, cell);
         }
         std::string uri;
-        readUri(ref, uri);
+        if (!readUri(ref, uri)) return std::nullopt;
         return uri;
     }
 
@@ -56,21 +59,19 @@ void LinkTable::capture(GhosttyTerminal terminal, const pt_state& state) noexcep
 {
     size_t bytes = 0;
     std::string uri;
-    bool wrapped = false;
     for (uint32_t y = 0; y < state.rows; ++y) {
         auto first = refAt(terminal, {0, y});
         GhosttyRow row;
-        bool links, continues = wrapped;
+        bool links, continues;
         check(ghostty_grid_ref_row(&first, &row));
         check(ghostty_row_get(row, GHOSTTY_ROW_DATA_HYPERLINK, &links));
-        check(ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wrapped));
         if (!links) continue;
+        check(ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP_CONTINUATION, &continues));
         for (uint32_t x = 0; x < state.cols;) {
             auto ref = refAt(terminal, {uint16_t(x), y});
             auto start = y * state.cols + x;
             x += width(ref) == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1;
-            readUri(ref, uri);
-            if (uri.empty()) continue;
+            if (!readUri(ref, uri)) continue;
             auto end = y * state.cols + x;
             if ((continues || start != y * state.cols) && !spans.empty() &&
                 spans.back().end == start && spans.back().uri == uri) {
@@ -107,14 +108,13 @@ LinkInteraction::~LinkInteraction() { cancel(); }
 void LinkInteraction::cancel()
 {
     ghostty_tracked_grid_ref_free(std::exchange(anchor, nullptr));
-    target.clear();
+    std::string().swap(target);
     hover = {};
 }
 
 void LinkInteraction::discardFrame()
 {
     cancel();
-    std::string().swap(target);
     candidate = {.generation = candidate.generation + 1};
 }
 
@@ -149,6 +149,7 @@ void LinkInteraction::probe(const PointerGrid& grid, const pt_pointer_event& eve
     // An unverified candidate is consumed. Only a real miss can fall through to focus/selection.
     const bool press = event.action == PT_POINTER_BEGIN;
     if (press) result.effects = PT_POINTER_HANDLED;
+    if (!grid.matchesMapping(event) || !candidate.matches(event)) return;
     if (!grid.contains({event.x_px, event.y_px})) {
         result.effects = 0;
         return;
@@ -157,9 +158,8 @@ void LinkInteraction::probe(const PointerGrid& grid, const pt_pointer_event& eve
     auto cell = hit.value.coordinate;
     auto span = candidate.at(indexOf(grid.state, cell));
     auto uri = liveUri(grid.terminal, cell);
-    if (!grid.targeted(event) || !candidate.matches(event)) return;
-    if (!span && uri.empty()) result.effects = 0;
-    if (!span || uri != span->uri) return;
+    if (!span && !uri) result.effects = 0;
+    if (!span || span->uri.empty() || uri != span->uri) return;
     if (!press) {
         hovered = cell;
         hover = *span;
@@ -167,7 +167,7 @@ void LinkInteraction::probe(const PointerGrid& grid, const pt_pointer_event& eve
     }
     check(ghostty_terminal_grid_ref_track(grid.terminal, hit, &anchor));
     pressed = cell;
-    target = std::move(uri);
+    target = std::move(*uri);
 } catch (...) { cancel(); }
 
 void LinkInteraction::update(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result,

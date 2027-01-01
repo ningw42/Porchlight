@@ -527,7 +527,7 @@ struct pt_surface {
                 memchr(bytes.data(), '\x1b', stop.consumed))) needFreshEscape = false;
             if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
                 // Observe a replacement before a later OSC in this same write can restore the pressed URI.
-                if (pointer.links.active()) pointer.links.observe(terminal, state);
+                pointer.observeLinkPress(terminal, state);
                 if (eligible && !needFreshEscape && !faulted) oscPrefix = "52;c;";
             } else if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_END) {
                 // CAN/SUB cancel only this OSC. Stream cancellation revokes pending writes.
@@ -745,12 +745,9 @@ struct pt_surface {
             pointer.cancel(terminal);
             if (!++next.mapping_epoch) ++next.mapping_epoch;
         }
-        if (state.viewport_active && !next.viewport_active) pointer.cancelApplication();
-        if (next.scroll_offset != state.scroll_offset) pointer.links.cancel();
-        else pointer.links.observe(terminal, next);
+        pointer.observeState(terminal, state, next);
         next.revision = state.revision + 1;
         state = next;
-        pointer.discardOutwardRemainder(state);
     }
 
     pt_changed_flags refresh() { return refresh(state); }
@@ -1136,19 +1133,17 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
     if (!s || !event || !out || !PointerInteraction::validEvent(*event)) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
-        // Even a faulted surface can outlive its last presentation lease.
-        if (event->action == PT_POINTER_DISCARD_FRAME) {
-            s->pointer.discardLink();
-            s->pointer.links.discardFrame();
-            return;
-        }
-        if (s->faulted) throw PT_FAULTED;
-        if (event->action != PT_POINTER_CANCEL && event->action != PT_POINTER_SYNC && event->action != PT_POINTER_EXIT)
+        const bool discard = event->action == PT_POINTER_DISCARD_FRAME;
+        if (s->faulted && !discard) throw PT_FAULTED;
+        if (!discard && event->action != PT_POINTER_CANCEL && event->action != PT_POINTER_SYNC && event->action != PT_POINTER_EXIT)
             s->requireEligible();
         const PointerGrid grid(s->terminal, s->state, s->viewport);
-        const auto hover = s->pointer.links.highlight();
+        const auto hover = s->pointer.linkHighlight();
         try {
-            if (event->action == PT_POINTER_WHEEL) {
+            if (discard) {
+                s->pointer.discardFrame();
+                if (s->faulted) return; // Release evidence without querying a faulted terminal for levels.
+            } else if (event->action == PT_POINTER_WHEEL) {
                 auto rows = s->pointer.wheel(grid, *event, *out);
                 if (rows) out->changed = s->scrollBy(rows, true);
             } else {
@@ -1167,7 +1162,7 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
             out->mapping_epoch = s->state.mapping_epoch;
             throw;
         }
-        if (hover != s->pointer.links.highlight() && !out->changed) out->changed = s->advance();
+        if (hover != s->pointer.linkHighlight() && !out->changed) out->changed = s->advance();
         s->pointer.levels(grid, *out);
     });
 }
@@ -1302,7 +1297,7 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, Fra
         images = checkpoint->images;
         return;
     }
-    if (!(flags & PT_DRAW_INSPECT)) underline = s->pointer.links.capture(s->terminal, frame.state, links);
+    if (!(flags & PT_DRAW_INSPECT)) s->pointer.captureLinks(s->terminal, frame.state, *this);
     render = s->render;
     images = captureFrame(render, s->terminal, geometry, lock, s->pixels);
 }
@@ -1310,7 +1305,7 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, Fra
 void RenderSnapshot::submitted(pt_surface* s)
 {
     std::lock_guard lock(s->mutex);
-    s->pointer.links.submitted(std::move(links));
+    s->pointer.submitted(std::move(links));
 }
 
 pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)

@@ -56,8 +56,7 @@ public partial class TerminalPointerTests
     public void StationaryLinkRefreshChangesCursorAndPixelsWithoutReportingMouseMotion()
     {
         var layout = new FakeKeyboardLayout();
-        using var view = new SurfaceController(ui.Enqueue, display, keyboardLayout: layout, pointerPlatform: platform);
-        view.SetViewport(Panel);
+        using var view = Create(layout);
         var sink = Reporting(view, "\x1b[?1003;1006h"u8);
         view.HyperlinkRequested += (_, _) => Assert.Fail();
         view.PointerEntered(Link with { Buttons = None, Modifiers = 0 });
@@ -236,6 +235,9 @@ public partial class TerminalPointerTests
         view.HyperlinkRequested += Launch;
         Assert.ThrowsExactly<InvalidOperationException>(() => view.HyperlinkRequested += Launch);
         Assert.IsTrue(BeginLink(view));
+        void Unrelated(object? sender, TerminalHyperlinkRequestedEventArgs e) => Assert.Fail();
+        view.HyperlinkRequested -= Unrelated;
+        Assert.IsTrue(captured);
         Assert.IsTrue(ReleaseLink(view));
         Assert.IsTrue(BeginLink(view));
         Replace();
@@ -318,8 +320,7 @@ public partial class TerminalPointerTests
     public void StationaryLinkHoverResumesAfterReleaseWithoutMouseMovement()
     {
         var layout = new FakeKeyboardLayout { State = KeyboardState.LeftCtrl };
-        using var view = new SurfaceController(ui.Enqueue, display, keyboardLayout: layout, pointerPlatform: platform);
-        view.SetViewport(Panel);
+        using var view = Create(layout);
         var sink = Reporting(view, LinkA);
         int requests = 0;
         view.HyperlinkRequested += (_, _) => requests++;
@@ -350,6 +351,112 @@ public partial class TerminalPointerTests
             Draw();
         }, () => Capture(view)));
         CollectionAssert.AreEqual(new[] { true, false }, platform.Hand);
+        Assert.IsEmpty(sink.Packets);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void InterruptedLinkCaptureAcquisitionCannotActivateOnRelease(bool wheel)
+    {
+        using var view = Create();
+        var sink = Reporting(view, LinkA);
+        view.HyperlinkRequested += (_, _) => Assert.Fail();
+        Assert.IsTrue(view.PointerPressed(Link, () => Assert.Fail(), () =>
+        {
+            var lease = Capture(view);
+            if (wheel) view.PointerWheel(Link, 120, horizontal: false);
+            else view.PointerUpdated(Link with { Position = new(view.State.CellSize.WidthPx + 2, 8) }, false);
+            return lease;
+        }));
+        Assert.IsFalse(captured);
+        Assert.IsFalse(ReleaseLink(view));
+        Assert.IsEmpty(sink.Packets);
+    }
+
+    [TestMethod]
+    public void UncapturedReleasesRestoreStationaryLinkHoverWithoutMouseMotion()
+    {
+        var layout = new FakeKeyboardLayout();
+        using var view = Create(layout);
+        var sink = Reporting(view, LinkA);
+        view.HyperlinkRequested += (_, _) => Assert.Fail();
+        var point = Link with { Buttons = None, Modifiers = 0 };
+        view.PointerEntered(point);
+        view.PointerPressed(point with { Buttons = Right }, () => { }, () => Capture(view));
+        Assert.IsFalse(captured);
+        view.PointerUpdated(point, isRelease: true);
+        layout.State = KeyboardState.LeftCtrl;
+        view.PointerModifiersChanged();
+        CollectionAssert.AreEqual(new[] { true }, platform.Hand);
+        Draw();
+        var underlined = display.Pixels;
+
+        sink.Binding.Write(LinkB);
+        Assert.IsTrue(BeginLink(view)); // Stale: consumed without capture.
+        Assert.IsFalse(captured);
+        ReleaseLink(view);
+        Assert.IsFalse(platform.Hand.Last());
+        Draw();
+        Assert.IsTrue(platform.Hand.Last());
+        Draw();
+        CollectionAssert.AreEqual(underlined, display.Pixels);
+
+        Assert.IsTrue(BeginLink(view));
+        view.PointerCanceled(1, captureLost: true);
+        ReleaseLink(view);
+        Assert.IsTrue(platform.Hand.Last());
+        Assert.IsEmpty(sink.Packets);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void FirstLinkCommitUsesLatestPointerAndModifiersDuringPriming(bool moveAway)
+    {
+        var layout = new FakeKeyboardLayout { State = KeyboardState.LeftCtrl };
+        using var view = Create(layout);
+        using var source = view.OpenReadOnly(TerminalStreamKind.VtRepaint);
+        view.HyperlinkRequested += (_, _) => Assert.Fail();
+        source.Write(LinkA);
+        var point = Link with { Buttons = None };
+        view.PointerEntered(point);
+        if (moveAway) Assert.IsFalse(view.PointerUpdated(point with { Position = new(160, 8) }, false));
+        else
+        {
+            layout.State = KeyboardState.None;
+            view.PointerModifiersChanged();
+        }
+        source.CommitInitialVt();
+        Draw();
+        Assert.IsEmpty(platform.Hand);
+        Dispatch();
+        Assert.IsNull(display.Pending);
+        if (moveAway) view.PointerUpdated(point, false);
+        else
+        {
+            layout.State = KeyboardState.LeftCtrl;
+            view.PointerModifiersChanged();
+        }
+        CollectionAssert.AreEqual(new[] { true }, platform.Hand);
+    }
+
+    [TestMethod]
+    public void WindowActivationResamplesStationaryLinkModifiersWithoutMotion()
+    {
+        var layout = new FakeKeyboardLayout { State = KeyboardState.LeftCtrl };
+        using var view = Create(layout);
+        var sink = Reporting(view, LinkA);
+        view.IsWindowActive = true;
+        view.HyperlinkRequested += (_, _) => Assert.Fail();
+        view.PointerEntered(Link with { Buttons = None });
+        view.IsWindowActive = false;
+        layout.State = KeyboardState.None;
+        view.IsWindowActive = true;
+        CollectionAssert.AreEqual(new[] { true, false }, platform.Hand);
+        layout.State = KeyboardState.LeftCtrl;
+        view.IsWindowActive = true; // Root notification without an activation edge.
+        CollectionAssert.AreEqual(new[] { true, false, true }, platform.Hand);
         Assert.IsEmpty(sink.Packets);
     }
 

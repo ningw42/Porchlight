@@ -47,8 +47,7 @@ internal sealed partial class SurfaceController
         remove
         {
             RequireUIThread(uiThread);
-            if (value is null || value != hyperlink.Handler) return;
-            hyperlink.Remove(value);
+            if (!hyperlink.Remove(value)) return;
             if (linkPress) CancelPointer();
             else if (linkCursor) ApplyPointer(new() { Action = PointerAction.Exit });
         }
@@ -73,6 +72,7 @@ internal sealed partial class SurfaceController
         hover = null;
         var generation = pointerGeneration;
         var mapping = PresentedMapping;
+        bool StillTargeted() => generation == pointerGeneration && CanInteractWithScreen && mapping == PresentedMapping;
         if (sample.Buttons == PointerButtons.Left && CanTargetLinks)
         {
             var probe = ProcessPointer(LinkEvent(PointerAction.Begin, sample, linkOnly: true));
@@ -85,7 +85,7 @@ internal sealed partial class SurfaceController
             Changed(probe.Result.Changed);
         }
         else if (linkCursor) ApplyPointer(new() { Action = PointerAction.Exit });
-        if (generation != pointerGeneration || !CanInteractWithScreen || mapping != PresentedMapping) return false;
+        if (!StillTargeted()) return false;
         // A miss follows normal routing even if focus changes the cell under the pointer.
         if (!HasFocus && sample.Buttons is PointerButtons.Left or PointerButtons.Middle or PointerButtons.Right)
             focus();
@@ -93,7 +93,7 @@ internal sealed partial class SurfaceController
         // the sink. Finish publishing it before encoding a click-through press.
         if (EffectiveFocus && this.focus != Focus.Reported) ReconcileViewState();
         var click = pointerPlatform.GetClickMetrics(viewport?.ScaleX ?? 1, viewport?.ScaleY ?? 1);
-        if (generation != pointerGeneration || !CanInteractWithScreen || mapping != PresentedMapping) return false;
+        if (!StillTargeted()) return false;
         var input = Targeted(PointerAction.Begin, sample);
         input.TimeNs = click.TimeNs;
         input.RepeatIntervalNs = click.IntervalNs;
@@ -167,32 +167,36 @@ internal sealed partial class SurfaceController
     internal bool PointerUpdated(PointerSample sample, bool isRelease)
     {
         RequireUIThread(uiThread);
-        if (!CanInteractWithScreen) return false;
         if (activePointer is null)
         {
-            if (sample.Buttons != PointerButtons.None) return false;
-            // A local right press completes without capture, but owns its chord through release.
-            if (isRelease || sample.LeftReleased) return ApplyPointer(FromSample(PointerAction.Update, sample));
+            if (sample.Buttons != PointerButtons.None || !CanReceiveInput) return false;
+            // Track position during priming, but route nothing until a frame is committed.
             hover = sample;
-            return ApplyPointer(CanTargetLinks
-                ? LinkEvent(PointerAction.Hover, sample) : Targeted(PointerAction.Hover, sample));
+            if (!CanInteractWithScreen) return false;
+            if (!isRelease && !sample.LeftReleased)
+                return ApplyPointer(CanTargetLinks
+                    ? LinkEvent(PointerAction.Hover, sample) : Targeted(PointerAction.Hover, sample));
         }
-        if (sample.Id != activePointer) return false;
-        if (capture is null)
+        else
         {
-            // Never commit a staged press whose release arrived during acquisition.
-            if (isRelease || sample.LeftReleased || sample.Buttons == PointerButtons.None) CancelPointer();
-            return false;
+            if (sample.Id != activePointer || !CanInteractWithScreen) return false;
+            if (capture is null)
+            {
+                // A staged link can lose its press cell, but cannot activate before capture succeeds.
+                if (isRelease || sample.LeftReleased || sample.Buttons == PointerButtons.None) CancelPointer();
+                else if (linkPress) return ApplyPointer(FromSample(PointerAction.Update, sample));
+                return false;
+            }
+            dragPoint = sample.Position;
+            // Capture release may itself cause exit or a new press.
+            if (sample.Buttons == PointerButtons.None && (isRelease || sample.LeftReleased)) hover = sample;
         }
-        dragPoint = sample.Position;
         var input = linkPress && sample.LeftReleased && CanTargetLinks
             ? LinkEvent(PointerAction.Update, sample) : FromSample(PointerAction.Update, sample);
         // A move can reconcile a missing button, but only a real release may copy.
         if (sample.LeftReleased && CopyOnSelection) input.Flags |= PointerFlags.CopyOnSelection;
-        // Remember the final position before delivery: capture release may itself cause exit or a new press.
-        if (sample.Buttons == PointerButtons.None && (isRelease || sample.LeftReleased)) hover = sample;
         var handled = ApplyPointer(input);
-        if (hover is not null) RefreshLink();
+        RefreshLink();
         return handled;
     }
 
@@ -200,7 +204,7 @@ internal sealed partial class SurfaceController
     internal void PointerEntered(PointerSample sample)
     {
         RequireUIThread(uiThread);
-        if (sample.Buttons != PointerButtons.None || activePointer is not null) return;
+        if (sample.Buttons != PointerButtons.None || activePointer is not null || !CanReceiveInput) return;
         EndUncapturedChord();
         hover = sample;
         RefreshLink();
@@ -209,7 +213,7 @@ internal sealed partial class SurfaceController
     internal void PointerModifiersChanged()
     {
         RequireUIThread(uiThread);
-        if (hover is not { } sample || !CanInteractWithScreen) return;
+        if (hover is not { } sample || !CanReceiveInput) return;
         var mods = keyboardLayout.ReadModifiers().Modifiers();
         if (sample.Modifiers == mods) return;
         hover = sample with { Modifiers = mods };
@@ -336,8 +340,13 @@ internal sealed partial class SurfaceController
     internal bool PointerWheel(PointerSample sample, int delta, bool horizontal)
     {
         RequireUIThread(uiThread);
-        if (!CanInteractWithScreen || (activePointer is not null && (sample.Id != activePointer || capture is null)))
-            return false;
+        if (!CanInteractWithScreen || (activePointer is not null && sample.Id != activePointer)) return false;
+        if (activePointer is not null && capture is null)
+        {
+            if (!linkPress) return false;
+            CancelPointer();
+            return true;
+        }
         var input = Targeted(PointerAction.Wheel, sample);
         input.Buttons = PointerButtons.None; // Only captured updates diff held buttons.
         input.WheelDelta = delta;

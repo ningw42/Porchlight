@@ -150,9 +150,9 @@ public partial class TerminalPointerTests
     private static readonly byte[] History = Encoding.UTF8.GetBytes(string.Join("\r\n",
         Enumerable.Range(0, 40).Select(i => $"\x1b[48;2;32;64;{i}m \x1b[0mrow {i:D2}")));
 
-    private SurfaceController Create()
+    private SurfaceController Create(IKeyboardLayout? keyboardLayout = null)
     {
-        var view = new SurfaceController(ui.Enqueue, display, pointerPlatform: platform);
+        var view = new SurfaceController(ui.Enqueue, display, keyboardLayout: keyboardLayout, pointerPlatform: platform);
         view.SetViewport(Panel);
         return view;
     }
