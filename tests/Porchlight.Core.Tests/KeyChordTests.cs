@@ -30,6 +30,20 @@ public class KeyChordTests
     }
 
     [TestMethod]
+    [DataRow(RawKeyModifiers.LeftControl, ShortcutKey.C, "copy or interrupt")]
+    [DataRow(RawKeyModifiers.RightControl | RawKeyModifiers.Shift, ShortcutKey.C, "copy")]
+    [DataRow(RawKeyModifiers.LeftControl, ShortcutKey.V, "paste")]
+    [DataRow(RawKeyModifiers.RightControl | RawKeyModifiers.Shift, ShortcutKey.V, "paste")]
+    [DataRow(RawKeyModifiers.Win | RawKeyModifiers.Shift, ShortcutKey.E, "Windows may intercept")]
+    public void WarningsDoNotBlockRecording(RawKeyModifiers modifiers, ShortcutKey key, string warning)
+    {
+        var press = new KeyGesture((ushort)key, modifiers, false);
+        Assert.AreEqual(ShortcutCapture.Chord, press.Capture(out var chord));
+        StringAssert.Contains(chord.Warning, warning);
+        Assert.IsNull(KeyChord.Parse("Ctrl+Alt+C").Warning);
+    }
+
+    [TestMethod]
     public void DirectConstructionEnforcesTheSameTypingBoundary()
     {
         Assert.ThrowsExactly<ArgumentException>(() => new KeyChord(KeyModifiers.Shift, ShortcutKey.Enter));

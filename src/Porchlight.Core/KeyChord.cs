@@ -22,6 +22,15 @@ public readonly record struct KeyChord
     public KeyModifiers Modifiers { get; private init; }
     public ShortcutKey Key { get; private init; }
 
+    public string? Warning => (Modifiers, Key) switch
+    {
+        (var modifiers, _) when modifiers.HasFlag(KeyModifiers.Win) => "Windows may intercept this shortcut.",
+        (KeyModifiers.Ctrl, ShortcutKey.C) => "The terminal may not receive copy or interrupt.",
+        (KeyModifiers.Ctrl | KeyModifiers.Shift, ShortcutKey.C) => "The terminal may not receive copy.",
+        (KeyModifiers.Ctrl or (KeyModifiers.Ctrl | KeyModifiers.Shift), ShortcutKey.V) => "The terminal may not receive paste.",
+        _ => null
+    };
+
     public KeyChord(KeyModifiers modifiers, ShortcutKey key) =>
         this = TryCreate(modifiers, key, out var chord) ? chord : throw new ArgumentException("Invalid shortcut chord.");
 

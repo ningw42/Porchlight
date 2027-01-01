@@ -1,6 +1,24 @@
 using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
+. "$PSScriptRoot/../fixture/OfflineViewer.ps1"
+
+function CheckRecorderBounds($settings, $controls) {
+    WaitShortcutFocus $settings RecorderField
+    [void](WaitFor 'recorder controls fit within the popup' {
+        $field = FindId RecorderField $settings
+        $popup = [TreeWalker]::ControlViewWalker.GetParent($field)
+        $bounds = $popup.Current.BoundingRectangle
+        $window = $settings.Current.BoundingRectangle
+        if ($bounds.IsEmpty -or $bounds.Left -lt $window.Left -or $bounds.Right -gt $window.Right) { return }
+        foreach ($id in @('ActionName','RecorderField','Feedback','CancelShortcut','SetShortcut') + $controls) {
+            $item = FindId $id $popup
+            $rect = $item.Current.BoundingRectangle
+            if (!$item -or $item.Current.IsOffscreen -or $rect.IsEmpty -or !$bounds.Contains($rect)) { return }
+        }
+        $true
+    })
+}
 
 function CheckShortcutLayout {
     $handle = [IntPtr]$settings.Current.NativeWindowHandle
@@ -49,6 +67,18 @@ function CheckShortcutLayout {
         $field.Width -gt 0 -and $field.Right -lt $bounds.Right -and $filter.Top -ge $field.Bottom -and
             $row.Top -gt $filter.Bottom -and $row.Right -lt $bounds.Right -and !$scroll.Current.HorizontallyScrollable
     })
+    # Leave less than the compact recorder width so the buttons must reflow even at standard text scale.
+    if ($textScale -le 100) {
+        $width = FitDipsToWorkArea 328 $frame.WindowDpi $frame.WorkArea.Width
+        [void](SetRestoredWindowBounds $handle (NewScreenRect $frame.Window.Left $frame.Window.Top $width $frame.Window.Height))
+        [void](WaitFor 'first action after narrowing the window' {
+            !$rows[0].Current.IsOffscreen -and $rows[0].Current.BoundingRectangle.Right -lt $settings.Current.BoundingRectangle.Right
+        })
+    }
+    ClickShortcut $settings Shortcut_create_tab
+    CheckRecorderBounds $settings @('Unassign')
+    ClickShortcut $settings CancelShortcut
+    WaitShortcutFocus $settings Shortcut_create_tab
     [void](SetRestoredWindowBounds $handle $frame.Window)
 }
 
@@ -56,19 +86,33 @@ function CheckShortcutKeys {
     # Post only to the verified Settings input site. Real modifier state is covered by Shortcuts.
     $field = FindId ShortcutSearch $settings
     $field.SetFocus()
-    WaitShortcutFocus ShortcutSearch
+    WaitShortcutFocus $settings ShortcutSearch
     SendFixtureKey $settings Escape
     [void](WaitFor 'Escape clears search' { $search.Current.Value -ceq '' })
     SendFixtureKey $settings DownArrow
-    WaitShortcutFocus Shortcut_create_tab
-    SendFixtureKey $settings End
-    WaitShortcutFocus Shortcut_switch_sidebar_mode
+    WaitShortcutFocus $settings Shortcut_create_tab
+    SendFixtureKey $settings Spacebar
+    WaitShortcutFocus $settings RecorderField
+    SendFixtureKey $settings Escape
+    WaitShortcutFocus $settings Shortcut_create_tab
     SendFixtureKey $settings Home
-    WaitShortcutFocus Shortcut_create_tab
+    WaitShortcutFocus $settings Shortcut_create_tab
     SendFixtureKey $settings UpArrow
-    WaitShortcutFocus ShortcutSearch
+    WaitShortcutFocus $settings ShortcutSearch
+    SendFixtureKey $settings DownArrow
+    WaitShortcutFocus $settings Shortcut_create_tab
+    SendFixtureKey $settings End
+    WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+    $field.SetFocus()
+    WaitShortcutFocus $settings ShortcutSearch
+    $list = (FindId ShortcutResults $settings).GetCurrentPattern([ScrollPattern]::Pattern)
+    [void](WaitFor 'first action scrolled offscreen' { (FindId Shortcut_create_tab $settings).Current.IsOffscreen })
     SendFixtureKey $settings Enter
-    [void](WaitFor 'Enter opens the first result' { (FindId RecorderField $settings).Current.HasKeyboardFocus })
+    WaitShortcutFocus $settings RecorderField
+    [void](WaitFor 'Enter reveals the edited first result' {
+        $row = FindId Shortcut_create_tab $settings
+        $row.Current.ItemStatus -eq 'Editing' -and !$row.Current.IsOffscreen -and $list.Current.VerticalScrollPercent -eq 0
+    })
     SendFixtureKey $settings A
     [void](WaitFor 'typing is not a shortcut' {
         (FindId Feedback $settings).Current.Name -like 'Use Ctrl*' -and !(FindId SetShortcut $settings).Current.IsEnabled
@@ -76,7 +120,7 @@ function CheckShortcutKeys {
     SendFixtureKey $settings F8
     [void](WaitFor 'complete draft' { (FindId RecorderField $settings).Current.Name -ceq 'F8' -and (FindId SetShortcut $settings).Current.IsEnabled })
     SendFixtureKey $settings Escape
-    WaitShortcutFocus Shortcut_create_tab
+    WaitShortcutFocus $settings Shortcut_create_tab
     CheckModified 0
 }
 
@@ -84,10 +128,23 @@ function CheckModified($count) {
     [void](WaitFor "$count effective changes" { (FindId Modified $settings).Current.Name -ceq "Modified, $count" })
 }
 
-$Startup = 'Browse'
+function CheckSidebarShortcut($settings, $expected) {
+    ActivateFixtureWindow
+    $toggle = FindId SidebarToggle
+    $toggle.SetFocus()
+    [void](WaitFor 'focus back in main window' { $toggle.Current.HasKeyboardFocus })
+    SendFixtureKey $root F8
+    SendFixtureKey $root Tab # Fence the previous key before asserting no mode change after cancellation.
+    [void](WaitFor 'main window processed both keys' { !$toggle.Current.HasKeyboardFocus })
+    if (!(Pattern $expected ([SelectionItemPattern]::Pattern)).Current.IsSelected -or
+        (FindSettings).Current.NativeWindowHandle -ne $settings.Current.NativeWindowHandle) {
+        throw "Expected $expected with Settings still open"
+    }
+}
+
 $path = Join-Path ([IO.Path]::GetTempPath()) "porchlight-editor-$([guid]::NewGuid()).toml"
 try {
-    Invoke-SmokeFixture -Instant -SettingsPath $path -Test {
+    Invoke-OfflineFixture -SettingsPath $path -TestAndClose {
         $settings = OpenSettings
         SelectSettingsPage $settings Shortcuts
         [void](WaitFor 'New tab default binding' { (FindId Shortcut_create_tab $settings).Current.Name -ceq 'New tab, Ctrl+Shift+T' })
@@ -96,7 +153,7 @@ try {
         $filter = (FindId Modified $settings).GetCurrentPattern([TogglePattern]::Pattern)
         $filter.Toggle()
         [void](WaitFor 'no changes' { (FindId EmptyMessage $settings).Current.Name -ceq 'No modified shortcuts' })
-        ClickShortcut ShowAll
+        ClickShortcut $settings ShowAll
         $search.SetValue('missing')
         [void](WaitFor 'no matches' { (FindId EmptyMessage $settings).Current.Name -ceq 'No matching actions' })
         $search.SetValue('current machine')
@@ -116,45 +173,24 @@ try {
                 $row.Current.BoundingRectangle.Contains($why.Current.BoundingRectangle)) { $row }
         }
         $before = $previous.Current.BoundingRectangle
-        ClickShortcut Shortcut_previous_tab
+        ClickShortcut $settings Shortcut_previous_tab
         [void](WaitFor 'focused recorder with a disabled Set action' {
             $field = FindId RecorderField $settings
             $field.Current.Name -ceq 'Press a shortcut…' -and (!$CheckFocus -or $field.Current.HasKeyboardFocus) -and
                 !(FindId SetShortcut $settings).Current.IsEnabled
         })
         if ($previous.Current.BoundingRectangle -ne $before) { throw "Opening the shortcut editor moved the list: $before to $($previous.Current.BoundingRectangle)" }
-        ClickShortcut CancelShortcut
-        WaitShortcutFocus Shortcut_previous_tab
+        ClickShortcut $settings CancelShortcut
+        WaitShortcutFocus $settings Shortcut_previous_tab
         if ($CheckFocus) { CheckShortcutKeys }
         CloseSettings $settings
+        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     if (Test-Path -LiteralPath $path) { throw 'Browsing shortcuts wrote settings' }
 
-    if ($CheckFocus) {
-        Invoke-SmokeFixture -Instant -Test {
-            $settings = OpenSettings
-            SelectSettingsPage $settings Shortcuts
-            (FindId ShortcutSearch $settings).GetCurrentPattern([ValuePattern]::Pattern).SetValue('switch sidebar')
-            [void](WaitFor 'mode action in view' { !(FindId Shortcut_create_tab $settings) })
-            ClickShortcut Shortcut_switch_sidebar_mode
-            WaitShortcutFocus RecorderField
-            SendFixtureKey $settings F8
-            [void](WaitFor 'recorded F8' { (FindId RecorderField $settings).Current.Name -ceq 'F8' })
-            SendFixtureKey $settings Enter
-            CheckModified 1
-            ActivateFixtureWindow
-            (FindId SidebarToggle).SetFocus()
-            [void](WaitFor 'focus back in main window' { (FindId SidebarToggle).Current.HasKeyboardFocus })
-            SendFixtureKey $root F8
-            [void](WaitFor 'new F8 shortcut switches mode with Settings open' {
-                (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Current.IsSelected -and (FindSettings)
-            })
-        }
-    }
-
     $prefix = "# retain formatting`n[appearance]`nmode='Light'`n[shortcuts]`nfuture  =  42 # keep`n"
     [IO.File]::WriteAllText($path, $prefix + "switch_sidebar_mode = 'Ctrl+Shift+T'`n")
-    Invoke-SmokeFixture -Instant -SettingsPath $path -Test {
+    Invoke-OfflineFixture -SettingsPath $path -TestAndClose {
         $settings = OpenSettings
         SelectSettingsPage $settings Shortcuts
         CheckModified 2
@@ -166,65 +202,112 @@ try {
             (FindId EmptyMessage $settings).Current.Name -ceq 'No modified actions match' -and $search.Current.Value -ceq 'machine'
         })
         CheckModified 2
-        ClickShortcut ShowAll
+        ClickShortcut $settings ShowAll
         $search.SetValue('New tab')
         [void](WaitFor 'shadowed tab without its owner in view' {
             (FindId Shortcut_create_tab $settings).Current.Name -ceq 'New tab, Default used by Switch sidebar mode' -and
                 !(FindId Shortcut_switch_sidebar_mode $settings)
         })
-        ClickShortcut Shortcut_create_tab
+        $handle = [IntPtr]$settings.Current.NativeWindowHandle
+        $frame = GetWindowFrameGeometry $handle
+        $width = FitDipsToWorkArea 550 $frame.WindowDpi $frame.WorkArea.Width
+        [void](SetRestoredWindowBounds $handle (NewScreenRect $frame.Window.Left $frame.Window.Top $width $frame.Window.Height))
+        [void](WaitFor 'narrow filtered list' { (FindId Shortcut_create_tab $settings).Current.BoundingRectangle.Right -lt $settings.Current.BoundingRectangle.Right })
+        ClickShortcut $settings Shortcut_create_tab
+        CheckRecorderBounds $settings @('OwnerLink')
         [void](WaitFor 'owner link and no blocked restore or unassign' {
             (FindId OwnerLink $settings).Current.Name -ceq 'Switch sidebar mode' -and
                 !(FindId RestoreDefault $settings) -and !(FindId Unassign $settings)
         })
-        ClickShortcut OwnerLink
-        WaitShortcutFocus Shortcut_switch_sidebar_mode
-        ClickShortcut Shortcut_switch_sidebar_mode
-        ClickShortcut RestoreDefault
+        ClickShortcut $settings OwnerLink
+        WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+        ClickShortcut $settings Shortcut_switch_sidebar_mode
+        CheckRecorderBounds $settings @('RestoreDefault','Unassign')
+        ClickShortcut $settings RestoreDefault
         CheckModified 0
+        [void](SetRestoredWindowBounds $handle $frame.Window)
         $search.SetValue('close')
-        ClickShortcut Shortcut_close_current_tab
-        ClickShortcut Unassign
+        ClickShortcut $settings Shortcut_close_current_tab
+        ClickShortcut $settings Unassign
         CheckModified 1
+        if ($CheckFocus) {
+            $search.SetValue('switch sidebar')
+            [void](WaitFor 'only mode action in view' { (FindId Shortcut_switch_sidebar_mode $settings) -and !(FindId Shortcut_close_current_tab $settings) })
+            ClickShortcut $settings Shortcut_switch_sidebar_mode
+            WaitShortcutFocus $settings RecorderField
+            SendFixtureKey $settings F8
+            [void](WaitFor 'free F8 draft' { (FindId SetShortcut $settings).Current.IsEnabled })
+            SendFixtureKey $settings Escape
+            WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+            CheckSidebarShortcut $settings SpacesMode
+            $settings = OpenSettings
+            ClickShortcut $settings Shortcut_switch_sidebar_mode
+            WaitShortcutFocus $settings RecorderField
+            SendFixtureKey $settings F8
+            [void](WaitFor 'recorded F8' { (FindId RecorderField $settings).Current.Name -ceq 'F8' })
+            SendFixtureKey $settings Enter
+            CheckModified 2
+            CheckSidebarShortcut $settings AgentsMode
+        }
         CloseSettings $settings
         $settings = OpenSettings
         SelectSettingsPage $settings Shortcuts
         [void](WaitFor 'reopened unassigned shortcut' { (FindId Shortcut_close_current_tab $settings).Current.Name -ceq 'Close current tab, Unassigned' })
+        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     $saved = [IO.File]::ReadAllText($path)
-    if (!$saved.StartsWith($prefix) -or $saved -match 'switch_sidebar_mode' -or $saved -notmatch 'close_current_tab\s*=\s*"none"') { throw 'Expected only the unassignment' }
-    [IO.File]::AppendAllText($path, "switch_sidebar_mode = 'Ctrl+Shift+E'`n")
-    Invoke-SmokeFixture -Instant -SettingsPath $path -Test {
+    if (!$saved.StartsWith($prefix) -or $saved -notmatch 'close_current_tab\s*=\s*"none"') { throw 'Expected the unassignment and unrelated settings' }
+    if ($CheckFocus) {
+        if ($saved -notmatch 'switch_sidebar_mode\s*=\s*"F8"') { throw 'Recorded chord was not persisted' }
+        $custom = 'F8'
+    } else {
+        if ($saved -match 'switch_sidebar_mode') { throw 'Restore retained the override' }
+        $custom = 'Ctrl+Shift+E'
+        [IO.File]::AppendAllText($path, "switch_sidebar_mode = '$custom'`n")
+    }
+    Invoke-OfflineFixture -SettingsPath $path -TestAndClose {
         $settings = OpenSettings
         SelectSettingsPage $settings Shortcuts
         CheckModified 2
         $filter = (FindId Modified $settings).GetCurrentPattern([TogglePattern]::Pattern)
+        if ($CheckFocus) {
+            CheckSidebarShortcut $settings AgentsMode
+            $settings = OpenSettings
+        }
+        $scroll = (FindId ShortcutResults $settings).GetCurrentPattern([ScrollPattern]::Pattern)
+        $scroll.SetScrollPercent(-1,100)
+        [void](WaitFor 'scrolled to reset' { $scroll.Current.VerticalScrollPercent -eq 100 -and !(FindId ResetShortcuts $settings).Current.IsOffscreen })
+        ClickShortcut $settings ResetShortcuts
+        ClickShortcut $settings CloseButton
+        WaitShortcutFocus $settings ResetShortcuts
+        if ($scroll.Current.VerticalScrollPercent -ne 100) { throw 'Cancelled reset lost the scroll position' }
         $filter.Toggle()
         [void](WaitFor 'custom and unassigned changes survive restart' {
             (FindId Shortcut_close_current_tab $settings).Current.Name -ceq 'Close current tab, Unassigned' -and
-                (FindId Shortcut_switch_sidebar_mode $settings).Current.Name -ceq 'Switch sidebar mode, Custom, Ctrl+Shift+E' -and
+                (FindId Shortcut_switch_sidebar_mode $settings).Current.Name -ceq "Switch sidebar mode, Custom, $custom" -and
                 !(FindId Shortcut_create_tab $settings)
         })
-        ClickShortcut ResetShortcuts
+        ClickShortcut $settings ResetShortcuts
         [void](WaitFor 'reset confirmation defaults to Cancel' {
             $cancel = FindId CloseButton $settings
             $cancel.Current.Name -ceq 'Cancel' -and (!$CheckFocus -or $cancel.Current.HasKeyboardFocus)
         })
-        ClickShortcut CloseButton
+        ClickShortcut $settings CloseButton
         [void](WaitFor 'cancel keeps the filter and reset context' {
             !(FindId CloseButton $settings) -and (FindId ResetShortcuts $settings).Current.IsEnabled -and $filter.Current.ToggleState -eq 'On' -and
                 (!$CheckFocus -or (FindId ResetShortcuts $settings).Current.HasKeyboardFocus)
         })
         CheckModified 2
-        ClickShortcut ResetShortcuts
-        ClickShortcut PrimaryButton
+        ClickShortcut $settings ResetShortcuts
+        ClickShortcut $settings PrimaryButton
         CheckModified 0
-        WaitShortcutFocus ShortcutSearch
+        WaitShortcutFocus $settings ShortcutSearch
         if ($filter.Current.ToggleState -ne 'Off' -or (FindId Shortcut_create_tab $settings).Current.IsOffscreen -or
             (FindId Shortcut_close_current_tab $settings).Current.Name -cne 'Close current tab, Ctrl+Shift+W' -or
             (FindId Shortcut_switch_sidebar_mode $settings).Current.Name -cne 'Switch sidebar mode, Ctrl+Shift+S') {
             throw 'Reset did not restore both defaults and show all actions from the top'
         }
+        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
     if ([IO.File]::ReadAllText($path) -cne $prefix) { throw 'Reset touched unrelated settings or retained a shortcut' }
 } finally {

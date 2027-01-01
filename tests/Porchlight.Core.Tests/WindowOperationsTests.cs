@@ -10,7 +10,7 @@ public partial class WindowOperationsTests
     static WindowShortcuts Map(WindowOperations operations, Action<WindowOperations> invoke)
     {
         var catalog = new ShortcutAction.Catalog();
-        catalog.Define("test_action", KeyChord.Parse("Ctrl+B"), new(ShortcutGroup.Window, "Test", "Test action."),
+        catalog.Define("test_action", KeyChord.Parse("Ctrl+B"), ShortcutGroup.Window, "Test", "Test action.",
             RepeatPolicy.SuppressRepeat, invoke);
         return new(operations, ShortcutMap.Resolve(new(catalog.All)));
     }

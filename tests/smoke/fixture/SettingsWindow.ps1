@@ -2,17 +2,18 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/ScreenPixels.ps1"
 
-function ClickShortcut($id) {
+function ClickShortcut($settings, $id) {
     (WaitFor "enabled $id" {
         $item = FindId $id $settings
         if ($item.Current.IsEnabled) { $item }
     }).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }
 
-function WaitShortcutFocus($id) {
+function WaitShortcutFocus($settings, $id) {
     [void](WaitFor "shortcut control ready: $id (line $($MyInvocation.ScriptLineNumber))" {
         $row = FindId $id $settings
-        ($id -in 'RecorderField','SetShortcut' -or !(FindId RecorderField $settings)) -and $row -and $row.Current.ItemStatus -ne 'Editing' -and !$row.Current.IsOffscreen -and
+        $row -and !$row.Current.IsOffscreen -and $row.Current.ItemStatus -ne 'Editing' -and
+            ($id -notlike 'Shortcut_*' -or !(FindId RecorderField $settings)) -and
             (!$CheckFocus -or $row.Current.HasKeyboardFocus)
     })
 }

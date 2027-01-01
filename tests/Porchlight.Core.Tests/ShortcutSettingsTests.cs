@@ -61,7 +61,7 @@ public class ShortcutSettingsTests
     }
 
     static readonly ShortcutAction Other = new ShortcutAction.Catalog().Define("other", KeyChord.Parse("Ctrl+E"),
-        new(ShortcutGroup.Window, "Other", "Other action."), RepeatPolicy.SuppressRepeat, static _ => { });
+        ShortcutGroup.Window, "Other", "Other action.", RepeatPolicy.SuppressRepeat, static _ => { });
 
     [TestMethod]
     public async Task AnExplicitOverrideCanShadowAnUntouchedDefaultButNotAnotherOverride()
@@ -113,11 +113,11 @@ public class ShortcutSettingsTests
         Assert.AreSame(Toggle, settings.Shortcuts[tab.DefaultChord]);
         settings.ResetAllShortcuts();
         await store.FlushAsync();
-        var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+        var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None).Shortcuts;
         foreach (var action in ShortcutActions.All)
         {
-            Assert.IsFalse(reopened.Shortcuts[action].Modified);
-            Assert.AreSame(action, reopened.Shortcuts[action.DefaultChord]);
+            Assert.IsFalse(reopened[action].Modified);
+            Assert.AreSame(action, reopened[action.DefaultChord]);
         }
     }
 

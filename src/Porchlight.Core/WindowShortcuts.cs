@@ -7,32 +7,38 @@ namespace Porchlight.Core;
 public enum RawKeyModifiers { None = 0, LeftControl = 1, RightControl = 2, LeftAlt = 4, RightAlt = 8, Shift = 16, Win = 32 }
 public enum ShortcutCapture { Ignore, Modifier, Unsupported, NeedsModifier, Chord }
 
+public static class RawKeyModifierExtensions
+{
+    // Null means AltGr text input, distinct from a key with no modifiers.
+    public static KeyModifiers? Normalize(this RawKeyModifiers raw)
+    {
+        const RawKeyModifiers altGr = RawKeyModifiers.LeftControl | RawKeyModifiers.RightAlt;
+        if ((raw & (altGr | RawKeyModifiers.RightControl | RawKeyModifiers.LeftAlt)) == altGr) return null;
+
+        var result = KeyModifiers.None;
+        if ((raw & (RawKeyModifiers.LeftControl | RawKeyModifiers.RightControl)) != 0) result |= KeyModifiers.Ctrl;
+        if ((raw & (RawKeyModifiers.LeftAlt | RawKeyModifiers.RightAlt)) != 0) result |= KeyModifiers.Alt;
+        if ((raw & RawKeyModifiers.Shift) != 0) result |= KeyModifiers.Shift;
+        if ((raw & RawKeyModifiers.Win) != 0) result |= KeyModifiers.Win;
+        return result;
+    }
+}
+
 public readonly record struct KeyGesture(ushort VirtualKey, RawKeyModifiers Modifiers, bool IsRepeat)
 {
-    const RawKeyModifiers AltGr = RawKeyModifiers.LeftControl | RawKeyModifiers.RightAlt;
-    bool IsAltGr => (Modifiers & (AltGr | RawKeyModifiers.RightControl | RawKeyModifiers.LeftAlt)) == AltGr;
+    const ushort Shift = 0x10, Control = 0x11, Alt = 0x12, LeftWin = 0x5B, RightWin = 0x5C;
+    const ushort LeftShift = 0xA0, RightAlt = 0xA5, ProcessKey = 0xE5, Packet = 0xE7;
 
-    public KeyModifiers ChordModifiers
-    {
-        get
-        {
-            var result = KeyModifiers.None;
-            if ((Modifiers & (RawKeyModifiers.LeftControl | RawKeyModifiers.RightControl)) != 0) result |= KeyModifiers.Ctrl;
-            if ((Modifiers & (RawKeyModifiers.LeftAlt | RawKeyModifiers.RightAlt)) != 0) result |= KeyModifiers.Alt;
-            if ((Modifiers & RawKeyModifiers.Shift) != 0) result |= KeyModifiers.Shift;
-            if ((Modifiers & RawKeyModifiers.Win) != 0) result |= KeyModifiers.Win;
-            return result;
-        }
-    }
+    public static bool IsTextInput(ushort key) => key is ProcessKey or Packet;
 
-    internal KeyChord? Chord => !IsAltGr && KeyChord.TryCreate(ChordModifiers, (ShortcutKey)VirtualKey, out var chord)
+    internal KeyChord? Chord => Modifiers.Normalize() is { } modifiers && KeyChord.TryCreate(modifiers, (ShortcutKey)VirtualKey, out var chord)
         ? chord : null;
 
     public ShortcutCapture Capture(out KeyChord chord)
     {
         chord = default;
-        if (IsRepeat || IsAltGr || VirtualKey is 0xE5 or 0xE7) return ShortcutCapture.Ignore; // PROCESSKEY, PACKET
-        if (VirtualKey is 0x10 or 0x11 or 0x12 or 0x5B or 0x5C or >= 0xA0 and <= 0xA5) return ShortcutCapture.Modifier;
+        if (IsRepeat || Modifiers.Normalize() == null || IsTextInput(VirtualKey)) return ShortcutCapture.Ignore;
+        if (VirtualKey is Shift or Control or Alt or LeftWin or RightWin or >= LeftShift and <= RightAlt) return ShortcutCapture.Modifier;
         if (Chord is not { } candidate)
             return Enum.IsDefined((ShortcutKey)VirtualKey) ? ShortcutCapture.NeedsModifier : ShortcutCapture.Unsupported;
         chord = candidate;

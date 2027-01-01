@@ -83,10 +83,22 @@ public class WindowShortcutTests
     }
 
     [TestMethod]
+    public void ReleasingExtraModifiersCanLeaveAltGrButNotAnApplicationPreview()
+    {
+        const RawKeyModifiers altGr = RawKeyModifiers.LeftControl | RawKeyModifiers.RightAlt;
+        Assert.IsNull(altGr.Normalize());
+        Assert.IsNull((altGr | RawKeyModifiers.Shift).Normalize());
+        Assert.AreEqual(KeyModifiers.Ctrl | KeyModifiers.Alt, (altGr | RawKeyModifiers.RightControl).Normalize());
+        Assert.AreEqual(KeyModifiers.Ctrl | KeyModifiers.Shift | KeyModifiers.Win,
+            (RawKeyModifiers.RightControl | RawKeyModifiers.Shift | RawKeyModifiers.Win).Normalize());
+        Assert.AreEqual(KeyModifiers.None, RawKeyModifiers.None.Normalize());
+    }
+
+    [TestMethod]
     public void AltGrIsNotAnApplicationShortcutButRealControlAltIs()
     {
         var catalog = new ShortcutAction.Catalog();
-        catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), new(ShortcutGroup.Window, "Alternate", "Alternate binding."),
+        catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), ShortcutGroup.Window, "Alternate", "Alternate binding.",
             RepeatPolicy.AllowRepeat,
             static operations => operations.ToggleSidebarMode());
         var ui = new RecordingWindowUI { TerminalFocused = false };

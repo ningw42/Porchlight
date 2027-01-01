@@ -7,6 +7,8 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using Porchlight.Core;
 using Windows.System;
+using Windows.Win32;
+using Windows.Win32.UI.Input.KeyboardAndMouse;
 
 namespace Porchlight.App;
 
@@ -16,6 +18,7 @@ public sealed partial class ShortcutsSettingsPage : Page
     readonly List<Group> groups = [];
     readonly List<ShortcutRow> results = [];
     ShortcutPreferences preferences = null!;
+    HKL displayedLayout;
     ShortcutRecorder? recorder;
     ContentDialog? resetDialog;
     readonly DispatcherTimer acknowledgmentTimer = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -23,7 +26,7 @@ public sealed partial class ShortcutsSettingsPage : Page
     public ShortcutsSettingsPage()
     {
         InitializeComponent();
-        foreach (var category in ShortcutActions.All.GroupBy(a => a.Label.Group))
+        foreach (var category in ShortcutActions.All.GroupBy(a => a.Group))
         {
             var panel = (StackPanel)((DataTemplate)Resources["ShortcutGroup"]).LoadContent();
             var heading = (TextBlock)panel.FindName("Heading");
@@ -59,10 +62,23 @@ public sealed partial class ShortcutsSettingsPage : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e) => Dismiss();
 
+    internal void RefreshKeyboardLayout()
+    {
+        if (!IsLoaded || displayedLayout == PInvoke.GetKeyboardLayout(0)) return;
+        RefreshKeyLabels();
+        recorder?.RefreshKeyLabels();
+    }
+
+    void RefreshKeyLabels()
+    {
+        displayedLayout = PInvoke.GetKeyboardLayout(0);
+        foreach (var row in groups.SelectMany(g => g.Rows)) row.Display(preferences.Bindings);
+    }
+
     void Refresh()
     {
         var map = preferences.Bindings;
-        foreach (var row in groups.SelectMany(g => g.Rows)) row.Display(map);
+        RefreshKeyLabels();
         int count = ShortcutActions.All.Count(a => map[a].Modified);
         ModifiedCount.Value = count;
         AutomationProperties.SetName(Modified, $"Modified, {count}");
@@ -99,14 +115,14 @@ public sealed partial class ShortcutsSettingsPage : Page
     void ShowAllClicked(object sender, RoutedEventArgs args)
     {
         Modified.IsChecked = false;
-        ShortcutSearch.Text = "";
-        ChangeFilter();
+        if (ShortcutSearch.Text.Length == 0) ChangeFilter();
+        else ShortcutSearch.Text = "";
         ShortcutSearch.Focus(FocusState.Keyboard);
     }
 
     internal void HandleFindShortcut(KeyRoutedEventArgs e)
     {
-        if (e.Key != VirtualKey.F || new KeyGesture((ushort)e.Key, WindowShortcutHook.Modifiers(), false).ChordModifiers != KeyModifiers.Ctrl ||
+        if (e.Key != VirtualKey.F || WindowShortcutHook.Modifiers().Normalize() != KeyModifiers.Ctrl ||
             VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Any(p => p.Child is not ToolTip)) return;
         e.Handled = true;
         ShortcutSearch.Focus(FocusState.Keyboard);
@@ -121,7 +137,16 @@ public sealed partial class ShortcutsSettingsPage : Page
             if (e.Key == VirtualKey.Escape) ShortcutSearch.Text = "";
             else if (results.Count == 0) return;
             else if (e.Key == VirtualKey.Down) results[0].Focus(FocusState.Keyboard);
-            else if (e.Key == VirtualKey.Enter) Edit(results[0]);
+            else if (e.Key == VirtualKey.Enter)
+            {
+                var first = results[0];
+                if (first.TransformToVisual(ShortcutResults).TransformPoint(default).Y < 0)
+                {
+                    ShortcutResults.ChangeView(null, 0, null, true);
+                    ShortcutResults.UpdateLayout();
+                }
+                Edit(first);
+            }
             else return;
         }
         else if (FocusManager.GetFocusedElement(XamlRoot) is ShortcutRow row)
@@ -161,9 +186,10 @@ public sealed partial class ShortcutsSettingsPage : Page
         }
         if (closed.FocusOwner is { } owner)
         {
-            if (!preferences.Bindings[owner].Modified) Modified.IsChecked = false;
-            if (!owner.Label.Matches(SearchWords, out _)) ShortcutSearch.Text = "";
-            Filter();
+            bool clearModified = Modified.IsChecked == true && !preferences.Bindings[owner].Modified;
+            if (clearModified) Modified.IsChecked = false;
+            if (!owner.Matches(SearchWords, out _)) ShortcutSearch.Text = "";
+            else if (clearModified) Filter();
             ShortcutResults.UpdateLayout();
             row = results.Single(r => r.Action == owner);
             row.StartBringIntoView();
