@@ -7,10 +7,10 @@ namespace Porchlight.Terminal.WinUI.Tests;
 
 internal static class SelectionDrag
 {
-    internal static PointerPosition Extend(SurfaceController view, int columns = 5, int row = 0)
+    internal static PointerPosition Extend(SurfaceController view, int row = 0)
     {
         var cell = view.State.CellSize;
-        var end = new PointerPosition(columns * cell.WidthPx - 1, cell.HeightPx * (row + 0.5));
+        var end = new PointerPosition(5 * cell.WidthPx - 1, cell.HeightPx * (row + 0.5));
         Assert.IsTrue(view.PointerUpdated(new(1, end, Left), isRelease: false));
         return end;
     }
@@ -335,16 +335,136 @@ public partial class TerminalInputTests
         }
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void LocalChordSurvivesExitUntilLastButtonIsUp(bool startWithSelection)
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("hello\x1b[?1003;1006h"u8);
+        var point = new PointerPosition(1, 8);
+        var writes = new List<string>();
+        int pastes = 0;
+        view.CopyOnSelection = true;
+        view.ClipboardWriteRequested += (_, args) => writes.Add(args.Text!);
+        view.PasteRequested += (_, _) => pastes++;
+        void Begin()
+        {
+            Assert.IsTrue(view.PointerPressed(new(1, point, startWithSelection ? Left : Right, KeyModifiers.Shift),
+                () => { }, () => new PointerLease(() => view.PointerCanceled(1))));
+            if (!startWithSelection) return;
+            var end = SelectionDrag.Extend(view);
+            view.PointerUpdated(new(1, end, Left | Right), isRelease: false);
+            view.PointerUpdated(new(1, end, Right, LeftReleased: true), isRelease: false);
+        }
+        Begin();
+        view.PointerExited(1);
+        view.PointerEntered(new(1, point, Right));
+        view.PointerCanceled(1, captureLost: true); // A delayed capture loss is not a button-up.
+        view.PointerUpdated(new(1, point, Right), isRelease: false);
+        Assert.IsTrue(view.PointerWheel(new(1, point, Right), -120, horizontal: false));
+        Assert.IsEmpty(sink.Input);
+        view.PointerUpdated(new(1, point), isRelease: true);
+        Assert.IsTrue(view.PointerWheel(new(1, point), -120, horizontal: false));
+        Begin();
+        view.PointerExited(1);
+        view.PointerEntered(new(1, point)); // Last button released outside, no move before wheel.
+        Assert.IsTrue(view.PointerWheel(new(1, point), -120, horizontal: false));
+        Begin();
+        view.PointerCanceled(1);
+        Assert.IsTrue(view.PointerWheel(new(1, point), -120, horizontal: false));
+        Assert.AreEqual(startWithSelection ? 0 : 3, pastes);
+        CollectionAssert.AreEqual(startWithSelection ? new[] { "hello", "hello", "hello" } : Array.Empty<string>(), writes);
+        CollectionAssert.AreEqual(Enumerable.Repeat((TerminalUserInputKind.Pointer, "\x1b[<65;1;1M"), 3).ToArray(), sink.Input);
+    }
+
+    [TestMethod]
+    public void SecondaryClickCannotClearForPasteOnAnEndedWritableConnection()
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write("hello"u8);
+        Select(view);
+        sink.Binding.Complete();
+        view.CopyOnSelection = true;
+        view.PasteRequested += (_, _) => Assert.Fail("Ended screen requested paste");
+        Assert.IsFalse(view.PointerPressed(new(1, new(1, 8), Right), () => { }, () => throw new AssertFailedException()));
+        Assert.AreEqual("hello", view.ReadSelectedText());
+        Assert.IsEmpty(sink.Input);
+    }
+
+    [TestMethod]
+    [DataRow(TerminalPasteTrigger.Keyboard)]
+    [DataRow(TerminalPasteTrigger.SecondaryClick)]
+    public void PasteIsDeliveredBeforeScrollNotificationCanRevokeItsHandler(TerminalPasteTrigger trigger)
+    {
+        using var view = new SurfaceController(action => action(), keyboardLayout: layout, pointerPlatform: new FakePointerPlatform())
+        {
+            HasFocus = true, IsWindowActive = true
+        };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        sink.Binding.Write(System.Text.Encoding.UTF8.GetBytes(new string('\n', 80)));
+        view.ScrollToTop();
+        Assert.IsFalse(view.State.Scrollbar.IsPinnedToBottom);
+        TerminalPasteRequestedEventArgs? ticket = null;
+        void Claim(object? sender, TerminalPasteRequestedEventArgs args)
+        {
+            ticket = args;
+            args.Handled = true;
+        }
+        view.PasteRequested += Claim;
+        layout.State = KeyboardState.LeftCtrl;
+        if (trigger == TerminalPasteTrigger.Keyboard) view.KeyDown(new(VirtualKey.V, 0x2f));
+        else view.PointerPressed(new(1, new(1, 8), Right), () => { }, () => throw new AssertFailedException());
+        Assert.IsNotNull(ticket);
+        Assert.AreEqual(trigger, ticket.Trigger);
+        bool revoked = false;
+        view.StateChanged += (_, _) =>
+        {
+            if (revoked) return;
+            revoked = true;
+            view.PasteRequested -= Claim;
+            view.IsHidden = true;
+            Assert.AreEqual((TerminalUserInputKind.Paste, "paste"), sink.Input.Single());
+        };
+        Assert.IsTrue(ticket.TryPaste("paste"));
+        Assert.IsTrue(revoked);
+        Assert.HasCount(1, sink.Input);
+    }
+
+    [TestMethod]
+    public void RemovingTheReadOnlyWriterKeepsTheClaimOnlyUntilRelease()
+    {
+        using var view = Open(out var sink, TerminalInputMode.Disabled);
+        sink.Binding.Write("hello"u8);
+        Select(view);
+        layout.State = KeyboardState.LeftCtrl;
+        void Remove(object? sender, TerminalClipboardWriteRequestedEventArgs args)
+        {
+            Assert.AreEqual("hello", args.Text);
+            view.ClipboardWriteRequested -= Remove;
+        }
+        view.ClipboardWriteRequested += Remove;
+        Assert.IsTrue(view.KeyDown(CopyKey));
+        Assert.IsTrue(view.KeyDown(CopyKey with { WasDown = true }));
+        Assert.IsTrue(view.CharacterReceived('\x03', CopyKey.ScanCode));
+        Assert.IsTrue(view.KeyUp(CopyKey));
+        var probes = layout.ProbeCount;
+        Assert.IsFalse(view.KeyDown(CopyKey));
+        Assert.IsFalse(view.KeyUp(CopyKey));
+        Assert.AreEqual(probes, layout.ProbeCount);
+        Assert.IsEmpty(sink.Input);
+    }
+
     private static readonly KeyStroke CopyKey = new(VirtualKey.C, 0x2e);
 
-    private static void Select(SurfaceController view, int columns = 5, int row = 0)
+    private static void Select(SurfaceController view, int row = 0)
     {
         var cell = view.State.CellSize;
         double y = cell.HeightPx * (row + 0.5);
         Assert.IsTrue(view.PointerPressed(new(1, new(1, y), Left), () => view.HasFocus = true,
             () => new PointerLease(() => view.PointerCanceled(1))));
-        var end = SelectionDrag.Extend(view, columns, row);
-        Assert.IsTrue(view.PointerUpdated(new(1, end), isRelease: true));
+        var end = SelectionDrag.Extend(view, row);
+        Assert.IsTrue(view.PointerUpdated(new(1, end, LeftReleased: true), isRelease: true));
     }
 
     [TestMethod]

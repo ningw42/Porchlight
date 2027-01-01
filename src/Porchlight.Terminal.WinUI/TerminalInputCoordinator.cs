@@ -76,17 +76,14 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             || (key.Key is VirtualKey.Space or VirtualKey.F4 && (mods & (Ctrl | Shift | Alt)) == Alt);
         if (!key.WasDown) claimedShortcuts.Remove(key.Id);
         else if (claimedShortcuts.Contains(key.Id)) return true;
-        if (passThrough || !key.WasDown || !pressed.TryGetValue(key.Id, out var press))
+        Press? press = null;
+        if (passThrough || !key.WasDown || !pressed.TryGetValue(key.Id, out press))
         {
             altNumber = AltNumber.None;
             releasedAlt = null;
             ClearPendingText(key.Id);
-            if (passThrough)
-            {
-                pressed.Remove(key.Id);
-                return false;
-            }
-            press = pressed[key.Id] = new();
+            pressed.Remove(key.Id);
+            if (passThrough) return false;
         }
 
         var code = PhysicalKeys.Map(key);
@@ -116,11 +113,8 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             claimedShortcuts.Remove(key.Id);
         }
 
-        if (!canType)
-        {
-            pressed.Remove(key.Id);
-            return false;
-        }
+        if (!canType) return false;
+        press ??= pressed[key.Id] = new();
 
         var ev = new KeyEvent
         {

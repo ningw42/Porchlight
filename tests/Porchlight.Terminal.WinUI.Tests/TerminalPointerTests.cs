@@ -9,8 +9,8 @@ namespace Porchlight.Terminal.WinUI.Tests;
 [TestClass]
 public class TerminalPointerTests
 {
-    private enum DragEnd { Loss, Move, Release }
-    public enum CopyInterruption { Replace, Dispose, Hide, Reset, Detach }
+    private enum DragEnd { Loss, Move, OtherRelease, Release }
+    public enum CopyInterruption { Replace, Dispose, Hide, Cover, Unload, Reset, Detach }
 
     [TestMethod]
     public void CopyOnSelectionOnlyWritesOnGenuineLeftReleaseIncludingWordAndLine()
@@ -29,14 +29,15 @@ public class TerminalPointerTests
         Click(view, point);
         CollectionAssert.AreEqual(new[] { "hello", "hello world" }, writes);
         Assert.AreEqual("hello world", view.ReadSelectedText());
-        foreach (var finish in new[] { DragEnd.Loss, DragEnd.Move, DragEnd.Release })
+        foreach (var finish in new[] { DragEnd.Loss, DragEnd.Move, DragEnd.OtherRelease, DragEnd.Release })
         {
             platform.TimeNs += 800_000_000;
             Assert.IsTrue(Press(view, point));
             var end = SelectionDrag.Extend(view);
             Assert.HasCount(2, writes);
             if (finish == DragEnd.Loss) view.PointerCanceled(1);
-            else view.PointerUpdated(new(1, end), isRelease: finish == DragEnd.Release);
+            else view.PointerUpdated(new(1, end, LeftReleased: finish == DragEnd.Release),
+                isRelease: finish is DragEnd.OtherRelease or DragEnd.Release);
             Assert.IsFalse(captured);
         }
         Assert.IsFalse(view.PointerUpdated(new(1, point), isRelease: true));
@@ -48,6 +49,8 @@ public class TerminalPointerTests
     [DataRow(CopyInterruption.Replace)]
     [DataRow(CopyInterruption.Dispose)]
     [DataRow(CopyInterruption.Hide)]
+    [DataRow(CopyInterruption.Cover)]
+    [DataRow(CopyInterruption.Unload)]
     [DataRow(CopyInterruption.Reset)]
     [DataRow(CopyInterruption.Detach)]
     public void ReentrantCaptureReleaseCanRevokeAPendingCopy(CopyInterruption interruption)
@@ -67,6 +70,8 @@ public class TerminalPointerTests
                 case CopyInterruption.Reset: OnWorker(sink.Binding.Reset); break;
                 case CopyInterruption.Detach: OnWorker(sink.Binding.Dispose); break;
                 case CopyInterruption.Hide: view.IsHidden = true; view.IsHidden = false; Draw(); break;
+                case CopyInterruption.Cover: view.IsInputEnabled = false; view.IsInputEnabled = true; break;
+                case CopyInterruption.Unload: view.SetViewport(null); view.SetViewport(Panel); Draw(); break;
                 case CopyInterruption.Replace:
                     view.ClipboardWriteRequested -= Write;
                     view.ClipboardWriteRequested += Write;
@@ -74,7 +79,7 @@ public class TerminalPointerTests
             }
         })));
         var end = SelectionDrag.Extend(view);
-        Assert.IsTrue(view.PointerUpdated(new(1, end), isRelease: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, end, LeftReleased: true), isRelease: true));
         Assert.IsTrue(released);
         Assert.IsEmpty(sink.Packets);
     }
@@ -90,10 +95,50 @@ public class TerminalPointerTests
         Assert.IsTrue(view.PointerPressed(new(1, new(1, 8), Left), () => { },
             () => new PointerLease(sink.Binding.Complete)));
         var end = SelectionDrag.Extend(view);
-        Assert.IsTrue(view.PointerUpdated(new(1, end), isRelease: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, end, LeftReleased: true), isRelease: true));
         Assert.AreEqual(TerminalPhase.Ended, view.State.Phase);
         Assert.AreEqual("hello", writes.Single());
         Assert.IsEmpty(sink.Packets);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void CompletedCopySurvivesReplacementPressDuringNotificationOrRelease(bool rightClick)
+    {
+        using var view = new SurfaceController(action => action(), display, pointerPlatform: platform);
+        view.SetViewport(Panel);
+        var sink = Reporting(view, "hello world"u8);
+        var writes = new List<string>();
+        view.CopyOnSelection = !rightClick;
+        view.ClipboardWriteRequested += (_, args) => writes.Add(args.Text!);
+        var point = new PointerPosition(1, 8);
+        void Replace()
+        {
+            Assert.IsTrue(Press(view, new(7 * view.State.CellSize.WidthPx, 8)));
+            view.PointerCanceled(1); // Old capture loss must not cancel the replacement.
+        }
+        Assert.IsTrue(view.PointerPressed(new(1, point, Left), () => { }, () => new PointerLease(() =>
+        {
+            if (!rightClick) Replace();
+        })));
+        var end = SelectionDrag.Extend(view);
+        view.PointerUpdated(new(1, end, LeftReleased: true), isRelease: true);
+        if (rightClick)
+        {
+            void OnClear(object? sender, EventArgs args)
+            {
+                view.StateChanged -= OnClear;
+                Assert.IsTrue(Press(view, point));
+            }
+            view.StateChanged += OnClear;
+            Assert.IsTrue(view.PointerPressed(new(1, point, Right), () => { }, () => throw new AssertFailedException()));
+        }
+        Assert.IsTrue(captured);
+        Assert.AreEqual("hello", writes.Single());
+        Assert.IsEmpty(sink.Packets);
+        view.PointerCanceled(1);
+        Assert.IsFalse(captured);
     }
 
     private const uint DefaultSelection = 0xff264f78u;
@@ -165,7 +210,7 @@ public class TerminalPointerTests
         platform.TimeNs += 100_000_000;
         Assert.IsTrue(Press(view, point));
         Assert.IsTrue(captured);
-        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, point, LeftReleased: true), isRelease: true));
         Assert.IsFalse(captured);
     }
 
@@ -284,7 +329,7 @@ public class TerminalPointerTests
         stale();
         Assert.AreEqual(offset - 1, view.State.Scrollbar.Offset);
         Assert.IsEmpty(writes);
-        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0)), isRelease: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0), LeftReleased: true), isRelease: true));
         Assert.AreEqual(view.ReadSelectedText(), writes.Single());
         Assert.IsNull(platform.Tick);
         Assert.IsFalse(captured);
@@ -655,7 +700,7 @@ public class TerminalPointerTests
         Assert.AreEqual("\x1b[<35;1;1M", sink.Packets.Single());
     }
 
-    public enum CaptureChange { Reset, Detach, Hide, DisableTracking, WorkerReset }
+    public enum CaptureChange { Reset, Detach, Hide, DisableTracking, WorkerReset, WorkerEof }
 
     [TestMethod]
     [DataRow(CaptureChange.Reset)]
@@ -663,6 +708,7 @@ public class TerminalPointerTests
     [DataRow(CaptureChange.Hide)]
     [DataRow(CaptureChange.DisableTracking)]
     [DataRow(CaptureChange.WorkerReset)]
+    [DataRow(CaptureChange.WorkerEof)]
     public void InvalidatedCaptureDiscardsStagedPressAndDisposesUnadoptedLease(CaptureChange change)
     {
         using var view = Create();
@@ -678,6 +724,7 @@ public class TerminalPointerTests
                 case CaptureChange.Hide: view.IsHidden = true; break;
                 case CaptureChange.DisableTracking: sink.Binding.Write("\x1b[?1000l"u8); break;
                 case CaptureChange.WorkerReset: OnWorker(sink.Binding.Reset); break;
+                case CaptureChange.WorkerEof: OnWorker(sink.Binding.Complete); break;
             }
             return new PointerLease(() => disposals++);
         }));

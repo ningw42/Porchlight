@@ -125,7 +125,7 @@ internal sealed partial class SurfaceController
         lock (gate)
         {
             canType = CanType;
-            if (!canType) return EffectiveFocus && (input is not null || clipboard.Handler is not null || claimedShortcuts.Count > 0)
+            if (!canType) return EffectiveFocus && (clipboard.Handler is not null || claimedShortcuts.Count > 0)
                 ? CurrentKeyboard() : null;
             if (focus == Focus.Reported) return CurrentKeyboard();
             generation = inputGeneration;
@@ -171,8 +171,10 @@ internal sealed partial class SurfaceController
             }
             catch (InvalidOperationException) when (faulted) { return default; }
         }
-        Changed(changed);
-        target.SendUserInput(encoded, key.HasValue ? TerminalUserInputKind.Keyboard : TerminalUserInputKind.Paste);
+        // The scroll notification may synchronously revoke the destination or handler.
+        // Submit the committed record first and publish the scroll even if the sink throws.
+        try { target.SendUserInput(encoded, key.HasValue ? TerminalUserInputKind.Keyboard : TerminalUserInputKind.Paste); }
+        finally { Changed(changed); }
         return (true, outcome);
     }
 }

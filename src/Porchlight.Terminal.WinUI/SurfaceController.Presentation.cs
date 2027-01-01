@@ -67,7 +67,7 @@ internal sealed partial class SurfaceController
         PresentedState = null;
         // Losing the target can invalidate an otherwise interactive view.
         // Revoke capture before detaching the panel can reenter the controller.
-        if (CanReceiveInput) CancelPointer();
+        if (CanReceiveInput) CancelScreenInteraction();
         previous?.Dispose();
     }
 

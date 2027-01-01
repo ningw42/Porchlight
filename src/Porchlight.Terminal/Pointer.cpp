@@ -497,7 +497,7 @@ void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event&
         cancel(grid.terminal);
         break;
     case PT_POINTER_EXIT:
-        localChord = false;
+        // Leaving the panel is not a button release. Reconcile on re-entry.
         if (!local.active() && !chord.observed) live.reset();
         break;
     case PT_POINTER_BEGIN:

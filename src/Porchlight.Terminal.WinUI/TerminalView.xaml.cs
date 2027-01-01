@@ -39,6 +39,11 @@ public sealed partial class TerminalView : UserControl, IDisposable
         DrawingArea.PointerPressed += OnPointerPressed;
         DrawingArea.PointerMoved += (_, e) => OnPointerUpdated(e, isRelease: false);
         DrawingArea.PointerReleased += (_, e) => OnPointerUpdated(e, isRelease: true);
+        DrawingArea.PointerEntered += (_, e) =>
+        {
+            var point = e.GetCurrentPoint(Panel);
+            if (IsMouseInput(point.PointerDeviceType)) controller.PointerEntered(Sample(point, e.KeyModifiers));
+        };
         DrawingArea.PointerExited += (_, e) =>
         {
             if (IsMouseInput(e.Pointer.PointerDeviceType)) controller.PointerExited(e.Pointer.PointerId);
@@ -50,7 +55,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
             e.Handled = controller.PointerWheel(Sample(point, e.KeyModifiers), point.Properties.MouseWheelDelta,
                 point.Properties.IsHorizontalMouseWheel);
         };
-        DrawingArea.PointerCaptureLost += (_, e) => controller.PointerCanceled(e.Pointer.PointerId);
+        DrawingArea.PointerCaptureLost += (_, e) => controller.PointerCanceled(e.Pointer.PointerId, captureLost: true);
         DrawingArea.PointerCanceled += (_, e) => controller.PointerCanceled(e.Pointer.PointerId);
         PreviewKeyDown += (_, e) =>
         {
@@ -110,7 +115,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
         if (keys.HasFlag(VirtualKeyModifiers.Control)) modifiers |= KeyModifiers.Ctrl;
         if (keys.HasFlag(VirtualKeyModifiers.Menu)) modifiers |= KeyModifiers.Alt;
         if (keys.HasFlag(VirtualKeyModifiers.Windows)) modifiers |= KeyModifiers.Super;
-        return new(point.PointerId, Position(point), buttons, modifiers);
+        return new(point.PointerId, Position(point), buttons, modifiers,
+            properties.PointerUpdateKind == PointerUpdateKind.LeftButtonReleased);
     }
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -141,9 +147,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
     {
         if (!IsMouseInput(e.Pointer.PointerDeviceType)) return;
         // WinUI reports secondary transitions in a chord as moves.
-        var point = e.GetCurrentPoint(Panel);
-        e.Handled = controller.PointerUpdated(Sample(point, e.KeyModifiers),
-            isRelease || point.Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonReleased);
+        e.Handled = controller.PointerUpdated(Sample(e.GetCurrentPoint(Panel), e.KeyModifiers), isRelease);
     }
 
     public TerminalState? PresentedState => controller.PresentedState;

@@ -152,8 +152,7 @@ internal sealed partial class SurfaceController : IDisposable
             if (!WaitForStream()) return;
             // Reset can reopen an ended native stream, so it must not race detach.
             changed = surface.Reset();
-            screenGeneration++;
-            InvalidateTransport();
+            InvalidateScreen();
             if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
         }
         // Native reset already cancelled the gesture. Workers leave UI teardown
@@ -190,7 +189,7 @@ internal sealed partial class SurfaceController : IDisposable
                         break;
                     case Operation.Complete:
                         changed = surface.End(NativeMethods.EndReason.Eof);
-                        lock (gate) InvalidateTransport();
+                        lock (gate) InvalidateInput(); // Native EOF cancels reporting but preserves the screen.
                         break;
                     default:
                         result = surface.Write(bytes, replies, out changed);
@@ -367,10 +366,10 @@ internal sealed partial class SurfaceController : IDisposable
     private bool EffectiveFocus => CanReceiveInput && IsWindowActive && HasFocus;
     private ITerminalByteSink? WritableSink => inputMode == TerminalInputMode.Disabled ? null : sink;
 
-    // The transport outlives individual keyboard focus generations. Called under gate.
-    private void InvalidateTransport()
+    // Called under gate. A completed copy belongs to the screen, not to a focus or capture lease.
+    private void InvalidateScreen()
     {
-        pointerTransportGeneration++;
+        screenGeneration++;
         InvalidateInput();
     }
 
@@ -408,7 +407,7 @@ internal sealed partial class SurfaceController : IDisposable
                 return;
             }
         }
-        if (!CanReceiveInput) CancelPointer();
+        if (!CanReceiveInput) CancelScreenInteraction();
         else SyncPointer();
         // Commit one notification at a time. Recheck after each host callback:
         // it may synchronously hide, resize, detach or dispose this view. Delay
@@ -485,7 +484,7 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (faulted) return;
             faulted = true;
-            InvalidateTransport();
+            InvalidateScreen();
         }
         // SurfaceHandle can report a fault inside a locked operation. Only
         // release UI resources inline when no outer stream lock is held.
@@ -544,8 +543,7 @@ internal sealed partial class SurfaceController : IDisposable
             if (focus != Focus.None) focus = Focus.VisualOnly;
             pendingGain = default;
             pendingFocusLoss = null;
-            screenGeneration++;
-            InvalidateTransport();
+            InvalidateScreen();
             Monitor.PulseAll(gate);
         }
         try
@@ -564,7 +562,7 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (disposed) return;
             disposed = true;
-            InvalidateTransport();
+            InvalidateScreen();
         }
         try
         {

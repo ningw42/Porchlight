@@ -1584,7 +1584,8 @@ static void wheelOwnership()
     auto right = pointer(s, {.action = PT_POINTER_BEGIN, .mods = PT_SHIFT,
         .flags = PT_POINTER_FLAG_ALLOW_REPORT | PT_POINTER_FLAG_ALLOW_PASTE, .buttons = PT_BUTTON_RIGHT});
     packet(right, "", PT_POINTER_HANDLED | PT_POINTER_PASTE);
-    packet(turn(s, -120), ""); // Releasing Shift does not cede the chord.
+    packet(pointer(s, {.action = PT_POINTER_EXIT}), "", 0);
+    packet(turn(s, -120), ""); // Neither exit nor releasing Shift cedes the chord.
     mouse(s, PT_POINTER_UPDATE, 0, 1, 10);
     packet(turn(s, -120), "\x1b[<65;1;1M");
     packet(mouse(s, PT_POINTER_BEGIN, PT_BUTTON_LEFT, 9, 50, PT_SHIFT), "", captured);
