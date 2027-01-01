@@ -14,29 +14,84 @@ public partial class TerminalInputTests
         var display = new HeadlessPresentation();
         using var view = new SurfaceController(_ => { }, display);
         var sink = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Sink(binding));
-        Assert.IsFalse(view.TryPaste("unmeasured"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("unmeasured").Status);
         view.SetViewport(new(320, 200, 1, 1));
-        Assert.IsFalse(view.TryPaste("priming"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("priming").Status);
         sink.Binding.CommitInitialVt();
         sink.Binding.Write("\x1b[?2004h\x1b[6n"u8);
-        Assert.IsFalse(view.TryPaste(""));
-        Assert.IsTrue(view.TryPaste("字"));
+        Assert.AreEqual(TerminalPasteStatus.Empty, view.TryPaste("").Status);
+        Assert.AreEqual(TerminalPasteStatus.Sent, view.TryPaste("字").Status);
         view.IsHidden = true;
-        Assert.IsFalse(view.TryPaste("hidden"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("hidden").Status);
         view.IsHidden = false;
         view.IsInputEnabled = false;
-        Assert.IsFalse(view.TryPaste("covered"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("covered").Status);
         view.IsInputEnabled = true;
+        var pending = view.TryPaste("\x1b[201~").Confirmation;
+        Assert.IsNotNull(pending);
         view.SetViewport(null);
-        Assert.IsFalse(view.TryPaste("unloaded"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("unloaded").Status);
         view.SetViewport(new(320, 200, 1, 1));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, pending.TryConfirm().Status);
         sink.Binding.Complete();
-        Assert.IsFalse(view.TryPaste("ended"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("ended").Status);
         Assert.AreEqual((TerminalUserInputKind.Paste, "\x1b[200~字\x1b[201~"), sink.Input.Single());
         Assert.AreEqual("\x1b[1;1R", sink.Replies);
         Assert.ThrowsExactly<ArgumentNullException>(() => view.TryPaste(null!));
         view.Dispose();
-        Assert.ThrowsExactly<ObjectDisposedException>(() => view.TryPaste("late"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("late").Status);
+    }
+
+    [TestMethod]
+    public void RejectedPasteConsumesTheTicketButCanBeApprovedOnceAfterMovingFocus()
+    {
+        using var view = Open(out var sink);
+        sink.Binding.Write(Encoding.UTF8.GetBytes(new string('\n', 80) + "\x1b[?2004h"));
+        view.ScrollToTop();
+        var ticket = Request(view);
+        sink.Binding.Write("\x1b[?2004l"u8);
+        var result = ticket.TryPaste("a\r\nb");
+        Assert.AreEqual(TerminalPasteStatus.Unsafe, result.Status);
+        Assert.IsNotNull(result.Confirmation);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, ticket.TryPaste("retry").Status);
+        Assert.IsEmpty(sink.Input);
+        Assert.AreEqual(0UL, view.State.Scrollbar.Offset);
+
+        view.HasFocus = false;
+        sink.Binding.Write("\x1b[?2004h"u8);
+        Assert.AreEqual(TerminalPasteStatus.Sent, result.Confirmation.TryConfirm().Status);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, result.Confirmation.TryConfirm().Status);
+        Assert.IsTrue(view.State.Scrollbar.IsPinnedToBottom);
+        Assert.AreEqual((TerminalUserInputKind.Paste, "\x1b[200~a\nb\x1b[201~"), sink.Input.Single());
+    }
+
+    [TestMethod]
+    public void OnlyTheLatestUndismissedConfirmationCanSend()
+    {
+        using var view = Open(out var sink);
+        var first = view.TryPaste("first\n").Confirmation!;
+        var next = view.TryPaste("next\n").Confirmation!;
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, first.TryConfirm().Status);
+        first.Dismiss();
+        Assert.AreEqual(TerminalPasteStatus.Sent, next.TryConfirm().Status);
+        var dismissed = view.TryPaste("dismissed\n").Confirmation!;
+        dismissed.Dismiss();
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, dismissed.TryConfirm().Status);
+        Assert.AreEqual((TerminalUserInputKind.Paste, "next\r"), sink.Input.Single());
+    }
+
+    [TestMethod]
+    public void SplitTerminalResetRevokesPasteWithoutWaitingForDispatcher()
+    {
+        using var view = Open(out var sink);
+        var request = Request(view);
+        var decision = view.TryPaste("old\n").Confirmation!;
+        sink.Binding.Write("\x1b"u8);
+        sink.Binding.Write("c"u8);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, request.TryPaste("old").Status);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, decision.TryConfirm().Status);
+        Assert.AreEqual(TerminalPasteStatus.Sent, view.TryPaste("new").Status);
+        Assert.AreEqual((TerminalUserInputKind.Paste, "new"), sink.Input.Single());
     }
 
     private readonly FakeKeyboardLayout layout = new();
@@ -68,7 +123,7 @@ public partial class TerminalInputTests
         var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new ModeSink(b, () =>
         {
             Assert.IsTrue(Task.Run(() => view.State).Wait(TimeSpan.FromSeconds(2)));
-            Assert.IsFalse(view.TryPaste("not published"));
+            Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("not published").Status);
             ++reads;
             return TerminalInputMode.Win32WhenRequested;
         }));
@@ -91,7 +146,7 @@ public partial class TerminalInputTests
         binding.Write("\x1b[?9001h"u8);
         Assert.IsFalse(view.KeyDown(new(VirtualKey.Tab, 15)));
         Assert.IsFalse(view.CharacterReceived('a', 0));
-        Assert.IsFalse(view.TryPaste("disabled"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("disabled").Status);
     }
 
     [TestMethod]
@@ -860,8 +915,8 @@ public partial class TerminalInputTests
         Assert.IsTrue(ticket.IsShiftPressed);
         Assert.ThrowsExactly<ArgumentNullException>(() => ticket.TryPaste(null!));
         sink.Binding.Write("\x1b[?2004h"u8);
-        Assert.IsTrue(ticket.TryPaste("ok"));
-        Assert.IsFalse(ticket.TryPaste("again"));
+        Assert.AreEqual(TerminalPasteStatus.Sent, ticket.TryPaste("ok").Status);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, ticket.TryPaste("again").Status);
         CollectionAssert.AreEqual(new[]
         {
             (TerminalUserInputKind.Keyboard, "\x16"), (TerminalUserInputKind.Keyboard, "\x16"),
@@ -888,7 +943,7 @@ public partial class TerminalInputTests
         writer.OverflowReplies();
 
         if (kind == TerminalUserInputKind.Keyboard) view.KeyDown(new(VirtualKey.Enter, 0x1c));
-        else Assert.IsFalse(view.TryPaste("text"));
+        else Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("text").Status);
         while (ui.TryDequeue(out var dispatch)) dispatch();
         Assert.AreEqual(1, faults);
         Assert.IsEmpty(sink.Input);
@@ -908,6 +963,8 @@ public partial class TerminalInputTests
     {
         using var view = Open(out var sink);
         var ticket = Request(view);
+        var decision = view.TryPaste("a\n").Confirmation;
+        Assert.IsNotNull(decision);
         view.KeyDown(new(VirtualKey.A, 0x1e));
         view.CharacterReceived('\ud83d', 0);
         switch (interruption)
@@ -925,11 +982,21 @@ public partial class TerminalInputTests
                 break;
             case Interruption.Dispose: view.Dispose(); break;
         }
-        Assert.IsFalse(ticket.TryPaste("stale"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, ticket.TryPaste("stale").Status);
         view.CharacterReceived('\ude00', 0);
         view.CharacterReceived('a', 0x1e);
         Assert.IsFalse(view.KeyUp(new(VirtualKey.A, 0x1e)));
         Assert.IsEmpty(sink.Input);
+        if (interruption == Interruption.Focus)
+        {
+            Assert.AreEqual(TerminalPasteStatus.Sent, decision.TryConfirm().Status);
+            Assert.AreEqual((TerminalUserInputKind.Paste, "a\r"), sink.Input.Single());
+        }
+        else
+        {
+            Assert.AreEqual(TerminalPasteStatus.Ineligible, decision.TryConfirm().Status);
+            Assert.IsEmpty(sink.Input);
+        }
     }
 
     public enum Interruption { Focus, Window, Hide, Cover, Reset, End, Detach, Fault, Dispose }
@@ -953,7 +1020,7 @@ public partial class TerminalInputTests
         view.ScrollToTop();
         Assert.IsTrue(view.State.Scrollbar.Maximum > 0);
         sink.Binding.Write("\x1b[?2004h\x1b[6n"u8);
-        Assert.IsFalse(view.TryPaste(""));
+        Assert.AreEqual(TerminalPasteStatus.Empty, view.TryPaste("").Status);
         KeyStroke shift = new(VirtualKey.Shift, 0x2a);
         view.KeyDown(shift);
         view.KeyUp(shift);
@@ -966,26 +1033,32 @@ public partial class TerminalInputTests
         view.ScrollToTop();
         view.KeyUp(new(VirtualKey.E, 0x12));
         Assert.AreEqual(0UL, view.State.Scrollbar.Offset);
-        Assert.IsTrue(view.TryPaste("paste"));
+        Assert.AreEqual(TerminalPasteStatus.Sent, view.TryPaste("paste").Status);
         Assert.IsTrue(view.State.Scrollbar.IsPinnedToBottom);
     }
 
     [TestMethod]
     public void DelayedPasteDoesNotKeepTheDestinationAlive()
     {
-        var (weak, ticket) = Abandon();
+        var (weak, ticket, decision) = Abandon();
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
         Assert.IsFalse(weak.IsAlive);
-        Assert.IsFalse(ticket.TryPaste("late"));
+        Task.Factory.StartNew(() =>
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => decision.TryConfirm());
+            Assert.ThrowsExactly<InvalidOperationException>(decision.Dismiss);
+        }, TaskCreationOptions.LongRunning).GetAwaiter().GetResult();
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, ticket.TryPaste("late").Status);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, decision.TryConfirm().Status);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private (WeakReference, TerminalPasteRequestedEventArgs) Abandon()
+    private (WeakReference, TerminalPasteRequestedEventArgs, TerminalPasteConfirmation) Abandon()
     {
         using var view = Open(out _);
-        return (new(view), Request(view));
+        return (new(view), Request(view), view.TryPaste("a\n").Confirmation!);
     }
 
     [TestMethod]
@@ -998,7 +1071,7 @@ public partial class TerminalInputTests
             Assert.ThrowsExactly<InvalidOperationException>(() => ticket.TryPaste("late"));
             Assert.ThrowsExactly<InvalidOperationException>(() => view.TryPaste("late"));
         }, TaskCreationOptions.LongRunning).GetAwaiter().GetResult();
-        Assert.IsTrue(ticket.TryPaste("v"));
+        Assert.AreEqual(TerminalPasteStatus.Sent, ticket.TryPaste("v").Status);
         Assert.AreEqual((TerminalUserInputKind.Paste, "v"), sink.Input.Single());
     }
 

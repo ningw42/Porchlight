@@ -4,7 +4,7 @@
 
 - Detaching the [replacement view](../../docs/adr/0001-terminal-surface.md) stops delivery, not the session. Hidden and covered views still process VT and reply, but reject user input. Hidden views cannot claim grid size.
 - Claim one source explicitly. A repaint needs a commit, a snapshot needs FINISH, and neither overrides synchronized output. Disabling terminal input still permits scrolling.
-- Keep clipboard access and paste authorization in the host. A keyboard or secondary-click paste belongs to one uninterrupted focus and handler lifetime; a toolbar paste requires a live visible destination, not keyboard focus.
+- Keep clipboard access and paste authorization in the host. Keyboard and secondary-click reads require uninterrupted focus and registration. A toolbar paste or one-use approval needs the original live, visible destination, not terminal focus. Moving to the approval button is safe; deactivation or a terminal reset revokes consent.
 - Preserve keyboard, paste and pointer provenance separately from a single contiguous reply per write. Deliver each mouse or alternate-scroll burst as one contiguous `Pointer` send outside locks. Neither input nor focus waits for reply delivery.
 - Use one effective focus for typing, cursor rendering and input lifetime. Deliver the edge and optional DECSET 1004 bytes together on the UI thread, even when typing has just become ineligible. Focus never scrolls.
 - Probe full layout text without mutating Windows dead-key state. Derive AltGr and consumed modifiers from raw probes; leave protocol decisions to the native surface, not mode snapshots.

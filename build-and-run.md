@@ -37,7 +37,7 @@ The builds coexist in `src\Porchlight.App\bin\ARM64\Debug\net10.0-windows10.0.26
 
 Build the standalone replacement [terminal view and surface](docs/adr/0001-terminal-surface.md) without the daily app, a multiplexer, or a running shell. Resize the window to see the measured cell and grid sizes alongside the rendered specimen. **Hide terminal** releases its swap chain and asks for another cursor reply; **Reset and replay** works while hidden too.
 
-Click the initial specimen to type. Watch the keyboard, paste and reply byte counts; the specimen does not echo input. **Paste sample** sends fixed text without touching the clipboard. Ctrl+V and Ctrl+Shift+V request clipboard text from the Playground.
+Click the initial specimen to type. Watch the keyboard, paste and reply byte counts; the specimen does not echo input. Ctrl+V and Ctrl+Shift+V request clipboard text from the Playground. A line break outside bracketed paste mode or an embedded end marker prompts for **Paste anyway** or **Dismiss**. Approval sends the original text once to the same terminal, even if the clipboard has changed. **Paste sample** and **Unsafe sample** exercise the normal and confirmation paths without reading the clipboard.
 
 Select text and press **Ctrl+C** to copy and clear, or **Ctrl+Shift+C** to keep the highlight. With no copyable text, **Ctrl+C** reaches the program. Right-click copies and clears a selection or pastes when there’s nothing to copy. Turn on **Copy on selection** to copy on left release, keep the highlight and use right-click for paste. Hold **Shift** to use local gestures when a program owns the mouse. Read-only samples and completed shells support copying, not paste.
 

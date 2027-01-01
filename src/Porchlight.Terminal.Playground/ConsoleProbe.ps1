@@ -166,6 +166,9 @@ while (($key = $stdin.ReadByte()) -ge 0) {
             Expect "$esc[200~Porchlight$esc[201~"
             [Console]::Write("$esc[?2004l")
             Status 'PASTE bracketed'
+            # Approval still runs the encoder: ESC becomes a space, without bracket framing.
+            Expect 'a [201~b'
+            Status 'PASTE approved'
         }
         'i' {
             if ($env:TERM_PROGRAM -cne 'ghostty' -or $env:TERM -cne 'xterm-256color') { throw 'Wrong terminal identity' }

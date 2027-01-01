@@ -14,6 +14,7 @@ public sealed partial class MainWindow : Window
     private readonly byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TerminalSpecimen.vt"));
     private TerminalView view = null!;
     private readonly PlaygroundClipboard clipboard;
+    private readonly PlaygroundPaste paste;
     private Specimen? specimen;
     private (TerminalView View, Specimen Source, bool Faulted)? otherKitty;
     private LocalShellSession? shell;
@@ -33,6 +34,8 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         clipboard = new(() => CurrentDestination, WriteClipboard, status => CopyStatus.Text = status);
+        paste = new(() => CurrentDestination, OpenClipboardText,
+            show => PasteWarning.Visibility = show ? Visibility.Visible : Visibility.Collapsed);
         Host.Loaded += (_, _) =>
         {
             var scale = Host.XamlRoot.RasterizationScale;
@@ -46,6 +49,7 @@ public sealed partial class MainWindow : Window
                 CtrlWheelBubbles.Text = $"Ctrl+wheel bubbled: {++ctrlWheelBubbles}";
         };
         diagnostics.Tick += (_, _) => RefreshTraffic();
+        Activated += (_, args) => { if (args.WindowActivationState == WindowActivationState.Deactivated) paste.Dismiss(); };
         AppWindow.Closing += OnClosing;
         Closed += (_, _) =>
         {
@@ -86,6 +90,7 @@ public sealed partial class MainWindow : Window
     private async void SelectSource(Sample sample)
     {
         if (switching || closing) return;
+        paste.Dismiss();
         if (shell is not null)
         {
             switching = true;
@@ -117,7 +122,8 @@ public sealed partial class MainWindow : Window
     {
         terminal.CopyOnSelection = CopyOnSelection.IsChecked == true;
         terminal.ClipboardWriteRequested += clipboard.WriteRequested;
-        terminal.PasteRequested += PasteFromClipboard;
+        terminal.PasteRequested += paste.PasteRequested;
+        terminal.Unloaded += (_, _) => { if (terminal == view) paste.Dismiss(); };
         AutomationProperties.SetAutomationId(terminal, "TerminalViewport");
         AutomationProperties.SetName(terminal, "Terminal viewport");
         terminal.Faulted += (_, _) =>
@@ -330,26 +336,21 @@ public sealed partial class MainWindow : Window
         Clipboard.SetContent(data);
     }
 
-    private async void PasteFromClipboard(object? sender, TerminalPasteRequestedEventArgs args)
+    private static ClipboardTextReader? OpenClipboardText()
     {
-        if (!ReferenceEquals(sender, CurrentDestination)) return;
-        string text;
-        try
-        {
-            var data = Clipboard.GetContent();
-            if (!data.Contains(StandardDataFormats.Text)) return;
-            args.Handled = true;
-            text = await data.GetTextAsync();
-        }
-        catch (Exception)
-        {
-            // The clipboard owner can disappear before the delayed read finishes.
-            return;
-        }
-        args.TryPaste(text);
+        var data = Clipboard.GetContent();
+        return data.Contains(StandardDataFormats.Text) ? () => data.GetTextAsync().AsTask() : null;
     }
 
-    private void PasteFixedText(object sender, RoutedEventArgs args) => view.TryPaste("Porchlight");
+    private void PasteFixedText(object sender, RoutedEventArgs args)
+    {
+        if (CurrentDestination is not { } destination) return;
+        string sample = ReferenceEquals(sender, UnsafePasteSample) ? Specimen.UnsafePaste : "Porchlight";
+        paste.PasteSample(destination, destination.TryPaste, sample);
+    }
+
+    private void PasteAnyway(object sender, RoutedEventArgs args) => paste.Confirm();
+    private void DismissPaste(object sender, RoutedEventArgs args) => paste.Dismiss();
 
     private void RefreshTraffic(TerminalRestoreProgress? restoration = null)
     {
@@ -585,8 +586,9 @@ public sealed partial class MainWindow : Window
             }
         }
         ChangeFontButton.IsEnabled = PaletteButton.IsEnabled = ChangeCursorButton.IsEnabled = !faulted;
-        PasteSample.IsEnabled = !faulted && !view.IsHidden && view.IsInputEnabled && state.Phase == TerminalPhase.Live
+        PasteSample.IsEnabled = UnsafePasteSample.IsEnabled = CurrentDestination is not null && state.Phase == TerminalPhase.Live
             && (shell is not null || specimen?.InputMode == TerminalInputMode.Vt);
+        if (!PasteSample.IsEnabled) paste.Dismiss();
         SpecimenRun.Text = $"Run {run}";
         Phase.Text = faulted ? "Faulted" : state.Phase.ToString();
         Revisions.Text = $"State {state.Revision} · Presented {frame?.Revision.ToString() ?? "—"} · {(state.UsedFontFallback ? "Fallback" : "Requested font")}";

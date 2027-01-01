@@ -5,6 +5,9 @@ namespace Porchlight.Terminal.Playground;
 
 internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode inputMode) : ITerminalByteSink
 {
+    // The literal end marker needs consent even on the initial bracketed specimen.
+    internal const string UnsafePaste = "a\x1b[201~b";
+
     public TerminalInputMode InputMode => inputMode;
     public ITerminalViewBinding Binding => binding;
     public StringBuilder Replies { get; } = new();

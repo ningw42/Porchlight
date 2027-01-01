@@ -179,7 +179,7 @@ internal sealed partial class SurfaceController
 
     private void CancelScreenInteraction()
     {
-        lock (gate) screenGeneration++;
+        lock (gate) InvalidateScreenInteraction();
         CancelPointer();
     }
 
@@ -324,7 +324,7 @@ internal sealed partial class SurfaceController
     // Drain before any state notification, timer teardown or capture release can re-enter.
     private Action StagePointerCopy(string text)
     {
-        var lifetime = new RequestLifetime(screenGeneration, clipboard.Version);
+        var lifetime = (Generation: screenGeneration, Registration: clipboard.Version);
         return () =>
         {
             lock (gate)
@@ -336,8 +336,8 @@ internal sealed partial class SurfaceController
     private Action StagePointerPaste(PointerEvent input)
     {
         var shift = (input.Modifiers & (ushort)KeyModifiers.Shift) != 0;
-        var lifetime = new RequestLifetime(inputGeneration, paste.Version);
-        return () => RequestPaste(lifetime, shift, TerminalPasteTrigger.SecondaryClick);
+        var lifetime = new PasteLifetime(inputGeneration, paste.Version, surface.ResetEpoch);
+        return () => RequestPaste(lifetime.Generation, shift, TerminalPasteTrigger.SecondaryClick, lifetime);
     }
 
     private void PointerFailed(Status status, ChangedFlags changed)

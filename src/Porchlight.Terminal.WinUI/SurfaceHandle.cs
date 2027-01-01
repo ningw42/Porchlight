@@ -44,6 +44,15 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         }
     }
 
+    internal ulong ResetEpoch
+    {
+        get
+        {
+            Check(GetResetEpoch(this, out var epoch));
+            return epoch;
+        }
+    }
+
     internal string ReadViewportRow(int row)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(row);
@@ -254,37 +263,47 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
             key.TextLength = (nuint)text.Length;
             if (allowWin32) key.Flags |= KeyFlags.AllowWin32Input;
             else key.Flags &= ~KeyFlags.AllowWin32Input;
-            return Encode(&key, data, key.TextLength, out outcome);
-        }
-    }
-
-    internal byte[] EncodePaste(ReadOnlySpan<byte> text)
-    {
-        fixed (byte* data = text) return Encode(null, data, (nuint)text.Length, out _);
-    }
-
-    private byte[] Encode(KeyEvent* key, byte* text, nuint length, out KeyOutcome outcome)
-    {
-        // VT writes can change the keyboard or paste mode between native calls.
-        // Grow on demand and send exactly the bytes produced by one successful call.
-        byte[] bytes = [];
-        while (true)
-        {
-            fixed (byte* buffer = bytes)
+            byte[] bytes = [];
+            while (true)
             {
-                var capacity = (nuint)bytes.Length;
-                KeyResult result = default;
-                var status = key == null
-                    ? NativeMethods.EncodePaste(this, text, length, 0, buffer, capacity, out result.Written)
-                    : NativeMethods.EncodeKey(this, key, buffer, capacity, out result);
-                if (status == Status.Ok)
+                fixed (byte* buffer = bytes)
                 {
+                    var status = NativeMethods.EncodeKey(this, &key, buffer, (nuint)bytes.Length, out var result);
+                    if (!EncodingComplete(status, result.Written, ref bytes)) continue;
                     outcome = result.Outcome;
-                    return result.Written == capacity ? bytes : bytes[..checked((int)result.Written)];
+                    return bytes;
                 }
-                bytes = AllocateOutput(status, result.Written);
             }
         }
+    }
+
+    internal Status EncodePaste(ReadOnlySpan<byte> text, bool confirmed, out byte[] bytes)
+    {
+        bytes = [];
+        fixed (byte* data = text)
+        {
+            while (true)
+            {
+                fixed (byte* buffer = bytes)
+                {
+                    var status = NativeMethods.EncodePaste(this, data, (nuint)text.Length, (byte)(confirmed ? 1 : 0),
+                        buffer, (nuint)bytes.Length, out var written);
+                    if (status == Status.Rejected || EncodingComplete(status, written, ref bytes)) return status;
+                }
+            }
+        }
+    }
+
+    // VT can change modes between native calls. Grow on demand and submit only the final bytes.
+    private bool EncodingComplete(Status status, nuint written, ref byte[] bytes)
+    {
+        if (status != Status.Ok)
+        {
+            bytes = AllocateOutput(status, written);
+            return false;
+        }
+        if (written != (nuint)bytes.Length) Array.Resize(ref bytes, checked((int)written));
+        return true;
     }
 
     private byte[] AllocateOutput(Status status, nuint length)

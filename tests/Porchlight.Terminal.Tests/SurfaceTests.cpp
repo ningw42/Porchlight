@@ -1681,7 +1681,7 @@ static void pointerContracts()
     assert(pt_surface_take_request(s, PT_REQUEST_POINTER_COPY, nullptr, 1, &length, &value) == PT_INVALID_ARG);
     assert(pt_surface_copy_selection(s, 2, nullptr, 0, &length, &result.changed) == PT_INVALID_ARG);
     assert(pt_surface_copy_selection(s, 1, nullptr, 0, &length, nullptr) == PT_INVALID_ARG);
-    assert(pt_surface_encode_paste(s, nullptr, 0, 1, nullptr, 0, &length) == PT_INVALID_ARG && !length);
+    assert(pt_surface_encode_paste(s, nullptr, 0, 2, nullptr, 0, &length) == PT_INVALID_ARG && !length);
     pt_changed_flags flags = 1;
     assert(pt_surface_scroll_by(nullptr, 1, &flags) == PT_INVALID_ARG && !flags);
     assert(pt_surface_scroll_by(s, 1, nullptr) == PT_INVALID_ARG);
@@ -2163,23 +2163,49 @@ static void paste()
     auto s = openSurface();
     pt_write_result out{};
     assert(write(s, "\x1b[6n", &out) == PT_OK && out.reply_remaining == 6);
-    auto checkPaste = [&](std::string_view expected) {
-        auto input = reinterpret_cast<const uint8_t*>("字");
+    auto checkPaste = [&](std::string_view input, std::string_view expected, bool unsafe = false) {
+        auto data = reinterpret_cast<const uint8_t*>(input.data());
         size_t len{};
         auto rev = stateOf(s).revision;
-        assert(pt_surface_encode_paste(s, input, 3, 0, nullptr, 0, &len) == PT_BUFFER_TOO_SMALL && len == expected.size());
-        uint8_t bytes[32];
-        assert(pt_surface_encode_paste(s, input, 3, 0, bytes, len, &len) == PT_OK);
+        uint8_t bytes[32]{0xff};
+        if (unsafe) {
+            assert(pt_surface_encode_paste(s, data, input.size(), 0, bytes, sizeof bytes, &len) == PT_REJECTED);
+            assert(!len && bytes[0] == 0xff && stateOf(s).revision == rev);
+        }
+        assert(pt_surface_encode_paste(s, data, input.size(), unsafe, nullptr, 0, &len) == PT_BUFFER_TOO_SMALL);
+        assert(len == expected.size() && len <= sizeof bytes);
+        assert(pt_surface_encode_paste(s, data, input.size(), unsafe, bytes, len, &len) == PT_OK);
         assert(std::string_view(reinterpret_cast<char*>(bytes), len) == expected && stateOf(s).revision == rev);
     };
-    checkPaste("字");
+    checkPaste("字", "字");
+    checkPaste("a\r\nb", "a\rb", true);
+    checkPaste("a\rb", "a\rb", true);
+    checkPaste("a\n", "a\r", true);
+    checkPaste("a\x1b[201~b", "a [201~b", true);
     assert(write(s, "\x1b[?2004h") == PT_OK);
-    checkPaste("\x1b[200~字\x1b[201~");
+    checkPaste("字", "\x1b[200~字\x1b[201~");
+    checkPaste("a\r\nb", "\x1b[200~a\nb\x1b[201~");
+    checkPaste("a\rb", "\x1b[200~a\rb\x1b[201~");
+    checkPaste("a\n", "\x1b[200~a\n\x1b[201~");
+    checkPaste("a\r\r\nb", "\x1b[200~a\r\nb\x1b[201~");
+    checkPaste("a\x1b[201~b", "\x1b[200~a [201~b\x1b[201~", true);
+
+    auto input = reinterpret_cast<const uint8_t*>("x\n");
+    size_t len{};
+    assert(pt_surface_encode_paste(s, input, 2, 0, nullptr, 0, &len) == PT_BUFFER_TOO_SMALL && len == 14);
     assert(write(s, "\x1b[?2004l") == PT_OK);
-    checkPaste("字");
+    uint8_t retry[14];
+    assert(pt_surface_encode_paste(s, input, 2, 0, retry, len, &len) == PT_REJECTED && !len);
     uint8_t buf[32];
     assert(pt_surface_drain_replies(s, buf, sizeof buf, &out) == PT_OK && !out.reply_remaining);
     assert(std::string_view(reinterpret_cast<char*>(buf), out.reply_len) == "\x1b[1;1R");
+
+    uint64_t start, epoch;
+    assert(pt_surface_get_reset_epoch(s, &start) == PT_OK);
+    assert(write(s, "\x1b[?1049h\x1b[?1049l\x1b") == PT_OK);
+    assert(pt_surface_get_reset_epoch(s, &epoch) == PT_OK && epoch == start);
+    assert(write(s, "c") == PT_OK);
+    assert(pt_surface_get_reset_epoch(s, &epoch) == PT_OK && epoch != start);
     pt_surface_destroy(&s);
 }
 

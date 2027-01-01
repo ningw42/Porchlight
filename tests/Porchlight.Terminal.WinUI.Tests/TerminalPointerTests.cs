@@ -386,7 +386,7 @@ public class TerminalPointerTests
         })));
         view.IsInputEnabled = false;
         CollectionAssert.AreEqual(new[] { "gain", "release", "loss", "gain" }, events);
-        Assert.IsFalse(ticket.TryPaste("stale"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, ticket.TryPaste("stale").Status);
     }
 
     [TestMethod]
@@ -415,7 +415,7 @@ public class TerminalPointerTests
         specimen.Binding.Write("\x1b[?1000;1006h"u8);
         Draw();
         specimen.SendUserInput("k"u8, TerminalUserInputKind.Keyboard);
-        Assert.IsTrue(view.TryPaste("ab"));
+        Assert.AreEqual(TerminalPasteStatus.Sent, view.TryPaste("ab").Status);
         Assert.IsTrue(Wheel(view, 240));
         Assert.AreEqual(1, specimen.KeyboardBytes);
         Assert.AreEqual(2, specimen.PasteBytes);
@@ -1083,7 +1083,7 @@ public class TerminalPointerTests
         sink.Binding.Write("\x1b[?1003;1006h"u8);
         if (end) sink.Binding.Complete();
         Draw();
-        Assert.IsFalse(view.TryPaste("ignored"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("ignored").Status);
         Assert.IsTrue(Wheel(view, 120));
         Draw();
         Assert.AreEqual(end ? TerminalPhase.Ended : TerminalPhase.Live, view.PresentedState!.Value.Phase);

@@ -223,12 +223,21 @@ public class ConPtyTests
         WaitForRow(surface, session, "KEY k");
         Assert.AreEqual(startup + 5, session.Telemetry.ReplyBytes);
         Assert.AreEqual(1L, session.Telemetry.KeyboardBytes);
-        Assert.IsTrue(surface.TryPaste("Porchlight"));
+        var refused = surface.TryPaste(Specimen.UnsafePaste);
+        Assert.IsNotNull(refused.Confirmation);
+        refused.Confirmation.Dismiss();
+        // The child must see the plain sentinel next, with no prefix from the refused paste.
+        Assert.AreEqual(TerminalPasteStatus.Sent, surface.TryPaste("Porchlight").Status);
         WaitForRow(surface, session, "PASTE plain");
         Assert.AreEqual(10L, session.Telemetry.PasteBytes);
-        Assert.IsTrue(surface.TryPaste("Porchlight"));
+        Assert.AreEqual(TerminalPasteStatus.Sent, surface.TryPaste("Porchlight").Status);
         WaitForRow(surface, session, "PASTE bracketed");
         Assert.AreEqual(32L, session.Telemetry.PasteBytes);
+        var approved = surface.TryPaste(Specimen.UnsafePaste);
+        Assert.IsNotNull(approved.Confirmation);
+        Assert.AreEqual(TerminalPasteStatus.Sent, approved.Confirmation.TryConfirm().Status);
+        WaitForRow(surface, session, "PASTE approved");
+        Assert.AreEqual(40L, session.Telemetry.PasteBytes);
         Assert.AreEqual(startup + 5, session.Telemetry.ReplyBytes);
         Assert.IsTrue(surface.CharacterReceived('a', 0));
         WaitForRow(surface, session, $"ALT {grid.Columns}x{grid.Rows}");
@@ -240,7 +249,7 @@ public class ConPtyTests
         Assert.IsTrue(surface.CharacterReceived('r', 0));
         WaitForRow(surface, session, $"RESIZED {larger.Columns}x{larger.Rows}");
         Assert.IsTrue(surface.CharacterReceived('b', 0));
-        WaitForRow(surface, session, "PASTE bracketed");
+        WaitForRow(surface, session, "PASTE approved");
         Assert.AreEqual(TerminalActiveScreen.Primary, surface.State.ActiveScreen);
         Assert.AreEqual("PRIMARY sentinel", surface.ReadViewportRow(2));
         Assert.IsTrue(surface.CharacterReceived('q', 0));

@@ -73,6 +73,8 @@ PT_API pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface**
 // Join all calls before destroy. Clears the owning pointer; NULL is harmless.
 PT_API void __cdecl pt_surface_destroy(pt_surface** surface);
 PT_API pt_status __cdecl pt_surface_get_state(const pt_surface* surface, pt_state* out);
+// Changes on a terminal full reset (RIS), not on layout or alternate-screen changes.
+PT_API pt_status __cdecl pt_surface_get_reset_epoch(const pt_surface* surface, uint64_t* out);
 
 typedef uint32_t pt_changed_flags;
 enum {
@@ -266,8 +268,9 @@ typedef struct pt_key_result {
 PT_API pt_status __cdecl pt_surface_encode_key(const pt_surface* surface, const pt_key_event* key,
     uint8_t* out_buf, size_t cap, pt_key_result* out);
 
+// PT_REJECTED writes nothing. Pass confirmed=1 only for the same text after consent.
 PT_API pt_status __cdecl pt_surface_encode_paste(const pt_surface* surface, const uint8_t* utf8,
-    size_t len, uint8_t confirmed, uint8_t* out_buf, size_t cap, size_t* out_len); // confirmed reserved; pass zero.
+    size_t len, uint8_t confirmed, uint8_t* out_buf, size_t cap, size_t* out_len);
 
 #ifdef __cplusplus
 }

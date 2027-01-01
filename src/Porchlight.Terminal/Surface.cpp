@@ -266,6 +266,7 @@ struct pt_surface {
     bool endedBeforeCommit{};
     PointerInteraction pointer;
     bool mappingReset{};
+    uint64_t resetEpoch{};
 
     // Ghostty invokes these effects synchronously under the caller's lock.
     static void writePty(GhosttyTerminal, void* data, const uint8_t* bytes, size_t len) noexcept
@@ -302,7 +303,9 @@ struct pt_surface {
 
     static void fullReset(GhosttyTerminal, void* data) noexcept
     {
-        static_cast<pt_surface*>(data)->mappingReset = true;
+        auto& s = *static_cast<pt_surface*>(data);
+        s.mappingReset = true;
+        ++s.resetEpoch;
     }
 
     void installHostOptions(GhosttyTerminal dest, GhosttyFormatter& format)
@@ -761,6 +764,15 @@ pt_status __cdecl pt_surface_get_state(const pt_surface* s, pt_state* out)
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         *out = s->state;
+    });
+}
+
+pt_status __cdecl pt_surface_get_reset_epoch(const pt_surface* s, uint64_t* out)
+{
+    if (!s || !out) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        *out = s->resetEpoch;
     });
 }
 
@@ -1268,14 +1280,21 @@ pt_status __cdecl pt_surface_encode_paste(const pt_surface* s, const uint8_t* ut
     size_t len, uint8_t confirmed, uint8_t* out_buf, size_t cap, size_t* out_len)
 {
     if (out_len) *out_len = 0;
-    if (!s || confirmed || (!utf8 && len) || (!out_buf && cap) || !out_len) return PT_INVALID_ARG;
+    if (!s || confirmed > 1 || (!utf8 && len) || (!out_buf && cap) || !out_len) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;
-        if (!s->acceptsInput()) return;
-        // Ghostty normalizes the paste in place; the caller lends immutable bytes.
+        if (!s->acceptsInput() || !len) return;
+        // Collapse Windows line breaks once into the encoder's mutable copy.
         std::string text;
-        if (len) text.assign(reinterpret_cast<const char*>(utf8), len);
-        check(ghostty_paste_encode(text.data(), len, s->reader().mode(GHOSTTY_MODE_BRACKETED_PASTE), out_buf, cap, out_len));
+        text.reserve(len);
+        for (size_t i = 0; i < len; ++i) {
+            if (utf8[i] == '\r' && i + 1 < len && utf8[i + 1] == '\n') ++i;
+            text.push_back(static_cast<char>(utf8[i]));
+        }
+        const bool bracketed = s->reader().mode(GHOSTTY_MODE_BRACKETED_PASTE);
+        if (!confirmed && (bracketed ? text.find("\x1b[201~") != std::string::npos
+                                    : !ghostty_paste_is_safe(text.data(), text.size()))) throw PT_REJECTED;
+        check(ghostty_paste_encode(text.data(), text.size(), bracketed, out_buf, cap, out_len));
     });
 }

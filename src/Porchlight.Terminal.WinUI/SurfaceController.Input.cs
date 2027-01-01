@@ -95,28 +95,91 @@ internal sealed partial class SurfaceController
     }
 
     internal bool RequestPaste(long generation, bool shift)
-        => RequestPaste(new RequestLifetime(generation, paste.Version), shift, TerminalPasteTrigger.Keyboard);
+        => RequestPaste(generation, shift, TerminalPasteTrigger.Keyboard);
 
-    private bool RequestPaste(RequestLifetime lifetime, bool shift, TerminalPasteTrigger trigger)
+    private bool RequestPaste(long generation, bool shift, TerminalPasteTrigger trigger, PasteLifetime? staged = null)
     {
-        if (paste.Handler is not { } handler || lifetime.Registration != paste.Version) return false;
-        lock (gate) if (!CanSend(lifetime.Generation)) return false;
+        if (paste.Handler is not { } handler) return false;
+        PasteLifetime lifetime;
+        lock (gate)
+        {
+            if (!CanSend(generation)) return false;
+            lifetime = new(generation, paste.Version, surface.ResetEpoch);
+            if (staged.HasValue && lifetime != staged.Value) return false;
+        }
         var args = new TerminalPasteRequestedEventArgs(this, lifetime, trigger, shift);
         try { handler(requestSender, args); }
         finally { args.EndDispatch(); }
         return args.Handled;
     }
 
-    internal bool TryPaste(string text)
+    // The controller owns the rejected bytes. The public decision is just a weak,
+    // single-use identity; it cannot supply replacement text or authorize a different view.
+    private sealed record PendingPaste(TerminalPasteConfirmation Decision, byte[] Text, long? Registration, ulong ResetEpoch);
+    private PendingPaste? pendingPaste;
+
+    internal TerminalPasteResult TryPaste(string text, PasteLifetime? request = null)
     {
         RequireUIThread(uiThread);
         ArgumentNullException.ThrowIfNull(text);
-        ObjectDisposedException.ThrowIf(disposed, this);
-        return text.Length != 0 && SendInput(null, Encoding.UTF8.GetBytes(text), null).Sent;
+        return SendPaste(text, request);
     }
 
-    internal bool CommitPaste(string text, RequestLifetime lifetime)
-        => lifetime.Registration == paste.Version && SendInput(null, Encoding.UTF8.GetBytes(text), lifetime.Generation).Sent;
+    internal TerminalPasteResult ConfirmPaste(TerminalPasteConfirmation decision) => SendPaste(decision: decision);
+
+    internal void DismissPaste(TerminalPasteConfirmation decision)
+    {
+        lock (gate) if (pendingPaste?.Decision == decision) pendingPaste = null;
+    }
+
+    private TerminalPasteResult SendPaste(string? initialText = null, PasteLifetime? request = null,
+        TerminalPasteConfirmation? decision = null)
+    {
+        ITerminalByteSink target;
+        byte[] encoded;
+        ChangedFlags changed;
+        lock (gate)
+        {
+            byte[] text;
+            ulong epoch;
+            if (decision is not null)
+            {
+                if (pendingPaste?.Decision != decision) return TerminalPasteResult.Ineligible;
+                var rejected = pendingPaste;
+                pendingPaste = null;
+                if (!CanPaste || rejected.Registration is long version && version != paste.Version)
+                    return TerminalPasteResult.Ineligible;
+                text = rejected.Text;
+                epoch = rejected.ResetEpoch;
+            }
+            else
+            {
+                if (!CanSend(request?.Generation) || request is { } ticket && ticket.Registration != paste.Version)
+                    return TerminalPasteResult.Ineligible;
+                if (string.IsNullOrEmpty(initialText)) return TerminalPasteResult.Empty;
+                epoch = request?.ResetEpoch ?? surface.ResetEpoch;
+                text = Encoding.UTF8.GetBytes(initialText);
+            }
+            target = sink!;
+            try
+            {
+                var status = surface.EncodePaste(text, confirmed: decision is not null, out encoded);
+                // A worker can deliver RIS even between the encoder's sizing and final calls.
+                if (epoch != surface.ResetEpoch) return TerminalPasteResult.Ineligible;
+                pendingPaste = null;
+                if (status == NativeMethods.Status.Rejected)
+                {
+                    pendingPaste = new(new(this), text, request?.Registration, epoch);
+                    return TerminalPasteResult.Unsafe(pendingPaste.Decision);
+                }
+                if (encoded.Length == 0) return TerminalPasteResult.Ineligible;
+                changed = surface.ScrollTo(ulong.MaxValue);
+            }
+            catch (InvalidOperationException) when (faulted) { return TerminalPasteResult.Ineligible; }
+        }
+        Submit(target, encoded, TerminalUserInputKind.Paste, changed);
+        return TerminalPasteResult.Sent;
+    }
 
     private TerminalInputCoordinator? Keyboard(out bool canType)
     {
@@ -148,9 +211,6 @@ internal sealed partial class SurfaceController
     }
 
     internal (bool Sent, KeyOutcome Outcome) SendKey(long generation, KeyEvent key, ReadOnlySpan<byte> text)
-        => SendInput(key, text, generation);
-
-    private (bool Sent, KeyOutcome Outcome) SendInput(KeyEvent? key, ReadOnlySpan<byte> text, long? generation)
     {
         ITerminalByteSink target;
         byte[] encoded;
@@ -162,19 +222,22 @@ internal sealed partial class SurfaceController
             target = sink!;
             try
             {
-                encoded = key.HasValue
-                    ? surface.EncodeKey(key.Value, text, inputMode == TerminalInputMode.Win32WhenRequested, out outcome)
-                    : surface.EncodePaste(text);
+                encoded = surface.EncodeKey(key, text, inputMode == TerminalInputMode.Win32WhenRequested, out outcome);
                 if (encoded.Length == 0) return (false, outcome);
-                if (!key.HasValue || outcome.HasFlag(KeyOutcome.ScrollToBottom))
+                if (outcome.HasFlag(KeyOutcome.ScrollToBottom))
                     changed = surface.ScrollTo(ulong.MaxValue);
             }
             catch (InvalidOperationException) when (faulted) { return default; }
         }
+        Submit(target, encoded, TerminalUserInputKind.Keyboard, changed);
+        return (true, outcome);
+    }
+
+    private void Submit(ITerminalByteSink target, byte[] encoded, TerminalUserInputKind kind, ChangedFlags changed)
+    {
         // The scroll notification may synchronously revoke the destination or handler.
         // Submit the committed record first and publish the scroll even if the sink throws.
-        try { target.SendUserInput(encoded, key.HasValue ? TerminalUserInputKind.Keyboard : TerminalUserInputKind.Paste); }
+        try { target.SendUserInput(encoded, kind); }
         finally { Changed(changed); }
-        return (true, outcome);
     }
 }

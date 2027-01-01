@@ -189,7 +189,12 @@ internal sealed partial class SurfaceController : IDisposable
                         break;
                     case Operation.Complete:
                         changed = surface.End(NativeMethods.EndReason.Eof);
-                        lock (gate) InvalidateInput(); // Native EOF cancels reporting but preserves the screen.
+                        // Native EOF cancels reporting but preserves the screen.
+                        lock (gate)
+                        {
+                            pendingPaste = null;
+                            InvalidateInput();
+                        }
                         break;
                     default:
                         result = surface.Write(bytes, replies, out changed);
@@ -350,7 +355,16 @@ internal sealed partial class SurfaceController : IDisposable
         }
     }
     internal bool IsInputEnabled { get; set => SetFocusCondition(ref field, value); } = true;
-    internal bool IsWindowActive { get; set => SetFocusCondition(ref field, value); }
+    internal bool IsWindowActive
+    {
+        get;
+        set
+        {
+            RequireUIThread(uiThread);
+            if (field && !value) lock (gate) pendingPaste = null;
+            SetFocusCondition(ref field, value);
+        }
+    }
     internal bool HasFocus { get; set => SetFocusCondition(ref field, value); }
 
     private void SetFocusCondition(ref bool condition, bool value)
@@ -366,10 +380,16 @@ internal sealed partial class SurfaceController : IDisposable
     private bool EffectiveFocus => CanReceiveInput && IsWindowActive && HasFocus;
     private ITerminalByteSink? WritableSink => inputMode == TerminalInputMode.Disabled ? null : sink;
 
-    // Called under gate. A completed copy belongs to the screen, not to a focus or capture lease.
-    private void InvalidateScreen()
+    // A completed gesture and an approval outlive keyboard focus, but not this screen.
+    private void InvalidateScreenInteraction()
     {
         screenGeneration++;
+        pendingPaste = null;
+    }
+
+    private void InvalidateScreen()
+    {
+        InvalidateScreenInteraction();
         InvalidateInput();
     }
 
