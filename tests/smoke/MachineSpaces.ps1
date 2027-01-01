@@ -10,7 +10,7 @@ param(
     [switch]$CheckSidebarPixels,
     [switch]$CheckMachineHover,
     [switch]$CheckAgentHover,
-    [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsFocus','SettingsPlacement','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence','SettingsNotifications','SettingsSelection','Shortcuts',
+    [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsFocus','SettingsPlacement','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence','SettingsNotifications','SettingsShortcuts','SettingsSelection','Shortcuts',
         'Sidebar','SpaceRows','Spaces','Backstage','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','WarmSwitch','Hyperlinks','MultiView','BackendIndependence','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
     [string[]]$Suite = @('Settings','Sidebar','SpaceRows','Spaces','Backstage','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','WarmSwitch')
 )
@@ -32,7 +32,7 @@ try {
             if ($CheckSidebarPixels -and 'SidebarPixels' -notin $Suite) { $Suite += 'SidebarPixels' }
             $expanded = foreach ($name in $Suite) {
                 if ($name -eq 'Settings') {
-                    'SettingsPlacement','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence','SettingsNotifications'
+                    'SettingsPlacement','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence','SettingsNotifications','SettingsShortcuts'
                     if ($CheckFocus) { 'SettingsFocus' }
                 } else { $name }
             }

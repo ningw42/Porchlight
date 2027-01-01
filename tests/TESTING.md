@@ -118,9 +118,13 @@ Omit `-Suite` when changing startup, window lifecycle, or shared fixture code. S
 | Viewer or preview renderer lifetime | `-Suite ViewerLifetime,ViewerRecovery,PreviewLifetime` | Opt-in. `ViewerLifetime` requires per-process GPU memory counters and foreground focus even without `-CheckFocus`. Each batch adds 30 warm switches and 8 hidden Root evictions with reattachment. Use `-ViewerLifetimeBatches 8` (default `2`, up to `30`) for a 64-eviction soak. |
 | Backstage pickers, overlay card, or `--select` | `-Suite Backstage` | Standard. |
 | Agent roster, seen state, cards, or toasts | `-Suite Agents,AgentNotices,BackgroundNotifications,SettingsNotifications` | Standard. |
-| Settings window, themes, fonts, cursor, or TOML persistence | `-Suite Settings` | Standard umbrella for `SettingsPlacement`, `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, `SettingsPersistence`, and `SettingsNotifications` (plus `SettingsFocus` with `-CheckFocus`). For Settings window or page lifetime changes, also run the opt-in `-Suite PreviewLifetime` to verify closed windows and pages are collectible. |
+| Settings window, themes, fonts, cursor, or TOML persistence | `-Suite Settings` | Standard umbrella for `SettingsPlacement`, `SettingsLayout`, `SettingsColors`, `SettingsCursor`, `SettingsTypography`, `SettingsPersistence`, `SettingsNotifications`, and `SettingsShortcuts` (plus `SettingsFocus` with `-CheckFocus`). For Settings window or page lifetime changes, also run the opt-in `-Suite PreviewLifetime` to verify closed windows and pages are collectible. |
 | Font shaping, ligatures, or variable axes | `-Suite FontRendering` | Opt-in. Requires variable `Cascadia Code` installed and an unobscured specimen. |
 | Space-switch tab layout latency | `-MeasureSwitchTabs 12` | Opt-in benchmark (`1..96`); run separately from `-Suite` and `-CheckSidebarPixels`. |
+
+**Shortcut editor:** `SettingsShortcuts` checks layout, search, ownership, reset and restart with private TOML files. Add `-CheckFocus` for keyboard traversal, local recorder messages and focus return. The opt-in `Shortcuts` suite verifies real modified chords, conflict links, terminal warnings and immediate routing while Settings stays open. Run `PreviewLifetime` to close Settings with the recorder open and check collection.
+
+For attended review, check light, dark and High Contrast on prepared desktops at standard and enlarged text scales. Verify keycap contrast and alignment, focus outlines, editing accent, wrapping and the recorder above and below a row. With a screen reader, listen for the filter count, binding state and collision feedback. Try a non-US layout, dead keys, AltGr and IME composition. Keep pointer checks human-operated.
 
 ### Special opt-in desktop suites
 

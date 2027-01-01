@@ -8,6 +8,8 @@ Switching tabs or closing the window leaves programs running. **Closing a tab is
 
 You need a Windows ARM64 or x64 desktop and `herdr-core` (`hc`) installed. Porchlight starts the local core automatically when needed. Follow [Build and launch](build-and-run.md) to install Porchlight in your Start menu, run a development build, or [choose a local core and terminal](build-and-run.md#choose-a-local-core-and-terminal).
 
+Use [Settings → Shortcuts](build-and-run.md#window-shortcuts) to find, change or unassign main-window shortcuts. Changes take effect on the next press, even with a terminal focused.
+
 Use [Settings → Notifications](build-and-run.md#agent-notifications) to pause agent alerts, keep only input requests or completed turns, or choose a different Windows sound for each. **Agents** still shows what needs your attention.
 
 ## Architecture

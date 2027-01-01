@@ -37,6 +37,10 @@ function CheckSettingsLifetime($category, [switch]$viaTerminal) {
         $settings = OpenSettings
         if ($viaTerminal) { SelectPreview $settings; Probe 'leaving Terminal' }
         if ($category -eq 'Terminal') { SelectPreview $settings } else { SelectSettingsPage $settings $category }
+        if ($category -eq 'Shortcuts') {
+            (FindId Shortcut_create_tab $settings).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+            [void](WaitFor 'open shortcut recorder at Settings teardown' { FindId RecorderField $settings })
+        }
         Probe "current $category"
         CloseSettings $settings
         Probe closed
@@ -70,6 +74,7 @@ try {
         CheckSettingsLifetime Appearance
         CheckSettingsLifetime Terminal
         CheckSettingsLifetime Notifications
+        CheckSettingsLifetime Shortcuts
         CheckSettingsLifetime Appearance -viaTerminal
 
         foreach ($cycle in 1..16) {
