@@ -75,11 +75,12 @@ public sealed partial class ShortcutsSettingsPage : Page
         foreach (var row in groups.SelectMany(g => g.Rows)) row.Display(preferences.Bindings);
     }
 
+    int ModifiedActionCount => ShortcutActions.All.Count(action => preferences.Bindings[action].Modified);
+
     void Refresh()
     {
-        var map = preferences.Bindings;
         RefreshKeyLabels();
-        int count = ShortcutActions.All.Count(a => map[a].Modified);
+        int count = ModifiedActionCount;
         ModifiedCount.Value = count;
         AutomationProperties.SetName(Modified, $"Modified, {count}");
         ResetShortcuts.IsEnabled = count > 0;
@@ -106,8 +107,7 @@ public sealed partial class ShortcutsSettingsPage : Page
             ShortcutText.Highlight(group.Heading, words);
         }
         Empty.Visibility = results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyMessage.Text = !modified ? "No matching actions" : ModifiedCount.Value == 0 ? "No modified shortcuts" : "No modified actions match";
-        ResetShortcuts.Visibility = words.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyMessage.Text = !modified ? "No matching actions" : ModifiedActionCount == 0 ? "No modified shortcuts" : "No modified actions match";
     }
 
     string[] SearchWords => ShortcutSearch.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -194,20 +194,27 @@ public sealed partial class ShortcutsSettingsPage : Page
             row = results.Single(r => r.Action == owner);
             row.StartBringIntoView();
         }
-        if (results.Contains(row)) row.Focus(FocusState.Keyboard);
-        else ShortcutSearch.Focus(FocusState.Keyboard);
+        // Let WinUI use the last input device, not the device that opened the recorder.
+        if (results.Contains(row)) row.Focus(FocusState.Programmatic);
+        else ShortcutSearch.Focus(FocusState.Programmatic);
     }
 
     async void ResetClicked(object sender, RoutedEventArgs args)
     {
         if (resetDialog != null || recorder != null) return;
+        int count = ModifiedActionCount;
+        string scope = count == 1 ? "1 modified shortcut will return to its default."
+            : $"All {count} modified shortcuts will return to their defaults.";
+        if (results.Count(row => preferences.Bindings[row.Action].Modified) < count)
+            scope += " This includes changes outside the current results.";
         resetDialog = new ContentDialog {
             XamlRoot = XamlRoot, RequestedTheme = ActualTheme, Title = "Reset all shortcuts?",
-            Content = "All custom and unassigned shortcuts will return to their defaults.",
+            Content = scope,
             PrimaryButtonText = "Reset all", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
         };
-        // WinUI removes the dialog from automation before ShowAsync finishes closing it.
-        ResetShortcuts.IsEnabled = false;
+        // Disabling a focused Reset moves focus into the list and scrolls it. Block re-entry
+        // only while WinUI exposes the button again before ShowAsync has returned.
+        resetDialog.Closing += (_, _) => ResetShortcuts.IsEnabled = false;
         var answer = await resetDialog.ShowAsync();
         if (resetDialog == null) return;
         resetDialog = null;

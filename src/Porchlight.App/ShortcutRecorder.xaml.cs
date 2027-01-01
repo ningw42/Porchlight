@@ -31,7 +31,7 @@ public sealed partial class ShortcutRecorder : StackPanel
         action = row.Action;
         ActionName.Text = action.Name;
         double scale = new UISettings().TextScaleFactor;
-        Width = Math.Min(302 * scale, row.XamlRoot.Size.Width - 48);
+        Width = Math.Min(286 * scale, row.XamlRoot.Size.Width - 48);
         SizeChanged += (_, e) =>
         {
             if (e.NewSize.Width != e.PreviousSize.Width) Reflow(e.NewSize.Width < 270 * scale);

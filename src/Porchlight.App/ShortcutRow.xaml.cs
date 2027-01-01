@@ -7,6 +7,7 @@ namespace Porchlight.App;
 
 public sealed partial class ShortcutRow : Button
 {
+    bool editing;
     internal ShortcutAction Action { get; }
 
     internal ShortcutRow(ShortcutAction action)
@@ -16,10 +17,8 @@ public sealed partial class ShortcutRow : Button
         ActionName.Text = action.Name;
         Explanation.Text = action.Description;
         AutomationProperties.SetAutomationId(this, $"Shortcut_{action.Id}");
-        GotFocus += (_, _) => Emphasize();
-        LostFocus += (_, _) => Emphasize();
-        PointerEntered += (_, _) => Emphasize();
-        PointerExited += (_, _) => Emphasize();
+        GotFocus += (_, _) => UpdateActiveCue();
+        LostFocus += (_, _) => UpdateActiveCue();
         SizeChanged += (_, e) =>
         {
             bool narrow = e.NewSize.Width < 440;
@@ -30,11 +29,12 @@ public sealed partial class ShortcutRow : Button
         };
     }
 
-    void Emphasize() => Emphasis.Visibility = IsPointerOver || FocusState != FocusState.Unfocused ? Visibility.Visible : Visibility.Collapsed;
+    void UpdateActiveCue() => ActiveCue.Visibility = editing || FocusState == FocusState.Keyboard ? Visibility.Visible : Visibility.Collapsed;
 
     internal void MarkEditing(bool editing)
     {
-        Editing.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        this.editing = editing;
+        UpdateActiveCue();
         AutomationProperties.SetItemStatus(this, editing ? "Editing" : "");
     }
 
@@ -57,16 +57,22 @@ public sealed partial class ShortcutRow : Button
     internal void Display(ShortcutMap map)
     {
         var binding = map[Action];
-        string state = !binding.Modified ? "" : binding.Unassigned ? "Unassigned" : binding.Chord != null ? "Custom"
-            : $"Default used by {map[Action.DefaultChord]!.Name}";
-        Status.Text = state;
-        Status.Visibility = state.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        Keys.Children.Clear();
-        Keys.Children.Add(Status);
-        string summary = state;
+        BindingView.Children.Clear();
+        string summary = "";
+        if (binding.Unassigned)
+        {
+            summary = UnassignedLabel.Text;
+            BindingView.Children.Add(Unassigned);
+        }
+        else if (binding.Modified)
+        {
+            summary = binding.Chord != null ? "Custom" : $"Default used by {map[Action.DefaultChord]!.Name}";
+            Status.Text = summary;
+            BindingView.Children.Add(Status);
+        }
         if (binding.Chord is { } chord)
         {
-            summary = (state.Length == 0 ? "" : state + ", ") + ShortcutText.Chord(chord);
+            summary = (binding.Modified ? summary + ", " : "") + ShortcutText.Chord(chord);
             string key = chord.Key switch
             {
                 ShortcutKey.Left => "←", ShortcutKey.Up => "↑", ShortcutKey.Right => "→", ShortcutKey.Down => "↓",
@@ -78,7 +84,9 @@ public sealed partial class ShortcutRow : Button
                 var cap = (StackPanel)((DataTemplate)Resources["Keycap"]).LoadContent();
                 if (first) ((TextBlock)cap.FindName("Plus")).Visibility = Visibility.Collapsed;
                 ((TextBlock)cap.FindName("KeyName")).Text = name;
-                Keys.Children.Add(cap);
+                // WrapPanel.HorizontalSpacing also adds space after the last child.
+                if (BindingView.Children.Count > 0) cap.Margin = new Thickness(5, 0, 0, 0);
+                BindingView.Children.Add(cap);
                 first = false;
             }
         }
