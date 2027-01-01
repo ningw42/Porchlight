@@ -14,7 +14,7 @@ internal sealed partial class SurfaceController
             throw new InvalidOperationException("Terminal view operations require the UI thread.");
     }
 
-    private bool LiveTransport => sink is not null && inputMode != TerminalInputMode.Disabled
+    private bool LiveTransport => WritableSink is not null
         && surface.State.Phase == TerminalPhase.Live;
     private bool CanPaste => CanReceiveInput && LiveTransport;
     private bool CanType => EffectiveFocus && LiveTransport;

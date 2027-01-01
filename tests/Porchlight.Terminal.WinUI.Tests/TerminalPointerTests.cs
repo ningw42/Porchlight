@@ -206,6 +206,10 @@ public class TerminalPointerTests
         public TerminalInputMode InputMode => mode;
         public Action? OnReply { get; set; }
         public void SendProtocolReply(ReadOnlySpan<byte> bytes) => OnReply?.Invoke();
+        public Action? OnMeasure { get; set; }
+        public Action? OnResize { get; set; }
+        public void OnCellMeasured(TerminalCellSize size) => OnMeasure?.Invoke();
+        public void OnGridResized(TerminalGridSize size) => OnResize?.Invoke();
         public Action<bool>? OnFocus { get; set; }
         public List<string> FocusReports { get; } = [];
         public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report)
@@ -595,31 +599,20 @@ public class TerminalPointerTests
     }
 
     [TestMethod]
-    public unsafe void PointerFaultPublishesAndReleasesCaptureOutsideTheGate()
+    public void PointerFaultPublishesAndReleasesCaptureOutsideTheGate()
     {
-        SurfaceHandle? surface = null;
-        NativeMethods.Status Measure(SurfaceHandle handle, in Viewport viewport, out NativeMethods.LayoutResult result)
-        {
-            surface = handle;
-            return NativeMethods.SetViewport(handle, in viewport, out result);
-        }
-        using var view = new SurfaceController(action => action(), display, measureViewport: Measure, pointerPlatform: platform);
+        var writer = new NativeWriterFault();
+        using var view = new SurfaceController(action => action(), display, measureViewport: writer.Measure, pointerPlatform: platform);
         view.SetViewport(Panel);
         var sink = Reporting(view, "\x1b[?1000;1006h"u8);
         Assert.IsTrue(Press(view, new(2, 8)));
-        Assert.IsNotNull(surface);
         int faults = 0;
         view.Faulted += (_, _) =>
         {
             OnWorker(() => _ = view.State);
             faults++;
         };
-        // Observe a writer fault before its managed notification reaches the UI.
-        var flood = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
-        SurfaceHandle.WriteResult result;
-        fixed (byte* data = flood)
-            Assert.AreEqual(NativeMethods.Status.Faulted,
-                NativeMethods.Write(surface, data, (nuint)flood.Length, null, 0, &result, out _));
+        writer.OverflowReplies();
         Assert.IsFalse(view.PointerUpdated(new(1, new(2, 8)), isRelease: true));
         Assert.AreEqual(1, faults);
         Assert.IsFalse(captured);
@@ -687,6 +680,93 @@ public class TerminalPointerTests
         Assert.IsTrue(view.PointerUpdated(new(1, end), isRelease: true));
         Assert.AreEqual("hello", view.ReadSelectedText());
         Assert.IsEmpty(sink.Packets);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ClickThroughGainAndFocusLossPublishWriterFaultOutsideTheGate(bool loss)
+    {
+        var writer = new NativeWriterFault();
+        using var view = new SurfaceController(action => action(), display, writer.Measure, pointerPlatform: platform)
+            { IsWindowActive = true };
+        view.SetViewport(Panel);
+        var sink = Reporting(view, "\x1b[?1000;1004;1006h"u8);
+        view.HasFocus = loss;
+        int faults = 0;
+        view.Faulted += (_, _) =>
+        {
+            OnWorker(() => _ = view.State);
+            faults++;
+        };
+        writer.OverflowReplies();
+        if (loss) view.HasFocus = false;
+        else Assert.IsFalse(view.PointerPressed(new(1, new(2, 8), Left), () => view.HasFocus = true, () => Capture(view)));
+        Assert.AreEqual(1, faults);
+        Assert.IsEmpty(sink.Packets);
+        Assert.IsFalse(captured);
+    }
+
+    [TestMethod]
+    public void SynchronousStateChangeCannotSendPressBeforeFocusReport()
+    {
+        using var view = new SurfaceController(action => action(), display, pointerPlatform: platform)
+            { IsWindowActive = true };
+        view.SetViewport(Panel);
+        var sink = Reporting(view, "\x1b[?1000;1004;1006h"u8);
+        var order = new List<string>();
+        sink.OnFocus = gained => { if (gained) order.Add(sink.FocusReports.Single()); };
+        sink.OnPointer = () => order.Add(sink.Packets.Single());
+        view.StateChanged += (_, _) =>
+        {
+            if (!view.HasFocus || captured) return;
+            order.Add("state");
+            Assert.IsTrue(Press(view, new(2, 8)));
+        };
+        view.HasFocus = true;
+        CollectionAssert.AreEqual(new[] { "\x1b[I", "state", "\x1b[<0;1;1M" }, order);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ReentrantLayoutPressPublishesRemainingLayoutAndFocusFirst(bool duringResize)
+    {
+        using var view = new SurfaceController(action => action(), pointerPlatform: platform)
+            { IsHidden = true, IsWindowActive = true, HasFocus = true };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b, TerminalInputMode.Vt));
+        view.SetViewport(Panel);
+        sink.Binding.Write("\x1b[?1000;1004;1006h"u8);
+        var order = new List<string>();
+        sink.OnMeasure = () =>
+        {
+            order.Add("cell");
+            if (!duringResize) Assert.IsTrue(Press(view, new(2, 8)));
+        };
+        sink.OnResize = () =>
+        {
+            order.Add("grid");
+            if (duringResize) Assert.IsTrue(Press(view, new(2, 8)));
+        };
+        sink.OnFocus = gained => { if (gained) order.Add(sink.FocusReports.Single()); };
+        sink.OnPointer = () => order.Add(sink.Packets.Single());
+        view.IsHidden = false;
+        CollectionAssert.AreEqual(new[] { "cell", "grid", "\x1b[I", "\x1b[<0;1;1M" }, order);
+    }
+
+    [TestMethod]
+    public void RejectedOversizedWheelBurstLeavesActiveCaptureIntact()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        var point = new PointerPosition(2, 8);
+        Assert.IsTrue(Press(view, point));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            view.PointerWheel(new(1, point, Left), 513 * 120, horizontal: false));
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.IsFalse(captured);
+        CollectionAssert.AreEqual(new[] { "\x1b[<0;1;1M", "\x1b[<0;1;1m" }, sink.Packets);
     }
 
     private void StartDrag(SurfaceController view)

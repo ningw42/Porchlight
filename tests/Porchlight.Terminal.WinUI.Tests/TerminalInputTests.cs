@@ -872,32 +872,20 @@ public partial class TerminalInputTests
     [TestMethod]
     [DataRow(TerminalUserInputKind.Keyboard)]
     [DataRow(TerminalUserInputKind.Paste)]
-    public unsafe void InputBetweenNativeFaultAndWorkerNotificationRetiresWithoutThrowing(TerminalUserInputKind kind)
+    public void InputBetweenNativeFaultAndWorkerNotificationRetiresWithoutThrowing(TerminalUserInputKind kind)
     {
-        SurfaceHandle? surface = null;
-        NativeMethods.Status Measure(SurfaceHandle handle, in Viewport viewport, out NativeMethods.LayoutResult result)
-        {
-            surface = handle;
-            return NativeMethods.SetViewport(handle, in viewport, out result);
-        }
+        var writer = new NativeWriterFault();
         var ui = new Queue<Action>();
-        using var view = new SurfaceController(ui.Enqueue, measureViewport: Measure, keyboardLayout: layout)
+        using var view = new SurfaceController(ui.Enqueue, measureViewport: writer.Measure, keyboardLayout: layout)
         {
             HasFocus = true, IsWindowActive = true
         };
         var sink = view.Connect(TerminalStreamKind.Empty, (_, binding) => new Sink(binding));
         view.SetViewport(new(320, 200, 1, 1));
-        Assert.IsNotNull(surface);
         int faults = 0;
         view.Faulted += (_, _) => faults++;
 
-        // Stop at the exact point after the native writer has overflowed the
-        // reply queue but before SurfaceHandle.Check publishes the fault.
-        var flood = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
-        SurfaceHandle.WriteResult result;
-        fixed (byte* data = flood)
-            Assert.AreEqual(NativeMethods.Status.Faulted,
-                NativeMethods.Write(surface, data, (nuint)flood.Length, null, 0, &result, out _));
+        writer.OverflowReplies();
 
         if (kind == TerminalUserInputKind.Keyboard) view.KeyDown(new(VirtualKey.Enter, 0x1c));
         else Assert.IsFalse(view.TryPaste("text"));
