@@ -46,9 +46,7 @@ function Wait-For([string]$description, [scriptblock]$probe, [int]$seconds = 10)
         if ($result) { return $result }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($guardForeground) {
-        throw "Timed out waiting for $description. Phase: $((Find-Control 'Phase').Current.Name); first row: $((Find-Control 'FirstRow').Current.Name); $((Find-Control 'Traffic').Current.Name); $((Find-Control 'FocusTraffic').Current.Name); $((Find-Control 'Progress').Current.Name)"
-    }
+    # A failing privacy check must not copy unexpected terminal or notice text into logs.
     throw "Timed out waiting for $description"
 }
 
@@ -112,7 +110,7 @@ function Assert-Specimen([int]$run, [string]$previousGrid = '') {
     }
     foreach ($id in $expected.Keys) {
         $value = (Find-Control $id).Current.Name
-        if ($value -cne $expected[$id]) { throw "$id`: expected '$($expected[$id])', got '$value'" }
+        if ($value -cne $expected[$id]) { throw "$id did not match the initial specimen." }
     }
     Write-Host "Run $run`: grid $($layout.Grid), cell $($layout.CellWidth) × $($layout.CellHeight) px, cursor $($expected.CursorPosition), $($expected.RowPreview), $($expected.ProtocolReplies)"
     return $layout
@@ -259,6 +257,71 @@ function Assert-SelectionSample {
             (Find-Control 'FirstRow').Current.Name -clike ('{0:D4}  alpha*' -f ($offset - 1)) -and (Get-PresentedRevision)
     }
     Write-Host 'Read-only selection specimen, wrapped word, selection controls and committed scroll range passed.'
+}
+
+function Assert-PrivateDiagnostics {
+    # These fixtures never ask the OS to copy or open anything. Check unnamed
+    # notices as well as counters, row previews and action statuses.
+    if ((Find-Control 'CopyStatus').Current.Name -or (Find-Control 'LinkStatus').Current.Name) {
+        throw 'Unexpected clipboard or link outcome.'
+    }
+    $textControls = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text)
+    foreach ($element in $root.FindAll('Descendants', $textControls)) {
+        $name = $element.Current.Name
+        if ($name -cne 'Porchlight Terminal Playground' -and
+            $name -match 'Porchlight|UG9yY2hsaWdodCBPU0MgNTI=|\[201~|https?://|file:/|sample\.txt') {
+            throw 'A clipboard sample or link target appeared in Playground diagnostics.'
+        }
+    }
+}
+
+function Assert-ClipboardAndLinks {
+    Invoke-Button 'Osc8Sample'
+    $null = Wait-For 'presented OSC 8 label and plain-text control' {
+        (Find-Control 'FirstRow').Current.Name -ceq 'Example site  Ctrl+click to open' -and
+            (Find-Control 'RowPreview').Current.Name -ceq 'Plain text: example.org' -and (Get-PresentedRevision)
+    }
+    foreach ($id in 'PasteSample', 'UnsafePasteSample') {
+        $button = Find-Control $id
+        if (!$button -or $button.Current.IsEnabled) { throw "Expected disabled $id on read-only links." }
+    }
+    Assert-PrivateDiagnostics
+
+    # Exercise the two independent opt-ins only on inert, read-only output.
+    # Restore both before opening a writable specimen. Never send w or c.
+    function Get-Switch([string]$id) {
+        $control = Find-Control $id
+        if ($control.Current.ProcessId -ne $app.Id -or !$control.Current.IsEnabled -or $control.Current.IsOffscreen) {
+            throw "Missing or unavailable Playground switch: $id"
+        }
+        $control.GetCurrentPattern([TogglePattern]::Pattern)
+    }
+    $copy = Get-Switch 'CopyOnSelection'
+    $osc = Get-Switch 'AllowOsc52'
+    if ($copy.Current.ToggleState -ne 'Off' -or $osc.Current.ToggleState -ne 'Off') {
+        throw 'Clipboard options must default to off.'
+    }
+    function Toggle-Option($option, [ToggleState]$copyState, [ToggleState]$oscState) {
+        Assert-ActiveWindow
+        $option.Toggle()
+        $null = Wait-For "copy on selection $copyState, OSC 52 $oscState" {
+            $copy.Current.ToggleState -eq $copyState -and $osc.Current.ToggleState -eq $oscState
+        }
+        Assert-PrivateDiagnostics
+    }
+    Toggle-Option $copy On Off
+    Toggle-Option $osc On On
+    Toggle-Option $copy Off On
+    Toggle-Option $osc Off Off
+
+    Invoke-Button 'Osc52Sample'
+    $null = Wait-For 'presented OSC 52 instructions with writable input and no traffic' {
+        (Find-Control 'FirstRow').Current.Name -ceq 'OSC 52: press w to write the clipboard or c to clear it.' -and
+            (Find-Control 'PasteSample').Current.IsEnabled -and (Find-Control 'UnsafePasteSample').Current.IsEnabled -and
+            (Find-Control 'Traffic').Current.Name -ceq 'Keyboard 0 · Paste 0 · Replies 0' -and (Get-PresentedRevision)
+    }
+    Assert-PrivateDiagnostics
+    Write-Host 'OSC 8 and OSC 52 specimens and independent default-off clipboard options passed.'
 }
 
 function Assert-KittyFrame([Collections.Generic.List[int]]$markerInk, [string]$step, [int]$rgb) {
@@ -526,13 +589,20 @@ function Wait-Probe([string]$marker, [string]$traffic = '') {
         (Find-Control 'FirstRow').Current.Name -ceq $marker -and
             (!$traffic -or (Find-Control 'Traffic').Current.Name -ceq $traffic)
     }
-    Write-Verbose "Probe: $marker · $((Find-Control 'Traffic').Current.Name) · $((Find-Control 'FocusTraffic').Current.Name)"
+    Write-Verbose "Probe: $marker"
+}
+
+function Get-ProbeGrid {
+    # Probe descriptions are logged, including on timeout.
+    $grid = (Find-Control 'GridSize').Current.Name
+    if ($grid -notmatch '^[1-9][0-9]* × [1-9][0-9]*$') { throw 'Invalid Playground grid size.' }
+    $grid
 }
 
 function Start-Probe([switch]$Descendant) {
     Invoke-Button 'StartProbe'
     $null = Wait-For 'probe startup' { (Find-Control 'FirstRow').Current.Name -like 'READY *' }
-    $grid = (Find-Control 'GridSize').Current.Name
+    $grid = Get-ProbeGrid
     # Packaged OpenConsole requests primary device attributes (ESC[?62;22c) on startup.
     Wait-Probe "READY $($grid.Replace(' × ', 'x'))" 'Keyboard 0 · Paste 0 · Replies 9'
     if (Find-Control 'InspectSelection') { throw 'Selection inspection exposed on a live ConPTY view.' }
@@ -584,7 +654,8 @@ function Test-IdlePointerDiagnostics {
 function Assert-MouseDiagnostics {
     # Inspect the fixtures and observer only. Routing and real wheel bubbling are attended.
     Invoke-Button 'MouseSample'
-    Wait-Probe 'SGR 1002 + 1006' 'Keyboard 0 · Paste 0 · Replies 0'
+    Wait-Probe 'SGR 1002 + 1006  Example site' 'Keyboard 0 · Paste 0 · Replies 0'
+    Assert-PrivateDiagnostics
     $null = Wait-For 'mouse specimen at the live bottom with idle pointer diagnostics' {
         (Find-Control 'ScreenModes').Current.Name -like 'Primary*MouseTracking*' -and
             (Find-Control 'ScrollInfo').Current.Name -match '^Scroll ([1-9]\d*) / \1 ' -and
@@ -621,7 +692,7 @@ function Assert-KeyboardProbe {
         Wait-Probe "$mode READY"
         $modes = (Find-Control 'ScreenModes').Current.Name
         $flags = if ($mode -eq 'WIN32') { 0 } else { 10 }
-        if ($modes -notlike "*Win32Input*Kitty $flags ·*") { throw "Unexpected $mode modes: $modes" }
+        if ($modes -notlike "*Win32Input*Kitty $flags ·*") { throw "Unexpected $mode input modes." }
         Send-ProbeKey K 0x100 0x00250001
         Wait-Probe "$mode PRESS"
         if ($mode -eq 'WIN32') {
@@ -629,7 +700,7 @@ function Assert-KeyboardProbe {
             $initial = (Find-Control 'FocusTraffic').Current.Name
             if ($initial -eq 'Focus 0') { $count = 0 }
             elseif ($initial -eq 'Focus 3' -and $modes -like '*FocusReporting*') { $count = 3 }
-            else { throw "Unexpected initial focus traffic: $initial ($modes)" }
+            else { throw 'Unexpected initial focus traffic.' }
         }
         Send-ProbeKey K 0x100 0x40250001 # previous-state bit: repeat
         Wait-Probe "$mode REPEAT"
@@ -639,9 +710,9 @@ function Assert-KeyboardProbe {
     # focus markers likewise require exact CSI O / CSI I at console stdin.
     Wait-Probe 'FOCUS READY'
     $traffic = (Find-Control 'Traffic').Current.Name
-    if ($traffic -notmatch '^Keyboard [1-9]\d* · Paste 0 · Replies 9$') { throw "Unexpected traffic: $traffic" }
+    if ($traffic -notmatch '^Keyboard [1-9]\d* · Paste 0 · Replies 9$') { throw 'Unexpected keyboard probe traffic.' }
     $focus = (Find-Control 'FocusTraffic').Current.Name
-    if ($focus -ne "Focus $count") { throw "Focus changed during keyboard probe: expected Focus $count, got $focus" }
+    if ($focus -ne "Focus $count") { throw "Focus changed during keyboard probe: expected Focus $count." }
     foreach ($step in @(@('ToggleHidden', 'HIDDEN', 'VISIBLE'), @('ToggleCover', 'COVERED', 'FOCUS DONE'))) {
         Invoke-Button $step[0]
         Wait-Probe $step[1] $traffic
@@ -663,10 +734,19 @@ function Assert-KeyboardProbe {
 }
 
 function Invoke-UnsafePaste([string]$action) {
+    $before = (Find-Control 'Traffic').Current.Name
+    $warning = [PropertyCondition]::new([AutomationElement]::NameProperty, 'This paste could run commands.')
     Invoke-Button 'UnsafePasteSample'
-    $null = Wait-For 'both paste decisions' { (Find-Control 'PasteAnyway') -and (Find-Control 'DismissPaste') }
+    $null = Wait-For 'generic paste warning and both choices' {
+        $root.FindFirst('Descendants', $warning) -and (Find-Control 'PasteAnyway').Current.IsEnabled -and
+            (Find-Control 'DismissPaste').Current.IsEnabled
+    }
+    Assert-PrivateDiagnostics
+    if ((Find-Control 'Traffic').Current.Name -cne $before) { throw 'Input changed before a paste decision.' }
     Invoke-Button $action
-    $null = Wait-For 'paste notice to close' { !(Find-Control 'PasteAnyway') -and !(Find-Control 'DismissPaste') }
+    $null = Wait-For 'paste notice to close' {
+        !$root.FindFirst('Descendants', $warning) -and !(Find-Control 'PasteAnyway') -and !(Find-Control 'DismissPaste')
+    }
 }
 
 function Assert-LocalShell {
@@ -678,13 +758,17 @@ function Assert-LocalShell {
     Send-ProbeKey K 0x101 0xC0250001L # WM_KEYUP after the character reached ConPTY
     Invoke-UnsafePaste 'DismissPaste'
     Wait-Probe 'KEY k' 'Keyboard 1 · Paste 0 · Replies 14'
+    Assert-PrivateDiagnostics
     Invoke-Button 'PasteSample'
     Wait-Probe 'PASTE plain' 'Keyboard 1 · Paste 10 · Replies 14'
+    Assert-PrivateDiagnostics
     Invoke-Button 'PasteSample'
     Wait-Probe 'PASTE bracketed' 'Keyboard 1 · Paste 32 · Replies 14'
+    Assert-PrivateDiagnostics
     Invoke-UnsafePaste 'PasteAnyway'
     Wait-Probe 'PASTE approved' 'Keyboard 1 · Paste 40 · Replies 14'
-    $grid = (Find-Control 'GridSize').Current.Name
+    Assert-PrivateDiagnostics
+    $grid = Get-ProbeGrid
     $history = (Find-Control 'ScrollInfo').Current.Name
     $cursor = (Find-Control 'CursorPosition').Current.Name
     Send-ProbeKey a
@@ -694,7 +778,7 @@ function Assert-LocalShell {
     }
     Resize-PlaygroundWindow 90 0
     $larger = Wait-For 'ConPTY resize' {
-        $size = (Find-Control 'GridSize').Current.Name
+        $size = Get-ProbeGrid
         if ($size -ne $grid -and (Find-Control 'Progress').Current.Name -like "ConPTY $size · *") { $size }
     }
     Send-ProbeKey r
@@ -709,7 +793,7 @@ function Assert-LocalShell {
     # OpenConsole may resynchronize its cursor on resize. The encoded CPR length depends on the grid.
     $traffic = (Find-Control 'Traffic').Current.Name
     if ($traffic -notmatch '^Keyboard 4 · Paste 40 · Replies (\d+)$' -or [int]$Matches[1] -lt 14) {
-        throw "Unexpected traffic after resize: $traffic"
+        throw 'Unexpected traffic after resize.'
     }
     Send-ProbeKey q
     Wait-Probe 'DONE' ($traffic -replace '^Keyboard 4', 'Keyboard 5')
@@ -717,6 +801,7 @@ function Assert-LocalShell {
         (Find-Control 'Phase').Current.Name -eq 'Ended' -and (Find-Control 'Progress').Current.Name -eq 'Exited 23'
     }
     if (Find-Control 'InspectSelection') { throw 'Selection inspection exposed on an exited ConPTY view.' }
+    Assert-PrivateDiagnostics
     Assert-Reaped $processes
     Invoke-Button 'ScrollTop'
     Wait-Probe '0001 history'
@@ -793,6 +878,7 @@ try {
     Assert-Unicode
     Assert-Kitty
     Assert-SelectionSample
+    Assert-ClipboardAndLinks
     Assert-LocalShell
     Assert-KeyboardProbe
     Assert-MouseDiagnostics

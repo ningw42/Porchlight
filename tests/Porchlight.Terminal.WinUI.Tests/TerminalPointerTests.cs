@@ -435,7 +435,7 @@ public partial class TerminalPointerTests
         using var view = Create();
         var sample = OpenMouseSpecimen(view);
         Draw();
-        Assert.AreEqual("SGR 1002 + 1006", view.ReadViewportRow(0));
+        Assert.AreEqual("SGR 1002 + 1006  Example site", view.ReadViewportRow(0));
         Assert.IsTrue(view.State.InputModes.HasFlag(TerminalInputModes.MouseTracking));
         Assert.AreEqual(0, sample.ReplyBytes);
         Click(view, new(2, 8));
