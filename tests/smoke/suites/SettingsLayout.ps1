@@ -552,8 +552,9 @@ Invoke-SmokeFixture -BeforeConnect {
     }
     $middle = (FindId TerminalCategory $settings).Current.BoundingRectangle.Top
     if ((FindId AppearanceCategory $settings).Current.BoundingRectangle.Top -ge $middle -or
-        (FindId NotificationsCategory $settings).Current.BoundingRectangle.Top -le $middle) {
-        throw 'Expected Appearance, Terminal, Notifications in order'
+        (FindId NotificationsCategory $settings).Current.BoundingRectangle.Top -le $middle -or
+        (FindId ShortcutsCategory $settings).Current.BoundingRectangle.Top -le (FindId NotificationsCategory $settings).Current.BoundingRectangle.Top) {
+        throw 'Expected Appearance, Terminal, Notifications, Shortcuts in order'
     }
     SelectSettingsPage $settings Notifications
     CheckNotificationsLayout $settings

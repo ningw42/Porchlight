@@ -14,30 +14,11 @@ public static class ShortcutInput {
         [FieldOffset(0)] public uint Type;
         [FieldOffset(8)] public ushort Key;
         [FieldOffset(12)] public uint Flags;
-        [FieldOffset(8)] public int X;
-        [FieldOffset(12)] public int Y;
-        [FieldOffset(20)] public uint MouseFlags;
     }
     [DllImport("user32")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32", SetLastError=true)] static extern uint SendInput(uint count, Input[] batch, int size);
-
-    [DllImport("user32")] static extern int GetSystemMetrics(int metric);
-    [DllImport("user32")] static extern IntPtr WindowFromPoint(System.Drawing.Point point);
-    [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, int flags);
-    [DllImport("user32")] public static extern bool GetCursorPos(out System.Drawing.Point point);
-
-    public static void Move(IntPtr hwnd, uint pid, System.Drawing.Point point, bool restore) {
-        if (!restore && GetAncestor(WindowFromPoint(point), 2) != hwnd)
-            throw new InvalidOperationException("Hover point is not on the fixture.");
-        var move = new Input {
-            X = (int)((point.X - GetSystemMetrics(76) + 0.5) * 65536 / GetSystemMetrics(78)),
-            Y = (int)((point.Y - GetSystemMetrics(77) + 0.5) * 65536 / GetSystemMetrics(79)),
-            MouseFlags = 0xC001 // ABSOLUTE | VIRTUALDESK | MOVE
-        };
-        Send(hwnd, pid, new[] { move });
-    }
 
     public static void Press(IntPtr hwnd, uint pid, ushort[] chord, int downs) {
         var batch = new List<Input>();
@@ -126,12 +107,8 @@ Invoke-SmokeFixture -Instant -Test {
     CheckTyping # Fence the whole burst before testing the final selection.
     CheckMode SpacesMode
 
-    $old = [Drawing.Point]::Empty
-    if (![ShortcutInput]::GetCursorPos([ref]$old)) { throw 'Cursor position unavailable' }
-    $bounds = (FindId SidebarToggle).Current.BoundingRectangle
-    $point = [Drawing.Point]::new($bounds.Left + $bounds.Width / 2, $bounds.Top + $bounds.Height / 2)
-    [ShortcutInput]::Move($hwnd, $viewer.Id, $point, $false)
-    try {
+    if ($CheckShortcutHover) {
+        WaitForHover (FindId SidebarToggle).Current.BoundingRectangle 'the sidebar toggle'
         $tooltip = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ToolTip)
         [void](WaitFor 'live hover tooltip' { $root.FindFirst('Descendants', $tooltip) })
         Press $switchModeChord
@@ -139,8 +116,6 @@ Invoke-SmokeFixture -Instant -Test {
         CheckTyping
         Press $switchModeChord
         CheckMode SpacesMode
-    } finally {
-        [ShortcutInput]::Move($hwnd, $viewer.Id, $old, $true)
     }
 
     Press $visibilityChord -downs 2
@@ -204,9 +179,153 @@ Invoke-SmokeFixture -Test {
     if (!$button.Current.HasKeyboardFocus) { throw 'Shortcut moved keyboard focus' }
 }
 
+function EditSidebarMode {
+    $search.SetValue('switch sidebar')
+    [void](WaitFor 'filtered sidebar action' { (FindId Shortcut_switch_sidebar_mode $settings) -and !(FindId Shortcut_create_tab $settings) })
+    ClickShortcut $settings Shortcut_switch_sidebar_mode
+    WaitShortcutFocus $settings RecorderField
+}
+function RecordSidebarMode {
+    EditSidebarMode
+    Press $replacement -downs 3 -window $settings
+    [void](WaitFor 'free chord preview' {
+        (FindId RecorderField $settings).Current.Name -ceq 'Ctrl+Shift+E' -and (FindId SetShortcut $settings).Current.IsEnabled
+    })
+    Press 0x0D -window $settings
+    WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+    [void](WaitFor 'custom binding applied' {
+        (FindId Shortcut_switch_sidebar_mode $settings).Current.Name -ceq 'Switch sidebar mode, Custom, Ctrl+Shift+E'
+    })
+}
+function ReturnToTerminal {
+    ActivateFixtureWindow
+    FocusFixturePane t74
+    if (!(FindSettings)) { throw 'Settings closed while returning to the main window' }
+}
+
 $Startup = 'Default'
 $path = Join-Path ([IO.Path]::GetTempPath()) "porchlight-shortcuts-$([guid]::NewGuid()).toml"
 try {
+    $binding = 'live editor'
+    $replacement = $ctrlShift + [ConsoleKey]::E
+    Invoke-SmokeFixture -Instant -SettingsPath $path -Test {
+        $settings = OpenSettings
+        SelectSettingsPage $settings Shortcuts
+        Press 0xA2,0x46 -window $settings # Ctrl+F from the category
+        WaitShortcutFocus $settings ShortcutSearch
+        $search = (FindId ShortcutSearch $settings).GetCurrentPattern([ValuePattern]::Pattern)
+        $search.SetValue('New tab')
+        [void](WaitFor 'owner filtered out' { !(FindId Shortcut_next_tab $settings) })
+        Press 0x0D -window $settings
+        WaitShortcutFocus $settings RecorderField
+        Press $nextTabChord -window $settings
+        [void](WaitFor 'occupied chord cannot be committed' {
+            (FindId Feedback $settings).Current.Name -ceq 'Already used by' -and
+                (FindId OwnerLink $settings).Current.Name -ceq 'Next tab' -and !(FindId SetShortcut $settings).Current.IsEnabled
+        })
+        Press 0x0D -window $settings
+        ClickShortcut $settings OwnerLink
+        WaitShortcutFocus $settings Shortcut_next_tab
+        if ($search.Current.Value -or !(TabsMatch $localWork.Values $localWork.t74)) { throw 'Conflict link lost its target or ran Next tab' }
+        EditSidebarMode
+        foreach ($modifier in @(,0xA2) + (,$ctrlShift)) {
+            foreach ($key in 0x43,0x56) {
+                Press (@($modifier) + $key) -window $settings
+                $warning = if ($key -eq 0x43) { '*copy*' } else { '*paste*' }
+                [void](WaitFor 'nonblocking terminal warning' {
+                    (FindId Feedback $settings).Current.Name -like $warning -and (FindId SetShortcut $settings).Current.IsEnabled
+                })
+            }
+        }
+        Press 0xA0,0x09 -window $settings # Restore the draft before reverse tab navigation.
+        WaitShortcutFocus $settings SetShortcut
+        (FindId RecorderField $settings).SetFocus()
+        WaitShortcutFocus $settings RecorderField
+        Press $switchModeChord -window $settings
+        [void](WaitFor 'current binding cannot be set' {
+            (FindId Feedback $settings).Current.Name -like '*current shortcut*' -and !(FindId SetShortcut $settings).Current.IsEnabled
+        })
+        Press 0x1B -window $settings
+        WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+        if (Test-Path -LiteralPath $path) { throw 'Capture wrote settings before a commit' }
+        CheckMode SpacesMode
+        EditSidebarMode
+        Press $replacement -window $settings
+        [void](WaitFor 'free candidate before cancellation' { (FindId SetShortcut $settings).Current.IsEnabled })
+        Press 0x1B -window $settings
+        WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+        ReturnToTerminal
+        ExpectInput $replacement 5
+        CheckMode SpacesMode
+        $settings = OpenSettings
+        RecordSidebarMode
+        ReturnToTerminal
+        Press $replacement -downs 4
+        CheckTyping
+        CheckMode AgentsMode
+        ExpectInput $switchModeChord 19
+        CheckMode AgentsMode
+
+        $settings = OpenSettings
+        EditSidebarMode
+        ClickShortcut $settings Unassign
+        WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+        ReturnToTerminal
+        ExpectInput $replacement 5
+        CheckMode AgentsMode
+        $settings = OpenSettings
+        EditSidebarMode
+        ClickShortcut $settings RestoreDefault
+        WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+        ReturnToTerminal
+        Press $switchModeChord
+        CheckTyping
+        CheckMode SpacesMode
+
+        $settings = OpenSettings
+        RecordSidebarMode
+        $search.SetValue('Close current tab')
+        [void](WaitFor 'close action visible' { FindId Shortcut_close_current_tab $settings })
+        ClickShortcut $settings Shortcut_close_current_tab
+        WaitShortcutFocus $settings RecorderField
+        ClickShortcut $settings Unassign
+        WaitShortcutFocus $settings Shortcut_close_current_tab
+    }
+    Invoke-SmokeFixture -Instant -SettingsPath $path -Test {
+        Press $replacement -downs 2
+        CheckMode AgentsMode
+        CheckTyping
+        ExpectInput $switchModeChord 19
+        ExpectInput ($ctrlShift + [ConsoleKey]::W) 23
+        $settings = OpenSettings
+        SelectSettingsPage $settings Shortcuts
+        [void](WaitFor 'same two changes after restart' {
+            (FindId Modified $settings).Current.Name -ceq 'Modified, 2' -and
+                (FindId Shortcut_switch_sidebar_mode $settings).Current.Name -ceq 'Switch sidebar mode, Custom, Ctrl+Shift+E' -and
+                (FindId Shortcut_close_current_tab $settings).Current.Name -ceq 'Close current tab, Unassigned'
+        })
+        (FindId Modified $settings).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+        [void](WaitFor 'reset under Modified' { !(FindId Shortcut_create_tab $settings) })
+        ClickShortcut $settings ResetShortcuts
+        WaitShortcutFocus $settings CloseButton
+        Press 0x1B -window $settings
+        WaitShortcutFocus $settings ResetShortcuts
+        ReturnToTerminal
+        Press $replacement
+        CheckMode SpacesMode
+        $settings = OpenSettings
+        ClickShortcut $settings ResetShortcuts
+        WaitShortcutFocus $settings CloseButton
+        ClickShortcut $settings PrimaryButton
+        WaitShortcutFocus $settings ShortcutSearch
+        if ((FindId Modified $settings).Current.Name -cne 'Modified, 0') { throw 'Expected all shortcuts restored' }
+        ReturnToTerminal
+        ExpectInput $replacement 5
+        Press $switchModeChord -downs 2
+        CheckMode AgentsMode
+        CheckTyping
+    }
+
     $bindings = [ordered]@{
         'Ctrl+Shift+T' = $newTabChord
         'Ctrl+Tab' = 0xA2,0x09

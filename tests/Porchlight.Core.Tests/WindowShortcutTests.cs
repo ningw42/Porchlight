@@ -83,10 +83,23 @@ public class WindowShortcutTests
     }
 
     [TestMethod]
+    public void ReleasingExtraModifiersCanLeaveAltGrButNotAnApplicationPreview()
+    {
+        const RawKeyModifiers altGr = RawKeyModifiers.LeftControl | RawKeyModifiers.RightAlt;
+        Assert.IsNull(altGr.Normalize());
+        Assert.IsNull((altGr | RawKeyModifiers.Shift).Normalize());
+        Assert.AreEqual(KeyModifiers.Ctrl | KeyModifiers.Alt, (altGr | RawKeyModifiers.RightControl).Normalize());
+        Assert.AreEqual(KeyModifiers.Ctrl | KeyModifiers.Shift | KeyModifiers.Win,
+            (RawKeyModifiers.RightControl | RawKeyModifiers.Shift | RawKeyModifiers.Win).Normalize());
+        Assert.AreEqual(KeyModifiers.None, RawKeyModifiers.None.Normalize());
+    }
+
+    [TestMethod]
     public void AltGrIsNotAnApplicationShortcutButRealControlAltIs()
     {
         var catalog = new ShortcutAction.Catalog();
-        catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), RepeatPolicy.AllowRepeat,
+        catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), ShortcutGroup.Window, "Alternate", "Alternate binding.",
+            RepeatPolicy.AllowRepeat,
             static operations => operations.ToggleSidebarMode());
         var ui = new RecordingWindowUI { TerminalFocused = false };
         var shortcuts = new WindowShortcuts(ui.CreateOperations(), ShortcutMap.Resolve(new(catalog.All)));
@@ -99,6 +112,37 @@ public class WindowShortcutTests
     }
 
     [TestMethod]
+    public async Task RecordedChordRoutesOnlyInTheEditedWindowUntilUnassignedOrRestored()
+    {
+        var settings = new SettingsCoordinator(await SettingsStore.OpenAsync(null), LaunchAppearanceOverrides.None);
+        var (ui, keys) = WithDefaultBindings();
+        var (_, other) = WithDefaultBindings();
+        var press = new KeyGesture('E', RawKeyModifiers.RightControl | RawKeyModifiers.LeftAlt, false);
+        Assert.AreEqual(ShortcutCapture.Chord, press.Capture(out var chord));
+        Assert.AreEqual(KeyChord.Parse("Ctrl+Alt+E"), chord);
+        Assert.IsEmpty(ui.Events);
+        settings.SetShortcut(ShortcutActions.SwitchSidebarMode, chord);
+        keys.ApplyBindings(settings.Shortcuts);
+        Assert.AreEqual(KeyDisposition.PassThrough, keys.HandleKey(SwitchMode));
+        keys.AssertPressAndRepeatConsumed(press);
+        Assert.AreEqual(SidebarMode.Agents, ui.CurrentSidebarMode);
+        Assert.AreEqual(KeyDisposition.PassThrough, other.HandleKey(press));
+        Assert.AreEqual(KeyDisposition.Consumed, other.HandleKey(SwitchMode));
+
+        var altGr = press with { Modifiers = RawKeyModifiers.LeftControl | RawKeyModifiers.RightAlt };
+        Assert.AreEqual(ShortcutCapture.Ignore, altGr.Capture(out _));
+        Assert.AreEqual(KeyDisposition.PassThrough, keys.HandleKey(altGr));
+        Assert.AreEqual(ShortcutCapture.Ignore, (press with { IsRepeat = true }).Capture(out _));
+        settings.UnbindShortcut(ShortcutActions.SwitchSidebarMode);
+        keys.ApplyBindings(settings.Shortcuts);
+        Assert.AreEqual(KeyDisposition.PassThrough, keys.HandleKey(press));
+        settings.ResetShortcut(ShortcutActions.SwitchSidebarMode);
+        keys.ApplyBindings(settings.Shortcuts);
+        keys.AssertPressAndRepeatConsumed(SwitchMode);
+        Assert.AreEqual(SidebarMode.Spaces, ui.CurrentSidebarMode);
+    }
+
+    [TestMethod]
     public void OnlyTheInitialPressFiresAndOnlyMatchedRepeatsAreSwallowed()
     {
         var (ui, shortcuts) = WithDefaultBindings();
@@ -106,6 +150,30 @@ public class WindowShortcutTests
         shortcuts.AssertPressAndRepeatConsumed(rightControl);
         Assert.AreEqual(KeyDisposition.PassThrough, shortcuts.HandleKey(rightControl with { VirtualKey = 'E', IsRepeat = true }));
         CollectionAssert.AreEqual(new[] { "capture", "Agents", "restore" }, ui.Events);
+    }
+
+    [TestMethod]
+    [DataRow(0xE5, RawKeyModifiers.LeftControl, ShortcutCapture.Ignore)]
+    [DataRow(0x11, RawKeyModifiers.LeftControl, ShortcutCapture.Modifier)]
+    [DataRow(0xFF, RawKeyModifiers.LeftControl, ShortcutCapture.Unsupported)]
+    [DataRow(0x53, RawKeyModifiers.Shift, ShortcutCapture.NeedsModifier)]
+    [DataRow(0x87, RawKeyModifiers.None, ShortcutCapture.Chord)]
+    [DataRow(0x09, RawKeyModifiers.RightControl, ShortcutCapture.Chord)]
+    [DataRow(0x0D, RawKeyModifiers.LeftAlt, ShortcutCapture.Chord)]
+    [DataRow(0x1B, RawKeyModifiers.Win, ShortcutCapture.Chord)]
+    public async Task OnlyCompleteCandidatesCanBecomeRoutable(int key, RawKeyModifiers raw, ShortcutCapture expected)
+    {
+        var press = new KeyGesture((ushort)key, raw, false);
+        Assert.AreEqual(expected, press.Capture(out var chord));
+        var (ui, keys) = WithDefaultBindings();
+        Assert.AreEqual(KeyDisposition.PassThrough, keys.HandleKey(press));
+        Assert.IsEmpty(ui.Events);
+        if (expected != ShortcutCapture.Chord) return;
+        var settings = new SettingsCoordinator(await SettingsStore.OpenAsync(null), LaunchAppearanceOverrides.None);
+        settings.SetShortcut(ShortcutActions.ToggleSidebar, chord);
+        keys.ApplyBindings(settings.Shortcuts);
+        keys.AssertPressAndRepeatConsumed(press);
+        Assert.IsFalse(ui.IsSidebarOpen);
     }
 
     [TestMethod]

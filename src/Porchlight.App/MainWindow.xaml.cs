@@ -23,6 +23,7 @@ public sealed partial class MainWindow : Window, WindowUI
     readonly AppTheme appTheme = new();
     LaunchOptions options = new();
     SettingsCoordinator? settingsCoordinator;
+    internal ShortcutPreferences ShortcutPreferences { get; private set; } = null!;
     internal NotificationPreferences NotificationPreferences { get; private set; } = null!;
     internal AppearancePreferences AppearancePreferences { get; private set; } = null!;
     SettingsWindow? settingsWindow;
@@ -158,7 +159,7 @@ public sealed partial class MainWindow : Window, WindowUI
         AppearancePreferences = new(coordinator, SyncTerminalOptions);
         SyncTerminalOptions(coordinator);
         settingsCoordinator = coordinator;
-        shortcuts.ApplyBindings(coordinator.Shortcuts);
+        ShortcutPreferences = new(coordinator, shortcuts);
         Controls();
         return store;
     }

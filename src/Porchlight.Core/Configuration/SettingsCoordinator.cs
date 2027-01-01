@@ -101,14 +101,13 @@ public sealed class SettingsCoordinator
             if (chord == default) throw new ArgumentException("Invalid shortcut chord.", nameof(chord));
             if (ShortcutMap.Resolve(s)[chord] is { } owner && owner != action)
                 throw new InvalidOperationException($"{chord} is already bound to {owner.Id}.");
-            return s.Bind(action, chord);
+            return chord == action.DefaultChord ? s.Reset(action) : s.Bind(action, chord);
         });
 
     public void UnbindShortcut(ShortcutAction action) =>
         store.Edit(ShortcutSettings.Section, s => s.Bind(action, null));
 
-    public void ResetShortcut(ShortcutAction action) =>
-        store.Edit(ShortcutSettings.Section, s => s.Reset(action));
+    public void ResetShortcut(ShortcutAction action) => SetShortcut(action, action.DefaultChord);
 
     public void ResetAllShortcuts() => store.Edit(ShortcutSettings.Section, _ => ShortcutSettings.Defaults);
 

@@ -4,11 +4,13 @@ GetCurrentPackageFullName
 GetCurrentThreadId
 GetCursorPos
 GetDpiForMonitor
+GetKeyboardLayout
 GetKeyState
 GetSystemMetricsForDpi
 GetWindowLongW
 IsChild
 IsZoomed
+MapVirtualKeyW
 MonitorFromRect
 MSG
 NCCALCSIZE_PARAMS
@@ -26,6 +28,8 @@ SetWindowsHookExW
 SetWindowSubclass
 VIRTUAL_KEY
 WINDOW_STYLE
+WM_ACTIVATE
+WM_INPUTLANGCHANGE
 WM_KEYDOWN
 WM_NCCALCSIZE
 WM_NCDESTROY

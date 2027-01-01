@@ -114,7 +114,11 @@ These shortcuts work in the current main window, even with a terminal focused. E
 
 Space navigation crosses machines. A new space goes on the selected machine, even if the focused session runs elsewhere. Switching sidebar mode leaves a collapsed sidebar closed.
 
-To rebind or disable a shortcut, edit only the entries you want to change in [settings.toml](#terminal-appearance-and-settings) and restart Porchlight. Write `Ctrl+,` as `Ctrl+OemComma` in TOML.
+Open **Settings → Shortcuts** to search actions by name, group or description. Select a row, press a combination, then choose **Set shortcut** or press Enter. Changes apply to the main window immediately, even with Settings open, and save automatically. Use **Unassign** to release a shortcut, **Restore default** to put it back, or **Reset all shortcuts** below the list to restore the entire catalog.
+
+**Modified** counts every action that differs from its default, including defaults used by another action. Follow the owner link to free an occupied shortcut first. Binding copy or paste can prevent the terminal from receiving it, and Windows may intercept some combinations.
+
+For **manual file edits**, close Porchlight, edit just the entries you want in [settings.toml](#terminal-appearance-and-settings), then restart. Write `Ctrl+,` as `Ctrl+OemComma` in TOML.
 
 ```toml
 [shortcuts]
