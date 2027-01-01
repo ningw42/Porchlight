@@ -14,7 +14,11 @@
       </StackPanel>
     </DataTemplate>
   </Page.Resources>
-  <Grid x:Name="Layout" MaxWidth="840" Padding="24,24,24,0" RowDefinitions="Auto,Auto,*" RowSpacing="11" PreviewKeyDown="NavigateResults">
+  <Grid x:Name="Layout" MaxWidth="840" Padding="24,24,0,0" RowDefinitions="Auto,Auto,*" RowSpacing="11" PreviewKeyDown="NavigateResults">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition x:Name="ScrollbarGutter" Width="24" />
+    </Grid.ColumnDefinitions>
     <VisualStateManager.VisualStateGroups>
       <VisualStateGroup>
         <VisualState x:Name="Wide">
@@ -38,7 +42,9 @@
         <VisualState x:Name="CompactPadding">
           <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0" /></VisualState.StateTriggers>
           <VisualState.Setters>
-            <Setter Target="Layout.Padding" Value="8,12,20,0" />
+            <Setter Target="Layout.Padding" Value="8,12,0,0" />
+            <Setter Target="ScrollbarGutter.Width" Value="20" />
+            <Setter Target="ShortcutResults.Padding" Value="0,0,20,0" />
             <Setter Target="SearchIcon.Visibility" Value="Collapsed" />
             <Setter Target="ShortcutSearch.Padding" Value="6,5,6,6" />
             <Setter Target="Modified.Padding" Value="3" />
@@ -78,7 +84,7 @@
         </Button>
       </Grid>
     </Grid>
-    <ScrollViewer x:Name="ShortcutResults" Grid.Row="2" Margin="0,0,-20,0" Padding="0,0,20,0"
+    <ScrollViewer x:Name="ShortcutResults" Grid.Row="2" Grid.ColumnSpan="2" Padding="0,0,24,0"
                   HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto" IsTabStop="False">
       <StackPanel Padding="0,0,0,24" Spacing="15">

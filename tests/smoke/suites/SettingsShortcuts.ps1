@@ -73,6 +73,20 @@ function CheckGroupAlignment($headings, $left, $scale) {
     }
 }
 
+function CheckShortcutScrollbar($list, $first, $scale) {
+    # WinUI insets the auto-hidden indicator, so compare the viewport edge, not the thumb.
+    $right = (FindId Categories $settings).Current.BoundingRectangle.Right
+    $viewport = $list.Current.BoundingRectangle
+    if ([Math]::Abs($viewport.Right - $right) -gt 1) {
+        throw "Shortcut results end at $($viewport.Right), not the page edge at $right."
+    }
+    $bar = $list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ScrollBar))
+    if ($viewport.Right - $first.Right -lt 16 * $scale -or
+        ($bar -and !$bar.Current.IsOffscreen -and $bar.Current.BoundingRectangle.Left -le $first.Right)) {
+        throw 'Expected a dedicated scrollbar gutter beyond the shortcut cards.'
+    }
+}
+
 function CheckShortcutLayout {
     $handle = [IntPtr]$settings.Current.NativeWindowHandle
     $frame = GetWindowFrameGeometry $handle
@@ -116,11 +130,7 @@ function CheckShortcutLayout {
             if ($last.IsEmpty -or ($r.Right - $last.Right) -gt 34 * $scale) { throw "Expected right-aligned binding for $($row.Current.Name)" }
         }
     }
-    $bar = $list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ScrollBar))
-    if ($list.Current.BoundingRectangle.Right - $first.Right -lt 16 * $scale -or
-        ($bar -and !$bar.Current.IsOffscreen -and $bar.Current.BoundingRectangle.Left -le $first.Right)) {
-        throw 'Expected a dedicated scrollbar gutter beyond the shortcut cards.'
-    }
+    CheckShortcutScrollbar $list $first $scale
     $scroll = ScrollToLastShortcut
     [void](WaitFor 'heading and toolbar stationary at the bottom of the results' {
         $rows[0].Current.IsOffscreen -and
@@ -154,6 +164,7 @@ function CheckShortcutLayout {
             !$rows[0].Current.IsOffscreen -and $rows[0].Current.BoundingRectangle.Right -lt $settings.Current.BoundingRectangle.Right -and
                 [Math]::Abs($button.Width - $button.Height) -le 2 -and $settings.Current.BoundingRectangle.Contains($button)
         })
+        CheckShortcutScrollbar $list $rows[0].Current.BoundingRectangle $scale
     }
     CheckModified 0
     CheckRecorderRoundTrip $rows[0]
