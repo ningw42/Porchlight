@@ -38,7 +38,7 @@ internal static unsafe partial class NativeMethods
     }
     [Flags]
     internal enum PointerEffects : uint { None = 0, Handled = 1, Capture = 2, Autoscroll = 4, Copy = 8, Paste = 16 }
-    internal enum RequestKind : uint { PointerCopy = 1 }
+    internal enum RequestKind : uint { PointerCopy = 1, ProgramWrite = 2 }
     internal enum RequestDisposition : uint { Absent, Clear, Text }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -211,6 +211,9 @@ internal static unsafe partial class NativeMethods
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_pointer")]
     internal static partial Status Pointer(SurfaceHandle surface, in PointerEvent input, out PointerResult result);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_set_interaction")]
+    internal static partial Status SetInteraction(SurfaceHandle surface, byte allowOsc52Write);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_take_request")]
     internal static partial Status TakeRequest(SurfaceHandle surface, RequestKind kind, byte* buffer, nuint cap, out nuint length, out RequestDisposition disposition);

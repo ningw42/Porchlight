@@ -81,11 +81,16 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         return status;
     }
 
-    internal Status TakePointerCopy(out string text) => ReadText((byte* buffer, nuint cap, out nuint length) =>
+    internal void AllowProgramWrites(bool allow) => Check(SetInteraction(this, (byte)(allow ? 1 : 0)));
+
+    internal Status TakeRequest(RequestKind kind, out RequestDisposition disposition, out string text)
     {
-        var status = TakeRequest(this, RequestKind.PointerCopy, buffer, cap, out length, out var disposition);
-        return status == Status.Ok && disposition != RequestDisposition.Text ? Status.Internal : status;
-    }, out text);
+        RequestDisposition value = default;
+        var status = ReadText((byte* buffer, nuint cap, out nuint length) =>
+            NativeMethods.TakeRequest(this, kind, buffer, cap, out length, out value), out text);
+        disposition = value;
+        return status;
+    }
 
     private delegate Status TextReader(byte* buffer, nuint capacity, out nuint length);
 
@@ -107,7 +112,8 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
                         if (status == Status.Ok) text = Encoding.UTF8.GetString(bytes, 0, checked((int)length));
                         return status;
                     }
-                    bytes = new byte[checked((int)length)];
+                    // Clear and empty text also need a non-null destination to commit the take.
+                    bytes = new byte[Math.Max(1, checked((int)length))];
                 }
             }
         }

@@ -33,7 +33,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        clipboard = new(() => CurrentDestination, WriteClipboard, status => CopyStatus.Text = status);
+        clipboard = new(() => CurrentDestination, () => Osc52Enabled,
+            WriteClipboard, Clipboard.Clear, status => CopyStatus.Text = status);
         paste = new(() => CurrentDestination, OpenClipboardText,
             show => PasteWarning.Visibility = show ? Visibility.Visible : Visibility.Collapsed);
         Host.Loaded += (_, _) =>
@@ -85,7 +86,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private enum Sample { Repaint, Appearance, Unicode, Selection, Mouse, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe, MouseProbe }
+    private enum Sample { Repaint, Appearance, Unicode, Osc52, Selection, Mouse, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe, MouseProbe }
 
     private async void SelectSource(Sample sample)
     {
@@ -115,12 +116,14 @@ public sealed partial class MainWindow : Window
     private void StartSpecimen(object sender, RoutedEventArgs args) => SelectSource(Sample.Repaint);
     private void StartAppearance(object sender, RoutedEventArgs args) => SelectSource(Sample.Appearance);
     private void StartUnicode(object sender, RoutedEventArgs args) => SelectSource(Sample.Unicode);
+    private void StartOsc52(object sender, RoutedEventArgs args) => SelectSource(Sample.Osc52);
     private void StartKitty(object sender, RoutedEventArgs args) => SelectSource(Sample.Kitty);
     private void StartSelection(object sender, RoutedEventArgs args) => SelectSource(Sample.Selection);
 
     private void Observe(TerminalView terminal)
     {
         terminal.CopyOnSelection = CopyOnSelection.IsChecked == true;
+        terminal.AllowOsc52ClipboardWrite = Osc52Enabled;
         terminal.ClipboardWriteRequested += clipboard.WriteRequested;
         terminal.PasteRequested += paste.PasteRequested;
         terminal.Unloaded += (_, _) => { if (terminal == view) paste.Dismiss(); };
@@ -211,6 +214,13 @@ public sealed partial class MainWindow : Window
                 specimen.TrafficChanged += () => RefreshTraffic();
                 SpecimenStream.Write(MouseSpecimen.Start(current.GridSize.Columns));
             });
+        }
+        else if (sample == Sample.Osc52)
+        {
+            specimen = view.Connect(TerminalStreamKind.Empty, (_, binding) => new Specimen(binding, TerminalInputMode.Vt));
+            specimen.TrafficChanged += () => RefreshTraffic();
+            specimen.StartOsc52();
+            view.Loaded += (sender, _) => ((TerminalView)sender).Focus(FocusState.Programmatic);
         }
         else if (sample == Sample.Selection)
         {
@@ -328,6 +338,9 @@ public sealed partial class MainWindow : Window
         view.CopyOnSelection = CopyOnSelection.IsChecked == true;
         if (otherKitty is { } other) other.View.CopyOnSelection = view.CopyOnSelection;
     }
+
+    private bool Osc52Enabled => AllowOsc52.IsChecked == true;
+    private void ChangeOsc52(object sender, RoutedEventArgs args) => view.AllowOsc52ClipboardWrite = Osc52Enabled;
 
     private static void WriteClipboard(string text)
     {

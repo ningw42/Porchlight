@@ -237,6 +237,49 @@ struct Checkpoint {
     }
 };
 
+struct ProgramWrite {
+    uint32_t disposition{PT_REQUEST_ABSENT};
+    std::string text;
+    pt_changed_flags wakeup{};
+
+    void discard() noexcept
+    {
+        disposition = PT_REQUEST_ABSENT;
+        text.clear();
+        wakeup = 0;
+    }
+
+    void stage(const GhosttyClipboardWrite& write)
+    {
+        if (write.location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD) return;
+        if (!write.contents_len) {
+            text.clear();
+            disposition = PT_REQUEST_CLEAR;
+        } else {
+            if (write.contents_len != 1) return;
+            const auto& [mime, data] = write.contents[0];
+            if (std::string_view(reinterpret_cast<const char*>(mime.ptr), mime.len) != "text/plain" ||
+                data.len > 1024 * 1024) return;
+            const auto bytes = reinterpret_cast<const char*>(data.ptr);
+            if (data.len && (memchr(bytes, 0, data.len) ||
+                !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, int(data.len), nullptr, 0))) return;
+            text.assign(data.len ? bytes : "", data.len);
+            disposition = PT_REQUEST_TEXT;
+        }
+        wakeup = PT_CHANGED_CLIPBOARD_WRITE;
+    }
+
+    void take(uint8_t* buffer, size_t cap, size_t* length, uint32_t* value)
+    {
+        if (disposition == PT_REQUEST_ABSENT) return;
+        *length = text.size();
+        if (!buffer || cap < *length) throw PT_BUFFER_TOO_SMALL;
+        memcpy(buffer, text.data(), *length);
+        *value = disposition;
+        discard();
+    }
+};
+
 struct pt_surface {
     GraphicsLifetime lifetime{GraphicsLifetime::Surface};
     Appearance appearance;
@@ -268,7 +311,41 @@ struct pt_surface {
     bool mappingReset{};
     uint64_t resetEpoch{};
 
+    bool allowOsc52{};
+    bool needFreshEscape{true};
+    std::string_view oscPrefix;
+    bool osc52Armed{};
+    ProgramWrite programWrite;
+
+    void disarmOsc52()
+    {
+        oscPrefix = {};
+        if (!osc52Armed) return;
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, nullptr));
+        osc52Armed = false;
+    }
+
+    void revokeProgramWrites()
+    {
+        needFreshEscape = true;
+        programWrite.discard();
+        disarmOsc52();
+    }
+
     // Ghostty invokes these effects synchronously under the caller's lock.
+    static void clipboardWrite(GhosttyTerminal, void* data, const GhosttyClipboardWrite* write) noexcept
+    {
+        // OSC 52 discards the reply. Staging is not a successful OS operation.
+        GhosttyClipboardWriteReply reply{sizeof reply, GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED};
+        try {
+            auto& s = *static_cast<pt_surface*>(data);
+            if (s.osc52Armed && !s.faulted) s.programWrite.stage(*write);
+        } catch (...) {
+            reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_IO_ERROR;
+        }
+        write->reply(write, &reply);
+    }
+
     static void writePty(GhosttyTerminal, void* data, const uint8_t* bytes, size_t len) noexcept
     {
         auto& s = *static_cast<pt_surface*>(data);
@@ -304,6 +381,7 @@ struct pt_surface {
     static void fullReset(GhosttyTerminal, void* data) noexcept
     {
         auto& s = *static_cast<pt_surface*>(data);
+        s.programWrite.discard();
         s.mappingReset = true;
         ++s.resetEpoch;
     }
@@ -344,6 +422,7 @@ struct pt_surface {
 
     void transition(uint32_t phase, pt_changed_flags* changed)
     {
+        if (phase != PT_PHASE_LIVE) revokeProgramWrites();
         state.phase = phase;
         if (!eligible()) pointer.cancel(terminal);
         else if (phase == PT_PHASE_ENDED) pointer.cancelApplication();
@@ -414,6 +493,49 @@ struct pt_surface {
         check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(&writePty)));
     }
 
+    void matchOsc52(uint8_t byte)
+    {
+        // The only alternatives are 52;c; and 52;; (omit the c).
+        if (oscPrefix == "c;" && byte == ';') oscPrefix.remove_prefix(1);
+        if (byte != oscPrefix.front()) {
+            oscPrefix = {};
+            return;
+        }
+        oscPrefix.remove_prefix(1);
+        if (!oscPrefix.empty()) return;
+        check(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
+            reinterpret_cast<const void*>(&clipboardWrite)));
+        osc52Armed = true;
+    }
+
+    void writeSegment(std::span<const uint8_t> bytes)
+    {
+        const bool eligible = allowOsc52 && focused && acceptsInput();
+        constexpr auto boundaries = GHOSTTY_TERMINAL_BOUNDARY_OSC_START | GHOSTTY_TERMINAL_BOUNDARY_OSC_END;
+        GhosttyTerminalWriteStop stop{sizeof stop};
+        while (!bytes.empty()) {
+            // Once normalized, Ghostty cannot distinguish OSC 52 from 1337 or 5522.
+            // Only step the undecided raw prefix; arm before even an immediate BEL.
+            const bool resuming = eligible && needFreshEscape;
+            auto status = ghostty_terminal_vt_write_until(terminal, bytes.data(), oscPrefix.empty() ? bytes.size() : 1,
+                boundaries | (resuming ? GHOSTTY_TERMINAL_BOUNDARY_GROUND : 0), &stop);
+            if (status != GHOSTTY_NO_VALUE) check(status);
+            // OSC_START reports ']' or C1, not the ESC that put the parser in
+            // escape state. Trust only ground (possibly zero bytes) or a new ESC.
+            if (resuming && ((stop.reached & GHOSTTY_TERMINAL_BOUNDARY_GROUND) ||
+                memchr(bytes.data(), '\x1b', stop.consumed))) needFreshEscape = false;
+            if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
+                if (eligible && !needFreshEscape && !faulted) oscPrefix = "52;c;";
+            } else if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_END) {
+                // CAN/SUB cancel only this OSC. Stream cancellation revokes pending writes.
+                disarmOsc52();
+            } else if (!oscPrefix.empty()) {
+                matchOsc52(bytes.front());
+            }
+            bytes = bytes.subspan(stop.consumed);
+        }
+    }
+
     void writeVt(std::span<const uint8_t> bytes) try
     {
         mappingReset = false;
@@ -424,16 +546,18 @@ struct pt_surface {
             auto marker = std::ranges::find(bytes, '?');
             if (marker == bytes.end()) break;
             auto count = size_t(marker - bytes.begin()) + 1;
-            ghostty_terminal_vt_write(terminal, bytes.data(), count);
+            writeSegment(bytes.first(count));
             bytes = bytes.subspan(count);
             if (reader().activeScreen() != state.active_screen) mappingReset = true;
             pointer.observe(terminal);
         }
-        if (!bytes.empty()) ghostty_terminal_vt_write(terminal, bytes.data(), bytes.size());
+        writeSegment(bytes);
+        if (faulted) revokeProgramWrites();
         pointer.observe(terminal);
     } catch (...) {
         // An observation failure must not allow replay of a consumed prefix.
         faulted = true;
+        revokeProgramWrites();
         throw PT_FAULTED;
     }
 
@@ -443,6 +567,7 @@ struct pt_surface {
         // handles with the snapshot, after the writer releases the state lock.
         pointer.cancel(terminal);
         pointer.discardCopy();
+        revokeProgramWrites();
         std::swap(terminal, snapshot.terminal);
         std::swap(formatter, snapshot.formatter);
         pixels = std::move(snapshot.pixels);
@@ -637,6 +762,7 @@ struct pt_surface {
     } catch (...) {
         // A failed snapshot must never make consumed VT look retryable.
         faulted = true;
+        revokeProgramWrites();
         throw PT_FAULTED;
     }
 };
@@ -876,6 +1002,7 @@ pt_status __cdecl pt_surface_write(pt_surface* s, const uint8_t* data, size_t le
             s->retainReplies = false;
         }
         auto flags = s->refresh(before, restore != nullptr || s->mappingReset);
+        flags |= std::exchange(s->programWrite.wakeup, 0u);
         if (s->faulted) throw PT_FAULTED;
         if (changed) *changed = flags;
         if (out) s->drain(reply_buf, reply_cap, *out);
@@ -1014,6 +1141,7 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
                 if (rows) out->changed = s->scrollBy(rows, true);
             } else {
                 s->pointer.handle(grid, *event, *out);
+                if (out->effects & PT_POINTER_COPY) s->programWrite.discard();
                 // A tick can scroll even when the drag returns GHOSTTY_NO_VALUE.
                 if (out->changed || event->action == PT_POINTER_AUTOSCROLL_TICK)
                     out->changed = s->publishInteraction(out->changed);
@@ -1031,16 +1159,28 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
     });
 }
 
+pt_status __cdecl pt_surface_set_interaction(pt_surface* s, uint8_t allow_osc52_write)
+{
+    if (!s || allow_osc52_write > 1) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        s->allowOsc52 = allow_osc52_write != 0;
+        if (!s->allowOsc52) s->revokeProgramWrites();
+    });
+}
+
 pt_status __cdecl pt_surface_take_request(pt_surface* s, uint32_t kind,
     uint8_t* buf, size_t cap, size_t* len, uint32_t* disposition)
 {
     if (len) *len = 0;
     if (disposition) *disposition = PT_REQUEST_ABSENT;
-    if (!s || kind != PT_REQUEST_POINTER_COPY || !len || !disposition || (!buf && cap)) return PT_INVALID_ARG;
+    if (!s || (kind != PT_REQUEST_POINTER_COPY && kind != PT_REQUEST_PROGRAM_WRITE) ||
+        !len || !disposition || (!buf && cap)) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         s->requireEligible();
-        s->pointer.takeCopy(buf, cap, len, disposition);
+        if (kind == PT_REQUEST_POINTER_COPY) return s->pointer.takeCopy(buf, cap, len, disposition);
+        s->programWrite.take(buf, cap, len, disposition);
     });
 }
 
@@ -1065,7 +1205,9 @@ pt_status __cdecl pt_surface_copy_selection(pt_surface* s, uint8_t clear,
         std::lock_guard lock(s->mutex);
         s->requireEligible();
         selection::read(s->terminal, buf, cap, len);
-        if (*len && clear) *changed = s->publishInteraction(selection::install(s->terminal, nullptr));
+        if (!*len) return;
+        if (clear) *changed = s->publishInteraction(selection::install(s->terminal, nullptr));
+        s->programWrite.discard();
     });
 }
 
@@ -1089,6 +1231,7 @@ pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, uint8_t
         if (s->faulted) throw PT_FAULTED;
         if (s->focused == bool(focused)) return;
         s->focused = focused != 0;
+        if (!s->focused) s->revokeProgramWrites();
         out->changed = s->advance() | PT_CHANGED_CURSOR;
         if (allow_report && s->state.phase == PT_PHASE_LIVE && s->reader().mode(GHOSTTY_MODE_FOCUS_EVENT)) {
             size_t len;
@@ -1161,6 +1304,7 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
         if (!s->acceptsVt() && before.phase != PT_PHASE_ENDED) throw PT_INVALID_STATE;
         s->pointer.cancel(s->terminal);
         s->pointer.discardCopy();
+        s->revokeProgramWrites();
         ghostty_terminal_reset(s->terminal);
         retired = std::move(s->pixels);
         images::configure(s->terminal);

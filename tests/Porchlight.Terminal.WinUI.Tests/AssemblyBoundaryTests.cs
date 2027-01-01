@@ -152,6 +152,7 @@ public class AssemblyBoundaryTests
         Assert.AreEqual(8u, (uint)PointerEffects.Copy);
         Assert.AreEqual(16u, (uint)PointerEffects.Paste);
         Assert.AreEqual(1u, (uint)RequestKind.PointerCopy);
+        Assert.AreEqual(2u, (uint)RequestKind.ProgramWrite);
         Assert.AreEqual(0u, (uint)RequestDisposition.Absent);
         Assert.AreEqual(1u, (uint)RequestDisposition.Clear);
         Assert.AreEqual(2u, (uint)RequestDisposition.Text);

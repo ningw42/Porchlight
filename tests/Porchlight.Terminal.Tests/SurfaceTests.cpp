@@ -721,6 +721,214 @@ static std::string selected(pt_surface* s)
     return text;
 }
 
+static void expectProgram(pt_surface* s, uint32_t expected, std::string_view text = {})
+{
+    std::string buffer(text.size(), '?');
+    size_t length;
+    uint32_t value;
+    assert(pt_surface_take_request(s, PT_REQUEST_PROGRAM_WRITE, reinterpret_cast<uint8_t*>(buffer.data()),
+        buffer.size(), &length, &value) == PT_OK);
+    assert(value == expected && length == text.size() && buffer == text);
+}
+
+static void programClipboard()
+{
+    auto s = openSurface();
+    pt_focus_result focus;
+    assert(pt_surface_set_focused(s, 1, 0, &focus) == PT_OK);
+    pt_changed_flags flags;
+    constexpr auto copy = "\x1b]52;c;QQ==\a";
+    assert(write(s, copy, nullptr, nullptr, 0, &flags) == PT_OK && !(flags & PT_CHANGED_CLIPBOARD_WRITE));
+    expectProgram(s, PT_REQUEST_ABSENT);
+    assert(pt_surface_set_interaction(s, 1) == PT_OK);
+    assert(write(s, copy, nullptr, nullptr, 0, &flags) == PT_OK && (flags & PT_CHANGED_CLIPBOARD_WRITE));
+    expectProgram(s, PT_REQUEST_TEXT, "A");
+    expectProgram(s, PT_REQUEST_ABSENT);
+    pt_surface_destroy(&s);
+}
+
+static pt_surface* openProgramClipboard(uint32_t source = PT_SOURCE_EMPTY)
+{
+    auto s = openSurface(nullptr, source);
+    pt_focus_result focus;
+    assert(pt_surface_set_focused(s, 1, 0, &focus) == PT_OK && pt_surface_set_interaction(s, 1) == PT_OK);
+    return s;
+}
+
+static void mixedClipboardProtocols()
+{
+    auto s = openProgramClipboard();
+    struct Case { std::string_view command; uint32_t disposition; std::string_view text; };
+    constexpr Case cases[]{
+        {"\x1b]52;;\a", PT_REQUEST_CLEAR, ""}, {"\x1b]52;c;\x1b\\", PT_REQUEST_CLEAR, ""},
+        {"\x1b]52;;55WM\x1b\\", PT_REQUEST_TEXT, "界"}, {"\x1b]52;c;55WM\a", PT_REQUEST_TEXT, "界"},
+    };
+    for (auto [command, disposition, text] : cases) {
+        const std::string mixed = "\x1b[6n" + std::string(command) +
+            "\x1b]52;c;?\a\x1b]1337;Copy=:QQ==\x1b\\\x1b]5522;type=write:id=w\x1b\\\x1b[6n"
+            "\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;Qg==\x1b\\\x1b]5522;type=wdata\x1b\\"
+            "\x1b]5522;type=read:id=r;dGV4dC9wbGFpbg==\x1b\\\x1b[6n";
+        for (size_t split = 0; split < mixed.size(); ++split) {
+            std::string response;
+            if (!split) {
+                for (char byte : mixed) response += replies(s, {&byte, 1});
+            } else {
+                response = replies(s, std::string_view(mixed).substr(0, split));
+                response += replies(s, std::string_view(mixed).substr(split));
+            }
+            assert(response == "\x1b[1;1R\x1b]5522;type=write:status=ENOSYS:id=w\x1b\\\x1b[1;1R"
+                "\x1b]5522;type=read:status=EPERM:id=r\x1b\\\x1b[1;1R");
+            expectProgram(s, disposition, text);
+        }
+    }
+    pt_surface_destroy(&s);
+}
+
+static void programClipboardValidation()
+{
+    auto s = openProgramClipboard();
+    for (auto rejected : {"52;p;QQ==", "52;s;QQ==", "52;q;QQ==", "52;cc;QQ==", "52;c0;QQ==",
+             "52;0;QQ==", "52;C;QQ==", "052;c;QQ==", "52;c;%%%", "52;;/w==", "52;c;QQBC"}) {
+        assert(replies(s, "\x1b]52;c;Qg==\a\x1b]" + std::string(rejected) + "\a").empty());
+        expectProgram(s, PT_REQUEST_TEXT, "B");
+    }
+    constexpr size_t limit = 1024 * 1024;
+    std::string payload = "\x1b]52;c;";
+    for (size_t i = 0; i < limit / 3; ++i) payload += "QUFB";
+    assert(replies(s, payload + "QQ==\a").empty());
+    expectProgram(s, PT_REQUEST_TEXT, std::string(limit, 'A'));
+    assert(replies(s, payload + "QUE=\a\x1b[6n") == "\x1b[1;1R");
+    expectProgram(s, PT_REQUEST_ABSENT);
+    pt_surface_destroy(&s);
+}
+
+// Split the same command at ESC, OSC start, the selector and the armed payload.
+static constexpr std::string_view osc52Write = "\x1b]52;c;Qg==\a";
+static constexpr struct { std::string_view command; size_t split; } interruptedWrites[]{
+    {osc52Write, 1}, {osc52Write, 2}, {osc52Write, 3}, {osc52Write, 5}, {osc52Write, 7},
+    {"\x1b[\x9d" "52;c;Qg==\a", 2}, // C1 OSC inside a partial CSI.
+};
+
+static void programClipboardLifetime()
+{
+    auto s = openSurface();
+    pt_focus_result focus;
+    pt_changed_flags flags;
+    assert(pt_surface_set_interaction(s, 2) == PT_INVALID_ARG);
+    assert(pt_surface_set_interaction(s, 1) == PT_OK);
+    assert(pt_surface_set_focused(s, 1, 0, &focus) == PT_OK);
+    for (bool permission : {false, true}) {
+        auto setEligible = [&](bool value) {
+            if (permission) assert(pt_surface_set_interaction(s, value) == PT_OK);
+            else assert(pt_surface_set_focused(s, value, 0, &focus) == PT_OK);
+        };
+        for (auto [command, split] : interruptedWrites) {
+            for (bool eligibleAtStart : {false, true}) {
+                assert(write(s, "\x1b]52;;QQ==\a") == PT_OK);
+                if (!eligibleAtStart) setEligible(false);
+                assert(write(s, command.substr(0, split)) == PT_OK);
+                if (eligibleAtStart) setEligible(false);
+                setEligible(true);
+                assert(write(s, command.substr(split), nullptr, nullptr, 0, &flags) == PT_OK);
+                assert(!(flags & PT_CHANGED_CLIPBOARD_WRITE));
+                expectProgram(s, PT_REQUEST_ABSENT);
+            }
+            assert(write(s, command.substr(0, split)) == PT_OK && write(s, command.substr(split)) == PT_OK);
+            expectProgram(s, PT_REQUEST_TEXT, "B");
+        }
+        // A new live ESC can restart an inherited CSI without reaching ground first.
+        setEligible(false);
+        assert(write(s, "\x1b[") == PT_OK);
+        setEligible(true);
+        assert(write(s, osc52Write) == PT_OK);
+        expectProgram(s, PT_REQUEST_TEXT, "B");
+    }
+    for (auto cancel : {"\x18", "\x1a"}) {
+        assert(write(s, "\x1b]52;;QQ==\a\x1b]2;title" + std::string(cancel)) == PT_OK);
+        expectProgram(s, PT_REQUEST_TEXT, "A");
+        for (size_t split : {6u, 7u, 11u}) {
+            assert(write(s, "\x1b]52;;QQ==\a") == PT_OK);
+            assert(write(s, osc52Write.substr(0, split)) == PT_OK);
+            assert(write(s, std::string(cancel) + "\x1b]1337;Copy=:Qw==\a") == PT_OK);
+            expectProgram(s, PT_REQUEST_TEXT, "A");
+        }
+        assert(write(s, "\x1b]52;;QQ==" + std::string(cancel) + "\x1b]52;c;Qw==\a") == PT_OK);
+        expectProgram(s, PT_REQUEST_TEXT, "C");
+    }
+    for (bool ris : {true, false}) {
+        assert(write(s, "\x1b]52;;QQ==\a\x1b]52;c;") == PT_OK);
+        if (ris) assert(write(s, "\x1b" "c") == PT_OK);
+        else assert(pt_surface_reset(s, &flags) == PT_OK);
+        assert(write(s, "\x1b]1337;Copy=:QQ==\a") == PT_OK);
+        expectProgram(s, PT_REQUEST_ABSENT);
+        assert(write(s, "\x1b]52;;Qw==\a") == PT_OK);
+        expectProgram(s, PT_REQUEST_TEXT, "C");
+    }
+    for (auto end : {PT_END_EOF, PT_END_CANCEL}) {
+        assert(write(s, "\x1b]52;;QQ==\a") == PT_OK);
+        assert(pt_surface_end(s, end, &flags) == PT_OK);
+        expectProgram(s, PT_REQUEST_ABSENT);
+        assert(pt_surface_reset(s, &flags) == PT_OK);
+    }
+    pt_surface_destroy(&s);
+}
+
+static void programClipboardRestore()
+{
+    for (auto source : {PT_SOURCE_VT_REPAINT, PT_SOURCE_SNAPSHOT}) {
+        for (auto [command, split] : interruptedWrites) {
+            for (bool fresh : {false, true}) {
+                auto s = openProgramClipboard(source);
+                std::string initial = "\x1b]52;;QQ==\a" + std::string(command.substr(0, split));
+                std::string suffix(command.substr(split));
+                if (fresh) suffix += "\x1b]52;;Qw==\a";
+                if (source == PT_SOURCE_SNAPSHOT) suffix = Snapshot(initial).bytes + suffix;
+                else {
+                    assert(write(s, initial) == PT_OK);
+                    assert(pt_surface_commit_initial_vt(s, nullptr) == PT_OK);
+                }
+                pt_changed_flags flags;
+                assert(write(s, suffix, nullptr, nullptr, 0, &flags) == PT_OK);
+                assert(bool(flags & PT_CHANGED_CLIPBOARD_WRITE) == fresh);
+                if (fresh) expectProgram(s, PT_REQUEST_TEXT, "C");
+                else expectProgram(s, PT_REQUEST_ABSENT);
+                pt_surface_destroy(&s);
+            }
+        }
+    }
+}
+
+static void programClipboardOrdering()
+{
+    auto s = openProgramClipboard();
+    size_t length;
+    uint32_t value;
+    auto probe = [&] {
+        assert(pt_surface_take_request(s, PT_REQUEST_PROGRAM_WRITE, nullptr, 0, &length, &value) == PT_BUFFER_TOO_SMALL);
+        return length;
+    };
+    assert(write(s, "user\x1b]52;;QUFB\a") == PT_OK && probe() == 3);
+    assert(write(s, "\x1b]52;c;\a") == PT_OK && !probe());
+    expectProgram(s, PT_REQUEST_CLEAR);
+    pt_changed_flags flags;
+    uint8_t bytes[4];
+    auto copy = [&](size_t cap) { return pt_surface_copy_selection(s, 0, bytes, cap, &length, &flags); };
+    assert(write(s, "\x1b]52;;QQ==\a") == PT_OK);
+    assert(copy(4) == PT_OK && !length);
+    selectCells(s, {0, 0}, {3, 0});
+    assert(copy(3) == PT_BUFFER_TOO_SMALL && length == 4 && probe() == 1);
+    assert(copy(4) == PT_OK && length == 4);
+    expectProgram(s, PT_REQUEST_ABSENT);
+    assert(write(s, "\x1b]52;;QQ==\a") == PT_OK);
+    auto result = pointer(s, {.action = PT_POINTER_BEGIN, .flags = PT_POINTER_FLAG_ALLOW_COPY, .buttons = PT_BUTTON_RIGHT});
+    assert(result.effects & PT_POINTER_COPY);
+    expectProgram(s, PT_REQUEST_ABSENT);
+    assert(write(s, "\x1b]52;;Qg==\a\x1b]52;;Qw==\a") == PT_OK);
+    assert(pt_surface_take_request(s, PT_REQUEST_POINTER_COPY, bytes, 4, &length, &value) == PT_OK && length == 4);
+    expectProgram(s, PT_REQUEST_TEXT, "C");
+    pt_surface_destroy(&s);
+}
+
 static void copySelection()
 {
     auto s = openSurface();
@@ -2428,6 +2636,12 @@ int wmain()
     alternateWheel();
     x10WheelFiltering();
     wheelOwnership();
+    programClipboard();
+    mixedClipboardProtocols();
+    programClipboardValidation();
+    programClipboardLifetime();
+    programClipboardRestore();
+    programClipboardOrdering();
     copySelection();
     pointerClipboard();
     linearSelection();

@@ -174,8 +174,13 @@ typedef struct pt_pointer_result {
 // loss does not guarantee a balancing release to the application.
 PT_API pt_status __cdecl pt_surface_pointer(pt_surface* surface, const pt_pointer_event* event, pt_pointer_result* out);
 
-// Drain COPY before the next gesture. A sizing probe leaves the snapshot intact.
-enum { PT_REQUEST_POINTER_COPY = 1 };
+// Opt in only for an interactive source with a write handler. Live phase and
+// focus are checked independently. Revoking discards in-flight and pending writes.
+PT_API pt_status __cdecl pt_surface_set_interaction(pt_surface* surface, uint8_t allow_osc52_write);
+
+// Drain COPY before the next gesture. PROGRAM_WRITE returns the latest value.
+// A null buffer probes without consuming, even for clear or empty text.
+enum { PT_REQUEST_POINTER_COPY = 1, PT_REQUEST_PROGRAM_WRITE = 2 };
 enum { PT_REQUEST_ABSENT, PT_REQUEST_CLEAR, PT_REQUEST_TEXT };
 PT_API pt_status __cdecl pt_surface_take_request(pt_surface* surface, uint32_t kind,
     uint8_t* out_buf, size_t cap, size_t* out_len, uint32_t* disposition);

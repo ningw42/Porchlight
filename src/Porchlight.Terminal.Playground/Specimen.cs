@@ -8,6 +8,14 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     // The literal end marker needs consent even on the initial bracketed specimen.
     internal const string UnsafePaste = "a\x1b[201~b";
 
+    private bool osc52;
+
+    internal void StartOsc52()
+    {
+        osc52 = true;
+        Binding.Write("OSC 52: press w to write the clipboard or c to clear it.\r\n"u8);
+    }
+
     public TerminalInputMode InputMode => inputMode;
     public ITerminalViewBinding Binding => binding;
     public StringBuilder Replies { get; } = new();
@@ -29,7 +37,11 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     {
         switch (kind)
         {
-            case TerminalUserInputKind.Keyboard: KeyboardBytes += bytes.Length; break;
+            case TerminalUserInputKind.Keyboard:
+                KeyboardBytes += bytes.Length;
+                if (osc52 && bytes.SequenceEqual("w"u8)) Binding.Write("\x1b]52;c;UG9yY2hsaWdodCBPU0MgNTI=\a"u8);
+                if (osc52 && bytes.SequenceEqual("c"u8)) Binding.Write("\x1b]52;;\x1b\\"u8);
+                break;
             case TerminalUserInputKind.Paste: PasteBytes += bytes.Length; break;
             case TerminalUserInputKind.Pointer:
                 PointerBytes += bytes.Length;

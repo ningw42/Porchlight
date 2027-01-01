@@ -59,8 +59,51 @@ internal sealed partial class SurfaceController
 
     internal event EventHandler<TerminalClipboardWriteRequestedEventArgs>? ClipboardWriteRequested
     {
-        add { RequireUIThread(uiThread); clipboard.Add(value); }
-        remove { RequireUIThread(uiThread); clipboard.Remove(value); }
+        add { RequireUIThread(uiThread); clipboard.Add(value); UpdateProgramWrites(); }
+        remove { RequireUIThread(uiThread); clipboard.Remove(value); UpdateProgramWrites(); }
+    }
+
+    internal bool AllowOsc52ClipboardWrite
+    {
+        get;
+        set
+        {
+            RequireUIThread(uiThread);
+            field = value;
+            UpdateProgramWrites();
+        }
+    }
+
+    // Native focus and live phase change under the surface lock, including
+    // adoption with a live suffix. Configure only the host-side prerequisites.
+    private void UpdateProgramWrites()
+    {
+        lock (gate)
+            if (!disposed) surface.AllowProgramWrites(!faulted && AllowOsc52ClipboardWrite &&
+                WritableSink is not null && clipboard.Handler is not null);
+    }
+
+    private void DeliverProgramWrite()
+    {
+        RequireUIThread(uiThread);
+        if (!AllowOsc52ClipboardWrite || clipboard.Handler is not { } handler) return;
+        if (pointerCopy != PointerCopy.Idle)
+        {
+            pointerCopy = PointerCopy.ProgramWakeup;
+            return;
+        }
+        NativeMethods.Status status;
+        NativeMethods.RequestDisposition disposition;
+        string text;
+        lock (gate)
+        {
+            if (!CanType) return;
+            status = surface.TakeRequest(NativeMethods.RequestKind.ProgramWrite, out disposition, out text);
+        }
+        if (status == NativeMethods.Status.Faulted) Fault();
+        if (status != NativeMethods.Status.Ok || disposition == NativeMethods.RequestDisposition.Absent) return;
+        handler(requestSender, new(TerminalClipboardWriteOrigin.Program,
+            disposition == NativeMethods.RequestDisposition.Clear ? null : text));
     }
 
     internal bool RequestCopy(long generation, bool shift)
