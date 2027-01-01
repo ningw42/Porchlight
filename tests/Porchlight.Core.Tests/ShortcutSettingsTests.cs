@@ -88,6 +88,57 @@ public class ShortcutSettingsTests
     }
 
     [TestMethod]
+    public async Task EffectiveBindingsDistinguishDisplacedDefaultsFromExplicitUnassignments()
+    {
+        using var temp = new TempSettingsDirectory();
+        var store = await temp.OpenSeededAsync("""
+            [shortcuts]
+            switch_sidebar_mode = 'Ctrl+Shift+T'
+            close_current_tab = 'Ctrl+Shift+W'
+            next_tab = ''
+            """);
+        var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        var tab = ShortcutActions.CreateTab;
+        var map = settings.Shortcuts;
+        Assert.AreEqual(2, ShortcutActions.All.Count(a => map[a].Modified));
+        Assert.IsNull(map[tab].Chord);
+        Assert.IsFalse(map[tab].Unassigned);
+        Assert.AreSame(Toggle, map[tab.DefaultChord]);
+        Assert.AreEqual(tab.DefaultChord, map[Toggle].Chord);
+        foreach (var action in ShortcutActions.All)
+            if (map[action].Chord is { } chord) Assert.AreSame(action, map[chord]);
+
+        settings.UnbindShortcut(tab);
+        Assert.IsTrue(settings.Shortcuts[tab].Unassigned);
+        Assert.AreSame(Toggle, settings.Shortcuts[tab.DefaultChord]);
+        settings.ResetAllShortcuts();
+        await store.FlushAsync();
+        var reopened = new SettingsCoordinator(await SettingsStore.OpenAsync(temp.Root), LaunchAppearanceOverrides.None);
+        foreach (var action in ShortcutActions.All)
+        {
+            Assert.IsFalse(reopened.Shortcuts[action].Modified);
+            Assert.AreSame(action, reopened.Shortcuts[action.DefaultChord]);
+        }
+    }
+
+    [TestMethod]
+    public async Task RestoreRechecksOwnershipAndSettingAFreeDefaultRemovesOnlyTheOverride()
+    {
+        using var temp = new TempSettingsDirectory();
+        const string prefix = "# keep\n[appearance]\nmode = 'Light'\n[shortcuts]\nfuture = 7\n";
+        var store = await temp.OpenSeededAsync(prefix + "switch_sidebar_mode = 'Ctrl+Shift+T'\n");
+        var settings = new SettingsCoordinator(store, LaunchAppearanceOverrides.None);
+        var tab = ShortcutActions.CreateTab;
+        Assert.ThrowsExactly<InvalidOperationException>(() => settings.ResetShortcut(tab));
+        Assert.AreSame(Toggle, settings.Shortcuts[tab.DefaultChord]);
+        settings.SetShortcut(Toggle, DefaultChord);
+        Assert.AreSame(tab, settings.Shortcuts[tab.DefaultChord]);
+        Assert.AreSame(Toggle, settings.Shortcuts[DefaultChord]);
+        await store.FlushAsync();
+        Assert.AreEqual(prefix, await File.ReadAllTextAsync(temp.Root.SettingsPath));
+    }
+
+    [TestMethod]
     public async Task InteractiveEditsCannotStealAnotherEffectiveChord()
     {
         var settings = new SettingsCoordinator(await SettingsStore.OpenAsync(null), LaunchAppearanceOverrides.None);
