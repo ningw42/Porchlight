@@ -98,7 +98,7 @@ internal sealed partial class SurfaceController
         lock (gate)
         {
             if (!CanType) return;
-            status = surface.TakeProgramWrite(out disposition, out text);
+            status = surface.TakeRequest(NativeMethods.RequestKind.ProgramWrite, out disposition, out text);
         }
         if (status == NativeMethods.Status.Faulted) Fault();
         if (status != NativeMethods.Status.Ok || disposition == NativeMethods.RequestDisposition.Absent) return;

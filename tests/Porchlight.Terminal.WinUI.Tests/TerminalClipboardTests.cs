@@ -90,14 +90,9 @@ public partial class TerminalInputTests
         List<string?> writes = [];
         void Record(object? sender, TerminalClipboardWriteRequestedEventArgs args) => writes.Add(args.Text);
         view.ClipboardWriteRequested += Record;
-        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
-        var source = sink.Binding;
-        source.Write("hello\x1b]52;;QQ==\a"u8);
-        Select(view);
-        layout.State = KeyboardState.LeftCtrl;
-        Assert.IsTrue(view.KeyDown(CopyKey));
-        view.KeyUp(CopyKey);
+        var source = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b)).Binding;
         source.Write("\x1b]52;;Qw==\a\x1b]52;c;"u8);
+        bool live = true;
         switch (interruption)
         {
             case Osc52Interruption.Permission: view.AllowOsc52ClipboardWrite = false; view.AllowOsc52ClipboardWrite = true; break;
@@ -108,22 +103,22 @@ public partial class TerminalInputTests
             case Osc52Interruption.Cover: view.IsInputEnabled = false; view.IsInputEnabled = true; break;
             case Osc52Interruption.Reset: source.Reset(); break;
             case Osc52Interruption.Ris: source.Write("\u001bc"u8); break;
-            case Osc52Interruption.Eof: source.Complete(); break;
-            case Osc52Interruption.Detach: source.Dispose(); break;
+            case Osc52Interruption.Eof: source.Complete(); live = false; break;
+            case Osc52Interruption.Detach: source.Dispose(); live = false; break;
             case Osc52Interruption.Fault:
                 var flood = System.Text.Encoding.ASCII.GetBytes("RA==\a" + string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
                 Assert.ThrowsExactly<InvalidOperationException>(() => source.Write(flood));
+                live = false;
                 break;
-            case Osc52Interruption.Dispose: view.Dispose(); break;
+            case Osc52Interruption.Dispose: view.Dispose(); live = false; break;
         }
-        bool live = interruption is not (Osc52Interruption.Eof or Osc52Interruption.Detach or Osc52Interruption.Fault or Osc52Interruption.Dispose);
         if (live) source.Write("RA==\a"u8);
         while (ui.TryDequeue(out var dispatch)) dispatch();
-        CollectionAssert.AreEqual(new[] { "hello" }, writes);
+        Assert.IsEmpty(writes);
         if (!live) return;
         source.Write("\x1b]52;;RQ==\a"u8);
         ui.Dequeue()();
-        CollectionAssert.AreEqual(new[] { "hello", "E" }, writes);
+        Assert.AreEqual("E", writes.Single());
     }
 
     [TestMethod]

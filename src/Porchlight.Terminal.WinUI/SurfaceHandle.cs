@@ -81,19 +81,13 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         return status;
     }
 
-    internal Status TakePointerCopy(out string text) => ReadText((byte* buffer, nuint cap, out nuint length) =>
-    {
-        var status = TakeRequest(this, RequestKind.PointerCopy, buffer, cap, out length, out var disposition);
-        return status == Status.Ok && disposition != RequestDisposition.Text ? Status.Internal : status;
-    }, out text);
-
     internal void AllowProgramWrites(bool allow) => Check(SetInteraction(this, (byte)(allow ? 1 : 0)));
 
-    internal Status TakeProgramWrite(out RequestDisposition disposition, out string text)
+    internal Status TakeRequest(RequestKind kind, out RequestDisposition disposition, out string text)
     {
         RequestDisposition value = default;
         var status = ReadText((byte* buffer, nuint cap, out nuint length) =>
-            TakeRequest(this, RequestKind.ProgramWrite, buffer, cap, out length, out value), out text);
+            NativeMethods.TakeRequest(this, kind, buffer, cap, out length, out value), out text);
         disposition = value;
         return status;
     }

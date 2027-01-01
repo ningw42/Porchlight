@@ -802,6 +802,13 @@ static void programClipboardValidation()
     pt_surface_destroy(&s);
 }
 
+// Split the same command at ESC, OSC start, the selector and the armed payload.
+static constexpr std::string_view osc52Write = "\x1b]52;c;Qg==\a";
+static constexpr struct { std::string_view command; size_t split; } interruptedWrites[]{
+    {osc52Write, 1}, {osc52Write, 2}, {osc52Write, 3}, {osc52Write, 5}, {osc52Write, 7},
+    {"\x1b[\x9d" "52;c;Qg==\a", 2}, // C1 OSC inside a partial CSI.
+};
+
 static void programClipboardLifetime()
 {
     auto s = openSurface();
@@ -809,26 +816,42 @@ static void programClipboardLifetime()
     pt_changed_flags flags;
     assert(pt_surface_set_interaction(s, 2) == PT_INVALID_ARG);
     assert(pt_surface_set_interaction(s, 1) == PT_OK);
-    assert(write(s, "\x1b]52;;QQ==\a\x1b]52;") == PT_OK);
     assert(pt_surface_set_focused(s, 1, 0, &focus) == PT_OK);
-    assert(write(s, "c;QQ==\a") == PT_OK);
-    expectProgram(s, PT_REQUEST_ABSENT);
     for (bool permission : {false, true}) {
-        for (std::string_view prefix : {"\x1b]52;", "\x1b]52;c;"}) {
-            assert(write(s, "\x1b]52;;QQ==\a") == PT_OK && write(s, prefix) == PT_OK);
-            for (bool value : {false, true}) {
-                if (permission) assert(pt_surface_set_interaction(s, value) == PT_OK);
-                else assert(pt_surface_set_focused(s, value, 0, &focus) == PT_OK);
+        auto setEligible = [&](bool value) {
+            if (permission) assert(pt_surface_set_interaction(s, value) == PT_OK);
+            else assert(pt_surface_set_focused(s, value, 0, &focus) == PT_OK);
+        };
+        for (auto [command, split] : interruptedWrites) {
+            for (bool eligibleAtStart : {false, true}) {
+                assert(write(s, "\x1b]52;;QQ==\a") == PT_OK);
+                if (!eligibleAtStart) setEligible(false);
+                assert(write(s, command.substr(0, split)) == PT_OK);
+                if (eligibleAtStart) setEligible(false);
+                setEligible(true);
+                assert(write(s, command.substr(split), nullptr, nullptr, 0, &flags) == PT_OK);
+                assert(!(flags & PT_CHANGED_CLIPBOARD_WRITE));
+                expectProgram(s, PT_REQUEST_ABSENT);
             }
-            assert(write(s, prefix.ends_with("c;") ? "Qg==\a" : "c;Qg==\a") == PT_OK);
-            expectProgram(s, PT_REQUEST_ABSENT);
+            assert(write(s, command.substr(0, split)) == PT_OK && write(s, command.substr(split)) == PT_OK);
+            expectProgram(s, PT_REQUEST_TEXT, "B");
         }
+        // A new live ESC can restart an inherited CSI without reaching ground first.
+        setEligible(false);
+        assert(write(s, "\x1b[") == PT_OK);
+        setEligible(true);
+        assert(write(s, osc52Write) == PT_OK);
+        expectProgram(s, PT_REQUEST_TEXT, "B");
     }
     for (auto cancel : {"\x18", "\x1a"}) {
         assert(write(s, "\x1b]52;;QQ==\a\x1b]2;title" + std::string(cancel)) == PT_OK);
         expectProgram(s, PT_REQUEST_TEXT, "A");
-        assert(write(s, "\x1b]52;;QQ==\a\x1b]52;c;Qg==" + std::string(cancel) + "\x1b]1337;Copy=:QQ==\a") == PT_OK);
-        expectProgram(s, PT_REQUEST_ABSENT);
+        for (size_t split : {6u, 7u, 11u}) {
+            assert(write(s, "\x1b]52;;QQ==\a") == PT_OK);
+            assert(write(s, osc52Write.substr(0, split)) == PT_OK);
+            assert(write(s, std::string(cancel) + "\x1b]1337;Copy=:Qw==\a") == PT_OK);
+            expectProgram(s, PT_REQUEST_TEXT, "A");
+        }
         assert(write(s, "\x1b]52;;QQ==" + std::string(cancel) + "\x1b]52;c;Qw==\a") == PT_OK);
         expectProgram(s, PT_REQUEST_TEXT, "C");
     }
@@ -853,11 +876,11 @@ static void programClipboardLifetime()
 static void programClipboardRestore()
 {
     for (auto source : {PT_SOURCE_VT_REPAINT, PT_SOURCE_SNAPSHOT}) {
-        for (std::string_view prefix : {"\x1b]5", "\x1b]52;c;"}) {
+        for (auto [command, split] : interruptedWrites) {
             for (bool fresh : {false, true}) {
                 auto s = openProgramClipboard(source);
-                std::string initial = "\x1b]52;;QQ==\a" + std::string(prefix);
-                std::string suffix = prefix.ends_with('5') ? "2;c;Qg==\a" : "Qg==\a";
+                std::string initial = "\x1b]52;;QQ==\a" + std::string(command.substr(0, split));
+                std::string suffix(command.substr(split));
                 if (fresh) suffix += "\x1b]52;;Qw==\a";
                 if (source == PT_SOURCE_SNAPSHOT) suffix = Snapshot(initial).bytes + suffix;
                 else {

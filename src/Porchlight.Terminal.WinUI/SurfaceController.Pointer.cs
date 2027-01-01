@@ -313,8 +313,8 @@ internal sealed partial class SurfaceController
                 Action? request = null;
                 if (result.Effects.HasFlag(PointerEffects.Copy))
                 {
-                    status = surface.TakePointerCopy(out var text);
-                    if (status == Status.Ok) request = StagePointerCopy(text);
+                    status = surface.TakeRequest(RequestKind.PointerCopy, out var disposition, out var text);
+                    if (status == Status.Ok && disposition == RequestDisposition.Text) request = StagePointerCopy(text);
                 }
                 else if (result.Effects.HasFlag(PointerEffects.Paste)) request = StagePointerPaste(input);
                 // A failed take cannot replay the gesture. Still reconcile capture and state.

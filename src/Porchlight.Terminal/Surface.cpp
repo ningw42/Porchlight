@@ -312,6 +312,7 @@ struct pt_surface {
     uint64_t resetEpoch{};
 
     bool allowOsc52{};
+    bool needFreshEscape{true};
     std::string_view oscPrefix;
     bool osc52Armed{};
     ProgramWrite programWrite;
@@ -326,6 +327,7 @@ struct pt_surface {
 
     void revokeProgramWrites()
     {
+        needFreshEscape = true;
         programWrite.discard();
         disarmOsc52();
     }
@@ -508,19 +510,24 @@ struct pt_surface {
 
     void writeSegment(std::span<const uint8_t> bytes)
     {
+        const bool eligible = allowOsc52 && focused && acceptsInput();
         constexpr auto boundaries = GHOSTTY_TERMINAL_BOUNDARY_OSC_START | GHOSTTY_TERMINAL_BOUNDARY_OSC_END;
         GhosttyTerminalWriteStop stop{sizeof stop};
         while (!bytes.empty()) {
             // Once normalized, Ghostty cannot distinguish OSC 52 from 1337 or 5522.
             // Only step the undecided raw prefix; arm before even an immediate BEL.
+            const bool resuming = eligible && needFreshEscape;
             auto status = ghostty_terminal_vt_write_until(terminal, bytes.data(), oscPrefix.empty() ? bytes.size() : 1,
-                boundaries, &stop);
+                boundaries | (resuming ? GHOSTTY_TERMINAL_BOUNDARY_GROUND : 0), &stop);
             if (status != GHOSTTY_NO_VALUE) check(status);
+            // OSC_START reports ']' or C1, not the ESC that put the parser in
+            // escape state. Trust only ground (possibly zero bytes) or a new ESC.
+            if (resuming && ((stop.reached & GHOSTTY_TERMINAL_BOUNDARY_GROUND) ||
+                memchr(bytes.data(), '\x1b', stop.consumed))) needFreshEscape = false;
             if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
-                if (!faulted && allowOsc52 && focused && acceptsInput()) oscPrefix = "52;c;";
+                if (eligible && !needFreshEscape && !faulted) oscPrefix = "52;c;";
             } else if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_END) {
-                // A cancelled title or other unrelated OSC cannot revoke a clipboard write.
-                if (osc52Armed && stop.end == GHOSTTY_TERMINAL_STRING_END_CANCELLED) programWrite.discard();
+                // CAN/SUB cancel only this OSC. Stream cancellation revokes pending writes.
                 disarmOsc52();
             } else if (!oscPrefix.empty()) {
                 matchOsc52(bytes.front());
