@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
+using PointerButtons = Porchlight.Terminal.WinUI.NativeMethods.PointerButtons;
 
 namespace Porchlight.Terminal.WinUI;
 
@@ -36,12 +37,18 @@ public sealed partial class TerminalView : UserControl, IDisposable
         Panel.SizeChanged += (_, _) => SampleViewport();
         Panel.CompositionScaleChanged += (_, _) => SampleViewport();
         DrawingArea.PointerPressed += OnPointerPressed;
-        DrawingArea.PointerMoved += OnPointerUpdated;
-        DrawingArea.PointerReleased += OnPointerUpdated;
+        DrawingArea.PointerMoved += (_, e) => OnPointerUpdated(e, isRelease: false);
+        DrawingArea.PointerReleased += (_, e) => OnPointerUpdated(e, isRelease: true);
+        DrawingArea.PointerExited += (_, e) =>
+        {
+            if (IsMouseInput(e.Pointer.PointerDeviceType)) controller.PointerExited(e.Pointer.PointerId);
+        };
         DrawingArea.PointerWheelChanged += (_, e) =>
         {
-            var properties = e.GetCurrentPoint(Panel).Properties;
-            if (!properties.IsHorizontalMouseWheel) e.Handled = controller.PointerWheel(properties.MouseWheelDelta);
+            var point = e.GetCurrentPoint(Panel);
+            if (!IsMouseInput(point.PointerDeviceType)) return;
+            e.Handled = controller.PointerWheel(Sample(point, e.KeyModifiers), point.Properties.MouseWheelDelta,
+                point.Properties.IsHorizontalMouseWheel);
         };
         DrawingArea.PointerCaptureLost += (_, e) => controller.PointerCanceled(e.Pointer.PointerId);
         DrawingArea.PointerCanceled += (_, e) => controller.PointerCanceled(e.Pointer.PointerId);
@@ -73,16 +80,38 @@ public sealed partial class TerminalView : UserControl, IDisposable
             controller.IsWindowActive = false;
             controller.HasFocus = false;
         };
-        GotFocus += (_, _) =>
-        {
-            ObserveActivation();
-            controller.HasFocus = true;
-        };
+        GotFocus += (_, _) => PublishFocusGain();
         LostFocus += (_, _) => controller.HasFocus = false;
     }
 
+    private void PublishFocusGain()
+    {
+        ObserveActivation();
+        controller.HasFocus = true;
+    }
+
+    private static bool IsMouseInput(PointerDeviceType type)
+        => type is PointerDeviceType.Mouse or PointerDeviceType.Touchpad;
+
     private PointerPosition Position(PointerPoint point) => PointerPosition.FromDips(
         point.Position.X, point.Position.Y, Panel.CompositionScaleX, Panel.CompositionScaleY);
+
+    private PointerSample Sample(PointerPoint point, VirtualKeyModifiers keys)
+    {
+        var properties = point.Properties;
+        var buttons = PointerButtons.None;
+        if (properties.IsLeftButtonPressed) buttons |= PointerButtons.Left;
+        if (properties.IsMiddleButtonPressed) buttons |= PointerButtons.Middle;
+        if (properties.IsRightButtonPressed) buttons |= PointerButtons.Right;
+        if (properties.IsXButton1Pressed) buttons |= PointerButtons.X1;
+        if (properties.IsXButton2Pressed) buttons |= PointerButtons.X2;
+        KeyModifiers modifiers = 0;
+        if (keys.HasFlag(VirtualKeyModifiers.Shift)) modifiers |= KeyModifiers.Shift;
+        if (keys.HasFlag(VirtualKeyModifiers.Control)) modifiers |= KeyModifiers.Ctrl;
+        if (keys.HasFlag(VirtualKeyModifiers.Menu)) modifiers |= KeyModifiers.Alt;
+        if (keys.HasFlag(VirtualKeyModifiers.Windows)) modifiers |= KeyModifiers.Super;
+        return new(point.PointerId, Position(point), buttons, modifiers);
+    }
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
@@ -93,22 +122,26 @@ public sealed partial class TerminalView : UserControl, IDisposable
             if (controller.CanHandlePointer) e.Handled = Focus(FocusState.Pointer);
             return;
         }
-        if (point.PointerDeviceType != PointerDeviceType.Mouse || !point.Properties.IsLeftButtonPressed) return;
+        if (!IsMouseInput(point.PointerDeviceType)) return;
         var pointer = e.Pointer;
+        var sample = Sample(point, e.KeyModifiers);
         bool focused = false;
-        bool handled = controller.PointerPressed(pointer.PointerId, Position(point),
-            e.KeyModifiers.HasFlag(VirtualKeyModifiers.Menu), () => focused = Focus(FocusState.Pointer),
-            () => DrawingArea.CapturePointer(pointer)
-                ? new PointerLease(() => DrawingArea.ReleasePointerCapture(pointer)) : null);
-        e.Handled = handled || focused;
+        void FocusForPress()
+        {
+            focused = Focus(FocusState.Pointer);
+            // GotFocus may be queued. Publish the gain before the click-through report.
+            if (focused && !disposed && FocusState != FocusState.Unfocused) PublishFocusGain();
+        }
+        bool handled = controller.PointerPressed(sample, FocusForPress, () => DrawingArea.CapturePointer(pointer)
+            ? controller.CaptureLease(sample.Id, () => DrawingArea.ReleasePointerCapture(pointer)) : null);
+        e.Handled = handled || (focused && sample.Buttons == PointerButtons.Left);
     }
 
-    private void OnPointerUpdated(object sender, PointerRoutedEventArgs e)
+    private void OnPointerUpdated(PointerRoutedEventArgs e, bool isRelease)
     {
-        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
-        // With another button held, WinUI reports left-button release as a move.
-        var point = e.GetCurrentPoint(Panel);
-        e.Handled = controller.PointerUpdated(e.Pointer.PointerId, Position(point), point.Properties.IsLeftButtonPressed);
+        if (!IsMouseInput(e.Pointer.PointerDeviceType)) return;
+        // WinUI reports secondary transitions in a chord as moves.
+        e.Handled = controller.PointerUpdated(Sample(e.GetCurrentPoint(Panel), e.KeyModifiers), isRelease);
     }
 
     public TerminalState? PresentedState => controller.PresentedState;

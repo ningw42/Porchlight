@@ -12,6 +12,7 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     public int ReplyBytes => Replies.Length; // Replies are ASCII.
     public int KeyboardBytes { get; private set; }
     public int PasteBytes { get; private set; }
+    public int PointerBytes { get; private set; }
     public int FocusBytes { get; private set; }
     public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report)
     {
@@ -22,8 +23,13 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Replies.Append(Encoding.ASCII.GetString(bytes));
     public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
     {
-        if (kind == TerminalUserInputKind.Keyboard) KeyboardBytes += bytes.Length;
-        else PasteBytes += bytes.Length;
+        switch (kind)
+        {
+            case TerminalUserInputKind.Keyboard: KeyboardBytes += bytes.Length; break;
+            case TerminalUserInputKind.Paste: PasteBytes += bytes.Length; break;
+            case TerminalUserInputKind.Pointer: PointerBytes += bytes.Length; break;
+            default: throw new ArgumentOutOfRangeException(nameof(kind));
+        }
         TrafficChanged?.Invoke();
     }
 

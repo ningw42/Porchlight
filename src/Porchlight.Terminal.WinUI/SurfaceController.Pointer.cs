@@ -2,13 +2,20 @@ using static Porchlight.Terminal.WinUI.NativeMethods;
 
 namespace Porchlight.Terminal.WinUI;
 
+internal readonly record struct PointerSample(uint Id, PointerPosition Position,
+    PointerButtons Buttons = PointerButtons.None, KeyModifiers Modifiers = 0);
+
 internal sealed partial class SurfaceController
 {
     private readonly IPointerPlatform pointerPlatform;
 
+    private readonly record struct DetachedCapture(uint? Id, IDisposable? Lease);
+
     private uint? activePointer;
     private IDisposable? capture;
+    private uint? releasingPointer;
     private long pointerGeneration;
+    private long pointerTransportGeneration;
     private PointerPosition dragPoint;
     private IDisposable? autoscroll;
     private uint autoscrollIntervalMs;
@@ -31,62 +38,113 @@ internal sealed partial class SurfaceController
         ? State.Phase is TerminalPhase.Live or TerminalPhase.Ended
         : PresentedState is not null);
 
-    internal bool PointerPressed(uint id, PointerPosition point, bool alt, Action focus, Func<IDisposable?> tryCapture)
+    private (uint Epoch, ulong Offset)? PresentedMapping => PresentedState is { } state
+        ? (state.MappingEpoch, state.Scrollbar.Offset) : null;
+
+    internal bool PointerPressed(PointerSample sample, Action focus, Func<IDisposable?> tryCapture)
     {
         RequireUIThread(uiThread);
-        if (activePointer is not null || !CanHandlePointer) return false;
+        if (activePointer is not null || !CanHandlePointer || sample.Buttons is not
+            (PointerButtons.Left or PointerButtons.Middle or PointerButtons.Right or PointerButtons.X1 or PointerButtons.X2))
+            return false;
+
         var generation = pointerGeneration;
-        focus();
-        if (generation != pointerGeneration || !CanHandlePointer) return false;
-
+        var mapping = PresentedMapping;
+        if (!HasFocus && sample.Buttons is PointerButtons.Left or PointerButtons.Middle or PointerButtons.Right)
+            focus();
+        // A layout callback can re-enter before the pending focus gain reaches
+        // the sink. Finish publishing it before encoding a click-through press.
+        if (EffectiveFocus && this.focus != Focus.Reported) ReconcileViewState();
         var click = pointerPlatform.GetClickMetrics(viewport?.ScaleX ?? 1, viewport?.ScaleY ?? 1);
-        var result = SendPointer(new()
+        if (generation != pointerGeneration || !CanHandlePointer || mapping != PresentedMapping) return false;
+        var input = Targeted(PointerAction.Begin, sample);
+        input.TimeNs = click.TimeNs;
+        input.RepeatIntervalNs = click.IntervalNs;
+        input.RepeatWidthPx = click.WidthPx;
+        input.RepeatHeightPx = click.HeightPx;
+        var begin = ProcessPointer(input, out var target, out var transport);
+        if (!begin.Effects.HasFlag(PointerEffects.Capture))
         {
-            Action = PointerAction.Begin, Buttons = PointerButtons.Left, XPx = point.XPx, YPx = point.YPx,
-            TimeNs = click.TimeNs, RepeatIntervalNs = click.IntervalNs,
-            RepeatWidthPx = click.WidthPx, RepeatHeightPx = click.HeightPx,
-            Modifiers = alt ? (ushort)KeyModifiers.Alt : (ushort)0,
-            MappingEpoch = PresentedState?.MappingEpoch ?? 0,
-            PresentedScrollOffset = PresentedState?.Scrollbar.Offset ?? 0,
-            Flags = PresentedState.HasValue ? PointerFlags.CheckScrollOffset : PointerFlags.None
-        });
-        if (!result.Effects.HasFlag(PointerEffects.Capture)) return false;
+            Changed(begin.Changed);
+            return begin.Effects.HasFlag(PointerEffects.Handled);
+        }
 
-        activePointer = id;
-        generation = ++pointerGeneration;
+        // Even posting the selection change can synchronously re-enter the view.
+        activePointer = sample.Id;
+        dragPoint = sample.Position;
+        var token = ++pointerGeneration;
+        bool OwnsPress() => token == pointerGeneration && activePointer == sample.Id;
+        IDisposable? acquired = null;
+        bool adopted = false;
         try
         {
-            var acquired = tryCapture();
-            if (generation != pointerGeneration || !CanHandlePointer)
+            Changed(begin.Changed);
+            if (!OwnsPress() || !CanHandlePointer) return false;
+            acquired = tryCapture();
+            if (acquired is null) return false;
+            Status status;
+            PointerResult sync;
+            lock (gate)
             {
-                acquired?.Dispose();
+                if (!OwnsPress() || !CanHandlePointer) return false;
+                status = surface.Pointer(new() { Action = PointerAction.Sync }, out sync);
+                if (status == Status.Ok)
+                {
+                    if (!sync.Effects.HasFlag(PointerEffects.Capture) || sync.MappingEpoch != begin.MappingEpoch)
+                        return false;
+                    // Only staged app bytes require a writable transport. Local
+                    // selection can even survive EOF during capture acquisition.
+                    if (begin.ByteCount != 0 && (target is null || !ReferenceEquals(target, WritableSink) ||
+                        transport != pointerTransportGeneration)) return false;
+                    capture = acquired;
+                    adopted = true;
+                }
+            }
+            if (status != Status.Ok)
+            {
+                PointerFailed(status, sync.Changed);
                 return false;
             }
-            capture = acquired;
-            return capture is not null;
         }
         finally
         {
-            if (generation == pointerGeneration && capture is null) CancelPointer();
+            if (!adopted)
+            {
+                try { if (OwnsPress()) CancelPointer(); }
+                finally { DisposeCapture(new(sample.Id, acquired)); }
+            }
         }
+        if (begin.ByteCount != 0) SurfaceHandle.DeliverPointerReport(target!, begin);
+        return true;
     }
 
-    internal bool PointerUpdated(uint id, PointerPosition point, bool leftButtonPressed)
+    internal bool PointerUpdated(PointerSample sample, bool isRelease)
     {
         RequireUIThread(uiThread);
-        if (id != activePointer || capture is null) return false;
-        dragPoint = point;
-        return ApplyPointer(new()
+        if (!CanHandlePointer) return false;
+        if (activePointer is null)
+            return !isRelease && sample.Buttons == PointerButtons.None && ApplyPointer(Targeted(PointerAction.Hover, sample));
+        if (sample.Id != activePointer) return false;
+        if (capture is null)
         {
-            Action = PointerAction.Update, Buttons = leftButtonPressed ? PointerButtons.Left : PointerButtons.None,
-            XPx = point.XPx, YPx = point.YPx
-        });
+            // Never commit a staged press whose release arrived during acquisition.
+            if (isRelease || sample.Buttons == PointerButtons.None) CancelPointer();
+            return false;
+        }
+        dragPoint = sample.Position;
+        return ApplyPointer(FromSample(PointerAction.Update, sample));
+    }
+
+    internal void PointerExited(uint id)
+    {
+        RequireUIThread(uiThread);
+        if (activePointer is null || activePointer == id) ApplyPointer(new() { Action = PointerAction.Exit });
     }
 
     internal void PointerCanceled(uint id)
     {
         RequireUIThread(uiThread);
-        if (id == activePointer) CancelPointer();
+        if (id == activePointer && id != releasingPointer) CancelPointer();
     }
 
     private void SyncPointer()
@@ -97,38 +155,88 @@ internal sealed partial class SurfaceController
 
     private void CancelPointer()
     {
-        SendPointer(new() { Action = PointerAction.Cancel });
-        ReleasePointer();
+        var generation = pointerGeneration;
+        try { ProcessPointer(new() { Action = PointerAction.Cancel }, out _, out _); }
+        finally { if (generation == pointerGeneration) ReleasePointer(); }
     }
 
-    private void ReleasePointer()
+    // WinUI capture belongs to the pointer, not to a particular press. Disposing
+    // a superseded lease must not physically release its replacement.
+    internal IDisposable CaptureLease(uint id, Action release) => new PointerLease(() =>
     {
-        // ReleasePointerCapture can raise PointerCaptureLost inline. A normal
-        // release must not send Cancel, which would erase repeat-click history.
+        if (id != activePointer || capture is null) release();
+    });
+
+    private void ReleasePointer() => DisposeCapture(DetachCapture());
+
+    private void DisposeCapture(DetachedCapture previous)
+    {
+        if (previous.Lease is null) return;
+        // ReleasePointerCapture can raise PointerCaptureLost inline, even after
+        // a reentrant sink has already captured the same mouse for a new press.
+        var outer = releasingPointer;
+        releasingPointer = previous.Id;
+        try { previous.Lease.Dispose(); }
+        finally { releasingPointer = outer; }
+    }
+
+    private DetachedCapture DetachCapture()
+    {
+        var previous = new DetachedCapture(activePointer, capture);
         activePointer = null;
         pointerGeneration++;
-        var previous = capture;
         capture = null;
         SetAutoscroll(0);
-        previous?.Dispose();
+        return previous;
     }
 
-    internal bool PointerWheel(int delta)
+    private static PointerEvent FromSample(PointerAction action, PointerSample sample) => new()
+    {
+        Action = action, XPx = sample.Position.XPx, YPx = sample.Position.YPx,
+        Modifiers = (ushort)sample.Modifiers, Buttons = sample.Buttons
+    };
+
+    private PointerEvent Targeted(PointerAction action, PointerSample sample)
+    {
+        var input = FromSample(action, sample);
+        if (PresentedMapping is { } mapping)
+        {
+            input.MappingEpoch = mapping.Epoch;
+            input.PresentedScrollOffset = mapping.Offset;
+            input.Flags = PointerFlags.CheckScrollOffset;
+        }
+        return input;
+    }
+
+    internal bool PointerWheel(PointerSample sample, int delta, bool horizontal)
     {
         RequireUIThread(uiThread);
-        if (!CanHandlePointer) return false;
-        return ApplyPointer(new() { Action = PointerAction.Wheel, WheelDelta = delta, WheelLines = pointerPlatform.WheelLines });
+        if (!CanHandlePointer || (activePointer is not null && (sample.Id != activePointer || capture is null)))
+            return false;
+        var input = Targeted(PointerAction.Wheel, sample);
+        input.Buttons = PointerButtons.None; // Only captured updates diff held buttons.
+        input.WheelDelta = delta;
+        input.WheelLines = pointerPlatform.WheelLines;
+        if (horizontal) input.Flags |= PointerFlags.Horizontal;
+        return ApplyPointer(input);
     }
 
-    private bool ApplyPointer(in PointerEvent input)
+    private bool ApplyPointer(PointerEvent input)
     {
-        var result = SendPointer(input);
-        if (activePointer is not null)
+        var result = ProcessPointer(input, out var target, out _);
+        DetachedCapture previous = default;
+        try
         {
-            if (!result.Effects.HasFlag(PointerEffects.Capture)) ReleasePointer();
-            else SetAutoscroll(result.AutoscrollIntervalMs);
+            if (activePointer is not null)
+            {
+                if (!result.Effects.HasFlag(PointerEffects.Capture)) previous = DetachCapture();
+                else if (capture is not null) SetAutoscroll(result.AutoscrollIntervalMs);
+            }
+            Changed(result.Changed);
+            if (result.ByteCount != 0) SurfaceHandle.DeliverPointerReport(target!, result);
+            return result.Effects.HasFlag(PointerEffects.Handled);
         }
-        return result.Effects.HasFlag(PointerEffects.Handled);
+        finally { DisposeCapture(previous); }
     }
 
     private void SetAutoscroll(uint nextMs)
@@ -144,13 +252,43 @@ internal sealed partial class SurfaceController
         });
     }
 
-    private PointerResult SendPointer(in PointerEvent input)
+    private PointerResult ProcessPointer(PointerEvent input, out ITerminalByteSink? target, out long transport)
     {
-        if (disposed || faulted) return default;
+        Status status;
         PointerResult result;
-        try { result = surface.Pointer(input); }
-        catch (InvalidOperationException) when (faulted || disposed) { return default; }
-        Changed(result.Changed);
-        return result;
+        lock (gate)
+        {
+            transport = pointerTransportGeneration;
+            target = WritableSink;
+            if (disposed || faulted) return default;
+            if (target is not null && input.Action is
+                PointerAction.Begin or PointerAction.Update or PointerAction.Hover or PointerAction.Wheel)
+                input.Flags |= PointerFlags.AllowReport;
+            status = surface.Pointer(input, out result);
+        }
+        if (status == Status.Ok) return result;
+        PointerFailed(status, result.Changed);
+        return default;
+    }
+
+    private void PointerFailed(Status status, ChangedFlags changed)
+    {
+        if (status == Status.Faulted)
+        {
+            Fault();
+            return;
+        }
+        // Invalid arguments reject the sample without touching the gesture.
+        // Other failures cancel it, possibly after a wheel or tick moved history.
+        if (status != Status.InvalidArgument)
+        {
+            try
+            {
+                if (Environment.CurrentManagedThreadId == uiThread) ReleasePointer();
+                else changed |= ChangedFlags.Stream; // Worker detach: reconcile capture on the UI thread.
+            }
+            finally { Changed(changed); }
+        }
+        throw SurfaceHandle.Error(status);
     }
 }

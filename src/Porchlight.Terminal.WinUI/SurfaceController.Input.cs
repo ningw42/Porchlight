@@ -14,7 +14,7 @@ internal sealed partial class SurfaceController
             throw new InvalidOperationException("Terminal view operations require the UI thread.");
     }
 
-    private bool LiveTransport => sink is not null && inputMode != TerminalInputMode.Disabled
+    private bool LiveTransport => WritableSink is not null
         && surface.State.Phase == TerminalPhase.Live;
     private bool CanPaste => CanReceiveInput && LiveTransport;
     private bool CanType => EffectiveFocus && LiveTransport;
@@ -28,11 +28,8 @@ internal sealed partial class SurfaceController
     {
         // A worker can reset or retire the stream. Drop the entire generation
         // without touching the UI-owned coordinator or waiting for a UI tick.
-        lock (gate)
-        {
-            inputGeneration++;
-            input = null;
-        }
+        inputGeneration++;
+        input = null;
     }
 
     internal bool RequestPaste(long generation, bool shift)

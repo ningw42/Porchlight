@@ -150,7 +150,7 @@ internal sealed partial class SurfaceController : IDisposable
             if (!WaitForStream()) return;
             // Reset can reopen an ended native stream, so it must not race detach.
             changed = surface.Reset();
-            InvalidateInput();
+            InvalidateTransport();
             if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
         }
         // Native reset already cancelled the gesture. Workers leave UI teardown
@@ -187,7 +187,7 @@ internal sealed partial class SurfaceController : IDisposable
                         break;
                     case Operation.Complete:
                         changed = surface.End(NativeMethods.EndReason.Eof);
-                        InvalidateInput();
+                        lock (gate) InvalidateTransport();
                         break;
                     default:
                         result = surface.Write(bytes, replies, out changed);
@@ -362,20 +362,32 @@ internal sealed partial class SurfaceController : IDisposable
     private bool Visible => !IsHidden && (presentation is null || viewport is not null);
     private bool CanReceiveInput => !disposed && !faulted && Visible && IsInputEnabled;
     private bool EffectiveFocus => CanReceiveInput && IsWindowActive && HasFocus;
+    private ITerminalByteSink? WritableSink => inputMode == TerminalInputMode.Disabled ? null : sink;
 
-    private ChangedFlags CommitFocusLoss()
+    // The transport outlives individual keyboard focus generations. Called under gate.
+    private void InvalidateTransport()
     {
+        pointerTransportGeneration++;
+        InvalidateInput();
+    }
+
+    private bool TryCommitFocusLoss(out ChangedFlags changed)
+    {
+        changed = 0;
         var target = sink;
-        if (focus == Focus.None || (disposed && target is null)) return 0;
+        if (focus == Focus.None || (disposed && target is null)) return true;
         InvalidateInput();
         // A layout callback can revoke a gain before its notification.
         bool reported = focus == Focus.Reported;
-        var loss = SetFocused(false, target is not null && focus != Focus.Publishing);
+        NativeMethods.FocusResult loss = default;
+        if (!faulted && !surface.TrySetFocused(false, WritableSink is not null && focus != Focus.Publishing, out loss))
+            return false;
         focus = Focus.None;
         pendingGain = default;
         if (target is not null && (reported || loss.ReportLength != 0))
             pendingFocusLoss = () => NotifyFocus(target, false, loss);
-        return loss.Changed;
+        changed = loss.Changed;
+        return true;
     }
 
     private void ReconcileViewState()
@@ -385,22 +397,34 @@ internal sealed partial class SurfaceController : IDisposable
         ChangedFlags changed = 0;
         if (!EffectiveFocus)
         {
-            lock (gate) changed = CommitFocusLoss();
+            bool committed;
+            lock (gate) committed = TryCommitFocusLoss(out changed);
+            if (!committed)
+            {
+                Fault();
+                return;
+            }
         }
         if (!CanReceiveInput) CancelPointer();
         else SyncPointer();
-        Changed(changed);
-
         // Commit one notification at a time. Recheck after each host callback:
-        // it may synchronously hide, resize, detach or dispose this view.
-        while (true)
+        // it may synchronously hide, resize, detach or dispose this view. Delay
+        // StateChanged until the focus edge is delivered, even with inline post.
+        try
         {
-            Action? notify;
-            lock (gate) notify = NextViewNotification(out changed);
-            Changed(changed);
-            if (notify is null) return;
-            notify();
+            while (true)
+            {
+                Action? notify;
+                lock (gate)
+                {
+                    notify = NextViewNotification(out var flags);
+                    changed |= flags;
+                }
+                if (notify is null) return;
+                notify();
+            }
         }
+        finally { Changed(changed); }
     }
 
     private Action? NextViewNotification(out ChangedFlags changed)
@@ -418,9 +442,8 @@ internal sealed partial class SurfaceController : IDisposable
         {
             // Apply the edge before sampling layout. If FINISH won the native
             // lock, the following read necessarily includes the adopted grid.
-            pendingGain = SetFocused(true, target is not null);
+            if (!surface.TrySetFocused(true, WritableSink is not null, out pendingGain)) return Fault;
             changed = pendingGain.Changed;
-            if (faulted) return null;
             focus = Focus.VisualOnly;
         }
 
@@ -445,16 +468,6 @@ internal sealed partial class SurfaceController : IDisposable
         return () => NotifyFocus(target, true, gain);
     }
 
-    private NativeMethods.FocusResult SetFocused(bool focused, bool allowReport)
-    {
-        if (faulted) return default;
-        try
-        {
-            return surface.SetFocused(focused, allowReport && inputMode != TerminalInputMode.Disabled);
-        }
-        catch (InvalidOperationException) when (faulted) { return default; }
-    }
-
     private static unsafe void NotifyFocus(ITerminalByteSink target, bool focus, NativeMethods.FocusResult result)
         => target.OnFocusChanged(focus, new ReadOnlySpan<byte>(result.Report, result.ReportLength));
 
@@ -469,7 +482,7 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (faulted) return;
             faulted = true;
-            InvalidateInput();
+            InvalidateTransport();
         }
         // SurfaceHandle can report a fault inside a locked operation. Only
         // release UI resources inline when no outer stream lock is held.
@@ -528,13 +541,15 @@ internal sealed partial class SurfaceController : IDisposable
             if (focus != Focus.None) focus = Focus.VisualOnly;
             pendingGain = default;
             pendingFocusLoss = null;
-            InvalidateInput();
+            InvalidateTransport();
             Monitor.PulseAll(gate);
         }
         try
         {
+            ProcessPointer(new() { Action = NativeMethods.PointerAction.Cancel }, out _, out _);
             var changed = surface.End(NativeMethods.EndReason.Cancel);
-            Changed(changed);
+            if (Environment.CurrentManagedThreadId == uiThread) ReleasePointer();
+            Changed(changed | ChangedFlags.Stream);
         }
         finally { surface.DangerousRelease(); }
     }
@@ -545,7 +560,7 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (disposed) return;
             disposed = true;
-            InvalidateInput();
+            InvalidateTransport();
         }
         try
         {

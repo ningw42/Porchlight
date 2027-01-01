@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Porchlight.Terminal.Playground;
+using static Porchlight.Terminal.WinUI.NativeMethods.PointerButtons;
 
 namespace Porchlight.Terminal.WinUI.Tests;
 
@@ -31,6 +32,9 @@ public class TerminalPointerTests
         Draw();
         return source;
     }
+
+    // A synchronous wait on Task.Run can inline it on the test's UI thread.
+    private static void OnWorker(Action action) => Task.Run(action).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
 
     private void Dispatch()
     {
@@ -64,14 +68,17 @@ public class TerminalPointerTests
     }
 
     private bool Press(SurfaceController view, PointerPosition point, bool alt = false)
-        => view.PointerPressed(1, point, alt, () => { }, () => Capture(view));
+        => view.PointerPressed(new(1, point, Left, alt ? KeyModifiers.Alt : 0), () => { }, () => Capture(view));
+
+    private static bool Wheel(SurfaceController view, int delta)
+        => view.PointerWheel(new(1, new(2, 8)), delta, horizontal: false);
 
     private void Click(SurfaceController view, PointerPosition point)
     {
         platform.TimeNs += 100_000_000;
         Assert.IsTrue(Press(view, point));
         Assert.IsTrue(captured);
-        Assert.IsTrue(view.PointerUpdated(1, point, leftButtonPressed: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
         Assert.IsFalse(captured);
     }
 
@@ -139,8 +146,8 @@ public class TerminalPointerTests
         var (width, height) = state.CellSize;
         Assert.IsTrue(Press(view, new(6 * width + 0.1, height / 2.0), alt: true));
         var end = new PointerPosition(11 * width - 0.1, 2.5 * height);
-        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: true));
-        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, end, Left), isRelease: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, end), isRelease: true));
         Assert.AreEqual("alpha\nalpha\nalpha", view.ReadSelectedText());
     }
 
@@ -154,11 +161,11 @@ public class TerminalPointerTests
         var pixels = display.Pixels;
         var inside = new PointerPosition(2, 40);
         Assert.IsTrue(Press(view, inside));
-        Assert.IsTrue(view.PointerUpdated(1, new(20, 0), leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0), Left), isRelease: false));
         var slow = platform.Tick;
         Assert.IsNotNull(slow);
         var interval = platform.IntervalMs;
-        Assert.IsTrue(view.PointerUpdated(1, new(20, -90), leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, -90), Left), isRelease: false));
         Assert.IsTrue(platform.IntervalMs > 0 && platform.IntervalMs < interval);
         slow();
         Assert.AreEqual(offset, view.State.Scrollbar.Offset);
@@ -172,9 +179,9 @@ public class TerminalPointerTests
         Draw();
         AssertCommittedTopRow(view, offset - 1);
         Assert.IsTrue(display.Pixels.Contains(DefaultSelection));
-        Assert.IsTrue(view.PointerUpdated(1, inside, leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, inside, Left), isRelease: false));
         Assert.IsNull(platform.Tick);
-        Assert.IsTrue(view.PointerUpdated(1, new(20, -90), leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, -90), Left), isRelease: false));
         fast();
         Assert.AreEqual(offset - 1, view.State.Scrollbar.Offset);
         var stale = platform.Tick;
@@ -183,10 +190,10 @@ public class TerminalPointerTests
         Assert.IsNull(platform.Tick);
         Assert.IsFalse(captured);
         Assert.IsTrue(Press(view, inside));
-        Assert.IsTrue(view.PointerUpdated(1, new(20, 0), leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0), Left), isRelease: false));
         stale();
         Assert.AreEqual(offset - 1, view.State.Scrollbar.Offset);
-        Assert.IsTrue(view.PointerUpdated(1, new(20, 0), leftButtonPressed: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0)), isRelease: true));
         Assert.IsNull(platform.Tick);
         Assert.IsFalse(captured);
     }
@@ -199,9 +206,25 @@ public class TerminalPointerTests
         public TerminalInputMode InputMode => mode;
         public Action? OnReply { get; set; }
         public void SendProtocolReply(ReadOnlySpan<byte> bytes) => OnReply?.Invoke();
+        public Action? OnMeasure { get; set; }
+        public Action? OnResize { get; set; }
+        public void OnCellMeasured(TerminalCellSize size) => OnMeasure?.Invoke();
+        public void OnGridResized(TerminalGridSize size) => OnResize?.Invoke();
         public Action<bool>? OnFocus { get; set; }
-        public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report) => OnFocus?.Invoke(focused);
-        public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind) => Assert.Fail();
+        public List<string> FocusReports { get; } = [];
+        public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report)
+        {
+            if (!report.IsEmpty) FocusReports.Add(Encoding.ASCII.GetString(report));
+            OnFocus?.Invoke(focused);
+        }
+        public Action? OnPointer { get; set; }
+        public List<string> Packets { get; } = [];
+        public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
+        {
+            Assert.AreEqual(TerminalUserInputKind.Pointer, kind);
+            Packets.Add(Encoding.UTF8.GetString(bytes));
+            OnPointer?.Invoke();
+        }
     }
 
     [TestMethod]
@@ -219,7 +242,7 @@ public class TerminalPointerTests
         view.PasteRequested += (_, args) => { ticket = args; args.Handled = true; };
         view.KeyDown(new(Windows.System.VirtualKey.V, 0x2f));
         Assert.IsNotNull(ticket);
-        Assert.IsTrue(view.PointerPressed(1, new(2, 8), false, () => { }, () => new PointerLease(() =>
+        Assert.IsTrue(view.PointerPressed(new(1, new(2, 8), Left), () => { }, () => new PointerLease(() =>
         {
             events.Add("release");
             view.IsInputEnabled = true;
@@ -238,7 +261,7 @@ public class TerminalPointerTests
         sink.OnFocus = focus.Add;
         view.IsWindowActive = view.HasFocus = true;
         Draw();
-        Assert.IsTrue(view.PointerPressed(1, new(2, 8), false, () => { },
+        Assert.IsTrue(view.PointerPressed(new(1, new(2, 8), Left), () => { },
             () => new PointerLease(sink.Binding.Dispose)));
 
         view.IsInputEnabled = false;
@@ -247,10 +270,509 @@ public class TerminalPointerTests
         CollectionAssert.AreEqual(new[] { true }, focus);
     }
 
+    [TestMethod]
+    public void SpecimenSeparatesMouseReportsFromKeyboardAndPaste()
+    {
+        using var view = Create();
+        var specimen = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Vt));
+        specimen.Binding.Write("\x1b[?1000;1006h"u8);
+        Draw();
+        specimen.SendUserInput("k"u8, TerminalUserInputKind.Keyboard);
+        Assert.IsTrue(view.TryPaste("ab"));
+        Assert.IsTrue(Wheel(view, 240));
+        Assert.AreEqual(1, specimen.KeyboardBytes);
+        Assert.AreEqual(2, specimen.PasteBytes);
+        Assert.AreEqual(20, specimen.PointerBytes);
+    }
+
+    private Sink Reporting(SurfaceController view, ReadOnlySpan<byte> output)
+    {
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b, TerminalInputMode.Vt));
+        sink.Binding.Write(output);
+        Draw();
+        return sink;
+    }
+
+    [TestMethod]
+    public void ChordTransitionsOnMovesUseLiveModifiersAndKeepCaptureUntilTheLastRelease()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1003;1006h"u8);
+        var point = new PointerPosition(2, 8);
+        Assert.IsTrue(Press(view, point));
+        Assert.IsTrue(view.PointerUpdated(new(1, point, Left | Right, KeyModifiers.Shift), isRelease: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, point, Middle | X1 | X2), isRelease: false));
+        view.PointerExited(1);
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.IsFalse(captured);
+        CollectionAssert.AreEqual(new[]
+        {
+            "\x1b[<0;1;1M", "\x1b[<6;1;1M", "\x1b[<0;1;1m\x1b[<2;1;1m\x1b[<1;1;1M\x1b[<128;1;1M\x1b[<129;1;1M",
+            "\x1b[<1;1;1m\x1b[<128;1;1m\x1b[<129;1;1m"
+        }, sink.Packets);
+    }
+
+    [TestMethod]
+    public void ReentrantReplacementOnReleaseSurvivesOldCaptureLoss()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        var point = new PointerPosition(2, 8);
+        int disposed = 0, released = 0;
+        IDisposable Acquire()
+        {
+            // The platform has one capture per pointer, not per lease.
+            var lease = view.CaptureLease(1, () => released++);
+            return new PointerLease(() =>
+            {
+                disposed++;
+                lease.Dispose();
+                view.PointerCanceled(1);
+            });
+        }
+        Assert.IsTrue(view.PointerPressed(new(1, point, Left), () => { }, Acquire));
+        sink.OnPointer = () =>
+        {
+            sink.OnPointer = null;
+            Assert.AreEqual(0, disposed);
+            Assert.IsTrue(view.PointerPressed(new(1, point, Left), () => { }, Acquire));
+        };
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.AreEqual(1, disposed);
+        Assert.AreEqual(0, released);
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.AreEqual(2, disposed);
+        Assert.AreEqual(1, released);
+        CollectionAssert.AreEqual(new[] { "\x1b[<0;1;1M", "\x1b[<0;1;1m", "\x1b[<0;1;1M", "\x1b[<0;1;1m" }, sink.Packets);
+    }
+
+    [TestMethod]
+    public void OnlyIdleMovesReportHoverAndExitResetsDeduplication()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1003;1006h"u8);
+        PointerSample idle = new(1, new(2, 8));
+        Assert.IsFalse(view.PointerUpdated(idle, isRelease: true));
+        Assert.IsFalse(view.PointerUpdated(idle with { Buttons = Left }, isRelease: false));
+        Assert.IsEmpty(sink.Packets);
+        Assert.IsTrue(view.PointerUpdated(idle, isRelease: false));
+        Assert.IsTrue(view.PointerUpdated(idle, isRelease: false));
+        Assert.HasCount(1, sink.Packets);
+        view.PointerExited(1);
+        Assert.IsTrue(view.PointerUpdated(idle, isRelease: false));
+        CollectionAssert.AreEqual(new[] { "\x1b[<35;1;1M", "\x1b[<35;1;1M" }, sink.Packets);
+    }
+
+    [TestMethod]
+    public void FilteredExtendedButtonIsHandledWithoutFocusOrCapture()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000h"u8);
+        Assert.IsTrue(view.PointerPressed(new(1, new(2, 8), X1), () => Assert.Fail(), () => throw new AssertFailedException()));
+        Assert.IsEmpty(sink.Packets);
+        Assert.IsTrue(Press(view, new(2, 8)));
+        Assert.IsTrue(captured);
+    }
+
+    [TestMethod]
+    public void HeldButtonsOnWheelDoNotChangeTheChordAndEachBurstIsOneRecord()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        var point = new PointerPosition(2, 8);
+        Assert.IsTrue(Press(view, point));
+        PointerSample wheel = new(1, point, Left | Right, KeyModifiers.Ctrl);
+        Assert.IsTrue(view.PointerWheel(wheel, 240, horizontal: false));
+        Assert.IsTrue(view.PointerWheel(wheel, 60, horizontal: true));
+        Assert.IsTrue(view.PointerWheel(wheel, 60, horizontal: true));
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.IsFalse(captured);
+        CollectionAssert.AreEqual(new[]
+        {
+            "\x1b[<0;1;1M", "\x1b[<80;1;1M\x1b[<80;1;1M", "\x1b[<83;1;1M", "\x1b[<0;1;1m"
+        }, sink.Packets);
+    }
+
+    [TestMethod]
+    public void CtrlWheelBubblesWithoutEndingX10CaptureOrProducingAlternateScroll()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?9h"u8);
+        var point = new PointerPosition(2, 8);
+        Assert.IsTrue(Press(view, point));
+        Assert.IsFalse(view.PointerWheel(new(1, point, Left, KeyModifiers.Ctrl), 120, horizontal: false));
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.IsFalse(captured);
+        sink.Binding.Write("\x1b[?9l\x1b[?1049;1007;1h"u8);
+        Draw();
+        Assert.IsFalse(view.PointerWheel(new(1, point, None, KeyModifiers.Ctrl), 120, horizontal: false));
+        Assert.IsTrue(view.PointerWheel(new(1, point), -240, horizontal: false));
+        CollectionAssert.AreEqual(new[] { "\x1b[M !!", "\x1bOB\x1bOB" }, sink.Packets);
+    }
+
+    [TestMethod]
+    public void ShiftSelectionSurvivesWheelingIntoHistoryAndTrackingChanges()
+    {
+        using var view = Create();
+        var sink = Reporting(view, History);
+        sink.Binding.Write("\x1b[?1003;1006h"u8);
+        var point = new PointerPosition(2, 40);
+        Assert.IsTrue(view.PointerPressed(new(1, point, Left, KeyModifiers.Shift), () => { }, () => Capture(view)));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0), Left), isRelease: false));
+        var tick = platform.Tick;
+        Assert.IsNotNull(tick);
+        Assert.IsFalse(view.PointerWheel(new(1, point, Left), 120, horizontal: true));
+        Assert.AreSame(tick, platform.Tick);
+        Assert.IsTrue(view.PointerWheel(new(1, point, Left, KeyModifiers.Ctrl), 120, horizontal: false));
+        Assert.IsFalse(view.State.Scrollbar.IsPinnedToBottom);
+        sink.Binding.Write("\x1b[?1003l\x1b[?1000h"u8);
+        Draw();
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 8)), isRelease: true));
+        Assert.IsFalse(captured);
+        Assert.IsNull(platform.Tick);
+        Assert.IsTrue(view.State.HasSelection);
+        Assert.IsEmpty(sink.Packets);
+    }
+
+    [TestMethod]
+    public void FocusReportPrecedesPressAndLosingKeyboardFocusDuringCaptureDoesNotRetirePointerBytes()
+    {
+        using var view = Create();
+        view.IsWindowActive = true;
+        var sink = Reporting(view, "\x1b[?1000;1004;1006h"u8);
+        Assert.IsTrue(view.PointerPressed(new(1, new(2, 8), Right), () => view.HasFocus = true, () =>
+        {
+            Assert.AreEqual("\x1b[I", sink.FocusReports.Single());
+            Assert.IsEmpty(sink.Packets);
+            view.HasFocus = false;
+            return Capture(view);
+        }));
+        Assert.IsTrue(captured);
+        Assert.AreEqual("\x1b[<2;1;1M", sink.Packets.Single());
+        Assert.IsTrue(view.PointerUpdated(new(1, new(2, 8)), isRelease: true));
+        Assert.AreEqual("\x1b[<2;1;1m", sink.Packets.Last());
+    }
+
+    public enum FocusChange { Resize, Scroll, Text }
+
+    [TestMethod]
+    [DataRow(FocusChange.Resize)]
+    [DataRow(FocusChange.Scroll)]
+    [DataRow(FocusChange.Text)]
+    public void ClickThroughUsesPreFocusMappingAndOffsetButNotRevision(FocusChange change)
+    {
+        using var view = Create();
+        var sink = Reporting(view, History);
+        sink.Binding.Write("\x1b[?1000;1006h"u8);
+        bool handled = view.PointerPressed(new(1, new(2, 8), Left), () =>
+        {
+            switch (change)
+            {
+                case FocusChange.Resize: view.SetViewport(Panel with { WidthPx = 400 }); break;
+                case FocusChange.Scroll: view.ScrollToTop(); break;
+                case FocusChange.Text: sink.Binding.Write("!"u8); break;
+            }
+            Draw();
+        }, () => Capture(view));
+        Assert.AreEqual(change == FocusChange.Text, handled);
+        Assert.AreEqual(handled, captured);
+        Assert.AreEqual(handled ? 1 : 0, sink.Packets.Count);
+    }
+
+    [TestMethod]
+    public void HeldOrStaleCoordinatesCannotReportPressHoverOrWheel()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1003;1006h"u8);
+        PointerSample idle = new(1, new(2, 8));
+        void Reject()
+        {
+            Assert.IsFalse(Press(view, idle.Position));
+            Assert.IsFalse(view.PointerUpdated(idle, isRelease: false));
+            Assert.IsFalse(view.PointerWheel(idle, 120, horizontal: false));
+            Assert.IsEmpty(sink.Packets);
+        }
+        sink.Binding.Write("\x1b[?2026h"u8);
+        Reject();
+        sink.Binding.Write("\x1b[?2026l"u8);
+        view.SetViewport(Panel with { WidthPx = 400 });
+        Reject();
+        Draw();
+        Assert.IsTrue(view.PointerUpdated(idle, isRelease: false));
+        Assert.AreEqual("\x1b[<35;1;1M", sink.Packets.Single());
+    }
+
+    public enum CaptureChange { Reset, Detach, Hide, DisableTracking, WorkerReset }
+
+    [TestMethod]
+    [DataRow(CaptureChange.Reset)]
+    [DataRow(CaptureChange.Detach)]
+    [DataRow(CaptureChange.Hide)]
+    [DataRow(CaptureChange.DisableTracking)]
+    [DataRow(CaptureChange.WorkerReset)]
+    public void InvalidatedCaptureDiscardsStagedPressAndDisposesUnadoptedLease(CaptureChange change)
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        int disposals = 0;
+        Assert.IsFalse(view.PointerPressed(new(1, new(2, 8), Middle), () => { }, () =>
+        {
+            Assert.IsEmpty(sink.Packets);
+            switch (change)
+            {
+                case CaptureChange.Reset: sink.Binding.Reset(); break;
+                case CaptureChange.Detach: sink.Binding.Dispose(); break;
+                case CaptureChange.Hide: view.IsHidden = true; break;
+                case CaptureChange.DisableTracking: sink.Binding.Write("\x1b[?1000l"u8); break;
+                case CaptureChange.WorkerReset: OnWorker(sink.Binding.Reset); break;
+            }
+            return new PointerLease(() => disposals++);
+        }));
+        Dispatch();
+        Assert.AreEqual(1, disposals);
+        Assert.IsEmpty(sink.Packets);
+    }
+
+    [TestMethod]
+    public void FailedDoubleClickCaptureStillPublishesSelectionAndRejectsRacingPress()
+    {
+        using var view = new SurfaceController(action => action(), display, pointerPlatform: platform);
+        view.SetViewport(Panel);
+        using var binding = view.OpenReadOnly(TerminalStreamKind.Empty);
+        binding.Write("hello world\x1b[?1003h"u8);
+        Draw();
+        var point = new PointerPosition(2, 8);
+        Click(view, point);
+        bool published = false;
+        view.StateChanged += (_, _) =>
+        {
+            if (published || !view.State.HasSelection) return;
+            published = true;
+            Assert.IsFalse(Press(view, point));
+        };
+        platform.TimeNs += 100_000_000;
+        Assert.IsFalse(view.PointerPressed(new(1, point, Left), () => { }, () => null));
+        Assert.IsTrue(published);
+        Draw();
+        Assert.IsTrue(view.PresentedState!.Value.HasSelection);
+        Assert.AreEqual("hello", view.ReadSelectedText());
+    }
+
+    [TestMethod]
+    public void StaleCaptureCleanupCannotCancelAReplacementPress()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        int disposals = 0;
+        Assert.IsFalse(view.PointerPressed(new(1, new(2, 8), Right), () => { }, () =>
+        {
+            view.PointerCanceled(1);
+            Assert.IsTrue(Press(view, new(2, 8)));
+            return new PointerLease(() => { disposals++; view.PointerCanceled(1); });
+        }));
+        Assert.AreEqual(1, disposals);
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(new(1, new(2, 8)), isRelease: true));
+        CollectionAssert.AreEqual(new[] { "\x1b[<0;1;1M", "\x1b[<0;1;1m" }, sink.Packets);
+    }
+
+    [TestMethod]
+    public void ReleaseDetachesBeforeDeliveryAndDisposesAfterAThrowingSinkDisposesTheView()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        Assert.IsTrue(Press(view, new(2, 8)));
+        sink.OnPointer = () =>
+        {
+            OnWorker(() => _ = view.State);
+            view.Dispose();
+            Assert.IsTrue(captured);
+            throw new IOException();
+        };
+        Assert.ThrowsExactly<IOException>(() => view.PointerUpdated(new(1, new(2, 8)), isRelease: true));
+        Assert.IsFalse(captured);
+        Assert.AreEqual("\x1b[<0;1;1m", sink.Packets.Last());
+    }
+
+    [TestMethod]
+    public void PointerFaultPublishesAndReleasesCaptureOutsideTheGate()
+    {
+        var writer = new NativeWriterFault();
+        using var view = new SurfaceController(action => action(), display, measureViewport: writer.Measure, pointerPlatform: platform);
+        view.SetViewport(Panel);
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        Assert.IsTrue(Press(view, new(2, 8)));
+        int faults = 0;
+        view.Faulted += (_, _) =>
+        {
+            OnWorker(() => _ = view.State);
+            faults++;
+        };
+        writer.OverflowReplies();
+        Assert.IsFalse(view.PointerUpdated(new(1, new(2, 8)), isRelease: true));
+        Assert.AreEqual(1, faults);
+        Assert.IsFalse(captured);
+        Assert.HasCount(1, sink.Packets);
+    }
+
+    [TestMethod]
+    public void ReleaseDuringAcquisitionRevokesTheStagedPress()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        var point = new PointerPosition(2, 8);
+        Assert.IsFalse(view.PointerPressed(new(1, point, Left), () => { }, () =>
+        {
+            view.PointerUpdated(new(1, point), isRelease: true);
+            return Capture(view);
+        }));
+        Assert.IsFalse(captured);
+        Assert.IsEmpty(sink.Packets);
+        Assert.IsTrue(Press(view, point));
+    }
+
+    [TestMethod]
+    public void SynchronousSelectionClearCanSupersedePressBeforeCapture()
+    {
+        using var view = new SurfaceController(action => action(), display, pointerPlatform: platform);
+        view.SetViewport(Panel);
+        var sink = Reporting(view, "hello"u8);
+        var point = new PointerPosition(2, 8);
+        Click(view, point);
+        Click(view, point);
+        Assert.IsTrue(view.State.HasSelection);
+        sink.Binding.Write("\x1b[?1000;1006h"u8);
+        bool replaced = false;
+        view.StateChanged += (_, _) =>
+        {
+            if (replaced || view.State.HasSelection) return;
+            replaced = true;
+            Assert.IsFalse(Press(view, point));
+            view.PointerCanceled(1);
+            Assert.IsTrue(Press(view, point));
+        };
+        Assert.IsFalse(view.PointerPressed(new(1, point, Right), () => { }, () => throw new AssertFailedException()));
+        Assert.IsTrue(replaced);
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        CollectionAssert.AreEqual(new[] { "\x1b[<0;1;1M", "\x1b[<0;1;1m" }, sink.Packets);
+    }
+
+    [TestMethod]
+    public void LocalPressCanCommitAcrossEofDuringCapture()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "hello\x1b[?1000;1006h"u8);
+        Assert.IsTrue(view.PointerPressed(new(1, new(1, 8), Left, KeyModifiers.Shift), () => { }, () =>
+        {
+            sink.Binding.Complete();
+            return Capture(view);
+        }));
+        Dispatch();
+        Assert.AreEqual(TerminalPhase.Ended, view.State.Phase);
+        Assert.IsTrue(captured);
+        var end = new PointerPosition(5 * view.State.CellSize.WidthPx - 0.1, 8);
+        Assert.IsTrue(view.PointerUpdated(new(1, end, Left), isRelease: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, end), isRelease: true));
+        Assert.AreEqual("hello", view.ReadSelectedText());
+        Assert.IsEmpty(sink.Packets);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ClickThroughGainAndFocusLossPublishWriterFaultOutsideTheGate(bool loss)
+    {
+        var writer = new NativeWriterFault();
+        using var view = new SurfaceController(action => action(), display, writer.Measure, pointerPlatform: platform)
+            { IsWindowActive = true };
+        view.SetViewport(Panel);
+        var sink = Reporting(view, "\x1b[?1000;1004;1006h"u8);
+        view.HasFocus = loss;
+        int faults = 0;
+        view.Faulted += (_, _) =>
+        {
+            OnWorker(() => _ = view.State);
+            faults++;
+        };
+        writer.OverflowReplies();
+        if (loss) view.HasFocus = false;
+        else Assert.IsFalse(view.PointerPressed(new(1, new(2, 8), Left), () => view.HasFocus = true, () => Capture(view)));
+        Assert.AreEqual(1, faults);
+        Assert.IsEmpty(sink.Packets);
+        Assert.IsFalse(captured);
+    }
+
+    [TestMethod]
+    public void SynchronousStateChangeCannotSendPressBeforeFocusReport()
+    {
+        using var view = new SurfaceController(action => action(), display, pointerPlatform: platform)
+            { IsWindowActive = true };
+        view.SetViewport(Panel);
+        var sink = Reporting(view, "\x1b[?1000;1004;1006h"u8);
+        var order = new List<string>();
+        sink.OnFocus = gained => { if (gained) order.Add(sink.FocusReports.Single()); };
+        sink.OnPointer = () => order.Add(sink.Packets.Single());
+        view.StateChanged += (_, _) =>
+        {
+            if (!view.HasFocus || captured) return;
+            order.Add("state");
+            Assert.IsTrue(Press(view, new(2, 8)));
+        };
+        view.HasFocus = true;
+        CollectionAssert.AreEqual(new[] { "\x1b[I", "state", "\x1b[<0;1;1M" }, order);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ReentrantLayoutPressPublishesRemainingLayoutAndFocusFirst(bool duringResize)
+    {
+        using var view = new SurfaceController(action => action(), pointerPlatform: platform)
+            { IsHidden = true, IsWindowActive = true, HasFocus = true };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b, TerminalInputMode.Vt));
+        view.SetViewport(Panel);
+        sink.Binding.Write("\x1b[?1000;1004;1006h"u8);
+        var order = new List<string>();
+        sink.OnMeasure = () =>
+        {
+            order.Add("cell");
+            if (!duringResize) Assert.IsTrue(Press(view, new(2, 8)));
+        };
+        sink.OnResize = () =>
+        {
+            order.Add("grid");
+            if (duringResize) Assert.IsTrue(Press(view, new(2, 8)));
+        };
+        sink.OnFocus = gained => { if (gained) order.Add(sink.FocusReports.Single()); };
+        sink.OnPointer = () => order.Add(sink.Packets.Single());
+        view.IsHidden = false;
+        CollectionAssert.AreEqual(new[] { "cell", "grid", "\x1b[I", "\x1b[<0;1;1M" }, order);
+    }
+
+    [TestMethod]
+    public void RejectedOversizedWheelBurstLeavesActiveCaptureIntact()
+    {
+        using var view = Create();
+        var sink = Reporting(view, "\x1b[?1000;1006h"u8);
+        var point = new PointerPosition(2, 8);
+        Assert.IsTrue(Press(view, point));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            view.PointerWheel(new(1, point, Left), 513 * 120, horizontal: false));
+        Assert.IsTrue(captured);
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
+        Assert.IsFalse(captured);
+        CollectionAssert.AreEqual(new[] { "\x1b[<0;1;1M", "\x1b[<0;1;1m" }, sink.Packets);
+    }
+
     private void StartDrag(SurfaceController view)
     {
         Assert.IsTrue(Press(view, new(2, 40)));
-        Assert.IsTrue(view.PointerUpdated(1, new(20, 0), leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0), Left), isRelease: false));
         Assert.IsTrue(captured);
         Assert.IsNotNull(platform.Tick);
     }
@@ -285,7 +807,7 @@ public class TerminalPointerTests
                     var offset = view.State.Scrollbar.Offset;
                     stale();
                     Assert.AreEqual(offset, view.State.Scrollbar.Offset);
-                    Assert.IsFalse(view.PointerUpdated(1, new(10, 10), leftButtonPressed: true));
+                    Assert.IsFalse(view.PointerUpdated(new(1, new(10, 10), Left), isRelease: false));
                 };
                 display.Failures.Enqueue(NativeMethods.Status.DeviceLost);
                 Draw();
@@ -298,7 +820,7 @@ public class TerminalPointerTests
                 if (reason == Interruption.Faulted) Fail();
                 else
                 {
-                    Task.Run(Fail).GetAwaiter().GetResult();
+                    OnWorker(Fail);
                     Assert.IsTrue(captured); // Only the UI thread can release the lease.
                     Dispatch();
                 }
@@ -307,10 +829,10 @@ public class TerminalPointerTests
         Assert.IsFalse(captured);
         Assert.IsNull(platform.Tick);
         stale();
-        Assert.IsFalse(view.PointerUpdated(1, new(1, 1), leftButtonPressed: true));
-        Assert.IsFalse(view.PointerUpdated(1, new(1, 1), leftButtonPressed: false));
-        Assert.IsFalse(view.PointerPressed(1, new(1, 1), false, () => Assert.Fail(), () => Capture(view)));
-        Assert.IsFalse(view.PointerWheel(120));
+        Assert.IsFalse(view.PointerUpdated(new(1, new(1, 1), Left), isRelease: false));
+        Assert.IsFalse(view.PointerUpdated(new(1, new(1, 1)), isRelease: true));
+        Assert.IsFalse(view.PointerPressed(new(1, new(1, 1), Left), () => Assert.Fail(), () => Capture(view)));
+        Assert.IsFalse(Wheel(view, 120));
         if (reason is not (Interruption.Disposed or Interruption.Faulted or Interruption.WorkerFault))
             Assert.AreEqual(selected, view.ReadSelectedText());
     }
@@ -324,7 +846,7 @@ public class TerminalPointerTests
         StartDrag(view);
         var epoch = view.State.MappingEpoch;
         var output = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("more\r\n", 5000)));
-        Task.Run(() => source.Write(output)).GetAwaiter().GetResult();
+        OnWorker(() => source.Write(output));
         Assert.AreNotEqual(epoch, view.State.MappingEpoch);
         Assert.IsTrue(captured);
         Dispatch();
@@ -346,8 +868,8 @@ public class TerminalPointerTests
         var start = PointerPosition.FromDips((width + 0.1) / 1.25, (height - 0.1) / 1.75, 1.25f, 1.75f);
         var end = PointerPosition.FromDips((4 * width - 0.1) / 1.25, (2 * height - 0.1) / 1.75, 1.25f, 1.75f);
         Assert.IsTrue(Press(view, start, alt));
-        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: true));
-        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, end, Left), isRelease: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, end), isRelease: true));
         Assert.AreEqual(expected, view.ReadSelectedText());
         Draw();
         Assert.AreEqual(DefaultSelection, display.Pixels[width]);
@@ -362,19 +884,21 @@ public class TerminalPointerTests
         using var view = Create();
         var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b, mode));
         sink.Binding.Write(History);
+        sink.Binding.Write("\x1b[?1003;1006h"u8);
         if (end) sink.Binding.Complete();
         Draw();
         Assert.IsFalse(view.TryPaste("ignored"));
-        Assert.IsTrue(view.PointerWheel(120));
+        Assert.IsTrue(Wheel(view, 120));
         Draw();
         Assert.AreEqual(end ? TerminalPhase.Ended : TerminalPhase.Live, view.PresentedState!.Value.Phase);
         Assert.IsFalse(view.State.Scrollbar.IsPinnedToBottom);
         var width = view.State.CellSize.WidthPx;
         var endPoint = new PointerPosition(4 * width - 0.1, 8);
         Assert.IsTrue(Press(view, new(width + 0.1, 8)));
-        Assert.IsTrue(view.PointerUpdated(1, endPoint, leftButtonPressed: true));
-        Assert.IsTrue(view.PointerUpdated(1, endPoint, leftButtonPressed: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, endPoint, Left), isRelease: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, endPoint), isRelease: true));
         Assert.AreEqual("row", view.ReadSelectedText());
+        Assert.IsEmpty(sink.Packets);
         view.ClearSelection();
         Assert.AreEqual("", view.ReadSelectedText());
     }
@@ -391,7 +915,7 @@ public class TerminalPointerTests
         Dispatch();
         Assert.IsFalse(Press(view, point));
         display.Tick();
-        Assert.IsTrue(view.PointerWheel(120));
+        Assert.IsTrue(Wheel(view, 120));
         Assert.IsFalse(Press(view, point));
         Draw();
         view.SetViewport(Panel with { WidthPx = Panel.WidthPx + 40 });
@@ -401,7 +925,7 @@ public class TerminalPointerTests
         source.Write("!"u8);
         Assert.AreNotEqual(view.State.Revision, view.PresentedState!.Value.Revision);
         Assert.IsTrue(Press(view, point));
-        Assert.IsTrue(view.PointerUpdated(1, point, leftButtonPressed: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
         source.Write("\x1b[?2026h"u8);
         Assert.IsFalse(Press(view, point));
         Assert.IsFalse(captured);
@@ -416,7 +940,7 @@ public class TerminalPointerTests
         var pixels = display.Pixels;
         StartDrag(view);
         source.Write("\x1b[?2026h"u8);
-        Assert.IsTrue(view.PointerWheel(120));
+        Assert.IsTrue(Wheel(view, 120));
         platform.Tick!();
         Dispatch();
         var offset = original.Scrollbar.Offset - 4;
@@ -446,19 +970,19 @@ public class TerminalPointerTests
         using var view = Create();
         using var source = OpenHistory(view);
         var point = new PointerPosition(2, 40);
-        Assert.IsFalse(view.PointerPressed(1, point, false, () => { }, () => null));
-        Assert.IsFalse(view.PointerUpdated(1, new(2, 0), leftButtonPressed: true));
+        Assert.IsFalse(view.PointerPressed(new(1, point, Left), () => { }, () => null));
+        Assert.IsFalse(view.PointerUpdated(new(1, new(2, 0), Left), isRelease: false));
         Assert.IsNull(platform.Tick);
         platform.TimeNs += 10_000_000;
         Assert.IsTrue(Press(view, point));
         Assert.IsFalse(view.State.HasSelection);
-        Assert.IsFalse(view.PointerPressed(2, point, false, () => Assert.Fail(), () => Capture(view)));
-        Assert.IsFalse(view.PointerUpdated(2, new(20, 0), leftButtonPressed: true));
-        Assert.IsFalse(view.PointerUpdated(2, point, leftButtonPressed: false));
+        Assert.IsFalse(view.PointerPressed(new(2, point, Left), () => Assert.Fail(), () => Capture(view)));
+        Assert.IsFalse(view.PointerUpdated(new(2, new(20, 0), Left), isRelease: false));
+        Assert.IsFalse(view.PointerUpdated(new(2, point), isRelease: true));
         view.PointerCanceled(2);
         Assert.IsTrue(captured);
         Assert.IsNull(platform.Tick);
-        Assert.IsTrue(view.PointerUpdated(1, new(20, 0), leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0), Left), isRelease: false));
         Assert.IsNotNull(platform.Tick);
         view.PointerCanceled(1);
         Assert.IsFalse(captured);
@@ -486,12 +1010,12 @@ public class TerminalPointerTests
                 view.IsInputEnabled = true;
             }
         }
-        Assert.IsFalse(view.PointerPressed(1, new(2, 10), false, Focus, () => throw new AssertFailedException()));
+        Assert.IsFalse(view.PointerPressed(new(1, new(2, 10), Left), Focus, () => throw new AssertFailedException()));
         Assert.IsTrue(focused);
     }
 
     [TestMethod]
-    public void BlockedProtocolReplyAndKeyboardFocusLossDoNotInterruptLocalPointerInput()
+    public void BlockedProtocolReplyAndKeyboardFocusLossDoNotInterruptPointerInput()
     {
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
@@ -505,18 +1029,22 @@ public class TerminalPointerTests
             entered.Set();
             Assert.IsTrue(release.Wait(TimeSpan.FromSeconds(10)));
         };
-        var write = Task.Run(() => sink.Binding.Write("\x1b[6n"u8));
+        var write = Task.Run(() => sink.Binding.Write("\x1b[?1000;1006h\x1b[6n"u8));
         try
         {
             Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(10)));
+            Assert.IsTrue(Press(view, new(2, 8)));
+            Assert.IsTrue(view.PointerUpdated(new(1, new(2, 8)), isRelease: true));
+            CollectionAssert.AreEqual(new[] { "\x1b[<0;1;1M", "\x1b[<0;1;1m" }, sink.Packets);
             var offset = view.State.Scrollbar.Offset;
-            StartDrag(view);
+            Assert.IsTrue(view.PointerPressed(new(1, new(2, 40), Left, KeyModifiers.Shift), () => { }, () => Capture(view)));
+            Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0), Left), isRelease: false));
             view.HasFocus = false;
             view.IsWindowActive = false;
-            Assert.IsTrue(view.PointerWheel(120));
+            Assert.IsTrue(Wheel(view, 120));
             platform.Tick!();
             Assert.AreEqual(offset - 4, view.State.Scrollbar.Offset);
-            Assert.IsTrue(view.PointerUpdated(1, new(20, 0), leftButtonPressed: false));
+            Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0)), isRelease: true));
             Assert.AreNotEqual("", view.ReadSelectedText());
             view.ClearSelection();
             Assert.IsFalse(view.State.HasSelection);
@@ -575,7 +1103,7 @@ public class TerminalPointerTests
         Dispatch(); // Already have a frame request when Reset changes the mapping.
         if (worker)
         {
-            Task.Run(source.Reset).GetAwaiter().GetResult();
+            OnWorker(source.Reset);
             Assert.IsTrue(captured);
             Dispatch();
         }
@@ -596,9 +1124,9 @@ public class TerminalPointerTests
         Draw();
         var point = new PointerPosition(2, 10);
         Assert.ThrowsExactly<InvalidOperationException>(() =>
-            view.PointerPressed(1, point, false, () => { }, () => throw new InvalidOperationException()));
+            view.PointerPressed(new(1, point, Left), () => { }, () => throw new InvalidOperationException()));
         Assert.IsTrue(Press(view, point));
-        Assert.IsTrue(view.PointerUpdated(1, point, leftButtonPressed: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, point), isRelease: true));
     }
 
     [TestMethod]
@@ -612,13 +1140,13 @@ public class TerminalPointerTests
         }, display, pointerPlatform: platform);
         view.SetViewport(Panel);
         using var source = OpenHistory(view);
-        checkWorker = () => Assert.IsTrue(Task.Run(() => view.State).Wait(TimeSpan.FromSeconds(3)));
+        checkWorker = () => OnWorker(() => _ = view.State);
         view.IsWindowActive = true;
-        Assert.IsTrue(view.PointerPressed(1, new(2, 40), false, () => view.HasFocus = true, () => Capture(view)));
+        Assert.IsTrue(view.PointerPressed(new(1, new(2, 40), Left), () => view.HasFocus = true, () => Capture(view)));
         Draw();
-        Assert.IsTrue(view.PointerWheel(120));
+        Assert.IsTrue(Wheel(view, 120));
         Draw();
-        Assert.IsTrue(view.PointerUpdated(1, new(20, 0), leftButtonPressed: true));
+        Assert.IsTrue(view.PointerUpdated(new(1, new(20, 0), Left), isRelease: false));
         Draw();
         view.ClearSelection();
         Draw();
@@ -641,11 +1169,11 @@ public class TerminalPointerTests
         Assert.IsFalse(Press(view, point));
         using var source = view.OpenReadOnly(kind);
         Assert.IsFalse(Press(view, point));
-        Assert.IsFalse(view.PointerWheel(120));
+        Assert.IsFalse(Wheel(view, 120));
         if (commit) source.CommitInitialVt();
         if (kind == TerminalStreamKind.Snapshot) source.Dispose();
         else source.Complete();
-        Assert.AreEqual(commit, view.PointerWheel(120));
+        Assert.AreEqual(commit, Wheel(view, 120));
         Assert.AreEqual(commit, Press(view, point));
         Assert.AreEqual(commit, captured);
     }
@@ -661,12 +1189,12 @@ public class TerminalPointerTests
         Draw();
         Assert.IsTrue(Press(view, new(1, 8)));
         var end = new PointerPosition(5 * width - 0.1, 8);
-        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: true));
-        Assert.IsTrue(view.PointerUpdated(1, end, leftButtonPressed: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, end, Left), isRelease: false));
+        Assert.IsTrue(view.PointerUpdated(new(1, end), isRelease: true));
         Assert.AreEqual("hello", view.ReadSelectedText());
 
         bool focused = false;
-        Assert.IsFalse(view.PointerPressed(1, new(12 * width + 0.5, 8), false,
+        Assert.IsFalse(view.PointerPressed(new(1, new(12 * width + 0.5, 8), Left),
             () => focused = true, () => throw new AssertFailedException("Dead zone requested capture")));
         Assert.IsTrue(focused);
         Assert.AreEqual("hello", view.ReadSelectedText());
@@ -678,21 +1206,21 @@ public class TerminalPointerTests
         using var view = Create();
         using var source = view.OpenReadOnly();
         source.Write(History);
-        Assert.IsFalse(view.PointerWheel(120));
+        Assert.IsFalse(Wheel(view, 120));
         source.CommitInitialVt();
         Dispatch();
-        Assert.IsFalse(view.PointerWheel(120));
+        Assert.IsFalse(Wheel(view, 120));
         display.Tick();
         var before = display.Last.State;
         var pixels = display.Pixels;
         var offset = before.Scrollbar.Offset;
         platform.WheelLines = 0;
-        Assert.IsFalse(view.PointerWheel(120));
+        Assert.IsFalse(Wheel(view, 120));
         platform.WheelLines = 3;
-        Assert.IsTrue(view.PointerWheel(20));
+        Assert.IsTrue(Wheel(view, 20));
         Dispatch();
         Assert.IsNull(display.Pending);
-        Assert.IsTrue(view.PointerWheel(20));
+        Assert.IsTrue(Wheel(view, 20));
         Dispatch();
         Assert.AreEqual(offset - 1, view.State.Scrollbar.Offset);
         Assert.AreEqual(before, view.PresentedState);
@@ -700,7 +1228,7 @@ public class TerminalPointerTests
         display.Tick();
         AssertCommittedTopRow(view, offset - 1);
         platform.WheelLines = uint.MaxValue;
-        Assert.IsTrue(view.PointerWheel(120));
+        Assert.IsTrue(Wheel(view, 120));
         Assert.AreEqual(offset - 1 - before.Scrollbar.VisibleRows, view.State.Scrollbar.Offset);
     }
 }

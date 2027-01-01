@@ -9,8 +9,8 @@ internal sealed record LocalShellExit(LocalShellExitKind Kind, int? ExitCode = n
     public bool ReapFailed => Error is ShellReapException;
 }
 
-internal readonly record struct LocalShellTelemetry(long KeyboardBytes, long PasteBytes, long ReplyBytes, long FocusBytes,
-    int ResizeCount, TerminalGridSize LastGridSize, int LastReplyBytes);
+internal readonly record struct LocalShellTelemetry(long KeyboardBytes, long PasteBytes, long PointerBytes,
+    long ReplyBytes, long FocusBytes, int ResizeCount, TerminalGridSize LastGridSize, int LastReplyBytes);
 
 internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
 {
@@ -185,10 +185,16 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
         }
     }
 
-    private enum Traffic { Keyboard, Paste, Reply, Focus }
+    private enum Traffic { Keyboard, Paste, Pointer, Reply, Focus }
 
     public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
-        => Enqueue(bytes, kind == TerminalUserInputKind.Keyboard ? Traffic.Keyboard : Traffic.Paste);
+        => Enqueue(bytes, kind switch
+        {
+            TerminalUserInputKind.Keyboard => Traffic.Keyboard,
+            TerminalUserInputKind.Paste => Traffic.Paste,
+            TerminalUserInputKind.Pointer => Traffic.Pointer,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        });
     public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Enqueue(bytes, Traffic.Reply);
     public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report) => Enqueue(report, Traffic.Focus);
 
@@ -210,7 +216,9 @@ internal sealed class LocalShellSession : ITerminalByteSink, IAsyncDisposable
                 Traffic.Keyboard => telemetry with { KeyboardBytes = telemetry.KeyboardBytes + bytes.Length },
                 Traffic.Focus => telemetry with { FocusBytes = telemetry.FocusBytes + bytes.Length },
                 Traffic.Paste => telemetry with { PasteBytes = telemetry.PasteBytes + bytes.Length },
-                _ => telemetry with { ReplyBytes = telemetry.ReplyBytes + bytes.Length, LastReplyBytes = bytes.Length }
+                Traffic.Pointer => telemetry with { PointerBytes = telemetry.PointerBytes + bytes.Length },
+                Traffic.Reply => telemetry with { ReplyBytes = telemetry.ReplyBytes + bytes.Length, LastReplyBytes = bytes.Length },
+                _ => throw new ArgumentOutOfRangeException(nameof(kind))
             };
         }
     }
