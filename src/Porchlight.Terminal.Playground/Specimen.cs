@@ -8,10 +8,10 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     // The literal end marker needs consent even on the initial bracketed specimen.
     internal const string UnsafePaste = "a\x1b[201~b";
 
-    internal static ReadOnlySpan<byte> Links =>
-        "\x1b]8;;https://example.org/\aExample site\x1b]8;;\a  Ctrl+click to open\r\n"u8 +
-        "\x1b]8;;file:///C:/sample.txt\aLocal file\x1b]8;;\a    Blocked in the Playground\r\n"u8 +
-        "Plain text: example.org"u8;
+    internal static ReadOnlySpan<byte> ExampleSite => "\x1b]8;;https://example.org/\aExample site\x1b]8;;\a"u8;
+    internal static readonly byte[] Links = [.. ExampleSite, .. "  Ctrl+click to open\r\n"u8,
+        .. "\x1b]8;;file:///C:/sample.txt\aLocal file\x1b]8;;\a    Blocked in the Playground\r\n"u8,
+        .. "Plain text: example.org"u8];
 
     private bool osc52;
 

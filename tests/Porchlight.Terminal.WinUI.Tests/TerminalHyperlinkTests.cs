@@ -460,20 +460,49 @@ public partial class TerminalPointerTests
         Assert.IsEmpty(sink.Packets);
     }
 
-    [TestMethod]
-    public void PlaygroundLinksLaunchOnlyAuthorizedTargetsFromTheCurrentView()
+    private static (List<string> Launches, List<string> Notices) RecordLinks(SurfaceController view, Func<object?> current)
     {
-        using var view = Create();
-        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
         var launches = new List<string>();
         var notices = new List<string>();
-        object current = view;
-        var host = new PlaygroundHyperlinks(() => current, uri =>
+        var host = new PlaygroundHyperlinks(current, uri =>
         {
             launches.Add(uri.OriginalString);
             return Task.FromResult(true);
         }, notices.Add);
         view.HyperlinkRequested += host.HyperlinkRequested;
+        return (launches, notices);
+    }
+
+    [TestMethod]
+    public void PlaygroundMouseSampleRequiresShiftToOpenTheLinkWithoutReportingTheClick()
+    {
+        using var view = Create();
+        var sample = OpenMouseSpecimen(view);
+        var (launches, notices) = RecordLinks(view, () => view);
+        Draw();
+        var click = Link with { Position = new(17 * view.State.CellSize.WidthPx + 2, 8) };
+        Assert.IsTrue(view.PointerPressed(click, () => { }, () => Capture(view)));
+        Assert.IsTrue(ReleaseLink(view, click));
+        Assert.AreEqual("ESC[<16;18;1m", sample.LastPointerReport);
+        Assert.IsEmpty(launches);
+
+        var reported = sample.PointerBytes;
+        var local = click with { Modifiers = KeyModifiers.Ctrl | KeyModifiers.Shift };
+        Assert.IsTrue(BeginLink(view, local));
+        Assert.IsTrue(ReleaseLink(view, local));
+        Assert.AreEqual("https://example.org/", launches.Single());
+        CollectionAssert.AreEqual(new[] { "Link opened" }, notices);
+        Assert.AreEqual(reported, sample.PointerBytes);
+        Assert.IsFalse(view.State.HasSelection);
+    }
+
+    [TestMethod]
+    public void PlaygroundLinksLaunchOnlyAuthorizedTargetsFromTheCurrentView()
+    {
+        using var view = Create();
+        using var source = view.OpenReadOnly(TerminalStreamKind.Empty);
+        object current = view;
+        var (launches, notices) = RecordLinks(view, () => current);
         source.Write(Specimen.Links);
         Draw();
         Assert.IsEmpty(launches);

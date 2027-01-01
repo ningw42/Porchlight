@@ -4,7 +4,7 @@ internal static class MouseSpecimen
 {
     // Keep numbered rows under the pointer for Shift selection and primary history.
     public static byte[] Start(int columns) => [.. Specimen.Selection(columns),
-        .. "\x1b[?1002;1006h\x1b[>1s\x1b[H\x1b[2KSGR 1002 + 1006"u8];
+        .. "\x1b[?1002;1006h\x1b[>1s\x1b[H\x1b[2KSGR 1002 + 1006  "u8, .. Specimen.ExampleSite];
 
     public static ReadOnlySpan<byte> Hover => "\x1b[?1002l\x1b[?1003h\x1b[H\x1b[2KSGR 1003 + 1006"u8;
 
