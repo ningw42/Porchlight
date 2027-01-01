@@ -75,7 +75,7 @@ internal sealed class WindowShortcutHook : IDisposable
         return next;
     }
 
-    static RawKeyModifiers Modifiers()
+    internal static RawKeyModifiers Modifiers()
     {
         var raw = RawKeyModifiers.None;
         if (GetKeyState((int)VK_LCONTROL) < 0) raw |= RawKeyModifiers.LeftControl;

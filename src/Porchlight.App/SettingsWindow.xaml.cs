@@ -41,6 +41,10 @@ public sealed partial class SettingsWindow : Window
                 ReferenceEquals(e.OriginalSource, FocusManager.FindLastFocusableElement(CategoryPage)))
                 e.Handled = category.Focus(FocusState.Keyboard);
         };
+        Categories.PreviewKeyDown += (_, e) =>
+        {
+            if (CategoryPage.Content is ShortcutsSettingsPage shortcuts) shortcuts.FindAction(e);
+        };
         Closed += OnClosed;
 
         // Size in DIPs on the main window's monitor; AppWindow coordinates are physical pixels.
@@ -64,6 +68,7 @@ public sealed partial class SettingsWindow : Window
         Closed -= OnClosed;
         // Stop the renderer while the Settings HWND and its XAML island are still valid.
         (CategoryPage.Content as TerminalSettingsPage)?.ClosePreview();
+        (CategoryPage.Content as ShortcutsSettingsPage)?.Dismiss();
     }
 
     void CategorySelected(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -72,6 +77,8 @@ public sealed partial class SettingsWindow : Window
             CategoryPage.Navigate(typeof(AppearanceSettingsPage), owner.AppearancePreferences);
         else if (args.SelectedItemContainer == NotificationsCategory)
             CategoryPage.Navigate(typeof(NotificationsSettingsPage), owner.NotificationPreferences);
+        else if (args.SelectedItemContainer == ShortcutsCategory)
+            CategoryPage.Navigate(typeof(ShortcutsSettingsPage), owner.ShortcutPreferences);
         else if (args.SelectedItemContainer == TerminalCategory)
         {
             var hwnd = (ulong)WinRT.Interop.WindowNative.GetWindowHandle(this);

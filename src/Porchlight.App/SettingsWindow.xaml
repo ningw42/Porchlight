@@ -17,6 +17,9 @@
         <NavigationViewItem x:Name="NotificationsCategory" Content="Notifications">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xEA8F;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
+        <NavigationViewItem x:Name="ShortcutsCategory" Content="Shortcuts">
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE765;" /></NavigationViewItem.Icon>
+        </NavigationViewItem>
       </NavigationView.MenuItems>
       <Frame x:Name="CategoryPage" IsNavigationStackEnabled="False" />
     </NavigationView>

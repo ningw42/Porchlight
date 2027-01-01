@@ -1,0 +1,68 @@
+<Page x:Class="Porchlight.App.ShortcutsSettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Page.Resources>
+    <DataTemplate x:Key="ShortcutGroup">
+      <StackPanel Spacing="5">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <FontIcon x:Name="Glyph" FontSize="15" />
+          <TextBlock x:Name="Heading" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2" />
+        </StackPanel>
+        <StackPanel x:Name="Rows" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" />
+      </StackPanel>
+    </DataTemplate>
+  </Page.Resources>
+  <Grid MaxWidth="840" Padding="24,24,24,0" RowDefinitions="Auto,Auto,*" RowSpacing="11" PreviewKeyDown="NavigateResults">
+    <VisualStateManager.VisualStateGroups>
+      <VisualStateGroup>
+        <VisualState x:Name="Wide">
+          <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="660" /></VisualState.StateTriggers>
+        </VisualState>
+        <VisualState x:Name="Narrow">
+          <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0" /></VisualState.StateTriggers>
+          <VisualState.Setters>
+            <Setter Target="SearchField.(Grid.ColumnSpan)" Value="2" />
+            <Setter Target="Modified.(Grid.Column)" Value="0" />
+            <Setter Target="Modified.(Grid.Row)" Value="1" />
+          </VisualState.Setters>
+        </VisualState>
+      </VisualStateGroup>
+    </VisualStateManager.VisualStateGroups>
+    <TextBlock x:Name="ShortcutsPageHeading" Text="Shortcuts" TextWrapping="Wrap" Style="{ThemeResource TitleTextBlockStyle}"
+               AutomationProperties.HeadingLevel="Level1" />
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="10">
+      <Grid x:Name="SearchField">
+        <TextBox x:Name="ShortcutSearch" MinWidth="0" Padding="35,5,10,6" PlaceholderText="Search actions"
+                 AutomationProperties.Name="Search actions" AutomationProperties.AcceleratorKey="Ctrl+F" />
+        <FontIcon Glyph="&#xE721;" FontSize="14" HorizontalAlignment="Left" Margin="12,0,0,0" IsHitTestVisible="False"
+                  IsTextScaleFactorEnabled="False" AutomationProperties.AccessibilityView="Raw" />
+      </Grid>
+      <ToggleButton x:Name="Modified" Grid.Column="1" Padding="10,3" HorizontalAlignment="Right" Click="ChangeFilter">
+        <StackPanel Orientation="Horizontal" Spacing="7">
+          <FontIcon Glyph="&#xE71C;" FontSize="14" />
+          <TextBlock Text="Modified" VerticalAlignment="Center" />
+          <InfoBadge x:Name="ModifiedCount" />
+        </StackPanel>
+      </ToggleButton>
+    </Grid>
+    <ScrollViewer x:Name="ShortcutResults" Grid.Row="2" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto" IsTabStop="False">
+      <StackPanel Padding="0,0,0,24" Spacing="15">
+        <StackPanel x:Name="Groups" Spacing="15" />
+        <StackPanel x:Name="Empty" HorizontalAlignment="Center" Spacing="8" Margin="0,24">
+          <TextBlock x:Name="EmptyMessage" FontWeight="SemiBold" TextWrapping="Wrap" TextAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+          <HyperlinkButton x:Name="ShowAll" HorizontalAlignment="Center" Content="Show all actions" Click="ShowAllClicked" />
+        </StackPanel>
+        <Button x:Name="ResetShortcuts" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Left" Click="ResetClicked">
+          <TextBlock Text="Reset all shortcuts" TextWrapping="Wrap" />
+        </Button>
+      </StackPanel>
+    </ScrollViewer>
+    <Border x:Name="Acknowledgment" Grid.Row="2" IsHitTestVisible="False" Visibility="Collapsed" CornerRadius="6" Margin="0,0,0,16"
+            HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="12,6">
+      <TextBlock x:Name="ChangeMessage" TextWrapping="Wrap" />
+    </Border>
+  </Grid>
+</Page>

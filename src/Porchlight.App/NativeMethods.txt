@@ -9,6 +9,7 @@ GetSystemMetricsForDpi
 GetWindowLongW
 IsChild
 IsZoomed
+MapVirtualKeyW
 MonitorFromRect
 MSG
 NCCALCSIZE_PARAMS

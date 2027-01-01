@@ -1,0 +1,33 @@
+<StackPanel x:Class="Porchlight.App.ShortcutRecorder"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Spacing="8">
+  <StackPanel.Resources>
+    <Style x:Key="RecorderPresenter" TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
+      <Setter Property="Padding" Value="14" />
+      <Setter Property="MaxWidth" Value="740" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+      <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled" />
+    </Style>
+  </StackPanel.Resources>
+  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" MinHeight="22">
+    <TextBlock x:Name="ActionName" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+    <HyperlinkButton x:Name="RestoreDefault" Grid.Column="1" Content="Restore default" Padding="2,0" MinHeight="0" Click="Restore" />
+  </Grid>
+  <Button x:Name="RecorderField" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="42"
+          UseSystemFocusVisuals="True" PreviewKeyDown="Record" PreviewKeyUp="Release" LostFocus="EndPreview">
+    <TextBlock x:Name="Preview" Text="Press a shortcut…" FontWeight="SemiBold" TextWrapping="Wrap" TextAlignment="Center" />
+  </Button>
+  <Grid ColumnDefinitions="Auto,*" MinHeight="19" ColumnSpacing="3">
+    <TextBlock x:Name="Feedback" VerticalAlignment="Center" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"
+               Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
+    <HyperlinkButton x:Name="OwnerLink" Grid.Column="1" Padding="0" MinHeight="0" Click="FollowOwner">
+      <TextBlock x:Name="OwnerName" TextWrapping="Wrap" FontSize="12" />
+    </HyperlinkButton>
+  </Grid>
+  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+    <Button x:Name="Unassign" Content="Unassign" Padding="7,4" Click="Remove" />
+    <Button x:Name="CancelShortcut" Grid.Column="1" Content="Cancel" Padding="9,4" Click="Cancel" />
+    <Button x:Name="SetShortcut" Grid.Column="2" Content="Set shortcut" Padding="9,4" IsEnabled="False"
+            Style="{StaticResource AccentButtonStyle}" Click="Set" />
+  </Grid>
+</StackPanel>
