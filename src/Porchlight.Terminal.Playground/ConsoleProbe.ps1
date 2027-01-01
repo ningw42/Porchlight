@@ -1,6 +1,7 @@
 # Inbox Windows PowerShell. Read console records or raw VT, not cooked lines or PSReadLine.
-param([switch]$Keyboard, [switch]$Mouse, [switch]$Win32Mouse)
+param([switch]$Keyboard, [switch]$Mouse, [switch]$Win32Mouse, [switch]$Interactive)
 $ErrorActionPreference = 'Stop'
+if ($Interactive -and !$Mouse) { throw '-Interactive requires -Mouse.' }
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -74,6 +75,27 @@ if ($Win32Mouse) {
     [ProbeConsole]::ExpectMouse(1)
     [ProbeConsole]::ExpectMouse(0)
     Status 'WIN32 MOUSE DONE'
+    exit 0
+}
+if ($Mouse -and $Interactive) {
+    [Console]::Write("$esc[?1002;1006h")
+    Status 'SGR MOUSE READY'
+    # Show only complete SGR reports, in a small ring so motion cannot scroll away the status.
+    $count = 0
+    $report = $null
+    while (($byte = $stdin.ReadByte()) -ge 0) {
+        if ($byte -eq 27) { $report = ''; continue }
+        if ($byte -eq 113) { break } # q
+        if ($null -eq $report) { continue }
+        $report += [char]$byte
+        if ($report -cmatch '^\[<[0-9]+;[0-9]+;[0-9]+[Mm]$') {
+            $row = 3 + $count % [Math]::Max(1, [Math]::Min(8, [Console]::WindowHeight - 2))
+            $count++
+            [Console]::Write("$esc[$row;1H$esc[2K$count ESC$report")
+            $report = $null
+        } elseif ($report.Length -ge 32) { $report = $null }
+    }
+    Status 'MOUSE DONE'
     exit 0
 }
 if ($Mouse) {

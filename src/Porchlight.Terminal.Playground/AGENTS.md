@@ -17,5 +17,6 @@
 ## Transport and qualification
 
 - Split the selection word at the measured margin. Keep [edge qualification](../../tests/TESTING.md#attended-selection-checks) controls beside the full-height panel; the native surface alone chooses the activation band and speed.
-- Use one bounded FIFO with separate counts for keyboard, paste, replies and focus reports. Charge in-flight records until written; replaying a partial record can duplicate commands.
+- Show the last pointer report only from the deterministic specimen. Use the [mouse probe](../../tests/TESTING.md#attended-mouse-reporting-checks) for child receipts and a normal ancestor wheel handler for bubbling, not zoom or mode inference.
+- Use one bounded FIFO with separate counts for keyboard, paste, pointer, replies and focus reports. Charge in-flight records until written; replaying a partial record can duplicate commands.
 - Assign the Job Object at process creation so descendants cannot escape during startup. Keep the [probe](../../tests/TESTING.md#terminal-foundation) independent of profiles, clipboard state and external shells.

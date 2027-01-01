@@ -45,6 +45,12 @@
                 <Button x:Name="Release" AutomationProperties.AutomationId="Release" Content="Release sync" Click="ToggleSync" />
                 <Button x:Name="ExitAlt" AutomationProperties.AutomationId="ExitAlt" Content="Exit alternate" Click="ExitAlternate" />
             </StackPanel>
+            <StackPanel x:Name="MouseActions" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                <Button x:Name="MouseHover" AutomationProperties.AutomationId="MouseHover" Content="Hover" Click="EnableHover" />
+                <Button AutomationProperties.AutomationId="MouseScroll" Content="Alt scroll" Click="EnableAlternateScroll" />
+                <Button AutomationProperties.AutomationId="MouseAppScroll" Content="App cursors" Click="EnableApplicationScroll" />
+                <Button AutomationProperties.AutomationId="MouseScrollOff" Content="1007 off" Click="DisableAlternateScroll" />
+            </StackPanel>
             <StackPanel x:Name="KittyActions" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
                 <Button AutomationProperties.AutomationId="KittyClear" Content="Clear" Click="ClearKitty" />
                 <Button AutomationProperties.AutomationId="KittyRedraw" Content="Redraw ID" Click="RedrawKitty" />
@@ -69,6 +75,7 @@
                 <TextBlock x:Name="UserInput" AutomationProperties.AutomationId="UserInput" />
                 <TextBlock x:Name="Traffic" AutomationProperties.AutomationId="Traffic" />
                 <TextBlock x:Name="FocusTraffic" AutomationProperties.AutomationId="FocusTraffic" />
+                <TextBlock x:Name="PointerTraffic" AutomationProperties.AutomationId="PointerTraffic" />
             </StackPanel>
             <TextBlock Grid.Column="2" Text="Grid" />
             <TextBlock Grid.Column="2" Grid.Row="1" Text="Cell" />
@@ -101,6 +108,11 @@
             <Button x:Name="FullScreenButton" AutomationProperties.AutomationId="SelectionFullScreen" Content="Full screen"
                     Click="ToggleFullScreen" Visibility="Collapsed" />
             <TextBlock x:Name="PanelFit" AutomationProperties.AutomationId="PanelFit" VerticalAlignment="Center" />
+            <StackPanel x:Name="MouseTools" Orientation="Horizontal" Spacing="8">
+                <Button AutomationProperties.AutomationId="MouseSample" Content="Mouse" Click="StartMouse" />
+                <Button AutomationProperties.AutomationId="StartMouseProbe" Content="Mouse probe" Click="StartMouseProbe" />
+                <TextBlock x:Name="CtrlWheelBubbles" AutomationProperties.AutomationId="CtrlWheelBubbles" VerticalAlignment="Center" />
+            </StackPanel>
             <NumberBox x:Name="FullScreenFontSize" Header="Font size (DIP)" Minimum="8" Maximum="40" SmallChange="0.5"
                        SpinButtonPlacementMode="Inline" Visibility="Collapsed" ValueChanged="ChangeFullScreenFontSize" />
         </StackPanel>

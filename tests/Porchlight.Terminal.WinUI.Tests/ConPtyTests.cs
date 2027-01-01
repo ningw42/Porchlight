@@ -106,6 +106,28 @@ public class ConPtyTests
     }
 
     [TestMethod]
+    public async Task InteractiveMouseProbeShowsSgrReportsWithoutEchoingTypedText()
+    {
+        using var view = MouseView();
+        await using var session = view.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, ShellCommand.InteractiveMouseProbe, TerminalInputMode.Vt));
+        WaitForRow(view, session, "SGR MOUSE READY");
+        Assert.IsTrue(view.State.InputModes.HasFlag(TerminalInputModes.MouseTracking));
+        Assert.AreEqual(9L, session.Telemetry.ReplyBytes);
+        session.SendUserInput("abc"u8, TerminalUserInputKind.Keyboard);
+        Click(view, 4);
+        WaitForRow(view, session, "1 ESC[<0;4;2M", 2);
+        WaitForRow(view, session, "2 ESC[<0;4;2m", 3);
+        session.SendUserInput("q"u8, TerminalUserInputKind.Keyboard);
+        Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 0), await session.Completion.WaitAsync(Limit));
+        Assert.AreEqual("MOUSE DONE", view.ReadViewportRow(0));
+        Assert.AreEqual(18L, session.Telemetry.PointerBytes);
+        Assert.AreEqual(4L, session.Telemetry.KeyboardBytes);
+        for (int row = 0; row < view.State.GridSize.Rows; row++)
+            Assert.IsFalse(view.ReadViewportRow(row).Contains("abc"));
+    }
+
+    [TestMethod]
     public async Task SgrPressAndReleaseReachWin32MouseRecords()
     {
         using var view = MouseView();

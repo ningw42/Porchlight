@@ -285,6 +285,63 @@ public class TerminalPointerTests
         Assert.AreEqual(20, specimen.PointerBytes);
     }
 
+    private static Specimen OpenMouseSpecimen(SurfaceController view)
+    {
+        var sample = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Vt));
+        sample.Binding.Write(MouseSpecimen.Start(view.State.GridSize.Columns));
+        return sample;
+    }
+
+    [TestMethod]
+    public void PlaygroundMouseSampleReportsSgrAndKeepsShiftScrollLocal()
+    {
+        using var view = Create();
+        var sample = OpenMouseSpecimen(view);
+        Draw();
+        Assert.AreEqual("SGR 1002 + 1006", view.ReadViewportRow(0));
+        Assert.IsTrue(view.State.InputModes.HasFlag(TerminalInputModes.MouseTracking));
+        Assert.AreEqual(0, sample.ReplyBytes);
+        Click(view, new(2, 8));
+        Assert.AreEqual("ESC[<0;1;1m", sample.LastPointerReport);
+        Assert.AreEqual(18, sample.PointerBytes);
+        sample.Binding.Write(MouseSpecimen.Hover);
+        Draw();
+        Assert.IsTrue(view.PointerUpdated(new(1, new(2, 8)), isRelease: false));
+        Assert.AreEqual("ESC[<35;1;1M", sample.LastPointerReport);
+        Assert.IsTrue(view.PointerWheel(new(1, new(2, 8), None, KeyModifiers.Shift), 120, horizontal: false));
+        Draw();
+        Assert.IsFalse(display.Last.State.Scrollbar.IsPinnedToBottom);
+        Assert.AreEqual(28, sample.PointerBytes);
+    }
+
+    [TestMethod]
+    public void PlaygroundAlternateScrollReportsBothCursorFormsAndCanBeDisabled()
+    {
+        using var view = Create();
+        var sample = OpenMouseSpecimen(view);
+        sample.Binding.Write(MouseSpecimen.Hover);
+        sample.Binding.Write(MouseSpecimen.AlternateScroll);
+        Draw();
+        Assert.AreEqual("1007 normal", view.ReadViewportRow(0));
+        Assert.IsFalse(view.State.InputModes.HasFlag(TerminalInputModes.MouseTracking));
+        Assert.AreEqual(TerminalActiveScreen.Alternate, view.State.ActiveScreen);
+        Assert.IsFalse(view.PointerWheel(new(1, new(2, 8), None, KeyModifiers.Ctrl), 120, horizontal: false));
+        Assert.IsTrue(Wheel(view, 240));
+        Assert.AreEqual("ESC[A", sample.LastPointerReport);
+        sample.Binding.Write(MouseSpecimen.ApplicationScroll);
+        Draw();
+        Assert.AreEqual("1007 application", view.ReadViewportRow(0));
+        Assert.IsTrue(view.State.InputModes.HasFlag(TerminalInputModes.ApplicationCursor));
+        Assert.IsTrue(Wheel(view, -120));
+        Assert.AreEqual("ESCOB", sample.LastPointerReport);
+        sample.Binding.Write(MouseSpecimen.ScrollOff);
+        Draw();
+        Assert.AreEqual("1007 off", view.ReadViewportRow(0));
+        Assert.IsFalse(Wheel(view, 120));
+        Assert.AreEqual(9, sample.PointerBytes);
+        Assert.AreEqual(0, sample.KeyboardBytes);
+    }
+
     private Sink Reporting(SurfaceController view, ReadOnlySpan<byte> output)
     {
         var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b, TerminalInputMode.Vt));

@@ -21,6 +21,7 @@
 - Compare Unicode ink with same-frame controls, not fixed glyph artwork. Use green on black for VS15 and VS16 so ClearType cannot mimic a red emoji.
 - Check Kitty image pixels and both text markers in the same frame. Blank reserved rows can pass text-only checks. Reuse the same image ID across views and distinguish clearing placements from freeing data.
 - Check the selection specimen and committed scroll offsets through UI Automation. Keep [physical pointer and fullscreen edge checks](TESTING.md#attended-selection-checks) attended; do not inject pointer input.
+- For [mouse reporting](TESTING.md#attended-mouse-reporting-checks), drive controller samples headlessly through packaged ConPTY. Automate only Playground affordances; actual Ctrl+wheel bubbling and device feel require attended checks. Never inject desktop pointer input, even with opt-in.
 - Exercise ConPTY backpressure and shutdown through the scripted console; prove actual process cleanup with the inbox probe. Post plain keys only to the verified foreground Playground input site. Confirm Win32 records, Kitty events and focus bytes in the ConPTY child, not just in host counters. Leave modifiers and layout to headless tests, and use fixed paste text without clipboard access.
 - Disable or record notifications in every automated app launch, including previews. Check HKCU registration around [desktop smoke tests](TESTING.md#desktop-smoke-tests) with `MachineSpaces.ps1`.
 

@@ -14,6 +14,7 @@ internal static class ShellCommand
     }
 
     internal static string MouseProbe() => Probe() + " -Mouse";
+    internal static string InteractiveMouseProbe() => MouseProbe() + " -Interactive";
     internal static string Win32MouseProbe() => Probe() + " -Win32Mouse";
     internal static string KeyboardProbe() => Probe() + " -Keyboard";
     internal static string Probe() => $"\"{PowerShell}\" -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{Path.Combine(AppContext.BaseDirectory, "ConsoleProbe.ps1")}\"";

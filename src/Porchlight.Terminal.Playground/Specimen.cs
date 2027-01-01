@@ -13,6 +13,7 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     public int KeyboardBytes { get; private set; }
     public int PasteBytes { get; private set; }
     public int PointerBytes { get; private set; }
+    public string LastPointerReport { get; private set; } = "—";
     public int FocusBytes { get; private set; }
     public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report)
     {
@@ -27,7 +28,12 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
         {
             case TerminalUserInputKind.Keyboard: KeyboardBytes += bytes.Length; break;
             case TerminalUserInputKind.Paste: PasteBytes += bytes.Length; break;
-            case TerminalUserInputKind.Pointer: PointerBytes += bytes.Length; break;
+            case TerminalUserInputKind.Pointer:
+                PointerBytes += bytes.Length;
+                // A wheel burst can contain hundreds of copies. Show only the final report.
+                int escape = bytes.LastIndexOf((byte)27);
+                if (escape >= 0) LastPointerReport = "ESC" + Encoding.ASCII.GetString(bytes[(escape + 1)..]);
+                break;
             default: throw new ArgumentOutOfRangeException(nameof(kind));
         }
         TrafficChanged?.Invoke();
