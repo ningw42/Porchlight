@@ -10,6 +10,7 @@ param(
     [switch]$CheckSidebarPixels,
     [switch]$CheckMachineHover,
     [switch]$CheckAgentHover,
+    [switch]$CheckShortcutHover,
     [ValidateNotNullOrEmpty()][ValidateSet('Settings','SettingsFocus','SettingsPlacement','SettingsLayout','SettingsColors','SettingsCursor','SettingsTypography','SettingsPersistence','SettingsNotifications','SettingsShortcuts','SettingsSelection','Shortcuts',
         'Sidebar','SpaceRows','Spaces','Backstage','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','WarmSwitch','Hyperlinks','MultiView','BackendIndependence','SidebarPixels','ViewerLifetime','ViewerRecovery','PreviewLifetime','FontRendering')]
     [string[]]$Suite = @('Settings','Sidebar','SpaceRows','Spaces','Backstage','Agents','AgentNotices','BackgroundNotifications','TabClose','ShellExit','TerminalResize','WarmSwitch')

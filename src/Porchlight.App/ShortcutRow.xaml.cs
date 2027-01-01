@@ -8,15 +8,13 @@ namespace Porchlight.App;
 public sealed partial class ShortcutRow : Button
 {
     internal ShortcutAction Action { get; }
-    readonly ShortcutText text;
 
     internal ShortcutRow(ShortcutAction action)
     {
         InitializeComponent();
         Action = action;
-        text = ShortcutText.For(action);
-        ActionName.Text = text.Name;
-        Explanation.Text = text.Description;
+        ActionName.Text = action.Label.Name;
+        Explanation.Text = action.Label.Description;
         AutomationProperties.SetAutomationId(this, $"Shortcut_{action.Id}");
         GotFocus += (_, _) => Emphasize();
         LostFocus += (_, _) => Emphasize();
@@ -42,7 +40,7 @@ public sealed partial class ShortcutRow : Button
 
     internal bool Filter(string[] words, bool include, bool first)
     {
-        if (!include || !text.Matches(words, out bool explain))
+        if (!include || !Action.Label.Matches(words, out bool explain))
         {
             Visibility = Visibility.Collapsed;
             return false;
@@ -50,7 +48,7 @@ public sealed partial class ShortcutRow : Button
         Visibility = Visibility.Visible;
         Divider.Visibility = first ? Visibility.Collapsed : Visibility.Visible;
         Explanation.Visibility = explain ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetHelpText(this, explain ? text.Description : "");
+        AutomationProperties.SetHelpText(this, explain ? Action.Label.Description : "");
         ShortcutText.Highlight(ActionName, words);
         if (explain) ShortcutText.Highlight(Explanation, words);
         return true;
@@ -60,7 +58,7 @@ public sealed partial class ShortcutRow : Button
     {
         var binding = map[Action];
         string state = !binding.Modified ? "" : binding.Unassigned ? "Unassigned" : binding.Chord != null ? "Custom"
-            : $"Default used by {ShortcutText.For(map[Action.DefaultChord]!).Name}";
+            : $"Default used by {map[Action.DefaultChord]!.Label.Name}";
         Status.Text = state;
         Status.Visibility = state.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         Keys.Children.Clear();
@@ -84,6 +82,6 @@ public sealed partial class ShortcutRow : Button
                 first = false;
             }
         }
-        AutomationProperties.SetName(this, $"{text.Name}, {summary}");
+        AutomationProperties.SetName(this, $"{Action.Label.Name}, {summary}");
     }
 }

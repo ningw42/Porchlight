@@ -3,43 +3,11 @@ using Microsoft.UI.Xaml.Documents;
 using Porchlight.Core;
 using Windows.Win32;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
-using static Porchlight.Core.ShortcutActions;
 
 namespace Porchlight.App;
 
-internal sealed record ShortcutText(string Group, string Name, string Description)
+internal static class ShortcutText
 {
-    // Display copy only. Identity, order, defaults and execution come from ShortcutActions.
-    static readonly Dictionary<ShortcutAction, ShortcutText> Labels = new()
-    {
-        [CreateTab] = new("Tabs", "New tab", "Open a new tab in the current space."),
-        [CloseCurrentTab] = new("Tabs", "Close current tab", "Close the selected tab and its sessions."),
-        [PreviousTab] = new("Tabs", "Previous tab", "Move left in the tab strip."),
-        [NextTab] = new("Tabs", "Next tab", "Move right in the tab strip."),
-        [CreateSpace] = new("Spaces", "New space", "Create a space on the current machine."),
-        [PreviousSpace] = new("Spaces", "Previous space", "Move up the list of spaces."),
-        [NextSpace] = new("Spaces", "Next space", "Move down the list of spaces."),
-        [PreviousAgent] = new("Agents", "Previous agent", "Move up the list of agents."),
-        [NextAgent] = new("Agents", "Next agent", "Move down the list of agents."),
-        [OpenSettings] = new("Window", "Open Settings", "Open the Settings window."),
-        [ToggleSidebar] = new("Window", "Show or hide sidebar", "Toggle the main window sidebar."),
-        [SwitchSidebarMode] = new("Window", "Switch sidebar mode", "Switch between Spaces and Agents.")
-    };
-
-    internal static ShortcutText For(ShortcutAction action) => Labels[action];
-
-    internal bool Matches(string[] words, out bool explain)
-    {
-        explain = false;
-        foreach (var word in words)
-        {
-            if (Name.Contains(word, StringComparison.OrdinalIgnoreCase) || Group.Contains(word, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!Description.Contains(word, StringComparison.OrdinalIgnoreCase)) return false;
-            explain = true;
-        }
-        return true;
-    }
-
     internal static void Highlight(TextBlock block, string[] words)
     {
         block.TextHighlighters.Clear();
@@ -72,6 +40,6 @@ internal sealed record ShortcutText(string Group, string Name, string Descriptio
         if (key < ShortcutKey.OemSemicolon) return key.ToString();
         // VK_TO_CHAR uses the active layout without consuming a pending dead key.
         var label = (char)PInvoke.MapVirtualKey((uint)key, MAP_VIRTUAL_KEY_TYPE.MAPVK_VK_TO_CHAR);
-        return char.IsControl(label) ? key.ToString()[3..] : label.ToString();
+        return char.IsControl(label) ? $"OEM {key.ToString()[3..]}" : label.ToString();
     }
 }

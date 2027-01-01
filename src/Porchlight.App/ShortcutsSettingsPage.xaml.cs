@@ -23,14 +23,16 @@ public sealed partial class ShortcutsSettingsPage : Page
     public ShortcutsSettingsPage()
     {
         InitializeComponent();
-        foreach (var category in ShortcutActions.All.GroupBy(a => ShortcutText.For(a).Group))
+        foreach (var category in ShortcutActions.All.GroupBy(a => a.Label.Group))
         {
             var panel = (StackPanel)((DataTemplate)Resources["ShortcutGroup"]).LoadContent();
             var heading = (TextBlock)panel.FindName("Heading");
-            heading.Text = category.Key;
+            heading.Text = category.Key.ToString();
             ((FontIcon)panel.FindName("Glyph")).Glyph = category.Key switch
             {
-                "Tabs" => "\uE8F9", "Spaces" => "\uE8B7", "Agents" => "\uE716", _ => "\uE78B"
+                ShortcutGroup.Tabs => "\uE8F9", ShortcutGroup.Spaces => "\uE8B7",
+                ShortcutGroup.Agents => "\uE716", ShortcutGroup.Window => "\uE78B",
+                _ => throw new ArgumentOutOfRangeException()
             };
             var card = (StackPanel)panel.FindName("Rows");
             var group = new Group(panel, heading, []);
@@ -102,7 +104,7 @@ public sealed partial class ShortcutsSettingsPage : Page
         ShortcutSearch.Focus(FocusState.Keyboard);
     }
 
-    internal void FindAction(KeyRoutedEventArgs e)
+    internal void HandleFindShortcut(KeyRoutedEventArgs e)
     {
         if (e.Key != VirtualKey.F || new KeyGesture((ushort)e.Key, WindowShortcutHook.Modifiers(), false).ChordModifiers != KeyModifiers.Ctrl ||
             VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Any(p => p.Child is not ToolTip)) return;
@@ -125,14 +127,15 @@ public sealed partial class ShortcutsSettingsPage : Page
         else if (FocusManager.GetFocusedElement(XamlRoot) is ShortcutRow row)
         {
             int index = results.IndexOf(row);
-            int next = e.Key switch
+            switch (e.Key)
             {
-                VirtualKey.Up => index - 1, VirtualKey.Down => Math.Min(index + 1, results.Count - 1),
-                VirtualKey.Home => 0, VirtualKey.End => results.Count - 1, _ => -2
-            };
-            if (next == -2) return;
-            if (next == -1) ShortcutSearch.Focus(FocusState.Keyboard);
-            else results[next].Focus(FocusState.Keyboard);
+                case VirtualKey.Up when index == 0: ShortcutSearch.Focus(FocusState.Keyboard); break;
+                case VirtualKey.Up: results[index - 1].Focus(FocusState.Keyboard); break;
+                case VirtualKey.Down: results[Math.Min(index + 1, results.Count - 1)].Focus(FocusState.Keyboard); break;
+                case VirtualKey.Home: results[0].Focus(FocusState.Keyboard); break;
+                case VirtualKey.End: results[^1].Focus(FocusState.Keyboard); break;
+                default: return;
+            }
         }
         else return;
         e.Handled = true;
@@ -143,7 +146,7 @@ public sealed partial class ShortcutsSettingsPage : Page
         if (recorder != null || resetDialog != null) return;
         ClearAcknowledgment();
         recorder = new(preferences, row, () => RecorderClosed(row));
-        recorder.Show(row);
+        recorder.Show();
     }
 
     void RecorderClosed(ShortcutRow row)
@@ -151,15 +154,15 @@ public sealed partial class ShortcutsSettingsPage : Page
         if (recorder == null) return;
         var closed = recorder;
         recorder = null;
-        if (closed.Change is { } message)
+        if (closed.Acknowledgment is { } message)
         {
             Refresh();
             Acknowledge(message);
         }
-        if (closed.Follow is { } owner)
+        if (closed.FocusOwner is { } owner)
         {
             if (!preferences.Bindings[owner].Modified) Modified.IsChecked = false;
-            if (!ShortcutText.For(owner).Matches(SearchWords, out _)) ShortcutSearch.Text = "";
+            if (!owner.Label.Matches(SearchWords, out _)) ShortcutSearch.Text = "";
             Filter();
             ShortcutResults.UpdateLayout();
             row = results.Single(r => r.Action == owner);

@@ -13,21 +13,23 @@ namespace Porchlight.App;
 public sealed partial class ShortcutRecorder : StackPanel
 {
     readonly Flyout flyout;
+    readonly ShortcutRow anchor;
     readonly ShortcutPreferences preferences;
     readonly ShortcutAction action;
     ShortcutAction? conflict;
     KeyChord? draft;
     bool previewing;
 
-    internal ShortcutAction? Follow { get; private set; }
-    internal string? Change { get; private set; }
+    internal ShortcutAction? FocusOwner { get; private set; }
+    internal string? Acknowledgment { get; private set; }
 
     internal ShortcutRecorder(ShortcutPreferences preferences, ShortcutRow row, Action closed)
     {
         InitializeComponent();
         this.preferences = preferences;
+        anchor = row;
         action = row.Action;
-        ActionName.Text = ShortcutText.For(action).Name;
+        ActionName.Text = action.Label.Name;
         Width = Math.Min(302 * new UISettings().TextScaleFactor, row.XamlRoot.Size.Width - 48);
         flyout = new Flyout {
             Content = this, Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
@@ -36,7 +38,7 @@ public sealed partial class ShortcutRecorder : StackPanel
         flyout.Opened += (_, _) => RecorderField.Focus(FocusState.Keyboard);
         flyout.Closed += (_, _) =>
         {
-            row.MarkEditing(false);
+            anchor.MarkEditing(false);
             closed();
         };
         Unassign.Visibility = preferences.Bindings[action].Chord != null ? Visibility.Visible : Visibility.Collapsed;
@@ -45,10 +47,10 @@ public sealed partial class ShortcutRecorder : StackPanel
         DefaultFeedback();
     }
 
-    internal void Show(ShortcutRow row)
+    internal void Show()
     {
-        row.MarkEditing(true);
-        flyout.ShowAt(row);
+        anchor.MarkEditing(true);
+        flyout.ShowAt(anchor);
     }
 
     internal void Hide() => flyout.Hide();
@@ -65,7 +67,7 @@ public sealed partial class ShortcutRecorder : StackPanel
     {
         conflict = owner;
         OwnerLink.Visibility = owner == null ? Visibility.Collapsed : Visibility.Visible;
-        OwnerName.Text = owner == null ? "" : ShortcutText.For(owner).Name;
+        OwnerName.Text = owner == null ? "" : owner.Label.Name;
         Grid.SetColumnSpan(Feedback, owner == null ? 2 : 1);
         Feedback.Text = message;
         string detail = owner == null ? message : $"{message} {OwnerName.Text}";
@@ -78,10 +80,20 @@ public sealed partial class ShortcutRecorder : StackPanel
     {
         var press = new KeyGesture((ushort)e.OriginalKey, WindowShortcutHook.Modifiers(), e.KeyStatus.WasKeyDown);
         var modifiers = press.ChordModifiers;
-        if (e.Key == VirtualKey.Tab && modifiers is KeyModifiers.None or KeyModifiers.Shift) return;
+        if (e.Key == VirtualKey.Tab && modifiers is KeyModifiers.None or KeyModifiers.Shift)
+        {
+            // Restore the draft before WinUI picks the next focusable control for Shift+Tab.
+            EndPreview(sender, e);
+            return;
+        }
         e.Handled = true;
         var capture = press.Capture(out var candidate);
-        if (capture == ShortcutCapture.Ignore || (ushort)e.Key == 0xE5) return;
+        if (capture == ShortcutCapture.Ignore || (ushort)e.Key == 0xE5)
+        {
+            // AltGr can first arrive as a synthetic left Ctrl. Don't leave its preview on screen.
+            if (!press.IsRepeat) EndPreview(sender, e);
+            return;
+        }
         if (modifiers == KeyModifiers.None && e.Key == VirtualKey.Escape) { Hide(); return; }
         if (modifiers == KeyModifiers.None && e.Key == VirtualKey.Enter) { Accept(); return; }
 
@@ -89,7 +101,7 @@ public sealed partial class ShortcutRecorder : StackPanel
         SetShortcut.IsEnabled = false;
         if (previewing)
         {
-            Preview.Text = string.Join(" + ", ShortcutText.Modifiers(modifiers)) + " + …";
+            ShowModifiers(modifiers);
             Explain("Press a key with the modifiers.");
             return;
         }
@@ -104,9 +116,15 @@ public sealed partial class ShortcutRecorder : StackPanel
         Propose(candidate);
     }
 
+    void ShowModifiers(KeyModifiers modifiers) =>
+        Preview.Text = string.Join(" + ", ShortcutText.Modifiers(modifiers)) + " + …";
+
     void Release(object sender, KeyRoutedEventArgs e)
     {
-        if (WindowShortcutHook.Modifiers() == RawKeyModifiers.None) EndPreview(sender, e);
+        if (!previewing) return;
+        var remaining = new KeyGesture((ushort)e.OriginalKey, WindowShortcutHook.Modifiers(), false);
+        if (remaining.Modifiers == RawKeyModifiers.None) EndPreview(sender, e);
+        else ShowModifiers(remaining.ChordModifiers);
     }
 
     void EndPreview(object sender, RoutedEventArgs args)
@@ -140,7 +158,7 @@ public sealed partial class ShortcutRecorder : StackPanel
         }
     }
 
-    void FollowOwner(object sender, RoutedEventArgs e) { Follow = conflict; Hide(); }
+    void FollowOwner(object sender, RoutedEventArgs e) { FocusOwner = conflict; Hide(); }
     void Cancel(object sender, RoutedEventArgs e) => Hide();
     void Remove(object sender, RoutedEventArgs e) => Commit(null);
     void Restore(object sender, RoutedEventArgs e) => Commit(action.DefaultChord);
@@ -158,7 +176,7 @@ public sealed partial class ShortcutRecorder : StackPanel
             return;
         }
         preferences.Set(action, chord);
-        Change = chord == null ? "Shortcut unassigned" : chord == action.DefaultChord ? "Default restored" : "Shortcut updated";
+        Acknowledgment = chord == null ? "Shortcut unassigned" : chord == action.DefaultChord ? "Default restored" : "Shortcut updated";
         Hide();
     }
 }

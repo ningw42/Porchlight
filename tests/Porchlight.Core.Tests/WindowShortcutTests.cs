@@ -86,7 +86,8 @@ public class WindowShortcutTests
     public void AltGrIsNotAnApplicationShortcutButRealControlAltIs()
     {
         var catalog = new ShortcutAction.Catalog();
-        catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), RepeatPolicy.AllowRepeat,
+        catalog.Define("alternate", KeyChord.Parse("Ctrl+Alt+Q"), new(ShortcutGroup.Window, "Alternate", "Alternate binding."),
+            RepeatPolicy.AllowRepeat,
             static operations => operations.ToggleSidebarMode());
         var ui = new RecordingWindowUI { TerminalFocused = false };
         var shortcuts = new WindowShortcuts(ui.CreateOperations(), ShortcutMap.Resolve(new(catalog.All)));

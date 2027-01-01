@@ -43,7 +43,7 @@ public sealed partial class SettingsWindow : Window
         };
         Categories.PreviewKeyDown += (_, e) =>
         {
-            if (CategoryPage.Content is ShortcutsSettingsPage shortcuts) shortcuts.FindAction(e);
+            if (CategoryPage.Content is ShortcutsSettingsPage shortcuts) shortcuts.HandleFindShortcut(e);
         };
         Closed += OnClosed;
 

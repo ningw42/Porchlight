@@ -2,21 +2,6 @@ using namespace System.Windows.Automation
 
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 
-function ClickShortcut($id) {
-    (WaitFor "enabled $id" {
-        $item = FindId $id $settings
-        if ($item.Current.IsEnabled) { $item }
-    }).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
-}
-
-function CheckReturn($id) {
-    [void](WaitFor "recorder dismissed, back to $id (line $($MyInvocation.ScriptLineNumber))" {
-        $row = FindId $id $settings
-        !(FindId RecorderField $settings) -and $row -and $row.Current.ItemStatus -ne 'Editing' -and !$row.Current.IsOffscreen -and
-            (!$CheckFocus -or $row.Current.HasKeyboardFocus)
-    })
-}
-
 function CheckShortcutLayout {
     $handle = [IntPtr]$settings.Current.NativeWindowHandle
     $frame = GetWindowFrameGeometry $handle
@@ -71,17 +56,17 @@ function CheckShortcutKeys {
     # Post only to the verified Settings input site. Real modifier state is covered by Shortcuts.
     $field = FindId ShortcutSearch $settings
     $field.SetFocus()
-    CheckReturn ShortcutSearch
+    WaitShortcutFocus ShortcutSearch
     SendFixtureKey $settings Escape
     [void](WaitFor 'Escape clears search' { $search.Current.Value -ceq '' })
     SendFixtureKey $settings DownArrow
-    CheckReturn Shortcut_create_tab
+    WaitShortcutFocus Shortcut_create_tab
     SendFixtureKey $settings End
-    CheckReturn Shortcut_switch_sidebar_mode
+    WaitShortcutFocus Shortcut_switch_sidebar_mode
     SendFixtureKey $settings Home
-    CheckReturn Shortcut_create_tab
+    WaitShortcutFocus Shortcut_create_tab
     SendFixtureKey $settings UpArrow
-    CheckReturn ShortcutSearch
+    WaitShortcutFocus ShortcutSearch
     SendFixtureKey $settings Enter
     [void](WaitFor 'Enter opens the first result' { (FindId RecorderField $settings).Current.HasKeyboardFocus })
     SendFixtureKey $settings A
@@ -91,7 +76,7 @@ function CheckShortcutKeys {
     SendFixtureKey $settings F8
     [void](WaitFor 'complete draft' { (FindId RecorderField $settings).Current.Name -ceq 'F8' -and (FindId SetShortcut $settings).Current.IsEnabled })
     SendFixtureKey $settings Escape
-    CheckReturn Shortcut_create_tab
+    WaitShortcutFocus Shortcut_create_tab
     CheckModified 0
 }
 
@@ -116,13 +101,19 @@ try {
         [void](WaitFor 'no matches' { (FindId EmptyMessage $settings).Current.Name -ceq 'No matching actions' })
         $search.SetValue('current machine')
         [void](WaitFor 'description-only search result without reset' {
-            (FindId Shortcut_create_space $settings).Current.HelpText -ceq 'Create a space on the current machine.' -and
+            $description = FindId Explanation $settings
+            (FindId Shortcut_create_space $settings) -and $description.Current.Name -ceq 'Create a space on the current machine.' -and
+                !$description.Current.IsOffscreen -and
                 !(FindId Shortcut_create_tab $settings) -and !(FindId ResetShortcuts $settings)
         })
         $search.SetValue('LEFT move')
         $previous = WaitFor 'regardless of case or word order' {
             $row = FindId Shortcut_previous_tab $settings
-            if ($row.Current.HelpText -ceq 'Move left in the tab strip.' -and !$row.Current.BoundingRectangle.IsEmpty) { $row }
+            # Filtering changes help text before the next layout pass. Wait for the explanation to appear in the card.
+            if (!$row) { return }
+            $why = FindId Explanation $row
+            if ($why.Current.Name -ceq 'Move left in the tab strip.' -and !$why.Current.BoundingRectangle.IsEmpty -and
+                $row.Current.BoundingRectangle.Contains($why.Current.BoundingRectangle)) { $row }
         }
         $before = $previous.Current.BoundingRectangle
         ClickShortcut Shortcut_previous_tab
@@ -133,11 +124,33 @@ try {
         })
         if ($previous.Current.BoundingRectangle -ne $before) { throw "Opening the shortcut editor moved the list: $before to $($previous.Current.BoundingRectangle)" }
         ClickShortcut CancelShortcut
-        CheckReturn Shortcut_previous_tab
+        WaitShortcutFocus Shortcut_previous_tab
         if ($CheckFocus) { CheckShortcutKeys }
         CloseSettings $settings
     }
     if (Test-Path -LiteralPath $path) { throw 'Browsing shortcuts wrote settings' }
+
+    if ($CheckFocus) {
+        Invoke-SmokeFixture -Instant -Test {
+            $settings = OpenSettings
+            SelectSettingsPage $settings Shortcuts
+            (FindId ShortcutSearch $settings).GetCurrentPattern([ValuePattern]::Pattern).SetValue('switch sidebar')
+            [void](WaitFor 'mode action in view' { !(FindId Shortcut_create_tab $settings) })
+            ClickShortcut Shortcut_switch_sidebar_mode
+            WaitShortcutFocus RecorderField
+            SendFixtureKey $settings F8
+            [void](WaitFor 'recorded F8' { (FindId RecorderField $settings).Current.Name -ceq 'F8' })
+            SendFixtureKey $settings Enter
+            CheckModified 1
+            ActivateFixtureWindow
+            (FindId SidebarToggle).SetFocus()
+            [void](WaitFor 'focus back in main window' { (FindId SidebarToggle).Current.HasKeyboardFocus })
+            SendFixtureKey $root F8
+            [void](WaitFor 'new F8 shortcut switches mode with Settings open' {
+                (Pattern AgentsMode ([SelectionItemPattern]::Pattern)).Current.IsSelected -and (FindSettings)
+            })
+        }
+    }
 
     $prefix = "# retain formatting`n[appearance]`nmode='Light'`n[shortcuts]`nfuture  =  42 # keep`n"
     [IO.File]::WriteAllText($path, $prefix + "switch_sidebar_mode = 'Ctrl+Shift+T'`n")
@@ -165,7 +178,7 @@ try {
                 !(FindId RestoreDefault $settings) -and !(FindId Unassign $settings)
         })
         ClickShortcut OwnerLink
-        CheckReturn Shortcut_switch_sidebar_mode
+        WaitShortcutFocus Shortcut_switch_sidebar_mode
         ClickShortcut Shortcut_switch_sidebar_mode
         ClickShortcut RestoreDefault
         CheckModified 0
@@ -206,8 +219,12 @@ try {
         ClickShortcut ResetShortcuts
         ClickShortcut PrimaryButton
         CheckModified 0
-        CheckReturn ShortcutSearch
-        if ($filter.Current.ToggleState -ne 'Off' -or (FindId Shortcut_create_tab $settings).Current.IsOffscreen) { throw 'Reset did not show all actions from the top' }
+        WaitShortcutFocus ShortcutSearch
+        if ($filter.Current.ToggleState -ne 'Off' -or (FindId Shortcut_create_tab $settings).Current.IsOffscreen -or
+            (FindId Shortcut_close_current_tab $settings).Current.Name -cne 'Close current tab, Ctrl+Shift+W' -or
+            (FindId Shortcut_switch_sidebar_mode $settings).Current.Name -cne 'Switch sidebar mode, Ctrl+Shift+S') {
+            throw 'Reset did not restore both defaults and show all actions from the top'
+        }
     }
     if ([IO.File]::ReadAllText($path) -cne $prefix) { throw 'Reset touched unrelated settings or retained a shortcut' }
 } finally {
