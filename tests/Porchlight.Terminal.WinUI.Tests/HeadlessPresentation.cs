@@ -67,6 +67,9 @@ internal sealed class HeadlessPresentation : IPresentation
                     Assert.AreEqual(Status.Ok, ReadBgra(target, (byte*)p, size, 0, out _));
                 owner.Frames.Add((owner.Pixels, owner.Last.State));
                 owner.AfterDraw?.Invoke();
+                // Binding the swap chain can fail even after a successful native draw.
+                if (owner.Failures.TryDequeue(out status))
+                    return owner.Last with { Status = status, HResult = unchecked((int)0x80004005) };
             }
             return owner.Last;
         }

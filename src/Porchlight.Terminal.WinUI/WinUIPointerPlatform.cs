@@ -1,12 +1,22 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml.Controls;
 using Windows.Foundation;
 
 namespace Porchlight.Terminal.WinUI;
 
-internal sealed partial class WinUIPointerPlatform : IPointerPlatform
+internal sealed partial class TerminalDrawingArea : Grid
 {
+    internal void SetLinkCursor(bool hand) => ProtectedCursor = InputSystemCursor.Create(
+        hand ? InputSystemCursorShape.Hand : InputSystemCursorShape.Arrow);
+}
+
+internal sealed partial class WinUIPointerPlatform(TerminalDrawingArea? area = null) : IPointerPlatform
+{
+    public void SetLinkCursor(bool hand) => area?.SetLinkCursor(hand);
+
     public uint WheelLines
     {
         get

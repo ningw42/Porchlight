@@ -151,6 +151,11 @@ public class AssemblyBoundaryTests
             (byte)PointerFlags.AllowCopy, (byte)PointerFlags.AllowPaste, (byte)PointerFlags.CopyOnSelection });
         Assert.AreEqual(8u, (uint)PointerEffects.Copy);
         Assert.AreEqual(16u, (uint)PointerEffects.Paste);
+        Assert.AreEqual(9u, (uint)PointerAction.DiscardFrame);
+        CollectionAssert.AreEqual(new byte[] { 64, 128 }, new byte[] { (byte)PointerFlags.AllowLink, (byte)PointerFlags.LinkOnly });
+        Assert.AreEqual(32u, (uint)PointerEffects.LinkHover);
+        Assert.AreEqual(64u, (uint)PointerEffects.Link);
+        Assert.AreEqual(3u, (uint)RequestKind.Link);
         Assert.AreEqual(1u, (uint)RequestKind.PointerCopy);
         Assert.AreEqual(2u, (uint)RequestKind.ProgramWrite);
         Assert.AreEqual(0u, (uint)RequestDisposition.Absent);

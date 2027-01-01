@@ -43,6 +43,8 @@ Select text and press **Ctrl+C** to copy and clear, or **Ctrl+Shift+C** to keep 
 
 Program clipboard writes are off by default. **Allow OSC 52 writes** lets a focused program, including a remote editor, replace or clear the Windows clipboard. It never grants reads. To try it, open **OSC 52**, focus the terminal and type **w** to copy `Porchlight OSC 52` or **c** to clear the clipboard.
 
+Open **OSC 8** and hold **Ctrl** over **Example site** to see the hand and underline. Click to open it in your browser without moving terminal focus. Use **Ctrl+Shift+click** when a program owns the mouse. The Playground accepts only explicit HTTP(S) links: **Local file** is blocked and plain text is not clickable.
+
 **Local shell** starts PowerShell 7, Windows PowerShell or Command Prompt, in that order of availability. Type `exit` to leave the final screen scrollable. **Close shell**, changing specimens or closing the window stops the local process tree. The Playground uses Microsoft’s packaged ConPTY because the inbox console host can drop Kitty graphics. Only the child environment advertises `TERM=xterm-256color` and `TERM_PROGRAM=ghostty`.
 
 **TUI probe** checks raw VT. Type **i** at **READY** to check size replies and an inline PNG. **Key probe** checks Win32 and Kitty key events and focus reports. See [Playground qualification](tests/TESTING.md#terminal-foundation) and the [offline Pi check](tests/TESTING.md#attended-pi-check).

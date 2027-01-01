@@ -31,6 +31,8 @@ For selection, native tests cover atomic and fractional scrolling, stale presses
 
 For copy, the native suite checks trimmed text, direct retries and immutable pointer snapshots. The windowless controller checks both shortcuts, release-only copying, right-click arbitration and handler revocation. The Playground policy tests substitute the final Windows operation, including a failed write; they never access the system clipboard.
 
+For OSC 8, WARP checks the underline, bounded target tables and restored scrollback. Windowless tests pause between draw and commit, replace targets before press or release, interrupt capture and exercise stationary modifiers. The real Playground handler runs with a recording launcher. Only an attended [Playground check](../build-and-run.md#terminal-playground) should open a browser.
+
 For OSC 52, native tests split mixed clipboard protocols and queries at every byte, including restored prefixes, cancellation and payload limits. Controller tests interrupt admission and reenter delivery during pointer copy. The Playground specimen runs against recording write and clear operations, never the system clipboard.
 
 For paste, the native suite checks exact newline and bracket framing, embedded end markers and mode changes during buffer retry. Windowless tests delay and fail clipboard reads, change focus, mode or destination and exercise one-use consent. The packaged ConPTY child expects a plain sentinel immediately after dismissal, then checks bracketed and approved unbracketed bytes.

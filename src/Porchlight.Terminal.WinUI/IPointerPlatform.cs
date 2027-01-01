@@ -16,6 +16,7 @@ internal sealed class PointerLease(Action release) : IDisposable
 
 internal interface IPointerPlatform
 {
+    void SetLinkCursor(bool hand);
     uint WheelLines { get; }
     ClickMetrics GetClickMetrics(float scaleX, float scaleY);
     IDisposable StartTimer(uint intervalMs, Action tick);

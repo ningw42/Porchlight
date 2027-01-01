@@ -143,6 +143,9 @@ static void orderedReplies()
     pt_frame frame;
     assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
     assert(pt_target_draw(target, s, 0, &frame) == PT_FAULTED);
+    pt_pointer_event teardown{.action = PT_POINTER_DISCARD_FRAME};
+    pt_pointer_result effects{};
+    assert(pt_surface_pointer(s, &teardown, &effects) == PT_OK && !effects.effects && !effects.changed && !effects.mapping_epoch);
     pt_target_destroy(&target);
     pt_surface_destroy(&s);
 }
@@ -1231,6 +1234,9 @@ static void dragAutoscroll()
         assert(inside.autoscroll_interval_ms == interval && interval > 0 && interval <= 250);
         assert(pointer(s, {.action = PT_POINTER_SYNC}).autoscroll_interval_ms == interval);
         auto before = stateOf(s);
+        auto discard = pointer(s, {.action = PT_POINTER_DISCARD_FRAME});
+        assert(discard.effects == (PT_POINTER_CAPTURE | PT_POINTER_AUTOSCROLL) && !discard.changed);
+        assert(discard.autoscroll_interval_ms == interval && discard.mapping_epoch == before.mapping_epoch);
         auto tick = drag(edge, PT_POINTER_AUTOSCROLL_TICK, 0);
         assert((tick.changed & PT_CHANGED_SCROLLBAR) && (tick.changed & PT_CHANGED_SELECTION));
         assert(stateOf(s).revision == before.revision + 1 && stateOf(s).scroll_offset == bottom - 1);
@@ -1848,11 +1854,12 @@ static void pointerContracts()
     auto before = stateOf(s);
     auto reject = [&](pt_pointer_event event) { rejectPointer(s, event); };
     reject({});
-    reject({.action = 9});
+    reject({.action = 10});
     reject({.x_px = NAN, .action = PT_POINTER_BEGIN, .buttons = PT_BUTTON_LEFT});
     reject({.y_px = INFINITY, .action = PT_POINTER_UPDATE});
     reject({.action = PT_POINTER_UPDATE, .mods = 1024});
-    reject({.action = PT_POINTER_HOVER, .flags = 64});
+    reject({.action = PT_POINTER_HOVER, .flags = PT_POINTER_FLAG_ALLOW_LINK});
+    reject({.action = PT_POINTER_BEGIN, .flags = PT_POINTER_FLAG_LINK_ONLY, .buttons = PT_BUTTON_LEFT});
     reject({.action = PT_POINTER_HOVER, .presented_revision = 1});
     reject({.action = PT_POINTER_UPDATE, .buttons = 32});
     reject({.action = PT_POINTER_BEGIN});

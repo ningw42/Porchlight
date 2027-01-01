@@ -364,6 +364,8 @@ internal sealed partial class SurfaceController : IDisposable
             RequireUIThread(uiThread);
             if (field && !value) lock (gate) pendingPaste = null;
             SetFocusCondition(ref field, value);
+            // ObserveActivation also reports root changes without a focus edge. Key-up may have gone to another window.
+            PointerModifiersChanged();
         }
     }
     internal bool HasFocus { get; set => SetFocusCondition(ref field, value); }

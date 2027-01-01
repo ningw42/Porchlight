@@ -169,6 +169,7 @@ pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, uint32_
                 out->bind_swap_chain = target->chain.Get();
                 target->submitted = true;
             }
+            if (!(flags & PT_DRAW_INSPECT)) snapshot.submitted(surface);
             target->displayed = snapshot.stamp;
             out->outcome = PT_FRAME_DRAWN;
         } catch (...) {

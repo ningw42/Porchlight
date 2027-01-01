@@ -65,6 +65,7 @@ internal sealed partial class SurfaceController
         var previous = lease;
         lease = null;
         PresentedState = null;
+        if (previous is not null) ProcessPointer(new() { Action = PointerAction.DiscardFrame });
         // Losing the target can invalidate an otherwise interactive view.
         // Revoke capture before detaching the panel can reenter the controller.
         if (CanReceiveInput) CancelScreenInteraction();
@@ -100,7 +101,8 @@ internal sealed partial class SurfaceController
             {
                 recovering = false;
                 PresentedState = result.State;
-                FrameCommitted?.Invoke(this, EventArgs.Empty);
+                RefreshLink();
+                if (epoch == presentationEpoch) FrameCommitted?.Invoke(this, EventArgs.Empty);
             }
         });
     }

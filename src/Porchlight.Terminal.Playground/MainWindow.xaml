@@ -18,6 +18,7 @@
                 <Button x:Name="CloseShell" AutomationProperties.AutomationId="CloseShell" Content="Close shell" Click="StartSpecimen" IsEnabled="False" />
                 <Button AutomationProperties.AutomationId="UnicodeSample" Content="Unicode" Click="StartUnicode" />
                 <Button AutomationProperties.AutomationId="Osc52Sample" Content="OSC 52" Click="StartOsc52" />
+                <Button AutomationProperties.AutomationId="Osc8Sample" Content="OSC 8" Click="StartLinks" />
             </StackPanel>
             <Button Grid.Column="1" x:Name="ToggleHidden" AutomationProperties.AutomationId="ToggleHidden"
                     Content="Hide terminal" Click="ToggleVisibility" />
@@ -125,6 +126,7 @@
             <Button x:Name="UnsafePasteSample" AutomationProperties.AutomationId="UnsafePasteSample"
                     Content="Unsafe sample" Click="PasteFixedText" />
             <TextBlock x:Name="CopyStatus" AutomationProperties.AutomationId="CopyStatus" VerticalAlignment="Center" />
+            <TextBlock x:Name="LinkStatus" AutomationProperties.AutomationId="LinkStatus" VerticalAlignment="Center" />
             <StackPanel x:Name="PasteWarning" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
                 <TextBlock Text="This paste could run commands." VerticalAlignment="Center" />
                 <Button AutomationProperties.AutomationId="PasteAnyway" Content="Paste anyway" Click="PasteAnyway" />

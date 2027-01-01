@@ -40,11 +40,12 @@ internal sealed partial class SurfaceController
             Handler = handler;
         }
 
-        internal void Remove(EventHandler<T>? handler)
+        internal bool Remove(EventHandler<T>? handler)
         {
-            if (handler is null || handler != Handler) return;
+            if (handler is null || handler != Handler) return false;
             Handler = null;
             Version++;
+            return true;
         }
     }
 
@@ -60,7 +61,7 @@ internal sealed partial class SurfaceController
     internal event EventHandler<TerminalClipboardWriteRequestedEventArgs>? ClipboardWriteRequested
     {
         add { RequireUIThread(uiThread); clipboard.Add(value); UpdateProgramWrites(); }
-        remove { RequireUIThread(uiThread); clipboard.Remove(value); UpdateProgramWrites(); }
+        remove { RequireUIThread(uiThread); if (clipboard.Remove(value)) UpdateProgramWrites(); }
     }
 
     internal bool AllowOsc52ClipboardWrite

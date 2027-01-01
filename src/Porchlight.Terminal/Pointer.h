@@ -7,7 +7,7 @@ extern "C" {
 }
 #include <array>
 #include <span>
-#include <vector>
+#include <string>
 
 namespace selection {
     bool current(GhosttyTerminal terminal, GhosttySelection& out);
@@ -25,6 +25,7 @@ struct PointerGrid {
 
     PointerGrid(GhosttyTerminal vt, const pt_state& snapshot, const pt_viewport& viewport);
     bool contains(GhosttySurfacePosition p) const;
+    bool matchesMapping(const pt_pointer_event& event) const;
     bool targeted(const pt_pointer_event& event) const;
     bool canReport(const pt_pointer_event& event) const;
     GhosttyPoint cell(GhosttySurfacePosition p) const;
@@ -112,11 +113,12 @@ public:
 // All transient pointer state belongs to one surface, under its state lock.
 class PointerInteraction {
     SelectionGesture local;
+    LinkInteraction links;
     MouseEncoder probe, live;
     MouseMode mode;
     MouseChord chord;
     WheelCarry carry;
-    std::vector<uint8_t> pendingCopy;
+    std::string pendingCopy, pendingLink;
     bool localChord{}; // Local buttons still down after a one-shot action or left release.
 
     void routeClipboard(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);
@@ -125,8 +127,15 @@ class PointerInteraction {
     MousePacket prepare(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);
 
 public:
-    void discardCopy() { std::vector<uint8_t>().swap(pendingCopy); }
-    void takeCopy(uint8_t* buffer, size_t cap, size_t* length, uint32_t* disposition);
+    void observeLinkPress(GhosttyTerminal terminal, const pt_state& state);
+    void observeState(GhosttyTerminal terminal, const pt_state& before, const pt_state& next);
+    void captureLinks(GhosttyTerminal terminal, const pt_state& state, RenderSnapshot& snapshot) const;
+    void submitted(LinkTable&& frame) { links.submitted(std::move(frame)); }
+    LinkRange linkHighlight() const { return links.highlight(); }
+    void discardFrame() { discardLink(); links.discardFrame(); }
+    void discardLink() { std::string().swap(pendingLink); }
+    void discardRequests() { std::string().swap(pendingCopy); discardLink(); }
+    void takeRequest(uint32_t kind, uint8_t* buffer, size_t cap, size_t* length, uint32_t* disposition);
     static bool validEvent(const pt_pointer_event& event);
     void initialize();
     void observe(GhosttyTerminal terminal);
@@ -135,7 +144,6 @@ public:
     void cancel(GhosttyTerminal terminal);
     bool valid(GhosttyTerminal terminal) const { return local.valid(terminal); }
     void resetLocalWheel() { carry.resetLocal(); }
-    void discardOutwardRemainder(const pt_state& state) { carry.discardOutwardRemainder(state); }
     pt_changed_flags followScroll(const PointerGrid& grid) { return local.active() ? local.followScroll(grid) : 0; }
     int64_t wheel(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);
     void handle(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);

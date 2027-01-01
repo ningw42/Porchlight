@@ -382,6 +382,7 @@ struct pt_surface {
     {
         auto& s = *static_cast<pt_surface*>(data);
         s.programWrite.discard();
+        s.pointer.discardLink();
         s.mappingReset = true;
         ++s.resetEpoch;
     }
@@ -525,6 +526,8 @@ struct pt_surface {
             if (resuming && ((stop.reached & GHOSTTY_TERMINAL_BOUNDARY_GROUND) ||
                 memchr(bytes.data(), '\x1b', stop.consumed))) needFreshEscape = false;
             if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
+                // Observe a replacement before a later OSC in this same write can restore the pressed URI.
+                pointer.observeLinkPress(terminal, state);
                 if (eligible && !needFreshEscape && !faulted) oscPrefix = "52;c;";
             } else if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_END) {
                 // CAN/SUB cancel only this OSC. Stream cancellation revokes pending writes.
@@ -566,7 +569,7 @@ struct pt_surface {
         // The worker has exited and released the decoder. Retire the old
         // handles with the snapshot, after the writer releases the state lock.
         pointer.cancel(terminal);
-        pointer.discardCopy();
+        pointer.discardRequests();
         revokeProgramWrites();
         std::swap(terminal, snapshot.terminal);
         std::swap(formatter, snapshot.formatter);
@@ -742,10 +745,9 @@ struct pt_surface {
             pointer.cancel(terminal);
             if (!++next.mapping_epoch) ++next.mapping_epoch;
         }
-        if (state.viewport_active && !next.viewport_active) pointer.cancelApplication();
+        pointer.observeState(terminal, state, next);
         next.revision = state.revision + 1;
         state = next;
-        pointer.discardOutwardRemainder(state);
     }
 
     pt_changed_flags refresh() { return refresh(state); }
@@ -941,7 +943,7 @@ pt_status __cdecl pt_surface_end(pt_surface* s, uint32_t reason, pt_changed_flag
         if (s->faulted) throw PT_FAULTED;
         auto phase = s->state.phase;
         if (reason == PT_END_EOF && (phase == PT_PHASE_UNOPENED || phase == PT_PHASE_CANCELLED)) throw PT_INVALID_STATE;
-        if (reason == PT_END_CANCEL) s->pointer.discardCopy();
+        if (reason == PT_END_CANCEL) s->pointer.discardRequests();
         if (phase == PT_PHASE_CANCELLED || phase == PT_PHASE_ENDED) return;
         if (s->restore) {
             restore = std::move(s->restore);
@@ -1131,12 +1133,17 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
     if (!s || !event || !out || !PointerInteraction::validEvent(*event)) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
-        if (s->faulted) throw PT_FAULTED;
-        if (event->action != PT_POINTER_CANCEL && event->action != PT_POINTER_SYNC && event->action != PT_POINTER_EXIT)
+        const bool discard = event->action == PT_POINTER_DISCARD_FRAME;
+        if (s->faulted && !discard) throw PT_FAULTED;
+        if (!discard && event->action != PT_POINTER_CANCEL && event->action != PT_POINTER_SYNC && event->action != PT_POINTER_EXIT)
             s->requireEligible();
         const PointerGrid grid(s->terminal, s->state, s->viewport);
+        const auto hover = s->pointer.linkHighlight();
         try {
-            if (event->action == PT_POINTER_WHEEL) {
+            if (discard) {
+                s->pointer.discardFrame();
+                if (s->faulted) return; // Release evidence without querying a faulted terminal for levels.
+            } else if (event->action == PT_POINTER_WHEEL) {
                 auto rows = s->pointer.wheel(grid, *event, *out);
                 if (rows) out->changed = s->scrollBy(rows, true);
             } else {
@@ -1155,6 +1162,7 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
             out->mapping_epoch = s->state.mapping_epoch;
             throw;
         }
+        if (hover != s->pointer.linkHighlight() && !out->changed) out->changed = s->advance();
         s->pointer.levels(grid, *out);
     });
 }
@@ -1174,13 +1182,13 @@ pt_status __cdecl pt_surface_take_request(pt_surface* s, uint32_t kind,
 {
     if (len) *len = 0;
     if (disposition) *disposition = PT_REQUEST_ABSENT;
-    if (!s || (kind != PT_REQUEST_POINTER_COPY && kind != PT_REQUEST_PROGRAM_WRITE) ||
+    if (!s || (kind != PT_REQUEST_POINTER_COPY && kind != PT_REQUEST_PROGRAM_WRITE && kind != PT_REQUEST_LINK) ||
         !len || !disposition || (!buf && cap)) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         s->requireEligible();
-        if (kind == PT_REQUEST_POINTER_COPY) return s->pointer.takeCopy(buf, cap, len, disposition);
-        s->programWrite.take(buf, cap, len, disposition);
+        if (kind == PT_REQUEST_PROGRAM_WRITE) s->programWrite.take(buf, cap, len, disposition);
+        else s->pointer.takeRequest(kind, buf, cap, len, disposition);
     });
 }
 
@@ -1289,8 +1297,15 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, Fra
         images = checkpoint->images;
         return;
     }
+    if (!(flags & PT_DRAW_INSPECT)) s->pointer.captureLinks(s->terminal, frame.state, *this);
     render = s->render;
     images = captureFrame(render, s->terminal, geometry, lock, s->pixels);
+}
+
+void RenderSnapshot::submitted(pt_surface* s)
+{
+    std::lock_guard lock(s->mutex);
+    s->pointer.submitted(std::move(links));
 }
 
 pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
@@ -1303,7 +1318,7 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
         auto before = s->state;
         if (!s->acceptsVt() && before.phase != PT_PHASE_ENDED) throw PT_INVALID_STATE;
         s->pointer.cancel(s->terminal);
-        s->pointer.discardCopy();
+        s->pointer.discardRequests();
         s->revokeProgramWrites();
         ghostty_terminal_reset(s->terminal);
         retired = std::move(s->pixels);

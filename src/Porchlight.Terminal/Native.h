@@ -2,6 +2,7 @@
 #define PT_BUILD
 #include "Porchlight.Terminal.h"
 #include "Images.h"
+#include "Links.h"
 #include <ghostty/vt/render.h>
 #include <mutex>
 
@@ -21,6 +22,9 @@ struct RenderSnapshot {
     std::shared_ptr<const Checkpoint> checkpoint;
     ImageFrame images;
     FrameStamp stamp;
+    LinkTable links;
+    LinkRange underline;
+    void submitted(pt_surface* surface);
     GhosttyRenderState render{}; // null for held and unchanged frames
     CellGeometry geometry{};
     GhosttyColorRgb selectionColor{};

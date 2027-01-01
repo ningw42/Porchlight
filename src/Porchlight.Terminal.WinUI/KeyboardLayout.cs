@@ -1,5 +1,6 @@
 using System.Text;
 using Windows.System;
+using static Porchlight.Terminal.WinUI.KeyModifiers;
 
 namespace Porchlight.Terminal.WinUI;
 
@@ -31,6 +32,22 @@ internal enum KeyboardState : ushort
 
 internal static class KeyboardStateExtensions
 {
+    internal static KeyModifiers Modifiers(this KeyboardState state)
+    {
+        KeyModifiers mods = 0;
+        if ((state & KeyboardState.LeftShift) != 0) mods |= Shift;
+        if ((state & KeyboardState.RightShift) != 0) mods |= Shift | RightShift;
+        if ((state & KeyboardState.LeftCtrl) != 0) mods |= Ctrl;
+        if ((state & KeyboardState.RightCtrl) != 0) mods |= Ctrl | RightCtrl;
+        if ((state & KeyboardState.LeftAlt) != 0) mods |= Alt;
+        if ((state & KeyboardState.RightAlt) != 0) mods |= Alt | RightAlt;
+        if ((state & KeyboardState.LeftSuper) != 0) mods |= Super;
+        if ((state & KeyboardState.RightSuper) != 0) mods |= Super | RightSuper;
+        if ((state & KeyboardState.CapsLock) != 0) mods |= KeyModifiers.CapsLock;
+        if ((state & KeyboardState.NumLock) != 0) mods |= KeyModifiers.NumLock;
+        return mods;
+    }
+
     internal static bool HasAltGrChord(this KeyboardState state) =>
         (state & (KeyboardState.LeftCtrl | KeyboardState.RightCtrl | KeyboardState.LeftAlt | KeyboardState.RightAlt))
         == (KeyboardState.LeftCtrl | KeyboardState.RightAlt);

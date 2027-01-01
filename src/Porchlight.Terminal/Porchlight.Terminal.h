@@ -131,17 +131,18 @@ PT_API pt_status __cdecl pt_surface_scroll_by(pt_surface* surface, int64_t delta
 
 enum {
     PT_POINTER_BEGIN = 1, PT_POINTER_UPDATE = 2, PT_POINTER_HOVER = 3, PT_POINTER_WHEEL = 4,
-    PT_POINTER_EXIT = 5, PT_POINTER_AUTOSCROLL_TICK = 6, PT_POINTER_SYNC = 7, PT_POINTER_CANCEL = 8
+    PT_POINTER_EXIT = 5, PT_POINTER_AUTOSCROLL_TICK = 6, PT_POINTER_SYNC = 7, PT_POINTER_CANCEL = 8,
+    PT_POINTER_DISCARD_FRAME = 9 // Presentation teardown, not ordinary capture loss.
 };
 enum { PT_BUTTON_LEFT = 1, PT_BUTTON_MIDDLE = 2, PT_BUTTON_RIGHT = 4, PT_BUTTON_X1 = 8, PT_BUTTON_X2 = 16 };
 enum {
     PT_POINTER_FLAG_CHECK_SCROLL_OFFSET = 1, PT_POINTER_FLAG_ALLOW_REPORT = 2, PT_POINTER_FLAG_HORIZONTAL = 4,
-    PT_POINTER_FLAG_ALLOW_COPY = 8, PT_POINTER_FLAG_ALLOW_PASTE = 16, PT_POINTER_FLAG_COPY_ON_SELECTION = 32
-    // 64 and 128 reserved for link capability and probe. Pass zero.
+    PT_POINTER_FLAG_ALLOW_COPY = 8, PT_POINTER_FLAG_ALLOW_PASTE = 16, PT_POINTER_FLAG_COPY_ON_SELECTION = 32,
+    PT_POINTER_FLAG_ALLOW_LINK = 64, PT_POINTER_FLAG_LINK_ONLY = 128 // BEGIN probe or motion-free HOVER refresh.
 };
 enum {
     PT_POINTER_HANDLED = 1, PT_POINTER_CAPTURE = 2, PT_POINTER_AUTOSCROLL = 4,
-    PT_POINTER_COPY = 8, PT_POINTER_PASTE = 16 // 32 and 64 reserved for link hover and activation.
+    PT_POINTER_COPY = 8, PT_POINTER_PASTE = 16, PT_POINTER_LINK_HOVER = 32, PT_POINTER_LINK = 64
 };
 #define PT_WHEEL_PAGE UINT32_MAX
 #define PT_POINTER_PACKET_BYTES 256u
@@ -151,14 +152,14 @@ enum {
 typedef struct pt_pointer_event {
     double x_px, y_px;
     uint64_t time_ns, repeat_interval_ns; // BEGIN: monotonic; 0 time disables repeats.
-    uint64_t presented_scroll_offset; // BEGIN, HOVER or WHEEL with CHECK_SCROLL_OFFSET.
+    uint64_t presented_scroll_offset; // With CHECK_SCROLL_OFFSET, including link release.
     uint32_t action, mapping_epoch; // 0 epoch accepts the current mapping.
     int32_t wheel_delta; // WHEEL: +120 up or right.
     uint32_t wheel_lines; // Local only: 0 disables; PT_WHEEL_PAGE scrolls a visible page.
     uint16_t repeat_width_px, repeat_height_px; // BEGIN: full double-click rectangle.
     uint16_t mods;
     uint8_t flags, buttons; // BEGIN: one button. UPDATE: complete post-event mask. Otherwise zero.
-    uint64_t presented_revision; // Reserved for presented links; pass zero.
+    uint64_t presented_revision; // ALLOW_LINK: committed frame revision, with mapping and offset.
 } pt_pointer_event;
 
 typedef struct pt_pointer_result {
@@ -178,9 +179,9 @@ PT_API pt_status __cdecl pt_surface_pointer(pt_surface* surface, const pt_pointe
 // focus are checked independently. Revoking discards in-flight and pending writes.
 PT_API pt_status __cdecl pt_surface_set_interaction(pt_surface* surface, uint8_t allow_osc52_write);
 
-// Drain COPY before the next gesture. PROGRAM_WRITE returns the latest value.
+// Drain COPY or LINK before the next gesture. PROGRAM_WRITE returns the latest value.
 // A null buffer probes without consuming, even for clear or empty text.
-enum { PT_REQUEST_POINTER_COPY = 1, PT_REQUEST_PROGRAM_WRITE = 2 };
+enum { PT_REQUEST_POINTER_COPY = 1, PT_REQUEST_PROGRAM_WRITE = 2, PT_REQUEST_LINK = 3 };
 enum { PT_REQUEST_ABSENT, PT_REQUEST_CLEAR, PT_REQUEST_TEXT };
 PT_API pt_status __cdecl pt_surface_take_request(pt_surface* surface, uint32_t kind,
     uint8_t* out_buf, size_t cap, size_t* out_len, uint32_t* disposition);
