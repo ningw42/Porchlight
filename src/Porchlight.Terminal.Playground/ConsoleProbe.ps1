@@ -1,7 +1,6 @@
 # Inbox Windows PowerShell. Read console records or raw VT, not cooked lines or PSReadLine.
-param([switch]$Keyboard, [switch]$Mouse, [switch]$Win32Mouse, [switch]$Interactive)
+param([switch]$Keyboard, [switch]$Mouse, [switch]$Win32Mouse, [switch]$InteractiveMouse)
 $ErrorActionPreference = 'Stop'
-if ($Interactive -and !$Mouse) { throw '-Interactive requires -Mouse.' }
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -58,7 +57,7 @@ $vtOutput = 1 -bor 2 -bor 4 # processed output, wrap at EOL, virtual terminal pr
 if (![ProbeConsole]::SetConsoleMode($inputHandle, $inputMode) -or
     ![ProbeConsole]::SetConsoleMode([ProbeConsole]::GetStdHandle(-11), $vtOutput)) { throw 'Raw VT console required.' }
 $esc = [char]27
-if ($Mouse -and (![ProbeConsole]::SetConsoleCP(65001) -or [ProbeConsole]::GetConsoleCP() -ne 65001)) {
+if (($Mouse -or $InteractiveMouse) -and (![ProbeConsole]::SetConsoleCP(65001) -or [ProbeConsole]::GetConsoleCP() -ne 65001)) {
     throw 'UTF-8 console input required.'
 }
 $stdin = [Console]::OpenStandardInput()
@@ -77,7 +76,7 @@ if ($Win32Mouse) {
     Status 'WIN32 MOUSE DONE'
     exit 0
 }
-if ($Mouse -and $Interactive) {
+if ($InteractiveMouse) {
     [Console]::Write("$esc[?1002;1006h")
     Status 'SGR MOUSE READY'
     # Show only complete SGR reports, in a small ring so motion cannot scroll away the status.

@@ -539,10 +539,11 @@ public sealed partial class MainWindow : Window
         CellSize.Text = $"{state.CellSize.WidthPx} × {state.CellSize.HeightPx} px";
         CursorPosition.Text = $"{state.Cursor.Column}, {state.Cursor.Row}";
         ScreenModes.Text = $"{state.ActiveScreen} · {state.InputModes} · Kitty {state.KittyKeyboardFlags} · Hold {(state.RenderHold ? "on" : "off")}";
-        // A shell can echo sensitive input. Only inspect deterministic sources.
-        bool showRows = currentSample != Sample.Shell;
-        RowPreview.Text = showRows && state.GridSize.Rows > 2 ? view.ReadViewportRow(2) : "";
-        FirstRow.Text = showRows ? view.ReadViewportRow(0) : "";
+        // Never copy shell input or mouse receipts into diagnostics, even after reflow or exit.
+        bool preview = currentSample is not (Sample.Shell or Sample.MouseProbe);
+        RowPreview.Text = preview && state.GridSize.Rows > 2 ? view.ReadViewportRow(2) : "";
+        var firstRow = currentSample == Sample.Shell ? "" : view.ReadViewportRow(0);
+        FirstRow.Text = preview || firstRow is "SGR MOUSE READY" or "MOUSE DONE" ? firstRow : "";
         RefreshTraffic(state.Restoration);
         ScrollTopButton.IsEnabled = ScrollBottomButton.IsEnabled = CanScroll(state);
         SelectionStatus.Text = state.HasSelection ? "Selection: yes" : "Selection: no";
@@ -568,8 +569,9 @@ public sealed partial class MainWindow : Window
         Revisions.Text = $"State {state.Revision} · Presented {frame?.Revision.ToString() ?? "—"} · {(state.UsedFontFallback ? "Fallback" : "Requested font")}";
         ScrollInfo.Text = frame is { Scrollbar: var bar } ? $"Scroll {bar.Offset} / {bar.Maximum} · {bar.VisibleRows} visible" : "Not presented";
         NextChunk.IsEnabled = !faulted && chunks.Count > 0;
-        MouseHover.IsEnabled = LiveSpecimen && state.ActiveScreen == TerminalActiveScreen.Primary;
-        Alternate.IsEnabled = Release.IsEnabled = LiveSpecimen && currentSample != Sample.Mouse;
+        bool liveSpecimen = !faulted && specimen is not null && state.Phase == TerminalPhase.Live;
+        MouseHover.IsEnabled = liveSpecimen && state.ActiveScreen == TerminalActiveScreen.Primary;
+        Alternate.IsEnabled = Release.IsEnabled = liveSpecimen && currentSample != Sample.Mouse;
         Release.Content = state.RenderHold ? "Release sync" : "Hold sync";
         ExitAlt.IsEnabled = Release.IsEnabled && !state.RenderHold && state.ActiveScreen == TerminalActiveScreen.Alternate;
     }

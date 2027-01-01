@@ -595,8 +595,8 @@ function Assert-MouseDiagnostics {
     Invoke-Button 'MouseScroll'
     Wait-Probe '1007 normal'
     $null = Wait-For 'alternate scroll without mouse tracking' {
-        (Find-Control 'ScreenModes').Current.Name -like 'Alternate*' -and
-            (Find-Control 'ScreenModes').Current.Name -notlike '*MouseTracking*' -and
+        $modes = (Find-Control 'ScreenModes').Current.Name
+        $modes -like 'Alternate*' -and $modes -notlike '*MouseTracking*' -and
             (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 0 / 0 *'
     }
     Invoke-Button 'MouseAppScroll'
@@ -607,7 +607,7 @@ function Assert-MouseDiagnostics {
     Invoke-Button 'StartMouseProbe'
     Wait-Probe 'SGR MOUSE READY' 'Keyboard 0 · Paste 0 · Replies 9'
     if ((Find-Control 'ScreenModes').Current.Name -notlike 'Primary*MouseTracking*' -or
-        !(Test-IdlePointerDiagnostics) -or
+        !(Test-IdlePointerDiagnostics) -or (Find-Control 'RowPreview').Current.Name -or
         (Find-Control 'InspectSelection')) { throw 'Unexpected mouse probe controls or traffic.' }
     Send-ProbeKey q
     Wait-Probe 'MOUSE DONE' 'Keyboard 1 · Paste 0 · Replies 9'
