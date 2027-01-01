@@ -7,6 +7,7 @@ namespace Porchlight.App;
 
 public sealed partial class ShortcutRow : Button
 {
+    bool editing;
     internal ShortcutAction Action { get; }
 
     internal ShortcutRow(ShortcutAction action)
@@ -16,10 +17,8 @@ public sealed partial class ShortcutRow : Button
         ActionName.Text = action.Name;
         Explanation.Text = action.Description;
         AutomationProperties.SetAutomationId(this, $"Shortcut_{action.Id}");
-        GotFocus += (_, _) => Emphasize();
-        LostFocus += (_, _) => Emphasize();
-        PointerEntered += (_, _) => Emphasize();
-        PointerExited += (_, _) => Emphasize();
+        GotFocus += (_, _) => UpdateFocusCue();
+        LostFocus += (_, _) => UpdateFocusCue();
         SizeChanged += (_, e) =>
         {
             bool narrow = e.NewSize.Width < 440;
@@ -30,11 +29,12 @@ public sealed partial class ShortcutRow : Button
         };
     }
 
-    void Emphasize() => Emphasis.Visibility = IsPointerOver || FocusState != FocusState.Unfocused ? Visibility.Visible : Visibility.Collapsed;
+    void UpdateFocusCue() => FocusCue.Visibility = editing || FocusState == FocusState.Keyboard ? Visibility.Visible : Visibility.Collapsed;
 
     internal void MarkEditing(bool editing)
     {
-        Editing.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        this.editing = editing;
+        UpdateFocusCue();
         AutomationProperties.SetItemStatus(this, editing ? "Editing" : "");
     }
 
@@ -57,10 +57,11 @@ public sealed partial class ShortcutRow : Button
     internal void Display(ShortcutMap map)
     {
         var binding = map[Action];
-        string state = !binding.Modified ? "" : binding.Unassigned ? "Unassigned" : binding.Chord != null ? "Custom"
+        Unassigned.Visibility = binding.Unassigned ? Visibility.Visible : Visibility.Collapsed;
+        string state = !binding.Modified ? "" : binding.Unassigned ? UnassignedLabel.Text : binding.Chord != null ? "Custom"
             : $"Default used by {map[Action.DefaultChord]!.Name}";
         Status.Text = state;
-        Status.Visibility = state.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Status.Visibility = state.Length == 0 || binding.Unassigned ? Visibility.Collapsed : Visibility.Visible;
         Keys.Children.Clear();
         Keys.Children.Add(Status);
         string summary = state;

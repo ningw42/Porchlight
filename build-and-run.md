@@ -116,7 +116,7 @@ These shortcuts work in the current main window, even with a terminal focused. E
 
 Space navigation crosses machines. A new space goes on the selected machine, even if the focused session runs elsewhere. Switching sidebar mode leaves a collapsed sidebar closed.
 
-Open **Settings → Shortcuts** to search actions by name, group or description. Select a row, press a combination, then choose **Set shortcut** or press Enter. Changes apply to the main window immediately, even with Settings open, and save automatically. Use **Unassign** to release a shortcut, **Restore default** to put it back, or **Reset all shortcuts** below the list to restore the entire catalog.
+Open **Settings → Shortcuts** to search actions by name, group or description. Select a row, press a combination, then choose **Set shortcut** or press Enter. Changes apply to the main window immediately, even with Settings open, and save automatically. Use **Unassign** to release a shortcut, **Restore default** to put it back, or **Reset all shortcuts** in the toolbar to restore the entire catalog, including actions hidden by search or the Modified filter.
 
 **Modified** counts every action that differs from its default, including defaults used by another action. Follow the owner link to free an occupied shortcut first. Binding copy or paste can prevent the terminal from receiving it, and Windows may intercept some combinations.
 

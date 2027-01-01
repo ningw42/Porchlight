@@ -3,14 +3,14 @@ using namespace System.Windows.Automation
 . "$PSScriptRoot/../fixture/SettingsWindow.ps1"
 . "$PSScriptRoot/../fixture/OfflineViewer.ps1"
 
-function CheckRecorderBounds($settings, $controls) {
+function CheckRecorderBounds($settings, $controls, [switch]$Compact) {
     WaitShortcutFocus $settings RecorderField
     [void](WaitFor 'recorder controls fit within the popup' {
         $field = FindId RecorderField $settings
         $popup = [TreeWalker]::ControlViewWalker.GetParent($field)
         $bounds = $popup.Current.BoundingRectangle
         $window = $settings.Current.BoundingRectangle
-        if ($bounds.IsEmpty -or $bounds.Left -lt $window.Left -or $bounds.Right -gt $window.Right) { return }
+        if ($bounds.IsEmpty -or !$window.Contains($bounds)) { return }
         foreach ($id in @('ActionName','RecorderField','Feedback','CancelShortcut','SetShortcut') + $controls) {
             $item = FindId $id $popup
             $rect = $item.Current.BoundingRectangle
@@ -18,6 +18,17 @@ function CheckRecorderBounds($settings, $controls) {
         }
         $true
     })
+    if ($Compact) {
+        $scale = (GetWindowFrameGeometry ([IntPtr]$settings.Current.NativeWindowHandle)).WindowDpi / 96.0
+        $field = FindId RecorderField $settings
+        $popup = [TreeWalker]::ControlViewWalker.GetParent($field).Current.BoundingRectangle
+        $record = $field.Current.BoundingRectangle
+        $cancel = (FindId CancelShortcut $settings).Current.BoundingRectangle
+        if ([Math]::Abs($popup.Width / $scale - 308) -gt 5 -or [Math]::Abs($popup.Height / $scale - 148) -gt 5 -or
+            [Math]::Abs($record.Height / $scale - 36) -gt 2 -or [Math]::Abs($cancel.Height / $scale - 32) -gt 2) {
+            throw "Unexpected one-line recorder at scale ${scale}: popup $popup, field $record, cancel $cancel"
+        }
+    }
 }
 
 function CheckShortcutLayout {
@@ -26,11 +37,18 @@ function CheckShortcutLayout {
     $scale = $frame.WindowDpi / 96.0
     $list = FindId ShortcutResults $settings
     $heading = FindId ShortcutsPageHeading $settings
+    $title = $heading.Current.BoundingRectangle
     $search = (FindId ShortcutSearch $settings).Current.BoundingRectangle
     $toggle = (FindId Modified $settings).Current.BoundingRectangle
+    $reset = (FindId ResetShortcuts $settings).Current
+    $button = $reset.BoundingRectangle
     $first = (FindId Shortcut_create_tab $settings).Current.BoundingRectangle
-    if ($heading.Current.Name -cne 'Shortcuts' -or $heading.Current.BoundingRectangle.Bottom -gt $search.Top -or
-        [Math]::Abs($search.Left - $first.Left) -gt 3 * $scale -or [Math]::Abs($toggle.Right - $first.Right) -gt 3 * $scale) {
+    if ($reset.Name -cne 'Reset all shortcuts' -or $reset.IsEnabled -or $reset.IsOffscreen -or $reset.ControlType -ne [ControlType]::Button) {
+        throw 'Expected a visible, named reset button disabled at zero changes.'
+    }
+    if ($heading.Current.Name -cne 'Shortcuts' -or $title.Bottom -gt $search.Top -or
+        [Math]::Abs($title.Left - $search.Left) -gt 2 -or
+        [Math]::Abs($search.Left - $first.Left) -gt 3 * $scale -or [Math]::Abs($button.Right - $first.Right) -gt 3 * $scale) {
         throw 'Expected a standalone heading and toolbar aligned to the shortcut cards.'
     }
     $rows = @($list.FindAll('Descendants', [PropertyCondition]::new([AutomationElement]::IsInvokePatternAvailableProperty, $true)) |
@@ -39,6 +57,12 @@ function CheckShortcutLayout {
     if ($rows.Count -ne 12 -or ($groups.Current.Name -join ',') -cne 'Tabs,Spaces,Agents,Window') { throw 'Missing or reordered shortcut groups' }
     $textScale = (Get-ItemProperty 'HKCU:\Software\Microsoft\Accessibility' -Name TextScaleFactor -ErrorAction SilentlyContinue).TextScaleFactor
     if ($textScale -le 100 -and $frame.Window.Height -ge 559 * $scale -and $frame.Window.Width -ge 919 * $scale) {
+        if ([Math]::Abs($search.Height - 34 * $scale) -gt 2 -or [Math]::Abs($button.Width - $button.Height) -gt 2 -or
+            [Math]::Abs($toggle.Left - $search.Right - 10 * $scale) -gt 2 -or [Math]::Abs($button.Left - $toggle.Right - 10 * $scale) -gt 2 -or
+            [Math]::Abs($toggle.Top - $search.Top) -gt 1 -or [Math]::Abs($toggle.Bottom - $search.Bottom) -gt 1 -or
+            [Math]::Abs($button.Top - $search.Top) -gt 1 -or [Math]::Abs($button.Bottom - $search.Bottom) -gt 1) {
+            throw "Uneven shortcut toolbar at scale ${scale}: search $search, filter $toggle, reset $button"
+        }
         foreach ($row in $rows[0..6]) {
             $r = $row.Current.BoundingRectangle
             if ($r.IsEmpty -or $r.Height -lt 41 * $scale -or [Math]::Abs($r.Height - $first.Height) -gt 2 -or
@@ -48,33 +72,50 @@ function CheckShortcutLayout {
             if ($last.IsEmpty -or ($r.Right - $last.Right) -gt 34 * $scale) { throw "Expected right-aligned binding for $($row.Current.Name)" }
         }
     }
+    $bar = $list.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ScrollBar))
+    if ($list.Current.BoundingRectangle.Right - $first.Right -lt 16 * $scale -or
+        ($bar -and !$bar.Current.IsOffscreen -and $bar.Current.BoundingRectangle.Left -le $first.Right)) {
+        throw 'Expected a dedicated scrollbar gutter beyond the shortcut cards.'
+    }
     $scroll = $list.GetCurrentPattern([ScrollPattern]::Pattern)
     $scroll.SetScrollPercent(-1,100)
-    [void](WaitFor 'reset below the last row, heading and toolbar stationary' {
-        $footer = FindId ResetShortcuts $settings
-        !$footer.Current.IsOffscreen -and !$footer.Current.IsEnabled -and
-            $footer.Current.BoundingRectangle.Top -ge $rows[-1].Current.BoundingRectangle.Bottom -and
-            (FindId ShortcutSearch $settings).Current.BoundingRectangle -eq $search
+    [void](WaitFor 'heading and toolbar stationary at the bottom of the results' {
+        $scroll.Current.VerticalScrollPercent -eq 100 -and $rows[0].Current.IsOffscreen -and
+            $heading.Current.BoundingRectangle -eq $title -and
+            (FindId ShortcutSearch $settings).Current.BoundingRectangle -eq $search -and
+            (FindId Modified $settings).Current.BoundingRectangle -eq $toggle -and
+            (FindId ResetShortcuts $settings).Current.BoundingRectangle -eq $button
     })
     $scroll.SetScrollPercent(-1,0)
+    [void](WaitFor 'first shortcut back at the top' { $rows[0].Current.BoundingRectangle -eq $first })
+    ClickShortcut $settings Shortcut_create_tab
+    CheckRecorderBounds $settings @('Unassign') -Compact:($textScale -le 100 -and $frame.Window.Width -ge 919 * $scale)
+    if ($rows[0].Current.BoundingRectangle -ne $first) { throw 'Opening the recorder shifted the first row' }
+    ClickShortcut $settings CancelShortcut
+    WaitShortcutFocus $settings Shortcut_create_tab
     $width = FitDipsToWorkArea 550 $frame.WindowDpi $frame.WorkArea.Width
     [void](SetRestoredWindowBounds $handle (NewScreenRect $frame.Window.Left $frame.Window.Top $width $frame.Window.Height))
     [void](WaitFor 'narrow search, filter and first result inside the window' {
         $bounds = $settings.Current.BoundingRectangle
         $field = (FindId ShortcutSearch $settings).Current.BoundingRectangle
         $filter = (FindId Modified $settings).Current.BoundingRectangle
+        $reset = (FindId ResetShortcuts $settings).Current.BoundingRectangle
         $row = $rows[0].Current.BoundingRectangle
-        $field.Width -gt 0 -and $field.Right -lt $bounds.Right -and $filter.Top -ge $field.Bottom -and
+        $bounds.Contains($field) -and $bounds.Contains($filter) -and $bounds.Contains($reset) -and
+            $filter.Top -gt $field.Bottom -and $reset.Left -gt $filter.Right -and [Math]::Abs($reset.Right - $field.Right) -le 2 -and
             $row.Top -gt $filter.Bottom -and $row.Right -lt $bounds.Right -and !$scroll.Current.HorizontallyScrollable
     })
-    # Leave less than the compact recorder width so the buttons must reflow even at standard text scale.
+    # At this width even the standard-size recorder has to stack its buttons.
     if ($textScale -le 100) {
         $width = FitDipsToWorkArea 328 $frame.WindowDpi $frame.WorkArea.Width
         [void](SetRestoredWindowBounds $handle (NewScreenRect $frame.Window.Left $frame.Window.Top $width $frame.Window.Height))
         [void](WaitFor 'first action after narrowing the window' {
-            !$rows[0].Current.IsOffscreen -and $rows[0].Current.BoundingRectangle.Right -lt $settings.Current.BoundingRectangle.Right
+            $button = (FindId ResetShortcuts $settings).Current.BoundingRectangle
+            !$rows[0].Current.IsOffscreen -and $rows[0].Current.BoundingRectangle.Right -lt $settings.Current.BoundingRectangle.Right -and
+                [Math]::Abs($button.Width - $button.Height) -le 2 -and $settings.Current.BoundingRectangle.Contains($button)
         })
     }
+    CheckModified 0
     ClickShortcut $settings Shortcut_create_tab
     CheckRecorderBounds $settings @('Unassign')
     ClickShortcut $settings CancelShortcut
@@ -125,7 +166,28 @@ function CheckShortcutKeys {
 }
 
 function CheckModified($count) {
-    [void](WaitFor "$count effective changes" { (FindId Modified $settings).Current.Name -ceq "Modified, $count" })
+    [void](WaitFor "$count effective changes and matching reset availability" {
+        $reset = FindId ResetShortcuts $settings
+        $modified = FindId Modified $settings
+        $badge = $modified.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, "$count"))
+        $modified.Current.Name -ceq "Modified, $count" -and $badge -and !$badge.Current.IsOffscreen -and
+            $modified.Current.BoundingRectangle.Contains($badge.Current.BoundingRectangle) -and
+            $reset -and !$reset.Current.IsOffscreen -and
+            $reset.Current.IsEnabled -eq ($count -gt 0)
+    })
+}
+
+function ConfirmShortcutReset([switch]$HiddenChanges) {
+    CheckModified 2
+    ClickShortcut $settings ResetShortcuts
+    $scope = 'All 2 modified shortcuts will return to their defaults.'
+    if ($HiddenChanges) { $scope += ' This includes changes outside the current results.' }
+    [void](WaitFor "reset scope: $scope (default Cancel)" {
+        $cancel = FindId CloseButton $settings
+        $cancel.Current.Name -ceq 'Cancel' -and (!$CheckFocus -or $cancel.Current.HasKeyboardFocus) -and
+            (FindId PrimaryButton $settings).Current.Name -ceq 'Reset all' -and
+            $settings.FindFirst('Descendants', [PropertyCondition]::new([AutomationElement]::NameProperty, $scope))
+    })
 }
 
 function CheckSidebarShortcut($settings, $expected) {
@@ -153,16 +215,19 @@ try {
         $filter = (FindId Modified $settings).GetCurrentPattern([TogglePattern]::Pattern)
         $filter.Toggle()
         [void](WaitFor 'no changes' { (FindId EmptyMessage $settings).Current.Name -ceq 'No modified shortcuts' })
+        CheckModified 0
         ClickShortcut $settings ShowAll
         $search.SetValue('missing')
         [void](WaitFor 'no matches' { (FindId EmptyMessage $settings).Current.Name -ceq 'No matching actions' })
+        $cardRight = (FindId ResetShortcuts $settings).Current.BoundingRectangle.Right
         $search.SetValue('current machine')
-        [void](WaitFor 'description-only search result without reset' {
+        [void](WaitFor 'description-only search result with reset still visible' {
             $description = FindId Explanation $settings
             (FindId Shortcut_create_space $settings) -and $description.Current.Name -ceq 'Create a space on the current machine.' -and
-                !$description.Current.IsOffscreen -and
-                !(FindId Shortcut_create_tab $settings) -and !(FindId ResetShortcuts $settings)
+                !$description.Current.IsOffscreen -and !(FindId Shortcut_create_tab $settings) -and
+                [Math]::Abs((FindId Shortcut_create_space $settings).Current.BoundingRectangle.Right - $cardRight) -le 3
         })
+        CheckModified 0
         $search.SetValue('LEFT move')
         $previous = WaitFor 'regardless of case or word order' {
             $row = FindId Shortcut_previous_tab $settings
@@ -221,15 +286,20 @@ try {
         })
         ClickShortcut $settings OwnerLink
         WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+        $filter.Toggle()
+        [void](WaitFor 'only modified rows before restoring the owner' { !(FindId Shortcut_create_space $settings) })
         ClickShortcut $settings Shortcut_switch_sidebar_mode
         CheckRecorderBounds $settings @('RestoreDefault','Unassign')
         ClickShortcut $settings RestoreDefault
         CheckModified 0
+        WaitShortcutFocus $settings ShortcutSearch
+        $filter.Toggle()
         [void](SetRestoredWindowBounds $handle $frame.Window)
         $search.SetValue('close')
         ClickShortcut $settings Shortcut_close_current_tab
         ClickShortcut $settings Unassign
         CheckModified 1
+        WaitShortcutFocus $settings Shortcut_close_current_tab
         if ($CheckFocus) {
             $search.SetValue('switch sidebar')
             [void](WaitFor 'only mode action in view' { (FindId Shortcut_switch_sidebar_mode $settings) -and !(FindId Shortcut_close_current_tab $settings) })
@@ -247,6 +317,7 @@ try {
             [void](WaitFor 'recorded F8' { (FindId RecorderField $settings).Current.Name -ceq 'F8' })
             SendFixtureKey $settings Enter
             CheckModified 2
+            WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
             CheckSidebarShortcut $settings AgentsMode
         }
         CloseSettings $settings
@@ -276,36 +347,61 @@ try {
         }
         $scroll = (FindId ShortcutResults $settings).GetCurrentPattern([ScrollPattern]::Pattern)
         $scroll.SetScrollPercent(-1,100)
-        [void](WaitFor 'scrolled to reset' { $scroll.Current.VerticalScrollPercent -eq 100 -and !(FindId ResetShortcuts $settings).Current.IsOffscreen })
-        ClickShortcut $settings ResetShortcuts
+        [void](WaitFor 'scrolled to last action' { $scroll.Current.VerticalScrollPercent -eq 100 })
+        ConfirmShortcutReset
         ClickShortcut $settings CloseButton
         WaitShortcutFocus $settings ResetShortcuts
         if ($scroll.Current.VerticalScrollPercent -ne 100) { throw 'Cancelled reset lost the scroll position' }
+        if ($CheckFocus) {
+            ClickShortcut $settings Shortcut_toggle_sidebar
+            WaitShortcutFocus $settings RecorderField
+            SendFixtureKey $settings F8
+            [void](WaitFor 'a recorded conflict identifies its owner and prevents setting' {
+                (FindId Feedback $settings).Current.Name -ceq 'Already used by' -and
+                    (FindId OwnerLink $settings).Current.Name -ceq 'Switch sidebar mode' -and !(FindId SetShortcut $settings).Current.IsEnabled
+            })
+            ClickShortcut $settings OwnerLink
+            WaitShortcutFocus $settings Shortcut_switch_sidebar_mode
+        }
         $filter.Toggle()
         [void](WaitFor 'custom and unassigned changes survive restart' {
             (FindId Shortcut_close_current_tab $settings).Current.Name -ceq 'Close current tab, Unassigned' -and
                 (FindId Shortcut_switch_sidebar_mode $settings).Current.Name -ceq "Switch sidebar mode, Custom, $custom" -and
                 !(FindId Shortcut_create_tab $settings)
         })
-        ClickShortcut $settings ResetShortcuts
-        [void](WaitFor 'reset confirmation defaults to Cancel' {
-            $cancel = FindId CloseButton $settings
-            $cancel.Current.Name -ceq 'Cancel' -and (!$CheckFocus -or $cancel.Current.HasKeyboardFocus)
+        $search = (FindId ShortcutSearch $settings).GetCurrentPattern([ValuePattern]::Pattern)
+        $search.SetValue('close')
+        [void](WaitFor 'only the unassigned action matches' {
+            (FindId Shortcut_close_current_tab $settings) -and !(FindId Shortcut_switch_sidebar_mode $settings)
         })
-        ClickShortcut $settings CloseButton
-        [void](WaitFor 'cancel keeps the filter and reset context' {
-            !(FindId CloseButton $settings) -and (FindId ResetShortcuts $settings).Current.IsEnabled -and $filter.Current.ToggleState -eq 'On' -and
-                (!$CheckFocus -or (FindId ResetShortcuts $settings).Current.HasKeyboardFocus)
-        })
-        CheckModified 2
-        ClickShortcut $settings ResetShortcuts
+        ConfirmShortcutReset -HiddenChanges
+        if ($CheckFocus) { SendFixtureKey $settings Escape } else { ClickShortcut $settings CloseButton }
+        WaitShortcutFocus $settings ResetShortcuts
+        if ($search.Current.Value -cne 'close' -or $filter.Current.ToggleState -ne 'On' -or
+            (FindId Shortcut_close_current_tab $settings).Current.Name -cne 'Close current tab, Unassigned') {
+            throw 'Cancelling reset lost the query, filter or binding'
+        }
+        $search.SetValue('machine')
+        [void](WaitFor 'both modifications hidden' { (FindId EmptyMessage $settings).Current.Name -ceq 'No modified actions match' })
+        ConfirmShortcutReset -HiddenChanges
         ClickShortcut $settings PrimaryButton
         CheckModified 0
         WaitShortcutFocus $settings ShortcutSearch
-        if ($filter.Current.ToggleState -ne 'Off' -or (FindId Shortcut_create_tab $settings).Current.IsOffscreen -or
-            (FindId Shortcut_close_current_tab $settings).Current.Name -cne 'Close current tab, Ctrl+Shift+W' -or
+        [void](WaitFor 'reset keeps the query, clears Modified and acknowledges the change' {
+            $match = FindId Shortcut_create_space $settings
+            $filter.Current.ToggleState -eq 'Off' -and $search.Current.Value -ceq 'machine' -and
+                (FindId ChangeMessage $settings).Current.Name -ceq 'All shortcuts reset' -and
+                $match -and !$match.Current.IsOffscreen -and $scroll.Current.VerticalScrollPercent -le 0
+        })
+        (Pattern Close ([InvokePattern]::Pattern)).Invoke()
+    }
+    Invoke-OfflineFixture -SettingsPath $path -TestAndClose {
+        $settings = OpenSettings
+        SelectSettingsPage $settings Shortcuts
+        CheckModified 0
+        if ((FindId Shortcut_close_current_tab $settings).Current.Name -cne 'Close current tab, Ctrl+Shift+W' -or
             (FindId Shortcut_switch_sidebar_mode $settings).Current.Name -cne 'Switch sidebar mode, Ctrl+Shift+S') {
-            throw 'Reset did not restore both defaults and show all actions from the top'
+            throw 'Reset did not persist both defaults'
         }
         (Pattern Close ([InvokePattern]::Pattern)).Invoke()
     }
