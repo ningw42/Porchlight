@@ -480,19 +480,23 @@ public partial class TerminalPointerTests
         var sample = OpenMouseSpecimen(view);
         var (launches, notices) = RecordLinks(view, () => view);
         Draw();
-        var click = Link with { Position = new(17 * view.State.CellSize.WidthPx + 2, 8) };
+        var linkColumn = view.ReadViewportRow(0).IndexOf("Example site", StringComparison.Ordinal);
+        Assert.IsTrue(linkColumn >= 0);
+        var click = Link with { Position = new(linkColumn * view.State.CellSize.WidthPx + 2, 8) };
         Assert.IsTrue(view.PointerPressed(click, () => { }, () => Capture(view)));
+        Assert.AreEqual("ESC[<16;18;1M", sample.LastPointerReport);
+        Assert.AreEqual(11, sample.PointerBytes);
         Assert.IsTrue(ReleaseLink(view, click));
         Assert.AreEqual("ESC[<16;18;1m", sample.LastPointerReport);
+        Assert.AreEqual(22, sample.PointerBytes);
         Assert.IsEmpty(launches);
 
-        var reported = sample.PointerBytes;
         var local = click with { Modifiers = KeyModifiers.Ctrl | KeyModifiers.Shift };
         Assert.IsTrue(BeginLink(view, local));
         Assert.IsTrue(ReleaseLink(view, local));
         Assert.AreEqual("https://example.org/", launches.Single());
         CollectionAssert.AreEqual(new[] { "Link opened" }, notices);
-        Assert.AreEqual(reported, sample.PointerBytes);
+        Assert.AreEqual(22, sample.PointerBytes);
         Assert.IsFalse(view.State.HasSelection);
     }
 
