@@ -17,8 +17,8 @@ public sealed partial class ShortcutRow : Button
         ActionName.Text = action.Name;
         Explanation.Text = action.Description;
         AutomationProperties.SetAutomationId(this, $"Shortcut_{action.Id}");
-        GotFocus += (_, _) => UpdateFocusCue();
-        LostFocus += (_, _) => UpdateFocusCue();
+        GotFocus += (_, _) => UpdateActiveCue();
+        LostFocus += (_, _) => UpdateActiveCue();
         SizeChanged += (_, e) =>
         {
             bool narrow = e.NewSize.Width < 440;
@@ -29,12 +29,12 @@ public sealed partial class ShortcutRow : Button
         };
     }
 
-    void UpdateFocusCue() => FocusCue.Visibility = editing || FocusState == FocusState.Keyboard ? Visibility.Visible : Visibility.Collapsed;
+    void UpdateActiveCue() => ActiveCue.Visibility = editing || FocusState == FocusState.Keyboard ? Visibility.Visible : Visibility.Collapsed;
 
     internal void MarkEditing(bool editing)
     {
         this.editing = editing;
-        UpdateFocusCue();
+        UpdateActiveCue();
         AutomationProperties.SetItemStatus(this, editing ? "Editing" : "");
     }
 

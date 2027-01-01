@@ -33,7 +33,7 @@
   </Button.Style>
   <Grid Background="Transparent">
     <Border x:Name="Divider" Height="1" VerticalAlignment="Top" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-    <Grid x:Name="FocusCue" Visibility="Collapsed">
+    <Grid x:Name="ActiveCue" Visibility="Collapsed">
       <Border Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.1" />
       <Border HorizontalAlignment="Left" VerticalAlignment="Center" Width="3" Height="22" CornerRadius="2"
               Background="{ThemeResource AccentTextFillColorPrimaryBrush}" />

@@ -75,11 +75,12 @@ public sealed partial class ShortcutsSettingsPage : Page
         foreach (var row in groups.SelectMany(g => g.Rows)) row.Display(preferences.Bindings);
     }
 
+    int ModifiedActionCount => ShortcutActions.All.Count(action => preferences.Bindings[action].Modified);
+
     void Refresh()
     {
-        var map = preferences.Bindings;
         RefreshKeyLabels();
-        int count = ShortcutActions.All.Count(a => map[a].Modified);
+        int count = ModifiedActionCount;
         ModifiedCount.Value = count;
         AutomationProperties.SetName(Modified, $"Modified, {count}");
         ResetShortcuts.IsEnabled = count > 0;
@@ -106,7 +107,7 @@ public sealed partial class ShortcutsSettingsPage : Page
             ShortcutText.Highlight(group.Heading, words);
         }
         Empty.Visibility = results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyMessage.Text = !modified ? "No matching actions" : ModifiedCount.Value == 0 ? "No modified shortcuts" : "No modified actions match";
+        EmptyMessage.Text = !modified ? "No matching actions" : ModifiedActionCount == 0 ? "No modified shortcuts" : "No modified actions match";
     }
 
     string[] SearchWords => ShortcutSearch.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -201,7 +202,7 @@ public sealed partial class ShortcutsSettingsPage : Page
     async void ResetClicked(object sender, RoutedEventArgs args)
     {
         if (resetDialog != null || recorder != null) return;
-        int count = ModifiedCount.Value;
+        int count = ModifiedActionCount;
         string scope = count == 1 ? "1 modified shortcut will return to its default."
             : $"All {count} modified shortcuts will return to their defaults.";
         if (results.Count(row => preferences.Bindings[row.Action].Modified) < count)
