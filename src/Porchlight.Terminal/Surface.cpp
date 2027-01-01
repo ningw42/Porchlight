@@ -439,6 +439,7 @@ struct pt_surface {
         // The worker has exited and released the decoder. Retire the old
         // handles with the snapshot, after the writer releases the state lock.
         pointer.cancel(terminal);
+        pointer.discardCopy();
         std::swap(terminal, snapshot.terminal);
         std::swap(formatter, snapshot.formatter);
         pixels = std::move(snapshot.pixels);
@@ -683,7 +684,7 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
     publish(next);
 }
 
-uint32_t __cdecl pt_abi_version() { return 6; }
+uint32_t __cdecl pt_abi_version() { return 7; }
 
 const char* __cdecl pt_result_string(pt_status status)
 {
@@ -697,6 +698,7 @@ const char* __cdecl pt_result_string(pt_status status)
     case PT_RENDER_FAILED: return "Rendering failed";
     case PT_INVALID_STATE: return "Invalid terminal state";
     case PT_CANCELLED: return "Operation cancelled";
+    case PT_REJECTED: return "Paste rejected";
     case PT_INTERNAL: return "Internal terminal error";
     default: return "Unknown terminal status";
     }
@@ -801,6 +803,7 @@ pt_status __cdecl pt_surface_end(pt_surface* s, uint32_t reason, pt_changed_flag
         if (s->faulted) throw PT_FAULTED;
         auto phase = s->state.phase;
         if (reason == PT_END_EOF && (phase == PT_PHASE_UNOPENED || phase == PT_PHASE_CANCELLED)) throw PT_INVALID_STATE;
+        if (reason == PT_END_CANCEL) s->pointer.discardCopy();
         if (phase == PT_PHASE_CANCELLED || phase == PT_PHASE_ENDED) return;
         if (s->restore) {
             restore = std::move(s->restore);
@@ -1016,6 +1019,19 @@ pt_status __cdecl pt_surface_pointer(pt_surface* s, const pt_pointer_event* even
     });
 }
 
+pt_status __cdecl pt_surface_take_request(pt_surface* s, uint32_t kind,
+    uint8_t* buf, size_t cap, size_t* len, uint32_t* disposition)
+{
+    if (len) *len = 0;
+    if (disposition) *disposition = PT_REQUEST_ABSENT;
+    if (!s || kind != PT_REQUEST_POINTER_COPY || !len || !disposition || (!buf && cap)) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        s->requireEligible();
+        s->pointer.takeCopy(buf, cap, len, disposition);
+    });
+}
+
 pt_status __cdecl pt_surface_read_selection_utf8(const pt_surface* s, uint8_t* buf, size_t cap, size_t* len)
 {
     if (len) *len = 0;
@@ -1024,6 +1040,20 @@ pt_status __cdecl pt_surface_read_selection_utf8(const pt_surface* s, uint8_t* b
         std::lock_guard lock(s->mutex);
         s->requireEligible();
         selection::read(s->terminal, buf, cap, len);
+    });
+}
+
+pt_status __cdecl pt_surface_copy_selection(pt_surface* s, uint8_t clear,
+    uint8_t* buf, size_t cap, size_t* len, pt_changed_flags* changed)
+{
+    if (changed) *changed = 0;
+    if (len) *len = 0;
+    if (!s || clear > 1 || !len || !changed || (!buf && cap)) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        s->requireEligible();
+        selection::read(s->terminal, buf, cap, len);
+        if (*len && clear) *changed = s->publishInteraction(selection::install(s->terminal, nullptr));
     });
 }
 
@@ -1118,6 +1148,7 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
         auto before = s->state;
         if (!s->acceptsVt() && before.phase != PT_PHASE_ENDED) throw PT_INVALID_STATE;
         s->pointer.cancel(s->terminal);
+        s->pointer.discardCopy();
         ghostty_terminal_reset(s->terminal);
         retired = std::move(s->pixels);
         images::configure(s->terminal);
@@ -1234,10 +1265,10 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
 }
 
 pt_status __cdecl pt_surface_encode_paste(const pt_surface* s, const uint8_t* utf8,
-    size_t len, uint8_t* out_buf, size_t cap, size_t* out_len)
+    size_t len, uint8_t confirmed, uint8_t* out_buf, size_t cap, size_t* out_len)
 {
     if (out_len) *out_len = 0;
-    if (!s || (!utf8 && len) || (!out_buf && cap) || !out_len) return PT_INVALID_ARG;
+    if (!s || confirmed || (!utf8 && len) || (!out_buf && cap) || !out_len) return PT_INVALID_ARG;
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         if (s->faulted) throw PT_FAULTED;

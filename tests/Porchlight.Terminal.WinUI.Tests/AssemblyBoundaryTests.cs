@@ -21,7 +21,7 @@ public class AssemblyBoundaryTests
 
         using var image = new PEReader(File.OpenRead(root.Location));
         var metadata = image.GetMetadataReader();
-        // The Playground host may read the clipboard; the reusable view never does.
+        // OS clipboard access and launches belong to the host.
         bool isView = assembly == "Porchlight.Terminal.WinUI";
         if (isView)
         {
@@ -29,9 +29,12 @@ public class AssemblyBoundaryTests
             {
                 var type = metadata.GetTypeReference(handle);
                 var ns = metadata.GetString(type.Namespace);
-                if (!ns.EndsWith("Windows.ApplicationModel.DataTransfer", StringComparison.Ordinal)) continue;
                 var name = metadata.GetString(type.Name);
-                Assert.IsFalse(name.Contains("Clipboard", StringComparison.OrdinalIgnoreCase), $"{ns}.{name}");
+                if (ns.EndsWith("Windows.ApplicationModel.DataTransfer", StringComparison.Ordinal))
+                    Assert.IsFalse(name.Contains("Clipboard", StringComparison.OrdinalIgnoreCase), $"{ns}.{name}");
+                if (ns.EndsWith("Windows.System", StringComparison.Ordinal))
+                    Assert.IsFalse(name.Contains("Launcher", StringComparison.OrdinalIgnoreCase), $"{ns}.{name}");
+                Assert.IsFalse(ns == "System.Diagnostics" && name is "Process" or "ProcessStartInfo", $"{ns}.{name}");
             }
         }
         foreach (var method in metadata.MethodDefinitions)
@@ -43,11 +46,7 @@ public class AssemblyBoundaryTests
             Assert.IsFalse(library.Contains("windowscodecs", StringComparison.OrdinalIgnoreCase), library);
             Assert.IsFalse(library.Contains("dwrite", StringComparison.OrdinalIgnoreCase), library);
             Assert.IsFalse(library.Contains("win2d", StringComparison.OrdinalIgnoreCase), library);
-            if (isView)
-            {
-                var entryPoint = metadata.GetString(import.Name);
-                Assert.IsFalse(entryPoint.Contains("Clipboard", StringComparison.OrdinalIgnoreCase), entryPoint);
-            }
+            if (isView) AssertNoHostOperation(metadata.GetString(import.Name));
         }
 
         // Follow the resolved runtime graph too: unused project references and
@@ -69,6 +68,14 @@ public class AssemblyBoundaryTests
         Assert.Contains("Porchlight.Terminal.WinUI", visited);
     }
 
+    private static void AssertNoHostOperation(string entryPoint)
+    {
+        Assert.IsFalse(entryPoint.Contains("Clipboard", StringComparison.OrdinalIgnoreCase), entryPoint);
+        Assert.IsFalse(entryPoint.StartsWith("ShellExecute", StringComparison.OrdinalIgnoreCase), entryPoint);
+        Assert.IsFalse(entryPoint.StartsWith("CreateProcess", StringComparison.OrdinalIgnoreCase), entryPoint);
+        Assert.IsFalse(entryPoint.Equals("WinExec", StringComparison.OrdinalIgnoreCase), entryPoint);
+    }
+
     [TestMethod]
     [DataRow("Porchlight.Terminal.dll")]
     [DataRow("ghostty-vt.dll")]
@@ -84,13 +91,23 @@ public class AssemblyBoundaryTests
         // IMAGE_IMPORT_DESCRIPTOR: five DWORDs, the fourth points to the DLL name.
         while (imports.RemainingBytes >= 20)
         {
-            imports.Offset += 12;
+            int lookup = imports.ReadInt32();
+            imports.Offset += 8;
             int name = imports.ReadInt32();
             if (name == 0) break;
             var reader = image.GetSectionData(name).GetReader();
             int length = reader.IndexOf(0);
             names.Add(reader.ReadUTF8(length).ToLowerInvariant());
-            imports.Offset += 4;
+            int address = imports.ReadInt32();
+            // Both supported architectures use 64-bit thunks. The high bit marks
+            // an ordinal; named imports start with a two-byte loader hint.
+            var table = image.GetSectionData(lookup == 0 ? address : lookup).GetReader();
+            for (long thunk; (thunk = table.ReadInt64()) != 0;)
+            {
+                if (thunk < 0) continue;
+                var symbol = image.GetSectionData(checked((int)thunk + 2)).GetReader();
+                AssertNoHostOperation(symbol.ReadUTF8(symbol.IndexOf(0)));
+            }
         }
         Assert.Contains("kernel32.dll", names);
         if (file == "Porchlight.Terminal.dll")
@@ -105,7 +122,7 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void StreamDrawAndInputOrdinalsMatchAbiV6()
+    public void StreamDrawAndInputOrdinalsMatchAbiV7()
     {
         Assert.AreEqual(0u, (uint)TerminalStreamKind.Empty);
         Assert.AreEqual(1u, (uint)TerminalStreamKind.VtRepaint);
@@ -130,6 +147,14 @@ public class AssemblyBoundaryTests
             (uint)PointerFlags.CheckScrollOffset, (uint)PointerFlags.AllowReport, (uint)PointerFlags.Horizontal,
             (uint)PointerEffects.Handled, (uint)PointerEffects.Capture, (uint)PointerEffects.Autoscroll,
             WheelPage, PointerPacketBytes, PointerMaxCopies });
+        CollectionAssert.AreEqual(new byte[] { 8, 16, 32 }, new byte[] {
+            (byte)PointerFlags.AllowCopy, (byte)PointerFlags.AllowPaste, (byte)PointerFlags.CopyOnSelection });
+        Assert.AreEqual(8u, (uint)PointerEffects.Copy);
+        Assert.AreEqual(16u, (uint)PointerEffects.Paste);
+        Assert.AreEqual(1u, (uint)RequestKind.PointerCopy);
+        Assert.AreEqual(0u, (uint)RequestDisposition.Absent);
+        Assert.AreEqual(1u, (uint)RequestDisposition.Clear);
+        Assert.AreEqual(2u, (uint)RequestDisposition.Text);
         Assert.AreEqual(64u, (uint)TerminalInputModes.ModifyOtherKeys2);
         Assert.AreEqual(128u, (uint)TerminalInputModes.AutoRepeat);
         KeyFlags[] flags = [KeyFlags.Extended, KeyFlags.Composing, KeyFlags.HasUnicodeChar,
@@ -141,9 +166,11 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void NativeLayoutsMatchAbiV6()
+    public void NativeLayoutsMatchAbiV7()
     {
-        Assert.AreEqual(6u, AbiVersion());
+        Assert.AreEqual(7u, AbiVersion());
+        Assert.AreEqual(9, (int)Status.Cancelled);
+        Assert.AreEqual(10, (int)Status.Rejected);
         static void Layout<T>(int size, params (string Field, int Offset)[] fields)
         {
             Assert.AreEqual(size, Marshal.SizeOf<T>(), typeof(T).Name);
@@ -171,9 +198,10 @@ public class AssemblyBoundaryTests
             ("FontFallback", 14), ("HasSelection", 15), ("KittyFlags", 16), ("Modes", 20), ("CellWidth", 24),
             ("CellHeight", 28), ("Phase", 32), ("MappingEpoch", 36), ("TotalRows", 40), ("ScrollOffset", 48),
             ("VisibleRows", 56), ("Revision", 64), ("SnapshotBytes", 72), ("RestoredPrimaryRows", 80));
-        Layout<PointerEvent>(64, ("XPx", 0), ("YPx", 8), ("TimeNs", 16), ("RepeatIntervalNs", 24),
+        Layout<PointerEvent>(72, ("XPx", 0), ("YPx", 8), ("TimeNs", 16), ("RepeatIntervalNs", 24),
             ("PresentedScrollOffset", 32), ("Action", 40), ("MappingEpoch", 44), ("WheelDelta", 48),
-            ("WheelLines", 52), ("RepeatWidthPx", 56), ("RepeatHeightPx", 58), ("Modifiers", 60), ("Flags", 62), ("Buttons", 63));
+            ("WheelLines", 52), ("RepeatWidthPx", 56), ("RepeatHeightPx", 58), ("Modifiers", 60), ("Flags", 62), ("Buttons", 63),
+            ("PresentedRevision", 64));
         Layout<PointerResult>(276, ("Changed", 0), ("Effects", 4), ("MappingEpoch", 8), ("AutoscrollIntervalMs", 12),
             ("ByteCount", 16), ("Copies", 18), ("Bytes", 20));
         Layout<Viewport>(16);

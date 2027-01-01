@@ -6,6 +6,7 @@ internal sealed class FakeKeyboardLayout : IKeyboardLayout
 {
     internal const VirtualKey OemQuote = (VirtualKey)0xde;
     internal KeyboardState State { get; set; }
+    internal int ProbeCount { get; private set; }
     private readonly Dictionary<VirtualKey, LayoutProbe> probes = [];
 
     internal FakeKeyboardLayout() => Set(OemQuote, "'", "'", "'", dead: true);
@@ -21,6 +22,7 @@ internal sealed class FakeKeyboardLayout : IKeyboardLayout
 
     public LayoutProbe Probe(VirtualKey key, byte scanCode, bool extended)
     {
+        ProbeCount++;
         if (scanCode == 0 && key == VirtualKey.Up) (scanCode, extended) = (0x48, true);
         if (probes.TryGetValue(key, out var probe))
             return probe with { ScanCode = scanCode, Extended = extended, State = State };

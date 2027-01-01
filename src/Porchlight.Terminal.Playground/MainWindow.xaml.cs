@@ -13,6 +13,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TerminalSpecimen.vt"));
     private TerminalView view = null!;
+    private readonly PlaygroundClipboard clipboard;
     private Specimen? specimen;
     private (TerminalView View, Specimen Source, bool Faulted)? otherKitty;
     private LocalShellSession? shell;
@@ -31,6 +32,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        clipboard = new(() => CurrentDestination, WriteClipboard, status => CopyStatus.Text = status);
         Host.Loaded += (_, _) =>
         {
             var scale = Host.XamlRoot.RasterizationScale;
@@ -113,6 +115,9 @@ public sealed partial class MainWindow : Window
 
     private void Observe(TerminalView terminal)
     {
+        terminal.CopyOnSelection = CopyOnSelection.IsChecked == true;
+        terminal.ClipboardWriteRequested += clipboard.WriteRequested;
+        terminal.PasteRequested += PasteFromClipboard;
         AutomationProperties.SetAutomationId(terminal, "TerminalViewport");
         AutomationProperties.SetName(terminal, "Terminal viewport");
         terminal.Faulted += (_, _) =>
@@ -180,7 +185,7 @@ public sealed partial class MainWindow : Window
         MouseActions.Visibility = sample == Sample.Mouse ? Visibility.Visible : Visibility.Collapsed;
         SnapshotActions.Visibility = kitty || keyProbe || sample == Sample.Mouse ? Visibility.Collapsed : Visibility.Visible;
         view = new TerminalView();
-        if (local || sample == Sample.Repaint) view.PasteRequested += PasteFromClipboard;
+        CopyStatus.Text = "";
         if (transport is { } console)
         {
             WhenMeasured(view, current =>
@@ -289,6 +294,7 @@ public sealed partial class MainWindow : Window
         otherKitty = (view, specimen!, faulted);
         (view, specimen, faulted) = next;
         view.IsHidden = false;
+        CopyStatus.Text = "";
         ToggleHidden.Content = "Hide terminal";
         Host.Children.Add(view);
         Refresh();
@@ -308,8 +314,25 @@ public sealed partial class MainWindow : Window
         catch (InvalidOperationException) when (shell is not null) { MarkFaulted(); }
     }
 
-    private static async void PasteFromClipboard(object? sender, TerminalPasteRequestedEventArgs args)
+    private TerminalView? CurrentDestination => !closing && !switching && !faulted && !view.IsHidden && view.IsInputEnabled
+        ? view : null;
+
+    private void ChangeCopyOnSelection(object sender, RoutedEventArgs args)
     {
+        view.CopyOnSelection = CopyOnSelection.IsChecked == true;
+        if (otherKitty is { } other) other.View.CopyOnSelection = view.CopyOnSelection;
+    }
+
+    private static void WriteClipboard(string text)
+    {
+        var data = new DataPackage();
+        data.SetText(text);
+        Clipboard.SetContent(data);
+    }
+
+    private async void PasteFromClipboard(object? sender, TerminalPasteRequestedEventArgs args)
+    {
+        if (!ReferenceEquals(sender, CurrentDestination)) return;
         string text;
         try
         {

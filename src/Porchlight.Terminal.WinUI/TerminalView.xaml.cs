@@ -20,8 +20,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
     {
         InitializeComponent();
         var queue = DispatcherQueue;
-        controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel, VerticalScrollBar));
-        controller.PasteRequested += (_, e) => PasteRequested?.Invoke(this, e);
+        controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel, VerticalScrollBar),
+            requestSender: this);
         controller.FrameCommitted += (_, _) => FrameCommitted?.Invoke(this, EventArgs.Empty);
         controller.StateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         controller.Faulted += (_, _) => Faulted?.Invoke(this, EventArgs.Empty);
@@ -39,6 +39,11 @@ public sealed partial class TerminalView : UserControl, IDisposable
         DrawingArea.PointerPressed += OnPointerPressed;
         DrawingArea.PointerMoved += (_, e) => OnPointerUpdated(e, isRelease: false);
         DrawingArea.PointerReleased += (_, e) => OnPointerUpdated(e, isRelease: true);
+        DrawingArea.PointerEntered += (_, e) =>
+        {
+            var point = e.GetCurrentPoint(Panel);
+            if (IsMouseInput(point.PointerDeviceType)) controller.PointerEntered(Sample(point, e.KeyModifiers));
+        };
         DrawingArea.PointerExited += (_, e) =>
         {
             if (IsMouseInput(e.Pointer.PointerDeviceType)) controller.PointerExited(e.Pointer.PointerId);
@@ -50,7 +55,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
             e.Handled = controller.PointerWheel(Sample(point, e.KeyModifiers), point.Properties.MouseWheelDelta,
                 point.Properties.IsHorizontalMouseWheel);
         };
-        DrawingArea.PointerCaptureLost += (_, e) => controller.PointerCanceled(e.Pointer.PointerId);
+        DrawingArea.PointerCaptureLost += (_, e) => controller.PointerCanceled(e.Pointer.PointerId, captureLost: true);
         DrawingArea.PointerCanceled += (_, e) => controller.PointerCanceled(e.Pointer.PointerId);
         PreviewKeyDown += (_, e) =>
         {
@@ -110,7 +115,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
         if (keys.HasFlag(VirtualKeyModifiers.Control)) modifiers |= KeyModifiers.Ctrl;
         if (keys.HasFlag(VirtualKeyModifiers.Menu)) modifiers |= KeyModifiers.Alt;
         if (keys.HasFlag(VirtualKeyModifiers.Windows)) modifiers |= KeyModifiers.Super;
-        return new(point.PointerId, Position(point), buttons, modifiers);
+        return new(point.PointerId, Position(point), buttons, modifiers,
+            properties.PointerUpdateKind == PointerUpdateKind.LeftButtonReleased);
     }
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -119,7 +125,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
         if (!point.Properties.IsPrimary) return;
         if (point.PointerDeviceType == PointerDeviceType.Touch)
         {
-            if (controller.CanHandlePointer) e.Handled = Focus(FocusState.Pointer);
+            if (controller.CanInteractWithScreen) e.Handled = Focus(FocusState.Pointer);
             return;
         }
         if (!IsMouseInput(point.PointerDeviceType)) return;
@@ -192,7 +198,23 @@ public sealed partial class TerminalView : UserControl, IDisposable
     public T Connect<T>(TerminalStreamKind kind, Func<TerminalState, ITerminalViewBinding, T> open) where T : class, ITerminalByteSink
         => controller.Connect(kind, open);
 
-    public event EventHandler<TerminalPasteRequestedEventArgs>? PasteRequested;
+    public bool CopyOnSelection
+    {
+        get => controller.CopyOnSelection;
+        set => controller.CopyOnSelection = value;
+    }
+
+    public event EventHandler<TerminalClipboardWriteRequestedEventArgs>? ClipboardWriteRequested
+    {
+        add => controller.ClipboardWriteRequested += value;
+        remove => controller.ClipboardWriteRequested -= value;
+    }
+
+    public event EventHandler<TerminalPasteRequestedEventArgs>? PasteRequested
+    {
+        add => controller.PasteRequested += value;
+        remove => controller.PasteRequested -= value;
+    }
 
     /// <summary>Paste host-authorized text into a live, visible view, even from a toolbar.</summary>
     public bool TryPaste(string text) => controller.TryPaste(text);

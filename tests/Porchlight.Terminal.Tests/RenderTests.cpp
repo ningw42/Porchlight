@@ -916,16 +916,19 @@ namespace {
     void contracts()
     {
         static_assert(PT_DEVICE_LOST == 6 && PT_RENDER_FAILED == 7 && PT_CHANGED_CELL_SIZE == 128 && PT_CHANGED_STATE == 256);
-        static_assert(PT_INVALID_STATE == 8 && PT_CANCELLED == 9 && PT_CHANGED_STREAM == 512);
+        static_assert(PT_INVALID_STATE == 8 && PT_CANCELLED == 9 && PT_REJECTED == 10 && PT_CHANGED_STREAM == 512);
         static_assert(PT_CHANGED_SELECTION == 1024 && PT_WHEEL_PAGE == UINT32_MAX);
         static_assert(PT_POINTER_BEGIN == 1 && PT_POINTER_UPDATE == 2 && PT_POINTER_HOVER == 3 && PT_POINTER_WHEEL == 4);
         static_assert(PT_POINTER_EXIT == 5 && PT_POINTER_AUTOSCROLL_TICK == 6 && PT_POINTER_SYNC == 7 && PT_POINTER_CANCEL == 8);
         static_assert(PT_BUTTON_LEFT == 1 && PT_BUTTON_MIDDLE == 2 && PT_BUTTON_RIGHT == 4 && PT_BUTTON_X1 == 8 && PT_BUTTON_X2 == 16);
         static_assert(PT_POINTER_FLAG_ALLOW_REPORT == 2 && PT_POINTER_FLAG_HORIZONTAL == 4);
+        static_assert(PT_POINTER_FLAG_ALLOW_COPY == 8 && PT_POINTER_FLAG_ALLOW_PASTE == 16 && PT_POINTER_FLAG_COPY_ON_SELECTION == 32);
+        static_assert(PT_POINTER_COPY == 8 && PT_POINTER_PASTE == 16 && PT_REQUEST_POINTER_COPY == 1);
+        static_assert(PT_REQUEST_ABSENT == 0 && PT_REQUEST_CLEAR == 1 && PT_REQUEST_TEXT == 2);
         static_assert(PT_POINTER_PACKET_BYTES == 256 && PT_POINTER_MAX_COPIES == 512);
         static_assert(PT_POINTER_FLAG_CHECK_SCROLL_OFFSET == 1 && PT_POINTER_HANDLED == 1 &&
                       PT_POINTER_CAPTURE == 2 && PT_POINTER_AUTOSCROLL == 4);
-        static_assert(sizeof(pt_pointer_event) == 64 && alignof(pt_pointer_event) == 8);
+        static_assert(sizeof(pt_pointer_event) == 72 && alignof(pt_pointer_event) == 8);
         static_assert(offsetof(pt_pointer_event, x_px) == 0 && offsetof(pt_pointer_event, y_px) == 8);
         static_assert(offsetof(pt_pointer_event, time_ns) == 16 && offsetof(pt_pointer_event, repeat_interval_ns) == 24);
         static_assert(offsetof(pt_pointer_event, presented_scroll_offset) == 32 && offsetof(pt_pointer_event, action) == 40);
@@ -933,6 +936,7 @@ namespace {
         static_assert(offsetof(pt_pointer_event, wheel_lines) == 52 && offsetof(pt_pointer_event, repeat_width_px) == 56);
         static_assert(offsetof(pt_pointer_event, repeat_height_px) == 58 && offsetof(pt_pointer_event, mods) == 60);
         static_assert(offsetof(pt_pointer_event, flags) == 62 && offsetof(pt_pointer_event, buttons) == 63);
+        static_assert(offsetof(pt_pointer_event, presented_revision) == 64);
         static_assert(sizeof(pt_pointer_result) == 276 && alignof(pt_pointer_result) == 4);
         static_assert(offsetof(pt_pointer_result, byte_count) == 16 && offsetof(pt_pointer_result, copies) == 18);
         static_assert(offsetof(pt_pointer_result, bytes) == 20 && sizeof(pt_pointer_result::bytes) == 256);
