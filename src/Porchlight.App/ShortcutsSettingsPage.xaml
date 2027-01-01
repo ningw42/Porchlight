@@ -66,9 +66,9 @@
       </Grid>
       <Grid x:Name="Actions" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
         <ToggleButton x:Name="Modified" MinHeight="34" Padding="10,3" VerticalAlignment="Stretch" Click="ChangeFilter">
-          <controls:WrapPanel Orientation="Horizontal" HorizontalSpacing="7" VerticalSpacing="2">
+          <controls:WrapPanel Orientation="Horizontal" VerticalSpacing="2">
             <FontIcon Glyph="&#xE71C;" FontSize="14" VerticalAlignment="Center" />
-            <TextBlock Text="Modified" TextWrapping="Wrap" VerticalAlignment="Center" />
+            <TextBlock Text="Modified" Margin="7,0" TextWrapping="Wrap" VerticalAlignment="Center" />
             <InfoBadge x:Name="ModifiedCount" MinWidth="19" MinHeight="19" MaxHeight="Infinity" VerticalAlignment="Center" />
           </controls:WrapPanel>
         </ToggleButton>

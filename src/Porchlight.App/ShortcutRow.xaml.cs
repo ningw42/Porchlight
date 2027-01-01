@@ -57,17 +57,22 @@ public sealed partial class ShortcutRow : Button
     internal void Display(ShortcutMap map)
     {
         var binding = map[Action];
-        Unassigned.Visibility = binding.Unassigned ? Visibility.Visible : Visibility.Collapsed;
-        string state = !binding.Modified ? "" : binding.Unassigned ? UnassignedLabel.Text : binding.Chord != null ? "Custom"
-            : $"Default used by {map[Action.DefaultChord]!.Name}";
-        Status.Text = state;
-        Status.Visibility = state.Length == 0 || binding.Unassigned ? Visibility.Collapsed : Visibility.Visible;
-        Keys.Children.Clear();
-        Keys.Children.Add(Status);
-        string summary = state;
+        BindingView.Children.Clear();
+        string summary = "";
+        if (binding.Unassigned)
+        {
+            summary = UnassignedLabel.Text;
+            BindingView.Children.Add(Unassigned);
+        }
+        else if (binding.Modified)
+        {
+            summary = binding.Chord != null ? "Custom" : $"Default used by {map[Action.DefaultChord]!.Name}";
+            Status.Text = summary;
+            BindingView.Children.Add(Status);
+        }
         if (binding.Chord is { } chord)
         {
-            summary = (state.Length == 0 ? "" : state + ", ") + ShortcutText.Chord(chord);
+            summary = (binding.Modified ? summary + ", " : "") + ShortcutText.Chord(chord);
             string key = chord.Key switch
             {
                 ShortcutKey.Left => "←", ShortcutKey.Up => "↑", ShortcutKey.Right => "→", ShortcutKey.Down => "↓",
@@ -79,7 +84,9 @@ public sealed partial class ShortcutRow : Button
                 var cap = (StackPanel)((DataTemplate)Resources["Keycap"]).LoadContent();
                 if (first) ((TextBlock)cap.FindName("Plus")).Visibility = Visibility.Collapsed;
                 ((TextBlock)cap.FindName("KeyName")).Text = name;
-                Keys.Children.Add(cap);
+                // WrapPanel.HorizontalSpacing also adds space after the last child.
+                if (BindingView.Children.Count > 0) cap.Margin = new Thickness(5, 0, 0, 0);
+                BindingView.Children.Add(cap);
                 first = false;
             }
         }

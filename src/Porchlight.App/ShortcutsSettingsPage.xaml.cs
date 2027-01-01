@@ -212,8 +212,9 @@ public sealed partial class ShortcutsSettingsPage : Page
             Content = scope,
             PrimaryButtonText = "Reset all", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
         };
-        // WinUI exposes the underlying button before the modal finishes closing. Don't accept a second invocation yet.
-        ResetShortcuts.IsEnabled = false;
+        // Disabling a focused Reset moves focus into the list and scrolls it. Block re-entry
+        // only while WinUI exposes the button again before ShowAsync has returned.
+        resetDialog.Closing += (_, _) => ResetShortcuts.IsEnabled = false;
         var answer = await resetDialog.ShowAsync();
         if (resetDialog == null) return;
         resetDialog = null;
