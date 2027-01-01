@@ -158,21 +158,63 @@ public partial class TerminalInputTests
     }
 
     [TestMethod]
+    public void LiveTerminalResetClearsTheWarningOnStateChanged()
+    {
+        var ui = new Queue<Action>();
+        using var view = new SurfaceController(ui.Enqueue);
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, binding) => new Sink(binding));
+        var notices = new List<bool>();
+        var host = new PlaygroundPaste(() => view, () => null, notices.Add);
+        view.StateChanged += (_, _) => host.Refresh(view.State.Phase == TerminalPhase.Live);
+        host.PasteSample(view, text => view.TryPaste(text), Specimen.UnsafePaste);
+        sink.Binding.Write("ordinary output"u8);
+        while (ui.TryDequeue(out var dispatch)) dispatch();
+        Assert.IsTrue(notices.Single());
+
+        sink.Binding.Write("\u001bc"u8);
+        while (ui.TryDequeue(out var reset)) reset();
+        Assert.AreEqual(TerminalPhase.Live, view.State.Phase);
+        CollectionAssert.AreEqual(new[] { true, false }, notices);
+        host.Confirm();
+        Assert.IsEmpty(sink.Input);
+    }
+
+    [TestMethod]
+    public void DismissalWhileClosingTheWarningCancelsApproval()
+    {
+        using var view = Open(out var sink);
+        PlaygroundPaste? host = null;
+        var notices = new List<bool>();
+        host = new(() => view, () => null, visible =>
+        {
+            notices.Add(visible);
+            if (!visible) host!.Dismiss();
+        });
+        host.PasteSample(view, text => view.TryPaste(text), Specimen.UnsafePaste);
+        host.Confirm();
+        CollectionAssert.AreEqual(new[] { true, false }, notices);
+        Assert.IsEmpty(sink.Input);
+    }
+
+    [TestMethod]
     public void ToolbarSampleRequiresConsentEvenInBracketedModeAndNeverOpensTheClipboard()
     {
         using var view = Open(out var sink);
         view.HasFocus = false;
         sink.Binding.Write("\x1b[?2004h"u8);
         var notices = new List<bool>();
-        var host = new PlaygroundPaste(() => view, () => throw new AssertFailedException("Clipboard read"), notices.Add);
+        int opens = 0;
+        var host = new PlaygroundPaste(() => view, () => { opens++; return null; }, notices.Add);
         host.PasteSample(view, text => view.TryPaste(text), Specimen.UnsafePaste);
         host.Dismiss();
         host.Confirm();
         Assert.IsEmpty(sink.Input);
+        Assert.AreEqual(0, opens);
         host.PasteSample(view, text => view.TryPaste(text), Specimen.UnsafePaste);
         host.Confirm();
         Assert.AreEqual((TerminalUserInputKind.Paste, "\x1b[200~a [201~b\x1b[201~"), sink.Input.Single());
         CollectionAssert.AreEqual(new[] { true, false, true, false }, notices);
+        Assert.AreEqual(0, opens);
     }
 
     private void RequestClipboardPaste(SurfaceController view, TerminalPasteTrigger trigger)

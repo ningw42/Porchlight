@@ -588,7 +588,7 @@ public sealed partial class MainWindow : Window
         ChangeFontButton.IsEnabled = PaletteButton.IsEnabled = ChangeCursorButton.IsEnabled = !faulted;
         PasteSample.IsEnabled = UnsafePasteSample.IsEnabled = CurrentDestination is not null && state.Phase == TerminalPhase.Live
             && (shell is not null || specimen?.InputMode == TerminalInputMode.Vt);
-        if (!PasteSample.IsEnabled) paste.Dismiss();
+        paste.Refresh(PasteSample.IsEnabled);
         SpecimenRun.Text = $"Run {run}";
         Phase.Text = faulted ? "Faulted" : state.Phase.ToString();
         Revisions.Text = $"State {state.Revision} · Presented {frame?.Revision.ToString() ?? "—"} · {(state.UsedFontFallback ? "Fallback" : "Requested font")}";

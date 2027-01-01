@@ -125,6 +125,15 @@ internal sealed partial class SurfaceController
         return SendPaste(text, request);
     }
 
+    private bool CanConfirm(PendingPaste rejected) => CanPaste
+        && (rejected.Registration is null || rejected.Registration == paste.Version)
+        && rejected.ResetEpoch == surface.ResetEpoch;
+
+    internal bool IsPastePending(TerminalPasteConfirmation decision)
+    {
+        lock (gate) return pendingPaste?.Decision == decision && CanConfirm(pendingPaste);
+    }
+
     internal TerminalPasteResult ConfirmPaste(TerminalPasteConfirmation decision) => SendPaste(decision: decision);
 
     internal void DismissPaste(TerminalPasteConfirmation decision)
@@ -137,7 +146,8 @@ internal sealed partial class SurfaceController
     {
         ITerminalByteSink target;
         byte[] encoded;
-        ChangedFlags changed;
+        ChangedFlags changed = 0;
+        bool ready = false;
         lock (gate)
         {
             byte[] text;
@@ -147,23 +157,23 @@ internal sealed partial class SurfaceController
                 if (pendingPaste?.Decision != decision) return TerminalPasteResult.Ineligible;
                 var rejected = pendingPaste;
                 pendingPaste = null;
-                if (!CanPaste || rejected.Registration is long version && version != paste.Version)
-                    return TerminalPasteResult.Ineligible;
+                if (!CanConfirm(rejected)) return TerminalPasteResult.Ineligible;
                 text = rejected.Text;
                 epoch = rejected.ResetEpoch;
             }
             else
             {
-                if (!CanSend(request?.Generation) || request is { } ticket && ticket.Registration != paste.Version)
+                if (!CanSend(request?.Generation)) return TerminalPasteResult.Ineligible;
+                epoch = surface.ResetEpoch;
+                if (request is { } ticket && (ticket.Registration != paste.Version || ticket.ResetEpoch != epoch))
                     return TerminalPasteResult.Ineligible;
                 if (string.IsNullOrEmpty(initialText)) return TerminalPasteResult.Empty;
-                epoch = request?.ResetEpoch ?? surface.ResetEpoch;
                 text = Encoding.UTF8.GetBytes(initialText);
             }
             target = sink!;
-            try
+            var status = surface.EncodePaste(text, confirmed: decision is not null, out encoded);
+            if (status != NativeMethods.Status.Faulted)
             {
-                var status = surface.EncodePaste(text, confirmed: decision is not null, out encoded);
                 // A worker can deliver RIS even between the encoder's sizing and final calls.
                 if (epoch != surface.ResetEpoch) return TerminalPasteResult.Ineligible;
                 pendingPaste = null;
@@ -173,9 +183,13 @@ internal sealed partial class SurfaceController
                     return TerminalPasteResult.Unsafe(pendingPaste.Decision);
                 }
                 if (encoded.Length == 0) return TerminalPasteResult.Ineligible;
-                changed = surface.ScrollTo(ulong.MaxValue);
+                ready = surface.TryScrollToBottom(out changed);
             }
-            catch (InvalidOperationException) when (faulted) { return TerminalPasteResult.Ineligible; }
+        }
+        if (!ready)
+        {
+            Fault();
+            return TerminalPasteResult.Ineligible;
         }
         Submit(target, encoded, TerminalUserInputKind.Paste, changed);
         return TerminalPasteResult.Sent;

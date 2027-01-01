@@ -25,7 +25,7 @@ internal sealed class PlaygroundPaste(Func<object?> currentView, Func<ClipboardT
         catch (Exception) { return; }
         if (read is null) return;
         args.Handled = true;
-        var request = BeginPaste();
+        var request = InvalidatePending();
         string text;
         try { text = await read(); }
         catch (Exception) { return; } // Losing the clipboard owner cannot unclaim the press.
@@ -34,12 +34,12 @@ internal sealed class PlaygroundPaste(Func<object?> currentView, Func<ClipboardT
 
     internal void PasteSample(object view, Func<string, TerminalPasteResult> paste, string sample)
     {
-        var request = BeginPaste();
+        var request = InvalidatePending();
         if (request == generation && ReferenceEquals(view, currentView())) Offer(new(view), paste(sample));
     }
 
     // A slow, older read must not replace the text behind a newer warning.
-    private long BeginPaste()
+    private long InvalidatePending()
     {
         var request = ++generation;
         Resolve(confirm: false);
@@ -53,15 +53,21 @@ internal sealed class PlaygroundPaste(Func<object?> currentView, Func<ClipboardT
         showWarning(true);
     }
 
+    internal void Refresh(bool canPaste)
+    {
+        if (!canPaste || pending is { } request && !request.Decision.IsPending) Dismiss();
+    }
+
     internal void Confirm() => Resolve(confirm: true);
-    internal void Dismiss() => BeginPaste();
+    internal void Dismiss() => InvalidatePending();
 
     private void Resolve(bool confirm)
     {
         if (pending is not { } request) return;
         pending = null;
+        var beforeHide = generation;
         showWarning(false);
-        if (confirm && IsCurrent(request.View)) request.Decision.TryConfirm();
+        if (confirm && IsCurrent(request.View) && beforeHide == generation) request.Decision.TryConfirm();
         else request.Decision.Dismiss();
     }
 }

@@ -162,6 +162,15 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         return changed;
     }
 
+    // Input commits under the controller gate; publish any fault after unlocking.
+    internal bool TryScrollToBottom(out ChangedFlags changed)
+    {
+        var status = NativeMethods.ScrollTo(this, ulong.MaxValue, out changed);
+        if (status == Status.Faulted) return false;
+        Check(status);
+        return true;
+    }
+
     internal ChangedFlags ScrollBy(long delta)
     {
         Check(NativeMethods.ScrollBy(this, delta, out var changed));
@@ -269,7 +278,7 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
                 fixed (byte* buffer = bytes)
                 {
                     var status = NativeMethods.EncodeKey(this, &key, buffer, (nuint)bytes.Length, out var result);
-                    if (!EncodingComplete(status, result.Written, ref bytes)) continue;
+                    if (ResizeAndRetryEncoding(status, result.Written, ref bytes)) continue;
                     outcome = result.Outcome;
                     return bytes;
                 }
@@ -288,28 +297,28 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
                 {
                     var status = NativeMethods.EncodePaste(this, data, (nuint)text.Length, (byte)(confirmed ? 1 : 0),
                         buffer, (nuint)bytes.Length, out var written);
-                    if (status == Status.Rejected || EncodingComplete(status, written, ref bytes)) return status;
+                    if (status is Status.Rejected or Status.Faulted)
+                    {
+                        bytes = [];
+                        return status;
+                    }
+                    if (!ResizeAndRetryEncoding(status, written, ref bytes)) return status;
                 }
             }
         }
     }
 
     // VT can change modes between native calls. Grow on demand and submit only the final bytes.
-    private bool EncodingComplete(Status status, nuint written, ref byte[] bytes)
+    private bool ResizeAndRetryEncoding(Status status, nuint written, ref byte[] bytes)
     {
-        if (status != Status.Ok)
+        if (status == Status.BufferTooSmall)
         {
-            bytes = AllocateOutput(status, written);
-            return false;
+            bytes = new byte[checked((int)written)];
+            return true;
         }
+        Check(status);
         if (written != (nuint)bytes.Length) Array.Resize(ref bytes, checked((int)written));
-        return true;
-    }
-
-    private byte[] AllocateOutput(Status status, nuint length)
-    {
-        if (status != Status.BufferTooSmall) Check(status);
-        return length == 0 ? [] : new byte[checked((int)length)];
+        return false;
     }
 
     private void Check(Status status)

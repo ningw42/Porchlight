@@ -25,6 +25,16 @@ public sealed class TerminalPasteConfirmation
 
     internal TerminalPasteConfirmation(SurfaceController controller) => destination = new(controller);
 
+    /// <summary>Whether the host should still offer this decision. Approval rechecks eligibility.</summary>
+    public bool IsPending
+    {
+        get
+        {
+            SurfaceController.RequireUIThread(uiThread);
+            return destination.TryGetTarget(out var controller) && controller.IsPastePending(this);
+        }
+    }
+
     public TerminalPasteResult TryConfirm()
     {
         SurfaceController.RequireUIThread(uiThread);

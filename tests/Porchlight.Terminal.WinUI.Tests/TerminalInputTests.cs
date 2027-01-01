@@ -81,14 +81,16 @@ public partial class TerminalInputTests
     }
 
     [TestMethod]
-    public void SplitTerminalResetRevokesPasteWithoutWaitingForDispatcher()
+    [DataRow("")]
+    [DataRow("old")]
+    public void SplitTerminalResetRevokesPasteWithoutWaitingForDispatcher(string text)
     {
         using var view = Open(out var sink);
         var request = Request(view);
         var decision = view.TryPaste("old\n").Confirmation!;
         sink.Binding.Write("\x1b"u8);
         sink.Binding.Write("c"u8);
-        Assert.AreEqual(TerminalPasteStatus.Ineligible, request.TryPaste("old").Status);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, request.TryPaste(text).Status);
         Assert.AreEqual(TerminalPasteStatus.Ineligible, decision.TryConfirm().Status);
         Assert.AreEqual(TerminalPasteStatus.Sent, view.TryPaste("new").Status);
         Assert.AreEqual((TerminalUserInputKind.Paste, "new"), sink.Input.Single());
@@ -946,6 +948,32 @@ public partial class TerminalInputTests
         else Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("text").Status);
         while (ui.TryDequeue(out var dispatch)) dispatch();
         Assert.AreEqual(1, faults);
+        Assert.IsEmpty(sink.Input);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void InlinePasteFaultAllowsWorkerStateReadBeforeHandlerReturns(bool confirm)
+    {
+        var writer = new NativeWriterFault();
+        using var view = new SurfaceController(action => action(), measureViewport: writer.Measure);
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, binding) => new Sink(binding));
+        view.SetViewport(new(320, 200, 1, 1));
+        var decision = confirm ? view.TryPaste("text\n").Confirmation : null;
+        int faults = 0;
+        bool readCompleted = false;
+        view.Faulted += (_, _) =>
+        {
+            faults++;
+            readCompleted = Task.Run(() => view.State).Wait(TimeSpan.FromSeconds(2));
+        };
+        writer.OverflowReplies();
+
+        var result = confirm ? decision!.TryConfirm() : view.TryPaste("text");
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, result.Status);
+        Assert.AreEqual(1, faults);
+        Assert.IsTrue(readCompleted);
         Assert.IsEmpty(sink.Input);
     }
 
