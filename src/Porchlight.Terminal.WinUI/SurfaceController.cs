@@ -117,6 +117,7 @@ internal sealed partial class SurfaceController : IDisposable
                     inputMode = mode;
                     sink = result;
                     source = Source.Attached;
+                    UpdateProgramWrites();
                 }
             }
         }
@@ -504,6 +505,7 @@ internal sealed partial class SurfaceController : IDisposable
         {
             if (faulted) return;
             faulted = true;
+            UpdateProgramWrites();
             InvalidateScreen();
         }
         // SurfaceHandle can report a fault inside a locked operation. Only
@@ -548,6 +550,7 @@ internal sealed partial class SurfaceController : IDisposable
         else if (tick is not null && State.RenderHold) CancelFrame();
         if (disposed) return;
         if ((flags & ChangedFlags.State) != 0) StateChanged?.Invoke(this, EventArgs.Empty);
+        if ((flags & ChangedFlags.ClipboardWrite) != 0) DeliverProgramWrite();
     }
 
     private void Detach()

@@ -37,6 +37,7 @@
 ## Ghostty integration
 
 - Return inline mouse bytes and repeat count atomically. Stage local pointer copies before clearing selection; a buffer retry must not replay the gesture. Capture and autoscroll are post-call levels even for unhandled wheels. Guard targeting by presented mapping and scroll offset, not output revision. Pass OS metrics and time in; keep `user32` out.
+- Ghostty 1.1.0 normalizes OSC 52, 1337 Copy and Kitty writes to the same callback. Arm it only between an admitted raw OSC 52 prefix and its end. Order pending program writes and successful user copies under the surface lock.
 - Ghostty 1.1.0 can leave stale tracking and format bits. Probe effective modes independently of the live encoder so routing never disturbs motion deduplication.
 - ConPTY decodes input as UTF-8. Only legacy byte reports are limited to cells 1..95 on each axis, including fractional edges. Suppress unsafe positions and extended buttons; release at the last safe cell.
 - Resolve Kitty → modifyOtherKeys 2 → allowed Win32 → legacy VT under the surface lock. Strip layout-consumed AltGr only for legacy VT and modifyOtherKeys 2. Keep Windows layout APIs outside the DLL.

@@ -17,6 +17,7 @@
                 <Button AutomationProperties.AutomationId="StartProbe" Content="TUI probe" Click="StartProbe" />
                 <Button x:Name="CloseShell" AutomationProperties.AutomationId="CloseShell" Content="Close shell" Click="StartSpecimen" IsEnabled="False" />
                 <Button AutomationProperties.AutomationId="UnicodeSample" Content="Unicode" Click="StartUnicode" />
+                <Button AutomationProperties.AutomationId="Osc52Sample" Content="OSC 52" Click="StartOsc52" />
             </StackPanel>
             <Button Grid.Column="1" x:Name="ToggleHidden" AutomationProperties.AutomationId="ToggleHidden"
                     Content="Hide terminal" Click="ToggleVisibility" />
@@ -86,7 +87,8 @@
         <Grid Grid.Row="5" ColumnDefinitions="*,*,Auto" ColumnSpacing="12" RowDefinitions="Auto,Auto">
             <CheckBox Grid.Column="2" x:Name="CopyOnSelection" AutomationProperties.AutomationId="CopyOnSelection"
                       Content="Copy on selection" Click="ChangeCopyOnSelection" />
-            <TextBlock Grid.Column="2" Grid.Row="1" x:Name="CopyStatus" AutomationProperties.AutomationId="CopyStatus" />
+            <CheckBox Grid.Column="2" Grid.Row="1" x:Name="AllowOsc52" AutomationProperties.AutomationId="AllowOsc52"
+                      Content="Allow OSC 52 writes" Click="ChangeOsc52" />
             <TextBlock x:Name="Progress" AutomationProperties.AutomationId="Progress" />
             <TextBlock Grid.Column="1" x:Name="Revisions" AutomationProperties.AutomationId="Revisions" />
             <TextBlock Grid.Row="1" x:Name="FirstRow" AutomationProperties.AutomationId="FirstRow" TextTrimming="CharacterEllipsis" />
@@ -122,6 +124,7 @@
                     Content="Paste sample" Click="PasteFixedText" />
             <Button x:Name="UnsafePasteSample" AutomationProperties.AutomationId="UnsafePasteSample"
                     Content="Unsafe sample" Click="PasteFixedText" />
+            <TextBlock x:Name="CopyStatus" AutomationProperties.AutomationId="CopyStatus" VerticalAlignment="Center" />
             <StackPanel x:Name="PasteWarning" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
                 <TextBlock Text="This paste could run commands." VerticalAlignment="Center" />
                 <Button AutomationProperties.AutomationId="PasteAnyway" Content="Paste anyway" Click="PasteAnyway" />

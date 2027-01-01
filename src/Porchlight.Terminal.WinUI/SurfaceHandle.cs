@@ -87,6 +87,17 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         return status == Status.Ok && disposition != RequestDisposition.Text ? Status.Internal : status;
     }, out text);
 
+    internal void AllowProgramWrites(bool allow) => Check(SetInteraction(this, (byte)(allow ? 1 : 0)));
+
+    internal Status TakeProgramWrite(out RequestDisposition disposition, out string text)
+    {
+        RequestDisposition value = default;
+        var status = ReadText((byte* buffer, nuint cap, out nuint length) =>
+            TakeRequest(this, RequestKind.ProgramWrite, buffer, cap, out length, out value), out text);
+        disposition = value;
+        return status;
+    }
+
     private delegate Status TextReader(byte* buffer, nuint capacity, out nuint length);
 
     private static Status ReadText(TextReader read, out string text)
@@ -107,7 +118,8 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
                         if (status == Status.Ok) text = Encoding.UTF8.GetString(bytes, 0, checked((int)length));
                         return status;
                     }
-                    bytes = new byte[checked((int)length)];
+                    // Clear and empty text also need a non-null destination to commit the take.
+                    bytes = new byte[Math.Max(1, checked((int)length))];
                 }
             }
         }

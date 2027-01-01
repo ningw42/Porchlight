@@ -18,6 +18,249 @@ internal static class SelectionDrag
 
 public partial class TerminalInputTests
 {
+    [TestMethod]
+    public void Osc52PostsOnlyAWakeupAndOrdersProgramWritesAroundUserCopy()
+    {
+        var ui = new Queue<Action>();
+        using var view = new SurfaceController(ui.Enqueue, keyboardLayout: layout, pointerPlatform: new FakePointerPlatform())
+        {
+            HasFocus = true, IsWindowActive = true
+        };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        var writes = new List<(TerminalClipboardWriteOrigin, string?)>();
+        var uiThread = Environment.CurrentManagedThreadId;
+        view.ClipboardWriteRequested += (sender, args) =>
+        {
+            Assert.AreSame(view, sender);
+            Assert.AreEqual(uiThread, Environment.CurrentManagedThreadId);
+            writes.Add((args.Origin, args.Text));
+        };
+        Assert.IsFalse(view.AllowOsc52ClipboardWrite);
+        sink.Binding.Write("hello\x1b]52;;QQ==\a"u8);
+        view.AllowOsc52ClipboardWrite = true;
+        ui.Dequeue()();
+        Assert.IsEmpty(writes);
+        Select(view);
+        ui.Dequeue()();
+        Task.Run(() => sink.Binding.Write("\x1b]52;;QQ==\a\x1b[6n"u8)).GetAwaiter().GetResult();
+        Assert.AreEqual("\x1b[1;6R", sink.Replies);
+        layout.State = KeyboardState.LeftCtrl;
+        Assert.IsTrue(view.KeyDown(CopyKey));
+        view.KeyUp(CopyKey);
+        Assert.AreEqual((TerminalClipboardWriteOrigin.User, "hello"), writes.Single());
+        sink.Binding.Write("\x1b]52;c;Qw==\x1b\\"u8);
+        Assert.HasCount(1, writes);
+        Assert.HasCount(1, ui);
+        ui.Dequeue()();
+        Assert.AreEqual((TerminalClipboardWriteOrigin.Program, "C"), writes[1]);
+        sink.Binding.Write("\x1b]52;;QQ==\a\x1b]52;;\a"u8);
+        ui.Dequeue()();
+        Assert.HasCount(3, writes);
+        Assert.AreEqual((TerminalClipboardWriteOrigin.Program, (string?)null), writes[2]);
+        Assert.IsEmpty(sink.Input);
+    }
+
+    private SurfaceController OpenOsc52(out Queue<Action> ui)
+    {
+        ui = new();
+        return new(ui.Enqueue, keyboardLayout: layout, pointerPlatform: new FakePointerPlatform())
+        {
+            HasFocus = true, IsWindowActive = true, AllowOsc52ClipboardWrite = true
+        };
+    }
+
+    public enum Osc52Interruption { Permission, Handler, Focus, Deactivate, Hide, Cover, Reset, Ris, Eof, Detach, Fault, Dispose }
+
+    [TestMethod]
+    [DataRow(Osc52Interruption.Permission)]
+    [DataRow(Osc52Interruption.Handler)]
+    [DataRow(Osc52Interruption.Focus)]
+    [DataRow(Osc52Interruption.Deactivate)]
+    [DataRow(Osc52Interruption.Hide)]
+    [DataRow(Osc52Interruption.Cover)]
+    [DataRow(Osc52Interruption.Reset)]
+    [DataRow(Osc52Interruption.Ris)]
+    [DataRow(Osc52Interruption.Eof)]
+    [DataRow(Osc52Interruption.Detach)]
+    [DataRow(Osc52Interruption.Fault)]
+    [DataRow(Osc52Interruption.Dispose)]
+    public void Osc52RevocationDropsPendingAndPartialWritesEvenIfEligibilityReturns(Osc52Interruption interruption)
+    {
+        using var view = OpenOsc52(out var ui);
+        List<string?> writes = [];
+        void Record(object? sender, TerminalClipboardWriteRequestedEventArgs args) => writes.Add(args.Text);
+        view.ClipboardWriteRequested += Record;
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        var source = sink.Binding;
+        source.Write("hello\x1b]52;;QQ==\a"u8);
+        Select(view);
+        layout.State = KeyboardState.LeftCtrl;
+        Assert.IsTrue(view.KeyDown(CopyKey));
+        view.KeyUp(CopyKey);
+        source.Write("\x1b]52;;Qw==\a\x1b]52;c;"u8);
+        switch (interruption)
+        {
+            case Osc52Interruption.Permission: view.AllowOsc52ClipboardWrite = false; view.AllowOsc52ClipboardWrite = true; break;
+            case Osc52Interruption.Handler: view.ClipboardWriteRequested -= Record; view.ClipboardWriteRequested += Record; break;
+            case Osc52Interruption.Focus: view.HasFocus = false; view.HasFocus = true; break;
+            case Osc52Interruption.Deactivate: view.IsWindowActive = false; view.IsWindowActive = true; break;
+            case Osc52Interruption.Hide: view.IsHidden = true; view.IsHidden = false; break;
+            case Osc52Interruption.Cover: view.IsInputEnabled = false; view.IsInputEnabled = true; break;
+            case Osc52Interruption.Reset: source.Reset(); break;
+            case Osc52Interruption.Ris: source.Write("\u001bc"u8); break;
+            case Osc52Interruption.Eof: source.Complete(); break;
+            case Osc52Interruption.Detach: source.Dispose(); break;
+            case Osc52Interruption.Fault:
+                var flood = System.Text.Encoding.ASCII.GetBytes("RA==\a" + string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
+                Assert.ThrowsExactly<InvalidOperationException>(() => source.Write(flood));
+                break;
+            case Osc52Interruption.Dispose: view.Dispose(); break;
+        }
+        bool live = interruption is not (Osc52Interruption.Eof or Osc52Interruption.Detach or Osc52Interruption.Fault or Osc52Interruption.Dispose);
+        if (live) source.Write("RA==\a"u8);
+        while (ui.TryDequeue(out var dispatch)) dispatch();
+        CollectionAssert.AreEqual(new[] { "hello" }, writes);
+        if (!live) return;
+        source.Write("\x1b]52;;RQ==\a"u8);
+        ui.Dequeue()();
+        CollectionAssert.AreEqual(new[] { "hello", "E" }, writes);
+    }
+
+    [TestMethod]
+    public void Osc52NeedsAnInteractiveSourceAndTheSameRegistrationFromTheStart()
+    {
+        foreach (var mode in new TerminalInputMode?[] { null, TerminalInputMode.Disabled, TerminalInputMode.Win32WhenRequested })
+        {
+            using var view = OpenOsc52(out var ui);
+            using var source = mode is null ? view.OpenReadOnly(TerminalStreamKind.Empty)
+                : view.Connect(TerminalStreamKind.Empty, (_, b) => new ModeSink(b, () => mode.Value)).Binding;
+            var writes = new List<string?>();
+            source.Write("\x1b]52;;QQ==\a\x1b]52;"u8);
+            view.ClipboardWriteRequested += (_, args) => writes.Add(args.Text);
+            source.Write(";Qg==\a"u8);
+            ui.Dequeue()();
+            Assert.IsEmpty(writes);
+            source.Write("\x1b]52;;Qw==\a"u8);
+            Assert.ThrowsExactly<InvalidOperationException>(() => view.ClipboardWriteRequested += (_, _) => Assert.Fail());
+            ui.Dequeue()();
+            if (mode == TerminalInputMode.Win32WhenRequested) Assert.AreEqual("C", writes.Single());
+            else Assert.IsEmpty(writes);
+        }
+    }
+
+    [TestMethod]
+    public void Osc52RechecksAfterStateNotificationAndDeliversOutsideLocks()
+    {
+        using var view = OpenOsc52(out var ui);
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        List<string?> writes = [];
+        view.ClipboardWriteRequested += (_, args) =>
+        {
+            writes.Add(args.Text);
+            Assert.IsTrue(Task.Run(() => sink.Binding.Write("\x1b]52;;Qg==\a"u8)).Wait(TimeSpan.FromSeconds(2)));
+            view.Dispose();
+        };
+        void Revoke(object? sender, EventArgs args) => view.IsHidden = true;
+        view.StateChanged += Revoke;
+        sink.Binding.Write("\x1b]52;;QQ==\a"u8);
+        ui.Dequeue()();
+        Assert.IsEmpty(writes);
+        view.StateChanged -= Revoke;
+        view.IsHidden = false;
+        sink.Binding.Write("\x1b]52;;Qw==\a"u8);
+        while (ui.TryDequeue(out var dispatch)) dispatch();
+        Assert.AreEqual("C", writes.Single());
+    }
+
+    [TestMethod]
+    public void PlaygroundChecksCurrentViewAndPermissionAtTheFinalClipboardOperation()
+    {
+        using var view = OpenOsc52(out var ui);
+        var source = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Vt));
+        source.StartOsc52();
+        object current = view;
+        bool allowed = false, fail = false;
+        List<string?> operations = [];
+        List<string> notices = [];
+        var host = new PlaygroundClipboard(() => current, () => allowed, text =>
+        {
+            if (fail) throw new InvalidOperationException("Private: " + text);
+            operations.Add(text);
+        }, () => operations.Add(null), notices.Add);
+        view.ClipboardWriteRequested += host.WriteRequested;
+        void Type(char key) => Assert.IsTrue(view.CharacterReceived(key, 0));
+        Type('w');
+        ui.Dequeue()(); // Host denied despite the view opt-in.
+        allowed = true;
+        Type('c');
+        current = new object();
+        ui.Dequeue()();
+        current = view;
+        Type('w');
+        view.IsWindowActive = false;
+        ui.Dequeue()();
+        Assert.IsEmpty(operations);
+        Assert.IsEmpty(notices);
+        view.IsWindowActive = true;
+        Type('w');
+        ui.Dequeue()();
+        Type('c');
+        ui.Dequeue()();
+        fail = true;
+        Type('w');
+        ui.Dequeue()();
+        CollectionAssert.AreEqual(new string?[] { "Porchlight OSC 52", null }, operations);
+        CollectionAssert.AreEqual(new[] { "Copied", "Cleared", "Copy failed" }, notices);
+        Assert.AreEqual(0, source.ReplyBytes);
+    }
+
+    [TestMethod]
+    public void PlaygroundDistinguishesAnEmptyProgramValueFromAClear()
+    {
+        // OSC 52 encodes a zero-length payload as clear. Exercise the distinct
+        // explicit empty-text value at the host contract, not with a fake VT command.
+        var current = new object();
+        List<string?> operations = [];
+        var host = new PlaygroundClipboard(() => current, () => true, operations.Add, () => operations.Add(null), _ => { });
+        host.WriteRequested(current, new(TerminalClipboardWriteOrigin.Program, ""));
+        host.WriteRequested(current, new(TerminalClipboardWriteOrigin.Program, null));
+        CollectionAssert.AreEqual(new string?[] { "", null }, operations);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ReentrantDispatchCannotOvertakeAStagedPointerCopy(bool rightClick)
+    {
+        using var view = new SurfaceController(action => action(), pointerPlatform: new FakePointerPlatform())
+        {
+            HasFocus = true, IsWindowActive = true, AllowOsc52ClipboardWrite = true, CopyOnSelection = !rightClick
+        };
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        List<string?> writes = [];
+        view.ClipboardWriteRequested += (_, args) => writes.Add(args.Text);
+        sink.Binding.Write("hello"u8);
+        void Pump() => sink.Binding.Write("\x1b]52;;Qw==\a"u8);
+        if (rightClick)
+        {
+            Select(view);
+            void OnClear(object? sender, EventArgs args)
+            {
+                view.StateChanged -= OnClear;
+                Pump();
+            }
+            view.StateChanged += OnClear;
+            Assert.IsTrue(view.PointerPressed(new(1, new(1, 8), Right), () => { }, () => null));
+        }
+        else
+        {
+            Assert.IsTrue(view.PointerPressed(new(1, new(1, 8), Left), () => { }, () => new PointerLease(Pump)));
+            var end = SelectionDrag.Extend(view);
+            Assert.IsTrue(view.PointerUpdated(new(1, end, LeftReleased: true), isRelease: true));
+        }
+        CollectionAssert.AreEqual(new[] { "hello", "C" }, writes);
+    }
+
     public enum CopyScreen { ReadOnly, Disabled, Ended }
 
     [TestMethod]
@@ -234,11 +477,11 @@ public partial class TerminalInputTests
         var writes = new List<string>();
         var notices = new List<string>();
         bool fail = false;
-        var policy = new PlaygroundClipboard(() => view, text =>
+        var policy = new PlaygroundClipboard(() => view, () => false, text =>
         {
             if (fail) throw new InvalidOperationException("Private: " + text);
             writes.Add(text);
-        }, notices.Add);
+        }, () => Assert.Fail("User copy cleared the clipboard"), notices.Add);
         view.ClipboardWriteRequested += policy.WriteRequested;
         other.ClipboardWriteRequested += policy.WriteRequested;
         layout.State = KeyboardState.LeftCtrl;

@@ -31,6 +31,8 @@ For selection, native tests cover atomic and fractional scrolling, stale presses
 
 For copy, the native suite checks trimmed text, direct retries and immutable pointer snapshots. The windowless controller checks both shortcuts, release-only copying, right-click arbitration and handler revocation. The Playground policy tests substitute the final Windows operation, including a failed write; they never access the system clipboard.
 
+For OSC 52, native tests split mixed clipboard protocols and queries at every byte, including restored prefixes, cancellation and payload limits. Controller tests interrupt admission and reenter delivery during pointer copy. The Playground specimen runs against recording write and clear operations, never the system clipboard.
+
 For paste, the native suite checks exact newline and bracket framing, embedded end markers and mode changes during buffer retry. Windowless tests delay and fail clipboard reads, change focus, mode or destination and exercise one-use consent. The packaged ConPTY child expects a plain sentinel immediately after dismissal, then checks bracketed and approved unbracketed bytes.
 
 For mouse reporting, native tests cover effective tracking and format changes, chords, Shift overrides, wheel carry and the exact 120-unit threshold per application wheel report or alternate-scroll arrow. Headless controller tests check capture, reentrancy, pointer provenance and the Playground fixtures. Packaged ConPTY checks raw VT at input CP 65001 (legacy column 95 survives, 96 is suppressed, UTF-8 and SGR survive), SGR-derived Win32 mouse records and the interactive probe’s child receipts.

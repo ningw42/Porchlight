@@ -16,6 +16,8 @@ internal sealed partial class SurfaceController
     private uint? releasingPointer;
     private long pointerGeneration;
     private long screenGeneration;
+    private enum PointerCopy { Idle, Staged, ProgramWakeup }
+    private PointerCopy pointerCopy;
     private PointerPosition dragPoint;
     private IDisposable? autoscroll;
     private uint autoscrollIntervalMs;
@@ -67,6 +69,7 @@ internal sealed partial class SurfaceController
         var (begin, target, screen, request) = ProcessPointer(input);
         if (!begin.Effects.HasFlag(PointerEffects.Capture))
         {
+            using var copy = GuardPointerCopy(begin.Effects);
             Changed(begin.Changed);
             request?.Invoke();
             return begin.Effects.HasFlag(PointerEffects.Handled);
@@ -254,6 +257,7 @@ internal sealed partial class SurfaceController
     private bool ApplyPointer(PointerEvent input)
     {
         var (result, target, _, request) = ProcessPointer(input);
+        using var copy = GuardPointerCopy(result.Effects);
         DetachedCapture previous = default;
         try
         {
@@ -319,6 +323,20 @@ internal sealed partial class SurfaceController
         }
         PointerFailed(status, result.Changed);
         return default;
+    }
+
+    // A capture release or selection notification can pump the UI queue. Leave
+    // newer program data on the surface until the outermost copy has finished.
+    private IDisposable? GuardPointerCopy(PointerEffects effects)
+    {
+        if (!effects.HasFlag(PointerEffects.Copy) || pointerCopy != PointerCopy.Idle) return null;
+        pointerCopy = PointerCopy.Staged;
+        return new PointerLease(() =>
+        {
+            bool wake = pointerCopy == PointerCopy.ProgramWakeup;
+            pointerCopy = PointerCopy.Idle;
+            if (wake) DeliverProgramWrite();
+        });
     }
 
     // Drain before any state notification, timer teardown or capture release can re-enter.

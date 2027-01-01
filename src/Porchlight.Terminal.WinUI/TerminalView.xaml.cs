@@ -204,6 +204,12 @@ public sealed partial class TerminalView : UserControl, IDisposable
         set => controller.CopyOnSelection = value;
     }
 
+    public bool AllowOsc52ClipboardWrite
+    {
+        get => controller.AllowOsc52ClipboardWrite;
+        set => controller.AllowOsc52ClipboardWrite = value;
+    }
+
     public event EventHandler<TerminalClipboardWriteRequestedEventArgs>? ClipboardWriteRequested
     {
         add => controller.ClipboardWriteRequested += value;
