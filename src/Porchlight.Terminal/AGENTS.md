@@ -12,6 +12,11 @@
 - Change host defaults without replaying VT, resetting the parser or replacing program color and cursor overrides.
 - Size the grid and draw cells from the same geometry. During synchronized output, commit layout changes without revealing a partial frame.
 
+## Pointer routing
+
+- Shift starts local selection or scroll even after `CSI >1s`. Latch ownership through the chord; report live modifiers and drag with the most recently pressed reported button still held. Silent cancellation cannot guarantee a balancing release after capture loss.
+- Reporting requires a live surface at the active viewport and a writable transport. A filtered report never falls back to local input. Keep local, application (both axes) and alternate-scroll carry separate; only local scroll uses Windows wheel settings.
+
 ## Stream and restore
 
 - Claim a source once. Reveal empty starts immediately, repaints on explicit commit and snapshots on FINISH. EOF alone never commits a repaint. Offscreen inspection may draw READY; synchronized output still blocks every draw.
@@ -31,7 +36,9 @@
 
 ## Ghostty integration
 
-- ABI v5 owns hit testing, wheel remainders and drag cadence. Pass OS metrics and time through the C API; keep `user32` out of the DLL. Guard presses by presented mapping and scroll offset, not output revision.
+- ABI v6 returns inline bytes and repeat count atomically. Capture and autoscroll are post-call levels even for unhandled wheels. Guard targeting by presented mapping and scroll offset, not output revision. Pass OS metrics and time in; keep `user32` out.
+- Ghostty 1.1.0 can leave stale tracking and format bits. Probe effective modes independently of the live encoder so routing never disturbs motion deduplication.
+- ConPTY decodes input as UTF-8. Only legacy byte reports are limited to cells 1..95 on each axis, including fractional edges. Suppress unsafe positions and extended buttons; release at the last safe cell.
 - Resolve Kitty → modifyOtherKeys 2 → allowed Win32 → legacy VT under the surface lock. Strip layout-consumed AltGr only for legacy VT and modifyOtherKeys 2. Keep Windows layout APIs outside the DLL.
 - Commit cursor focus and encode any live DECSET 1004 report together. Enabling the mode is not a focus edge.
 - Track the original press cell separately: Ghostty 1.1.0 can retain a gesture after pruning the anchor, and an autoscroll tick can move history without producing a selection.

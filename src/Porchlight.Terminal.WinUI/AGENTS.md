@@ -5,7 +5,7 @@
 - Detaching the [replacement view](../../docs/adr/0001-terminal-surface.md) stops delivery, not the session. Hidden and covered views still process VT and reply, but reject user input. Hidden views cannot claim grid size.
 - Claim one source explicitly. A repaint needs a commit, a snapshot needs FINISH, and neither overrides synchronized output. Disabling terminal input still permits scrolling.
 - Keep clipboard access and paste authorization in the host. A keyboard paste belongs to one uninterrupted focus lifetime; a toolbar paste requires a live visible destination, not keyboard focus.
-- Send keyboard and paste bytes with their provenance, separately from a single contiguous reply per write. Neither input nor focus waits for reply delivery.
+- Preserve keyboard, paste and pointer provenance separately from a single contiguous reply per write. Deliver each mouse or alternate-scroll burst as one contiguous `Pointer` send outside locks. Neither input nor focus waits for reply delivery.
 - Use one effective focus for typing, cursor rendering and input lifetime. Deliver the edge and optional DECSET 1004 bytes together on the UI thread, even when typing has just become ineligible. Focus never scrolls.
 - Probe full layout text without mutating Windows dead-key state. Derive AltGr and consumed modifiers from raw probes; leave protocol decisions to the native surface, not mode snapshots.
 - Keep workers independent of XAML and UI progress. Host callbacks, presentation and teardown must run outside the stream lock so protocol replies can finish.
@@ -13,7 +13,7 @@
 ## Pointer lifetime
 
 - Scroll and select on visible, uncovered read-only and committed ended screens regardless of keyboard focus. Cancel capture and timers on hide, cover, unload, reset, fault or disposal without clearing a valid selection.
-- Release pointer ownership before disposing capture: synchronous capture loss must not cancel the next click in a repeat sequence. Reconcile worker-side anchor loss without waiting for motion.
+- Detach ownership before final delivery. Always release capture afterward, even on failure: synchronous capture loss must not cancel a new press. Reconcile worker-side anchor loss without waiting for motion.
 
 ## Presentation
 
@@ -36,7 +36,8 @@
 ## Pointer coordination
 
 - `IPointerPlatform` supplies Windows metrics, time and timer leases. Keep the WinUI pointer in a press-scoped capture lease. A separate pointer generation rejects stale ticks independently of typing and presentation.
-- Send fractional panel pixels and the presented mapping and offset to ABI v5. Only successful frame commits move the scrollbar.
+- Forward fractional pixels and all five buttons to ABI v6. Moves can change the chord; wheel events never do. Let unhandled Ctrl+wheel bubble without dropping capture.
+- Recheck the presented mapping and scroll offset after focus. Reserve the press before callbacks; stage bytes until capture and native sync agree. Only nonempty reports require the same writable pointer transport lifetime, independent of keyboard focus.
 
 ## WinUI composition
 

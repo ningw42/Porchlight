@@ -43,6 +43,8 @@ Click the initial specimen to type. Watch the keyboard, paste and reply byte cou
 
 **TUI probe** checks raw VT. Type **i** at **READY** to check size replies and an inline PNG. **Key probe** checks Win32 and Kitty key events and focus reports. See [Playground qualification](tests/TESTING.md#terminal-foundation) and the [offline Pi check](tests/TESTING.md#attended-pi-check).
 
+**Mouse** shows the last pointer report over numbered history. Try **Hover** or **Alt scroll**, and compare **Ctrl+wheel bubbled** with and without tracking. **Mouse probe** shows SGR reports received by the ConPTY child; type **q** to exit. See [attended mouse checks](tests/TESTING.md#attended-mouse-reporting-checks).
+
 **Selection** opens read-only numbered history. Double-click either half of `softwrap` across the first two rows, then choose **Inspect**. **Clear selection** also works on exited shells, but selection text inspection is for specimens only. See [attended edge checks](tests/TESTING.md#attended-selection-checks) for **Full screen**.
 
 **Kitty PNG** shows a red image between two text markers. Try **Clear** then **Redraw ID**, or **Blue PNG** to replace it. **Delete** also frees the image data. **Switch view** toggles between two terminal views whose surfaces use the same image ID independently.

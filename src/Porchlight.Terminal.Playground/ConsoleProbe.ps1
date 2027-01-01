@@ -1,5 +1,5 @@
 # Inbox Windows PowerShell. Read console records or raw VT, not cooked lines or PSReadLine.
-param([switch]$Keyboard, [switch]$Mouse, [switch]$Win32Mouse)
+param([switch]$Keyboard, [switch]$Mouse, [switch]$Win32Mouse, [switch]$InteractiveMouse)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -57,7 +57,7 @@ $vtOutput = 1 -bor 2 -bor 4 # processed output, wrap at EOL, virtual terminal pr
 if (![ProbeConsole]::SetConsoleMode($inputHandle, $inputMode) -or
     ![ProbeConsole]::SetConsoleMode([ProbeConsole]::GetStdHandle(-11), $vtOutput)) { throw 'Raw VT console required.' }
 $esc = [char]27
-if ($Mouse -and (![ProbeConsole]::SetConsoleCP(65001) -or [ProbeConsole]::GetConsoleCP() -ne 65001)) {
+if (($Mouse -or $InteractiveMouse) -and (![ProbeConsole]::SetConsoleCP(65001) -or [ProbeConsole]::GetConsoleCP() -ne 65001)) {
     throw 'UTF-8 console input required.'
 }
 $stdin = [Console]::OpenStandardInput()
@@ -74,6 +74,27 @@ if ($Win32Mouse) {
     [ProbeConsole]::ExpectMouse(1)
     [ProbeConsole]::ExpectMouse(0)
     Status 'WIN32 MOUSE DONE'
+    exit 0
+}
+if ($InteractiveMouse) {
+    [Console]::Write("$esc[?1002;1006h")
+    Status 'SGR MOUSE READY'
+    # Show only complete SGR reports, in a small ring so motion cannot scroll away the status.
+    $count = 0
+    $report = $null
+    while (($byte = $stdin.ReadByte()) -ge 0) {
+        if ($byte -eq 27) { $report = ''; continue }
+        if ($byte -eq 113) { break } # q
+        if ($null -eq $report) { continue }
+        $report += [char]$byte
+        if ($report -cmatch '^\[<[0-9]+;[0-9]+;[0-9]+[Mm]$') {
+            $row = 3 + $count % [Math]::Max(1, [Math]::Min(8, [Console]::WindowHeight - 2))
+            $count++
+            [Console]::Write("$esc[$row;1H$esc[2K$count ESC$report")
+            $report = $null
+        } elseif ($report.Length -ge 32) { $report = $null }
+    }
+    Status 'MOUSE DONE'
     exit 0
 }
 if ($Mouse) {

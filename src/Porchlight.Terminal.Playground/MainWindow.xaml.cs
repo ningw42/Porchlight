@@ -1,5 +1,6 @@
 using System.Text;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -25,6 +26,7 @@ public sealed partial class MainWindow : Window
     private bool CanInspectSelection(TerminalState state) => specimen is not null && CanClearSelection(state);
     private readonly Queue<byte[]> chunks = new();
     private int run;
+    private int ctrlWheelBubbles;
 
     public MainWindow()
     {
@@ -33,6 +35,13 @@ public sealed partial class MainWindow : Window
         {
             var scale = Host.XamlRoot.RasterizationScale;
             AppWindow.ResizeClient(new((int)(850 * scale), (int)(630 * scale)));
+        };
+        // Ordinary routed subscription: reports consumed by the view never reach the host.
+        Host.PointerWheelChanged += (_, e) =>
+        {
+            const VirtualKeyModifiers mask = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift;
+            if (!ReferenceEquals(e.OriginalSource, Host) && (e.KeyModifiers & mask) == VirtualKeyModifiers.Control)
+                CtrlWheelBubbles.Text = $"Ctrl+wheel bubbled: {++ctrlWheelBubbles}";
         };
         diagnostics.Tick += (_, _) => RefreshTraffic();
         AppWindow.Closing += OnClosing;
@@ -70,7 +79,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private enum Sample { Repaint, Appearance, Unicode, Selection, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe }
+    private enum Sample { Repaint, Appearance, Unicode, Selection, Mouse, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe, MouseProbe }
 
     private async void SelectSource(Sample sample)
     {
@@ -92,6 +101,8 @@ public sealed partial class MainWindow : Window
     private void StartShell(object sender, RoutedEventArgs args) => SelectSource(Sample.Shell);
     private void StartProbe(object sender, RoutedEventArgs args) => SelectSource(Sample.Probe);
     private void StartKeyboardProbe(object sender, RoutedEventArgs args) => SelectSource(Sample.KeyboardProbe);
+    private void StartMouse(object sender, RoutedEventArgs args) => SelectSource(Sample.Mouse);
+    private void StartMouseProbe(object sender, RoutedEventArgs args) => SelectSource(Sample.MouseProbe);
     private void StartIncremental(object sender, RoutedEventArgs args) => SelectSource(Sample.Snapshot);
     private void StartCold(object sender, RoutedEventArgs args) => SelectSource(Sample.Cold);
     private void StartSpecimen(object sender, RoutedEventArgs args) => SelectSource(Sample.Repaint);
@@ -142,8 +153,18 @@ public sealed partial class MainWindow : Window
         faulted = false;
         currentSample = sample;
         FirstRow.Text = RowPreview.Text = SelectedText.Text = PanelFit.Text = "";
+        ctrlWheelBubbles = 0;
+        CtrlWheelBubbles.Text = "Ctrl+wheel bubbled: 0";
         bool keyProbe = sample == Sample.KeyboardProbe;
-        bool local = keyProbe || sample is Sample.Shell or Sample.Probe;
+        (Func<string> Command, TerminalInputMode Mode)? transport = sample switch
+        {
+            Sample.Shell => (ShellCommand.Interactive, TerminalInputMode.Win32WhenRequested),
+            Sample.Probe => (ShellCommand.Probe, TerminalInputMode.Vt),
+            Sample.KeyboardProbe => (ShellCommand.KeyboardProbe, TerminalInputMode.Win32WhenRequested),
+            Sample.MouseProbe => (ShellCommand.InteractiveMouseProbe, TerminalInputMode.Vt),
+            _ => null
+        };
+        bool local = transport.HasValue;
         InspectSelectionButton.Visibility = local ? Visibility.Collapsed : Visibility.Visible;
         InspectSelectionButton.IsEnabled = ClearSelectionButton.IsEnabled = false;
         FullScreenButton.Visibility = sample == Sample.Selection ? Visibility.Visible : Visibility.Collapsed;
@@ -156,24 +177,28 @@ public sealed partial class MainWindow : Window
         ToggleHidden.Content = "Hide terminal";
         bool kitty = sample == Sample.Kitty;
         KittyActions.Visibility = kitty ? Visibility.Visible : Visibility.Collapsed;
-        SnapshotActions.Visibility = kitty || keyProbe ? Visibility.Collapsed : Visibility.Visible;
+        MouseActions.Visibility = sample == Sample.Mouse ? Visibility.Visible : Visibility.Collapsed;
+        SnapshotActions.Visibility = kitty || keyProbe || sample == Sample.Mouse ? Visibility.Collapsed : Visibility.Visible;
         view = new TerminalView();
         if (local || sample == Sample.Repaint) view.PasteRequested += PasteFromClipboard;
-        if (local)
+        if (transport is { } console)
         {
             WhenMeasured(view, current =>
             {
-                (Func<string> Command, TerminalInputMode Mode) transport = sample switch
-                {
-                    Sample.Probe => (ShellCommand.Probe, TerminalInputMode.Vt),
-                    Sample.KeyboardProbe => (ShellCommand.KeyboardProbe, TerminalInputMode.Win32WhenRequested),
-                    _ => (ShellCommand.Interactive, TerminalInputMode.Win32WhenRequested)
-                };
                 shell = current.Connect(TerminalStreamKind.Empty, (state, binding) =>
-                    new LocalShellSession(state.GridSize, binding, transport.Command, transport.Mode));
+                    new LocalShellSession(state.GridSize, binding, console.Command, console.Mode));
                 ToggleHidden.IsEnabled = true;
                 current.Focus(FocusState.Programmatic);
                 diagnostics.Start();
+            });
+        }
+        else if (sample == Sample.Mouse)
+        {
+            WhenMeasured(view, current =>
+            {
+                specimen = current.Connect(TerminalStreamKind.Empty, (_, binding) => new Specimen(binding, TerminalInputMode.Vt));
+                specimen.TrafficChanged += () => RefreshTraffic();
+                SpecimenStream.Write(MouseSpecimen.Start(current.GridSize.Columns));
             });
         }
         else if (sample == Sample.Selection)
@@ -216,7 +241,7 @@ public sealed partial class MainWindow : Window
         else
         {
             specimen = view.Connect(TerminalStreamKind.VtRepaint, (_, binding) => new Specimen(binding, TerminalInputMode.Vt));
-            specimen.TrafficChanged += RefreshTraffic;
+            specimen.TrafficChanged += () => RefreshTraffic();
         }
         Observe(view);
         Host.Children.Add(view);
@@ -235,6 +260,16 @@ public sealed partial class MainWindow : Window
         source.Binding.Write(command);
         return source;
     }
+
+    private void WriteMouse(ReadOnlySpan<byte> command)
+    {
+        if (currentSample == Sample.Mouse && LiveSpecimen) SpecimenStream.Write(command);
+    }
+
+    private void EnableHover(object sender, RoutedEventArgs args) => WriteMouse(MouseSpecimen.Hover);
+    private void EnableAlternateScroll(object sender, RoutedEventArgs args) => WriteMouse(MouseSpecimen.AlternateScroll);
+    private void EnableApplicationScroll(object sender, RoutedEventArgs args) => WriteMouse(MouseSpecimen.ApplicationScroll);
+    private void DisableAlternateScroll(object sender, RoutedEventArgs args) => WriteMouse(MouseSpecimen.ScrollOff);
 
     private void WriteKitty(ReadOnlySpan<byte> command)
     {
@@ -293,16 +328,18 @@ public sealed partial class MainWindow : Window
 
     private void PasteFixedText(object sender, RoutedEventArgs args) => view.TryPaste("Porchlight");
 
-    private void RefreshTraffic()
+    private void RefreshTraffic(TerminalRestoreProgress? restoration = null)
     {
         var counters = shell?.Telemetry;
         long keyboard = counters?.KeyboardBytes ?? specimen?.KeyboardBytes ?? 0;
         long paste = counters?.PasteBytes ?? specimen?.PasteBytes ?? 0;
         long replies = counters?.ReplyBytes ?? specimen?.ReplyBytes ?? 0;
         long focus = counters?.FocusBytes ?? specimen?.FocusBytes ?? 0;
-        UserInput.Text = $"{keyboard + paste} bytes";
+        long pointer = counters?.PointerBytes ?? specimen?.PointerBytes ?? 0;
+        UserInput.Text = $"{keyboard + paste + pointer} bytes";
         Traffic.Text = $"Keyboard {keyboard} · Paste {paste} · Replies {replies}";
         FocusTraffic.Text = $"Focus {focus}";
+        PointerTraffic.Text = $"Pointer {pointer}";
         if (shell is not null && counters is { } info)
         {
             ProtocolReplies.Text = info.LastReplyBytes == 0 ? "" : $"{info.LastReplyBytes} byte reply";
@@ -317,6 +354,9 @@ public sealed partial class MainWindow : Window
         else
         {
             ProtocolReplies.Text = specimen?.Replies.ToString().Replace("\u001b", "ESC") ?? "";
+            if (currentSample == Sample.Mouse) Progress.Text = $"Last pointer: {specimen?.LastPointerReport}";
+            else if (restoration is { } snapshot)
+                Progress.Text = $"{snapshot.SnapshotBytes} snapshot bytes · {snapshot.RestoredPrimaryRows} restored rows";
         }
     }
 
@@ -339,7 +379,7 @@ public sealed partial class MainWindow : Window
     private void Replay()
     {
         // Resetting the existing specimen also works while collapsed.
-        if (!LiveSpecimen || specimen?.InputMode != TerminalInputMode.Vt)
+        if (currentSample != Sample.Repaint || !LiveSpecimen)
             Mount();
         else
         {
@@ -449,7 +489,7 @@ public sealed partial class MainWindow : Window
         Grid.SetRow(SelectionTools, full ? 3 : 6);
         SelectionTools.Orientation = full ? Orientation.Vertical : Orientation.Horizontal;
         SelectionTools.Width = full ? 180 : double.NaN; // Changing status text must not resize the grid during a drag.
-        SelectionSample.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+        SelectionSample.Visibility = MouseTools.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
         FullScreenButton.Content = full ? "Windowed" : "Full screen";
         FullScreenFontSize.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
         if (full) FullScreenFontSize.Value = view.Appearance.Font.SizeDip;
@@ -499,11 +539,12 @@ public sealed partial class MainWindow : Window
         CellSize.Text = $"{state.CellSize.WidthPx} × {state.CellSize.HeightPx} px";
         CursorPosition.Text = $"{state.Cursor.Column}, {state.Cursor.Row}";
         ScreenModes.Text = $"{state.ActiveScreen} · {state.InputModes} · Kitty {state.KittyKeyboardFlags} · Hold {(state.RenderHold ? "on" : "off")}";
-        // A shell can echo sensitive input. Only inspect deterministic sources.
-        bool showRows = currentSample != Sample.Shell;
-        RowPreview.Text = showRows && state.GridSize.Rows > 2 ? view.ReadViewportRow(2) : "";
-        FirstRow.Text = showRows ? view.ReadViewportRow(0) : "";
-        RefreshTraffic();
+        // Never copy shell input or mouse receipts into diagnostics, even after reflow or exit.
+        bool preview = currentSample is not (Sample.Shell or Sample.MouseProbe);
+        RowPreview.Text = preview && state.GridSize.Rows > 2 ? view.ReadViewportRow(2) : "";
+        var firstRow = currentSample == Sample.Shell ? "" : view.ReadViewportRow(0);
+        FirstRow.Text = preview || firstRow is "SGR MOUSE READY" or "MOUSE DONE" ? firstRow : "";
+        RefreshTraffic(state.Restoration);
         ScrollTopButton.IsEnabled = ScrollBottomButton.IsEnabled = CanScroll(state);
         SelectionStatus.Text = state.HasSelection ? "Selection: yes" : "Selection: no";
         ClearSelectionButton.IsEnabled = CanClearSelection(state);
@@ -525,11 +566,12 @@ public sealed partial class MainWindow : Window
             && (shell is not null || specimen?.InputMode == TerminalInputMode.Vt);
         SpecimenRun.Text = $"Run {run}";
         Phase.Text = faulted ? "Faulted" : state.Phase.ToString();
-        if (shell is null) Progress.Text = $"{state.Restoration.SnapshotBytes} snapshot bytes · {state.Restoration.RestoredPrimaryRows} restored rows";
         Revisions.Text = $"State {state.Revision} · Presented {frame?.Revision.ToString() ?? "—"} · {(state.UsedFontFallback ? "Fallback" : "Requested font")}";
         ScrollInfo.Text = frame is { Scrollbar: var bar } ? $"Scroll {bar.Offset} / {bar.Maximum} · {bar.VisibleRows} visible" : "Not presented";
         NextChunk.IsEnabled = !faulted && chunks.Count > 0;
-        Alternate.IsEnabled = Release.IsEnabled = LiveSpecimen;
+        bool liveSpecimen = !faulted && specimen is not null && state.Phase == TerminalPhase.Live;
+        MouseHover.IsEnabled = liveSpecimen && state.ActiveScreen == TerminalActiveScreen.Primary;
+        Alternate.IsEnabled = Release.IsEnabled = liveSpecimen && currentSample != Sample.Mouse;
         Release.Content = state.RenderHold ? "Release sync" : "Hold sync";
         ExitAlt.IsEnabled = Release.IsEnabled && !state.RenderHold && state.ActiveScreen == TerminalActiveScreen.Alternate;
     }

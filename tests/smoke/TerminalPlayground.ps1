@@ -576,6 +576,45 @@ function Assert-Reaped($processes) {
     }
 }
 
+function Test-IdlePointerDiagnostics {
+    (Find-Control 'PointerTraffic').Current.Name -ceq 'Pointer 0' -and
+        (Find-Control 'CtrlWheelBubbles').Current.Name -ceq 'Ctrl+wheel bubbled: 0'
+}
+
+function Assert-MouseDiagnostics {
+    # Inspect the fixtures and observer only. Routing and real wheel bubbling are attended.
+    Invoke-Button 'MouseSample'
+    Wait-Probe 'SGR 1002 + 1006' 'Keyboard 0 · Paste 0 · Replies 0'
+    $null = Wait-For 'mouse specimen at the live bottom with idle pointer diagnostics' {
+        (Find-Control 'ScreenModes').Current.Name -like 'Primary*MouseTracking*' -and
+            (Find-Control 'ScrollInfo').Current.Name -match '^Scroll ([1-9]\d*) / \1 ' -and
+            (Test-IdlePointerDiagnostics) -and (Find-Control 'Progress').Current.Name -ceq 'Last pointer: —'
+    }
+    Invoke-Button 'MouseHover'
+    Wait-Probe 'SGR 1003 + 1006'
+    Invoke-Button 'MouseScroll'
+    Wait-Probe '1007 normal'
+    $null = Wait-For 'alternate scroll without mouse tracking' {
+        $modes = (Find-Control 'ScreenModes').Current.Name
+        $modes -like 'Alternate*' -and $modes -notlike '*MouseTracking*' -and
+            (Find-Control 'ScrollInfo').Current.Name -like 'Scroll 0 / 0 *'
+    }
+    Invoke-Button 'MouseAppScroll'
+    Wait-Probe '1007 application'
+    if ((Find-Control 'ScreenModes').Current.Name -notlike 'Alternate*ApplicationCursor*') { throw 'Missing DECCKM.' }
+    Invoke-Button 'MouseScrollOff'
+    Wait-Probe '1007 off'
+    Invoke-Button 'StartMouseProbe'
+    Wait-Probe 'SGR MOUSE READY' 'Keyboard 0 · Paste 0 · Replies 9'
+    if ((Find-Control 'ScreenModes').Current.Name -notlike 'Primary*MouseTracking*' -or
+        !(Test-IdlePointerDiagnostics) -or (Find-Control 'RowPreview').Current.Name -or
+        (Find-Control 'InspectSelection')) { throw 'Unexpected mouse probe controls or traffic.' }
+    Send-ProbeKey q
+    Wait-Probe 'MOUSE DONE' 'Keyboard 1 · Paste 0 · Replies 9'
+    $null = Wait-For 'clean mouse probe exit' { (Find-Control 'Progress').Current.Name -eq 'Exited 0' }
+    Write-Host 'Mouse specimen, interactive probe, pointer counter and Ctrl+wheel observer affordances passed.'
+}
+
 function Assert-KeyboardProbe {
     Invoke-Button 'StartKeyboardProbe'
     foreach ($mode in 'WIN32','KITTY') {
@@ -745,6 +784,7 @@ try {
     Assert-SelectionSample
     Assert-LocalShell
     Assert-KeyboardProbe
+    Assert-MouseDiagnostics
     $processes = Start-Probe -Descendant
     Assert-ActiveWindow
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) {
