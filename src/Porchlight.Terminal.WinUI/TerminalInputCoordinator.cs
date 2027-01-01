@@ -37,22 +37,6 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         if (deadKeyTarget?.Id == id) deadKeyTarget = null;
     }
 
-    private static KeyModifiers Modifiers(KeyboardState state)
-    {
-        KeyModifiers mods = 0;
-        if ((state & KeyboardState.LeftShift) != 0) mods |= Shift;
-        if ((state & KeyboardState.RightShift) != 0) mods |= Shift | RightShift;
-        if ((state & KeyboardState.LeftCtrl) != 0) mods |= Ctrl;
-        if ((state & KeyboardState.RightCtrl) != 0) mods |= Ctrl | RightCtrl;
-        if ((state & KeyboardState.LeftAlt) != 0) mods |= Alt;
-        if ((state & KeyboardState.RightAlt) != 0) mods |= Alt | RightAlt;
-        if ((state & KeyboardState.LeftSuper) != 0) mods |= Super;
-        if ((state & KeyboardState.RightSuper) != 0) mods |= Super | RightSuper;
-        if ((state & KeyboardState.CapsLock) != 0) mods |= KeyModifiers.CapsLock;
-        if ((state & KeyboardState.NumLock) != 0) mods |= KeyModifiers.NumLock;
-        return mods;
-    }
-
     private static KeyModifiers Consumed(LayoutProbe probe, KeyModifiers mods, bool altGr)
     {
         var shift = mods & (Shift | RightShift);
@@ -70,7 +54,7 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
     {
         var probe = layout.Probe(stroke.Key, stroke.ScanCode, stroke.Extended);
         var key = probe.Resolve(stroke);
-        var mods = Modifiers(probe.State);
+        var mods = probe.State.Modifiers();
         bool passThrough = key.Key is ProcessKey or Packet or VirtualKey.LeftWindows or VirtualKey.RightWindows
             || (mods & Super) != 0
             || (key.Key is VirtualKey.Space or VirtualKey.F4 && (mods & (Ctrl | Shift | Alt)) == Alt);
@@ -168,7 +152,7 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         if (press.AcceptedPress is { } release)
         {
             release.Action = KeyAction.Release;
-            release.Modifiers = (ushort)Modifiers(layout.ReadModifiers());
+            release.Modifiers = (ushort)layout.ReadModifiers().Modifiers();
             release.ConsumedModifiers = 0;
             if (char.IsSurrogate((char)release.UnicodeChar)) release.UnicodeChar = 0;
             owner.SendKey(generation, release, default);

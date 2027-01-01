@@ -238,10 +238,14 @@ bool PointerInteraction::validEvent(const pt_pointer_event& e)
 {
     constexpr auto buttons = PT_BUTTON_LEFT | PT_BUTTON_MIDDLE | PT_BUTTON_RIGHT | PT_BUTTON_X1 | PT_BUTTON_X2;
     constexpr auto clipboardFlags = PT_POINTER_FLAG_ALLOW_COPY | PT_POINTER_FLAG_ALLOW_PASTE | PT_POINTER_FLAG_COPY_ON_SELECTION;
-    constexpr auto flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET | PT_POINTER_FLAG_ALLOW_REPORT | PT_POINTER_FLAG_HORIZONTAL | clipboardFlags;
-    if (e.presented_revision || ((e.flags & clipboardFlags) && e.action != PT_POINTER_BEGIN && e.action != PT_POINTER_UPDATE))
-        return false;
-    if (!std::isfinite(e.x_px) || !std::isfinite(e.y_px) || (e.buttons & ~buttons) || (e.flags & ~flags)) return false;
+    const bool links = e.flags & PT_POINTER_FLAG_ALLOW_LINK;
+    if (links && (!e.mapping_epoch || !e.presented_revision || !(e.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET) ||
+        (e.action != PT_POINTER_BEGIN && e.action != PT_POINTER_UPDATE && e.action != PT_POINTER_HOVER))) return false;
+    if (!links && e.presented_revision) return false;
+    if ((e.flags & PT_POINTER_FLAG_LINK_ONLY) && (!links || (e.action != PT_POINTER_HOVER &&
+        (e.action != PT_POINTER_BEGIN || e.buttons != PT_BUTTON_LEFT)))) return false;
+    if ((e.flags & clipboardFlags) && e.action != PT_POINTER_BEGIN && e.action != PT_POINTER_UPDATE) return false;
+    if (!std::isfinite(e.x_px) || !std::isfinite(e.y_px) || (e.buttons & ~buttons)) return false;
     if (e.mods & ~knownModifiers) return false;
     if (e.presented_scroll_offset && !(e.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET)) return false;
     if (e.action != PT_POINTER_BEGIN && (e.time_ns || e.repeat_interval_ns || e.repeat_width_px || e.repeat_height_px))
@@ -250,12 +254,13 @@ bool PointerInteraction::validEvent(const pt_pointer_event& e)
         return false;
     switch (e.action) {
     case PT_POINTER_BEGIN: return std::has_single_bit(e.buttons);
-    case PT_POINTER_UPDATE: return !(e.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET);
+    case PT_POINTER_UPDATE: return links || !(e.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET);
     case PT_POINTER_WHEEL:
     case PT_POINTER_HOVER: return !e.buttons;
     case PT_POINTER_EXIT:
     case PT_POINTER_AUTOSCROLL_TICK:
     case PT_POINTER_SYNC:
+    case PT_POINTER_DISCARD_FRAME:
     case PT_POINTER_CANCEL: return !e.buttons && !e.flags;
     default: return false;
     }
@@ -346,6 +351,7 @@ void PointerInteraction::cancelApplication()
 
 void PointerInteraction::cancel(GhosttyTerminal terminal)
 {
+    links.cancel();
     local.reset(terminal);
     localChord = false;
     cancelApplication();
@@ -445,14 +451,15 @@ void MouseChord::update(MousePacket packet)
     else observed = current;
 }
 
-void PointerInteraction::takeCopy(uint8_t* buffer, size_t cap, size_t* length, uint32_t* disposition)
+void PointerInteraction::takeRequest(uint32_t kind, uint8_t* buffer, size_t cap, size_t* length, uint32_t* disposition)
 {
-    if (pendingCopy.empty()) return;
-    *length = pendingCopy.size();
+    auto& pending = kind == PT_REQUEST_LINK ? pendingLink : pendingCopy;
+    if (pending.empty()) return;
+    *length = pending.size();
     if (cap < *length) throw PT_BUFFER_TOO_SMALL;
-    memcpy(buffer, pendingCopy.data(), *length);
+    memcpy(buffer, pending.data(), *length);
     *disposition = PT_REQUEST_TEXT;
-    discardCopy();
+    std::string().swap(pending);
 }
 
 void PointerInteraction::routeClipboard(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
@@ -472,8 +479,8 @@ void PointerInteraction::routeClipboard(const PointerGrid& grid, const pt_pointe
         if (status != GHOSTTY_OUT_OF_SPACE) check(status);
         if (length) {
             if (!canCopy) return; // A missing writer must never turn copy into paste.
-            std::vector<uint8_t> text(length);
-            check(ghostty_formatter_format_buf(formatter.get(), text.data(), text.size(), &length));
+            std::string text(length, '\0');
+            check(ghostty_formatter_format_buf(formatter.get(), reinterpret_cast<uint8_t*>(text.data()), text.size(), &length));
             if (right) result.changed = selection::install(grid.terminal, nullptr);
             pendingCopy = std::move(text);
             result.effects = PT_POINTER_HANDLED | PT_POINTER_COPY;
@@ -491,9 +498,21 @@ void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event&
     if (event.action == PT_POINTER_BEGIN || event.action == PT_POINTER_UPDATE || event.action == PT_POINTER_HOVER)
         sampleMode(grid.terminal);
     const bool app = grid.canReport(event) && mode.active() && !(event.mods & PT_SHIFT);
+    if (links.active()) {
+        if (event.action == PT_POINTER_UPDATE) return links.update(grid, event, result, pendingLink);
+        if (event.action == PT_POINTER_EXIT) links.cancel();
+        else if (event.action != PT_POINTER_CANCEL) return;
+    }
+    if (event.action == PT_POINTER_BEGIN || event.action == PT_POINTER_HOVER || event.action == PT_POINTER_EXIT)
+        links.clearHover();
+    if ((event.flags & PT_POINTER_FLAG_ALLOW_LINK) && (event.action == PT_POINTER_HOVER ||
+        (event.action == PT_POINTER_BEGIN && event.buttons == PT_BUTTON_LEFT)) && !local.active() &&
+        !chord.observed && !app && (event.mods & PT_CTRL) && !(event.mods & (PT_ALT | PT_SUPER)))
+        links.probe(grid, event, result);
+    if ((event.flags & PT_POINTER_FLAG_LINK_ONLY) || (result.effects & PT_POINTER_HANDLED)) return;
     switch (event.action) {
     case PT_POINTER_CANCEL:
-        discardCopy();
+        discardRequests();
         cancel(grid.terminal);
         break;
     case PT_POINTER_EXIT:
@@ -548,7 +567,8 @@ void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event&
 
 void PointerInteraction::levels(const PointerGrid& grid, pt_pointer_result& result) const
 {
-    if (chord.observed) result.effects |= PT_POINTER_CAPTURE;
+    if (links.highlight().end) result.effects |= PT_POINTER_LINK_HOVER;
+    if (chord.observed || links.active()) result.effects |= PT_POINTER_CAPTURE;
     if (local.active()) {
         result.effects |= PT_POINTER_CAPTURE;
         result.autoscroll_interval_ms = local.autoscrollIntervalMs(grid);
@@ -592,6 +612,11 @@ int64_t WheelCarry::alternateDetents(int32_t delta)
 
 int64_t PointerInteraction::wheel(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
 {
+    if (links.active()) {
+        links.cancel();
+        result.effects = PT_POINTER_HANDLED;
+        return 0;
+    }
     sampleMode(grid.terminal);
     const auto& state = grid.state;
     const bool horizontal = event.flags & PT_POINTER_FLAG_HORIZONTAL;

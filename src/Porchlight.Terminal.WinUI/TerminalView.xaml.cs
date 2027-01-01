@@ -13,6 +13,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
     private readonly long visibilityToken;
     private XamlRoot? activationRoot;
     private InputActivationListener? activation;
+    private UIElement? keyRoot;
+    private readonly KeyEventHandler modifiersChanged;
     private bool awaitingLayout;
     private bool disposed;
 
@@ -21,7 +23,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
         InitializeComponent();
         var queue = DispatcherQueue;
         controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel, VerticalScrollBar),
-            requestSender: this);
+            pointerPlatform: new WinUIPointerPlatform(DrawingArea), requestSender: this);
+        modifiersChanged = (_, _) => controller.PointerModifiersChanged();
         controller.FrameCommitted += (_, _) => FrameCommitted?.Invoke(this, EventArgs.Empty);
         controller.StateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         controller.Faulted += (_, _) => Faulted?.Invoke(this, EventArgs.Empty);
@@ -216,6 +219,12 @@ public sealed partial class TerminalView : UserControl, IDisposable
         remove => controller.ClipboardWriteRequested -= value;
     }
 
+    public event EventHandler<TerminalHyperlinkRequestedEventArgs>? HyperlinkRequested
+    {
+        add => controller.HyperlinkRequested += value;
+        remove => controller.HyperlinkRequested -= value;
+    }
+
     public event EventHandler<TerminalPasteRequestedEventArgs>? PasteRequested
     {
         add => controller.PasteRequested += value;
@@ -286,6 +295,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
             DetachActivation();
             activationRoot = root;
             if (root is not null) root.Changed += RootChanged;
+            ObserveModifiers(root?.Content);
         }
         if (root is not null && activation is null)
         {
@@ -301,8 +311,19 @@ public sealed partial class TerminalView : UserControl, IDisposable
     private void ActivationChanged(InputActivationListener sender, InputActivationListenerActivationChangedEventArgs args)
         => ObserveActivation();
 
+    // A link can be hovered while keyboard focus belongs to a sibling.
+    private void ObserveModifiers(UIElement? root)
+    {
+        keyRoot?.RemoveHandler(PreviewKeyDownEvent, modifiersChanged);
+        keyRoot?.RemoveHandler(PreviewKeyUpEvent, modifiersChanged);
+        keyRoot = root;
+        keyRoot?.AddHandler(PreviewKeyDownEvent, modifiersChanged, true);
+        keyRoot?.AddHandler(PreviewKeyUpEvent, modifiersChanged, true);
+    }
+
     private void DetachActivation()
     {
+        ObserveModifiers(null);
         if (activationRoot is not null) activationRoot.Changed -= RootChanged;
         if (activation is not null) activation.InputActivationChanged -= ActivationChanged;
         activation = null;

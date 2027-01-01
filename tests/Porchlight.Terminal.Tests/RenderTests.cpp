@@ -86,6 +86,139 @@ namespace {
         }
     };
 
+    pt_pointer_result linkPointer(pt_surface* s, const pt_state& displayed, uint32_t action, uint32_t x, uint32_t y)
+    {
+        pt_pointer_event input{.x_px = x * displayed.cell_width_px + 1., .y_px = y * displayed.cell_height_px + 1.,
+            .presented_scroll_offset = displayed.scroll_offset, .action = action, .mapping_epoch = displayed.mapping_epoch,
+            .mods = PT_CTRL, .flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET | PT_POINTER_FLAG_ALLOW_LINK,
+            .presented_revision = displayed.revision};
+        if (action == PT_POINTER_BEGIN) input.buttons = PT_BUTTON_LEFT;
+        if (action != PT_POINTER_UPDATE) input.flags |= PT_POINTER_FLAG_LINK_ONLY;
+        pt_pointer_result result{};
+        assert(pt_surface_pointer(s, &input, &result) == PT_OK && !result.byte_count);
+        return result;
+    }
+
+    void linkUnderline()
+    {
+        OffscreenFixture f;
+        auto before = f.paint("\x1b[?25l\x1b[1;14H\x1b]8;id=1;https://a.test\a 界"
+            "\x1b]8;id=2;https://a.test\a x\x1b]8;;\a \x1b]8;;https://a.test\a \x1b]8;;\a");
+        auto state = f.draw(PT_FRAME_UNCHANGED).state;
+        auto hover = linkPointer(f.s, state, PT_POINTER_HOVER, 15, 0);
+        assert((hover.effects & PT_POINTER_LINK_HOVER) && (hover.changed & PT_CHANGED_FRAME));
+        auto next = f.draw();
+        Pixels after(f.target, next);
+        OffscreenFixture control;
+        auto underlined = control.paint("\x1b[?25l\x1b[1;14H\x1b[4m 界 x\x1b[0m  ");
+        assert(after.data == underlined.data);
+        for (uint32_t y = 0; y < 4; ++y) {
+            for (uint32_t x = 0; x < 16; ++x) {
+                bool inRun = (y == 0 && x >= 13) || (y == 1 && x < 2);
+                assert((before.cell(x, y) != after.cell(x, y)) == inRun);
+            }
+        }
+        assert(!linkPointer(f.s, next.state, PT_POINTER_HOVER, 0, 1).changed);
+        assert(linkPointer(f.s, next.state, PT_POINTER_HOVER, 2, 1).changed & PT_CHANGED_FRAME);
+        assert(Pixels(f.target, f.draw()).data == before.data);
+    }
+
+    void linkBounds()
+    {
+        for (auto length : {16u, 512u}) {
+            OffscreenFixture f;
+            pt_changed_flags flags;
+            assert(pt_surface_resize(f.s, 100, 45, 0, 0, &flags) == PT_OK);
+            // Reuse two explicit IDs to exercise our limits, not Ghostty's per-page ID storage.
+            auto link = [length](char ch) {
+                return "\x1b]8;id=shared;https://" + std::string(length - 8, ch) + "\aX\x1b]8;;\a";
+            };
+            auto pair = link('a') + link('b');
+            std::string vt;
+            for (auto i = 0; i < (length == 16 ? 2048 : 1024); ++i) vt += pair;
+            assert(write(f.s, vt) == PT_OK);
+            auto frame = f.draw().state;
+            assert(linkPointer(f.s, frame, PT_POINTER_HOVER, frame.cursor_col - 1, frame.cursor_row).effects & PT_POINTER_LINK_HOVER);
+            assert(linkPointer(f.s, frame, PT_POINTER_HOVER, 0, 0).effects & PT_POINTER_LINK_HOVER);
+            assert(write(f.s, link('a')) == PT_OK);
+            auto overflow = f.draw();
+            assert(!Pixels(f.target, overflow).solid(0, 0, dark));
+            assert(!linkPointer(f.s, overflow.state, PT_POINTER_HOVER, 0, 0).effects);
+            assert(linkPointer(f.s, overflow.state, PT_POINTER_BEGIN, 0, 0).effects == PT_POINTER_HANDLED);
+            assert(write(f.s, "\x1b[2J\x1b[H" + link('b')) == PT_OK);
+            assert(linkPointer(f.s, f.draw().state, PT_POINTER_HOVER, 0, 0).effects & PT_POINTER_LINK_HOVER);
+        }
+    }
+
+    void linkEvidence()
+    {
+        OffscreenFixture f;
+        const std::string link = "\x1b]8;;https://a.test\aA\x1b]8;;\a";
+        assert(write(f.s, link) == PT_OK);
+        auto inspection = f.draw(PT_FRAME_DRAWN, PT_DRAW_INSPECT);
+        assert(linkPointer(f.s, inspection.state, PT_POINTER_BEGIN, 0, 0).effects == PT_POINTER_HANDLED);
+        auto frame = f.draw(PT_FRAME_DRAWN, PT_DRAW_FORCE);
+        assert(linkPointer(f.s, frame.state, PT_POINTER_HOVER, 0, 0).effects & PT_POINTER_LINK_HOVER);
+        assert(write(f.s, "\x1b]8;;https://a.test/\xc0\x80\aX\x1b]8;;\a") == PT_OK);
+        auto malformed = f.draw();
+        assert(!linkPointer(f.s, malformed.state, PT_POINTER_HOVER, 1, 0).effects);
+        assert(!(linkPointer(f.s, malformed.state, PT_POINTER_BEGIN, 1, 0).effects & PT_POINTER_CAPTURE));
+
+        Snapshot snapshot(link + "\r\n2\r\n3\r\n4\r\n5", {16, 4});
+        OffscreenFixture restored(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
+        assert(write(restored.s, snapshot.bytes) == PT_OK);
+        auto bottom = restored.draw().state;
+        assert(!linkPointer(restored.s, bottom, PT_POINTER_BEGIN, 0, 0).effects);
+        pt_changed_flags flags;
+        assert(pt_surface_scroll_to(restored.s, 0, &flags) == PT_OK);
+        assert(linkPointer(restored.s, bottom, PT_POINTER_BEGIN, 0, 0).effects == PT_POINTER_HANDLED);
+        auto history = restored.draw().state;
+        assert(linkPointer(restored.s, history, PT_POINTER_BEGIN, 0, 0).effects & PT_POINTER_CAPTURE);
+        assert(pt_surface_scroll_by(restored.s, 1, &flags) == PT_OK);
+        // A revision cannot be paired with the offset of a different frame.
+        assert(write(restored.s, "\x1b[H" + link) == PT_OK);
+        auto mixed = stateOf(restored.s);
+        mixed.revision = history.revision;
+        assert(linkPointer(restored.s, mixed, PT_POINTER_BEGIN, 0, 0).effects == PT_POINTER_HANDLED);
+        assert(pt_surface_scroll_to(restored.s, 0, &flags) == PT_OK);
+        assert(!linkPointer(restored.s, history, PT_POINTER_UPDATE, 0, 0).effects);
+        assert(linkPointer(restored.s, history, PT_POINTER_BEGIN, 0, 0).effects & PT_POINTER_CAPTURE);
+        assert(linkPointer(restored.s, history, PT_POINTER_UPDATE, 0, 0).effects & PT_POINTER_LINK);
+    }
+
+    void linkActivation()
+    {
+        OffscreenFixture f;
+        assert(write(f.s, "\x1b]8;;https://example.org/a\aLabel\x1b]8;;\a") == PT_OK);
+        auto frame = f.draw().state;
+        pt_pointer_event right{.action = PT_POINTER_BEGIN, .mapping_epoch = frame.mapping_epoch, .mods = PT_CTRL,
+            .flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET | PT_POINTER_FLAG_ALLOW_LINK, .buttons = PT_BUTTON_RIGHT,
+            .presented_revision = frame.revision};
+        pt_pointer_result result{};
+        assert(pt_surface_pointer(f.s, &right, &result) == PT_OK && !(result.effects & PT_POINTER_CAPTURE));
+        assert(write(f.s, "\r\nother output") == PT_OK);
+        assert(linkPointer(f.s, frame, PT_POINTER_BEGIN, 1, 0).effects == (PT_POINTER_HANDLED | PT_POINTER_CAPTURE));
+        assert(linkPointer(f.s, frame, PT_POINTER_UPDATE, 1, 0).effects == (PT_POINTER_HANDLED | PT_POINTER_LINK));
+        assert(write(f.s, "\x1b[H\x1b]8;;https://example.org/b\aLabel\x1b]8;;\a") == PT_OK);
+        uint8_t bytes[64];
+        size_t len;
+        uint32_t disposition;
+        auto take = [&](size_t cap) {
+            return pt_surface_take_request(f.s, PT_REQUEST_LINK, cap ? bytes : nullptr, cap, &len, &disposition);
+        };
+        assert(take(0) == PT_BUFFER_TOO_SMALL && len == 21);
+        assert(take(20) == PT_BUFFER_TOO_SMALL && len == 21);
+        assert(take(sizeof bytes) == PT_OK && disposition == PT_REQUEST_TEXT);
+        assert(std::string_view(reinterpret_cast<char*>(bytes), len) == "https://example.org/a");
+        assert(take(sizeof bytes) == PT_OK && disposition == PT_REQUEST_ABSENT);
+        assert(linkPointer(f.s, frame, PT_POINTER_BEGIN, 1, 0).effects == PT_POINTER_HANDLED);
+        auto replacement = f.draw().state;
+        assert(linkPointer(f.s, replacement, PT_POINTER_BEGIN, 1, 0).effects & PT_POINTER_CAPTURE);
+        assert(linkPointer(f.s, replacement, PT_POINTER_UPDATE, 1, 0).effects & PT_POINTER_LINK);
+        assert(write(f.s, "\x1b" "c") == PT_OK);
+        assert(take(sizeof bytes) == PT_OK && disposition == PT_REQUEST_ABSENT);
+    }
+
     void readback()
     {
         OffscreenFixture fixture;
@@ -924,6 +1057,8 @@ namespace {
         static_assert(PT_POINTER_FLAG_ALLOW_REPORT == 2 && PT_POINTER_FLAG_HORIZONTAL == 4);
         static_assert(PT_POINTER_FLAG_ALLOW_COPY == 8 && PT_POINTER_FLAG_ALLOW_PASTE == 16 && PT_POINTER_FLAG_COPY_ON_SELECTION == 32);
         static_assert(PT_POINTER_COPY == 8 && PT_POINTER_PASTE == 16 && PT_REQUEST_POINTER_COPY == 1 && PT_REQUEST_PROGRAM_WRITE == 2);
+        static_assert(PT_POINTER_DISCARD_FRAME == 9 && PT_POINTER_FLAG_ALLOW_LINK == 64 && PT_POINTER_FLAG_LINK_ONLY == 128);
+        static_assert(PT_POINTER_LINK_HOVER == 32 && PT_POINTER_LINK == 64 && PT_REQUEST_LINK == 3);
         static_assert(PT_REQUEST_ABSENT == 0 && PT_REQUEST_CLEAR == 1 && PT_REQUEST_TEXT == 2);
         static_assert(PT_POINTER_PACKET_BYTES == 256 && PT_POINTER_MAX_COPIES == 512);
         static_assert(PT_POINTER_FLAG_CHECK_SCROLL_OFFSET == 1 && PT_POINTER_HANDLED == 1 &&
@@ -1094,5 +1229,9 @@ void renderTests()
     specimen(PT_DRIVER_WARP);
     specimen(PT_DRIVER_AUTO);
     contracts();
+    linkUnderline();
+    linkBounds();
+    linkEvidence();
+    linkActivation();
     readback();
 }

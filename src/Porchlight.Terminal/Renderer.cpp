@@ -181,7 +181,7 @@ namespace {
             return {copy, buffer.len};
         }
 
-        Line line(const RenderSnapshot& snapshot)
+        Line line(const RenderSnapshot& snapshot, uint32_t firstCell)
         {
             const bool overImages = snapshot.images.has(ImageLayer::BelowBackground);
             GhosttyRow row;
@@ -219,6 +219,8 @@ namespace {
                 if (!(style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) {
                     codes = grapheme(storage);
                     if (placeholders && !codes.empty() && codes.front() == 0x10eeee) codes = {};
+                    if (snapshot.underline.contains(firstCell + x) && !GHOSTTY_STYLE_UNDERLINE(style))
+                        style.flags |= GHOSTTY_SGR_UNDERLINE_SINGLE << GHOSTTY_STYLE_UNDERLINE_SHIFT;
                     paint.foreground(span, style, resolve(true, style), bg, colors);
                 }
                 // Even a suppressed wide glyph owns both halves for cursor placement.
@@ -248,9 +250,11 @@ PreparedText prepareText(const RenderSnapshot& snapshot)
     auto data = std::make_shared<PreparedText::Data>();
     data->background = color(colors.background);
     check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &reader.rows));
+    uint16_t columns{};
+    check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_COLS, &columns));
     while (ghostty_render_state_row_iterator_next(reader.rows)) {
         check(ghostty_render_state_row_get(reader.rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &reader.cells));
-        data->lines.push_back(reader.line(snapshot));
+        data->lines.push_back(reader.line(snapshot, uint32_t(data->lines.size()) * columns));
     }
     GhosttyRenderStateCursor cursor{sizeof cursor};
     check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor));

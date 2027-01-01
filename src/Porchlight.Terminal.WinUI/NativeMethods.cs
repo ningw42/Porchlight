@@ -27,18 +27,21 @@ internal static unsafe partial class NativeMethods
     internal const uint DrawForce = 1, DrawInspect = 2;
     internal const uint WheelPage = uint.MaxValue;
     internal const int PointerPacketBytes = 256, PointerMaxCopies = 512;
-    internal enum PointerAction : uint { Begin = 1, Update, Hover, Wheel, Exit, AutoscrollTick, Sync, Cancel }
+    internal enum PointerAction : uint { Begin = 1, Update, Hover, Wheel, Exit, AutoscrollTick, Sync, Cancel, DiscardFrame }
     [Flags]
     internal enum PointerButtons : byte { None = 0, Left = 1, Middle = 2, Right = 4, X1 = 8, X2 = 16 }
     [Flags]
     internal enum PointerFlags : byte
     {
         None = 0, CheckScrollOffset = 1, AllowReport = 2, Horizontal = 4,
-        AllowCopy = 8, AllowPaste = 16, CopyOnSelection = 32
+        AllowCopy = 8, AllowPaste = 16, CopyOnSelection = 32, AllowLink = 64, LinkOnly = 128
     }
     [Flags]
-    internal enum PointerEffects : uint { None = 0, Handled = 1, Capture = 2, Autoscroll = 4, Copy = 8, Paste = 16 }
-    internal enum RequestKind : uint { PointerCopy = 1, ProgramWrite = 2 }
+    internal enum PointerEffects : uint
+    {
+        None = 0, Handled = 1, Capture = 2, Autoscroll = 4, Copy = 8, Paste = 16, LinkHover = 32, Link = 64
+    }
+    internal enum RequestKind : uint { PointerCopy = 1, ProgramWrite = 2, Link = 3 }
     internal enum RequestDisposition : uint { Absent, Clear, Text }
 
     [StructLayout(LayoutKind.Sequential)]

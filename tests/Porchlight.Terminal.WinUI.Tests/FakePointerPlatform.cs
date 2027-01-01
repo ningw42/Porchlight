@@ -2,6 +2,8 @@ namespace Porchlight.Terminal.WinUI.Tests;
 
 internal sealed class FakePointerPlatform : IPointerPlatform
 {
+    public List<bool> Hand { get; } = [];
+    public void SetLinkCursor(bool hand) => Hand.Add(hand);
     public ulong TimeNs { get; set; } = 1;
     public ClickMetrics GetClickMetrics(float scaleX, float scaleY) => new(TimeNs, 500_000_000, 4, 4);
     public uint WheelLines { get; set; } = 3;

@@ -36,7 +36,8 @@
 
 ## Ghostty integration
 
-- Return inline mouse bytes and repeat count atomically. Stage local pointer copies before clearing selection; a buffer retry must not replay the gesture. Capture and autoscroll are post-call levels even for unhandled wheels. Guard targeting by presented mapping and scroll offset, not output revision. Pass OS metrics and time in; keep `user32` out.
+- Return inline mouse bytes and repeat count atomically. Stage local pointer copies before clearing selection; a buffer retry must not replay the gesture. Capture and autoscroll are post-call levels even for unhandled wheels. Guard targeting by presented mapping and scroll offset, not live output revision. Pass OS metrics and time in; keep `user32` out.
+- OSC 8 also requires exact agreement with the live URI. Capture targets with the render snapshot; the last successful draw only becomes evidence when the view names its committed revision. Discard on presentation teardown, not capture loss.
 - Ghostty 1.1.0 normalizes OSC 52, 1337 Copy and Kitty writes to the same callback. Arm it only between an admitted raw OSC 52 prefix and its end. Order pending program writes and successful user copies under the surface lock.
 - Ghostty 1.1.0 can leave stale tracking and format bits. Probe effective modes independently of the live encoder so routing never disturbs motion deduplication.
 - ConPTY decodes input as UTF-8. Only legacy byte reports are limited to cells 1..95 on each axis, including fractional edges. Suppress unsafe positions and extended buttons; release at the last safe cell.

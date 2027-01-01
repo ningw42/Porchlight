@@ -7,7 +7,7 @@ using static Porchlight.Terminal.WinUI.NativeMethods.PointerButtons;
 namespace Porchlight.Terminal.WinUI.Tests;
 
 [TestClass]
-public class TerminalPointerTests
+public partial class TerminalPointerTests
 {
     private enum DragEnd { Loss, Move, OtherRelease, Release }
     public enum CopyInterruption { Replace, Dispose, Hide, Cover, Unload, Reset, Detach }

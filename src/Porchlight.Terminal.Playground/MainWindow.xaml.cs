@@ -15,6 +15,7 @@ public sealed partial class MainWindow : Window
     private TerminalView view = null!;
     private readonly PlaygroundClipboard clipboard;
     private readonly PlaygroundPaste paste;
+    private readonly PlaygroundHyperlinks links;
     private Specimen? specimen;
     private (TerminalView View, Specimen Source, bool Faulted)? otherKitty;
     private LocalShellSession? shell;
@@ -37,6 +38,8 @@ public sealed partial class MainWindow : Window
             WriteClipboard, Clipboard.Clear, status => CopyStatus.Text = status);
         paste = new(() => CurrentDestination, OpenClipboardText,
             show => PasteWarning.Visibility = show ? Visibility.Visible : Visibility.Collapsed);
+        links = new(() => CurrentDestination, uri => Launcher.LaunchUriAsync(uri).AsTask(),
+            status => LinkStatus.Text = status);
         Host.Loaded += (_, _) =>
         {
             var scale = Host.XamlRoot.RasterizationScale;
@@ -86,7 +89,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private enum Sample { Repaint, Appearance, Unicode, Osc52, Selection, Mouse, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe, MouseProbe }
+    private enum Sample { Repaint, Appearance, Unicode, Osc52, Links, Selection, Mouse, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe, MouseProbe }
 
     private async void SelectSource(Sample sample)
     {
@@ -117,6 +120,7 @@ public sealed partial class MainWindow : Window
     private void StartAppearance(object sender, RoutedEventArgs args) => SelectSource(Sample.Appearance);
     private void StartUnicode(object sender, RoutedEventArgs args) => SelectSource(Sample.Unicode);
     private void StartOsc52(object sender, RoutedEventArgs args) => SelectSource(Sample.Osc52);
+    private void StartLinks(object sender, RoutedEventArgs args) => SelectSource(Sample.Links);
     private void StartKitty(object sender, RoutedEventArgs args) => SelectSource(Sample.Kitty);
     private void StartSelection(object sender, RoutedEventArgs args) => SelectSource(Sample.Selection);
 
@@ -126,6 +130,7 @@ public sealed partial class MainWindow : Window
         terminal.AllowOsc52ClipboardWrite = Osc52Enabled;
         terminal.ClipboardWriteRequested += clipboard.WriteRequested;
         terminal.PasteRequested += paste.PasteRequested;
+        terminal.HyperlinkRequested += links.HyperlinkRequested;
         terminal.Unloaded += (_, _) => { if (terminal == view) paste.Dismiss(); };
         AutomationProperties.SetAutomationId(terminal, "TerminalViewport");
         AutomationProperties.SetName(terminal, "Terminal viewport");
@@ -166,7 +171,7 @@ public sealed partial class MainWindow : Window
         specimen = null;
         faulted = false;
         currentSample = sample;
-        FirstRow.Text = RowPreview.Text = SelectedText.Text = PanelFit.Text = "";
+        FirstRow.Text = RowPreview.Text = SelectedText.Text = PanelFit.Text = LinkStatus.Text = "";
         ctrlWheelBubbles = 0;
         CtrlWheelBubbles.Text = "Ctrl+wheel bubbled: 0";
         bool keyProbe = sample == Sample.KeyboardProbe;
@@ -215,6 +220,7 @@ public sealed partial class MainWindow : Window
                 SpecimenStream.Write(MouseSpecimen.Start(current.GridSize.Columns));
             });
         }
+        else if (sample == Sample.Links) specimen = OpenReadOnlySpecimen(view, Specimen.Links);
         else if (sample == Sample.Osc52)
         {
             specimen = view.Connect(TerminalStreamKind.Empty, (_, binding) => new Specimen(binding, TerminalInputMode.Vt));

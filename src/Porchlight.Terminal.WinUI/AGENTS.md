@@ -36,8 +36,9 @@
 
 ## Pointer coordination
 
-- `IPointerPlatform` supplies Windows metrics, time and timer leases. Keep the WinUI pointer in a press-scoped capture lease. A separate pointer generation rejects stale ticks independently of typing and presentation.
+- `IPointerPlatform` supplies Windows metrics, time, timer leases and the drawing-area cursor. Keep the WinUI pointer in a press-scoped capture lease. A separate pointer generation rejects stale ticks independently of typing and presentation.
 - Forward fractional pixels and all five buttons to the surface. Moves can change the chord; wheel events never do. Let unhandled Ctrl+wheel bubble without dropping capture.
+- Probe explicit links before focus. Only a miss reaches ordinary press routing. Refresh stationary hover against committed frames and modifier changes without sending mouse motion.
 - Recheck the presented mapping and scroll offset after focus. Reserve the press before callbacks; stage bytes until capture and native sync agree. Only nonempty reports require the same writable pointer transport lifetime, independent of keyboard focus.
 
 ## WinUI composition
