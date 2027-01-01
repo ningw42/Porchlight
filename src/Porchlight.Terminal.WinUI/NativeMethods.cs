@@ -18,7 +18,7 @@ internal enum ChangedFlags : uint
 internal static unsafe partial class NativeMethods
 {
     private const string Library = "Porchlight.Terminal.dll";
-    internal enum Status { Ok, InvalidArgument, OutOfMemory, BufferTooSmall, Faulted, Internal, DeviceLost, RenderFailed, InvalidState, Cancelled }
+    internal enum Status { Ok, InvalidArgument, OutOfMemory, BufferTooSmall, Faulted, Internal, DeviceLost, RenderFailed, InvalidState, Cancelled, Rejected }
     internal enum EndReason : uint { Eof, Cancel }
 
     internal enum TargetKind : uint { Composition, Offscreen }
@@ -31,9 +31,15 @@ internal static unsafe partial class NativeMethods
     [Flags]
     internal enum PointerButtons : byte { None = 0, Left = 1, Middle = 2, Right = 4, X1 = 8, X2 = 16 }
     [Flags]
-    internal enum PointerFlags : byte { None = 0, CheckScrollOffset = 1, AllowReport = 2, Horizontal = 4 }
+    internal enum PointerFlags : byte
+    {
+        None = 0, CheckScrollOffset = 1, AllowReport = 2, Horizontal = 4,
+        AllowCopy = 8, AllowPaste = 16, CopyOnSelection = 32
+    }
     [Flags]
-    internal enum PointerEffects : uint { None = 0, Handled = 1, Capture = 2, Autoscroll = 4 }
+    internal enum PointerEffects : uint { None = 0, Handled = 1, Capture = 2, Autoscroll = 4, Copy = 8, Paste = 16 }
+    internal enum RequestKind : uint { PointerCopy = 1 }
+    internal enum RequestDisposition : uint { Absent, Clear, Text }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct PointerEvent
@@ -47,6 +53,7 @@ internal static unsafe partial class NativeMethods
         public ushort RepeatWidthPx, RepeatHeightPx, Modifiers;
         public PointerFlags Flags;
         public PointerButtons Buttons;
+        public ulong PresentedRevision;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -128,7 +135,7 @@ internal static unsafe partial class NativeMethods
 
     static NativeMethods()
     {
-        if (AbiVersion() != 6)
+        if (AbiVersion() != 7)
             throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
     }
 
@@ -202,8 +209,14 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "pt_surface_pointer")]
     internal static partial Status Pointer(SurfaceHandle surface, in PointerEvent input, out PointerResult result);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_take_request")]
+    internal static partial Status TakeRequest(SurfaceHandle surface, RequestKind kind, byte* buffer, nuint cap, out nuint length, out RequestDisposition disposition);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_read_selection_utf8")]
     internal static partial Status ReadSelection(SurfaceHandle surface, byte* buffer, nuint cap, out nuint length);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_copy_selection")]
+    internal static partial Status CopySelection(SurfaceHandle surface, byte clear, byte* buffer, nuint cap, out nuint length, out ChangedFlags changed);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_clear_selection")]
     internal static partial Status ClearSelection(SurfaceHandle surface, out ChangedFlags changed);
@@ -218,7 +231,7 @@ internal static unsafe partial class NativeMethods
     internal static partial Status EncodeKey(SurfaceHandle surface, KeyEvent* key, byte* buffer, nuint cap, out KeyResult result);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_encode_paste")]
-    internal static partial Status EncodePaste(SurfaceHandle surface, byte* text, nuint len, byte* buffer, nuint cap, out nuint length);
+    internal static partial Status EncodePaste(SurfaceHandle surface, byte* text, nuint len, byte confirmed, byte* buffer, nuint cap, out nuint length);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_reset")]
     internal static partial Status ResetSurface(SurfaceHandle surface, out ChangedFlags changed);

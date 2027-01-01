@@ -16,6 +16,7 @@ internal sealed partial class SurfaceController
     private uint? releasingPointer;
     private long pointerGeneration;
     private long pointerTransportGeneration;
+    private long screenGeneration; // Reset and detach retire a copy; natural EOF keeps the same screen.
     private PointerPosition dragPoint;
     private IDisposable? autoscroll;
     private uint autoscrollIntervalMs;
@@ -34,7 +35,9 @@ internal sealed partial class SurfaceController
         Changed(surface.ClearSelection());
     }
 
-    internal bool CanHandlePointer => CanReceiveInput && !priming && (presentation is null
+    internal bool CopyOnSelection { get; set; }
+
+    internal bool CanInteractWithScreen => CanReceiveInput && !priming && (presentation is null
         ? State.Phase is TerminalPhase.Live or TerminalPhase.Ended
         : PresentedState is not null);
 
@@ -44,7 +47,7 @@ internal sealed partial class SurfaceController
     internal bool PointerPressed(PointerSample sample, Action focus, Func<IDisposable?> tryCapture)
     {
         RequireUIThread(uiThread);
-        if (activePointer is not null || !CanHandlePointer || sample.Buttons is not
+        if (activePointer is not null || !CanInteractWithScreen || sample.Buttons is not
             (PointerButtons.Left or PointerButtons.Middle or PointerButtons.Right or PointerButtons.X1 or PointerButtons.X2))
             return false;
 
@@ -56,16 +59,17 @@ internal sealed partial class SurfaceController
         // the sink. Finish publishing it before encoding a click-through press.
         if (EffectiveFocus && this.focus != Focus.Reported) ReconcileViewState();
         var click = pointerPlatform.GetClickMetrics(viewport?.ScaleX ?? 1, viewport?.ScaleY ?? 1);
-        if (generation != pointerGeneration || !CanHandlePointer || mapping != PresentedMapping) return false;
+        if (generation != pointerGeneration || !CanInteractWithScreen || mapping != PresentedMapping) return false;
         var input = Targeted(PointerAction.Begin, sample);
         input.TimeNs = click.TimeNs;
         input.RepeatIntervalNs = click.IntervalNs;
         input.RepeatWidthPx = click.WidthPx;
         input.RepeatHeightPx = click.HeightPx;
-        var begin = ProcessPointer(input, out var target, out var transport);
+        var (begin, target, transport, request) = ProcessPointer(input);
         if (!begin.Effects.HasFlag(PointerEffects.Capture))
         {
             Changed(begin.Changed);
+            if (generation == pointerGeneration) request?.Invoke();
             return begin.Effects.HasFlag(PointerEffects.Handled);
         }
 
@@ -79,14 +83,14 @@ internal sealed partial class SurfaceController
         try
         {
             Changed(begin.Changed);
-            if (!OwnsPress() || !CanHandlePointer) return false;
+            if (!OwnsPress() || !CanInteractWithScreen) return false;
             acquired = tryCapture();
             if (acquired is null) return false;
             Status status;
             PointerResult sync;
             lock (gate)
             {
-                if (!OwnsPress() || !CanHandlePointer) return false;
+                if (!OwnsPress() || !CanInteractWithScreen) return false;
                 status = surface.Pointer(new() { Action = PointerAction.Sync }, out sync);
                 if (status == Status.Ok)
                 {
@@ -121,9 +125,13 @@ internal sealed partial class SurfaceController
     internal bool PointerUpdated(PointerSample sample, bool isRelease)
     {
         RequireUIThread(uiThread);
-        if (!CanHandlePointer) return false;
+        if (!CanInteractWithScreen) return false;
         if (activePointer is null)
-            return !isRelease && sample.Buttons == PointerButtons.None && ApplyPointer(Targeted(PointerAction.Hover, sample));
+        {
+            if (sample.Buttons != PointerButtons.None) return false;
+            // A local right press completes without capture, but owns its chord through release.
+            return ApplyPointer(isRelease ? FromSample(PointerAction.Update, sample) : Targeted(PointerAction.Hover, sample));
+        }
         if (sample.Id != activePointer) return false;
         if (capture is null)
         {
@@ -132,7 +140,10 @@ internal sealed partial class SurfaceController
             return false;
         }
         dragPoint = sample.Position;
-        return ApplyPointer(FromSample(PointerAction.Update, sample));
+        var input = FromSample(PointerAction.Update, sample);
+        // A move can reconcile a missing button, but only a real release may copy.
+        if (isRelease && CopyOnSelection) input.Flags |= PointerFlags.CopyOnSelection;
+        return ApplyPointer(input);
     }
 
     internal void PointerExited(uint id)
@@ -156,7 +167,7 @@ internal sealed partial class SurfaceController
     private void CancelPointer()
     {
         var generation = pointerGeneration;
-        try { ProcessPointer(new() { Action = PointerAction.Cancel }, out _, out _); }
+        try { ProcessPointer(new() { Action = PointerAction.Cancel }); }
         finally { if (generation == pointerGeneration) ReleasePointer(); }
     }
 
@@ -211,7 +222,7 @@ internal sealed partial class SurfaceController
     internal bool PointerWheel(PointerSample sample, int delta, bool horizontal)
     {
         RequireUIThread(uiThread);
-        if (!CanHandlePointer || (activePointer is not null && (sample.Id != activePointer || capture is null)))
+        if (!CanInteractWithScreen || (activePointer is not null && (sample.Id != activePointer || capture is null)))
             return false;
         var input = Targeted(PointerAction.Wheel, sample);
         input.Buttons = PointerButtons.None; // Only captured updates diff held buttons.
@@ -223,8 +234,9 @@ internal sealed partial class SurfaceController
 
     private bool ApplyPointer(PointerEvent input)
     {
-        var result = ProcessPointer(input, out var target, out _);
+        var (result, target, _, request) = ProcessPointer(input);
         DetachedCapture previous = default;
+        long generation;
         try
         {
             if (activePointer is not null)
@@ -232,11 +244,13 @@ internal sealed partial class SurfaceController
                 if (!result.Effects.HasFlag(PointerEffects.Capture)) previous = DetachCapture();
                 else if (capture is not null) SetAutoscroll(result.AutoscrollIntervalMs);
             }
+            generation = pointerGeneration;
             Changed(result.Changed);
             if (result.ByteCount != 0) SurfaceHandle.DeliverPointerReport(target!, result);
-            return result.Effects.HasFlag(PointerEffects.Handled);
         }
         finally { DisposeCapture(previous); }
+        if (generation == pointerGeneration) request?.Invoke();
+        return result.Effects.HasFlag(PointerEffects.Handled);
     }
 
     private void SetAutoscroll(uint nextMs)
@@ -252,23 +266,61 @@ internal sealed partial class SurfaceController
         });
     }
 
-    private PointerResult ProcessPointer(PointerEvent input, out ITerminalByteSink? target, out long transport)
+    private readonly record struct PointerDelivery(PointerResult Result, ITerminalByteSink? Target, long Transport, Action? Request);
+
+    private PointerDelivery ProcessPointer(PointerEvent input)
     {
         Status status;
         PointerResult result;
         lock (gate)
         {
-            transport = pointerTransportGeneration;
-            target = WritableSink;
+            var target = WritableSink;
             if (disposed || faulted) return default;
             if (target is not null && input.Action is
                 PointerAction.Begin or PointerAction.Update or PointerAction.Hover or PointerAction.Wheel)
                 input.Flags |= PointerFlags.AllowReport;
+            if (input.Action == PointerAction.Begin && input.Buttons == PointerButtons.Right)
+            {
+                if (CopyOnSelection) input.Flags |= PointerFlags.CopyOnSelection;
+                if (paste.Handler is not null && CanType) input.Flags |= PointerFlags.AllowPaste;
+            }
+            if (clipboard.Handler is not null && input.Action is PointerAction.Begin or PointerAction.Update)
+                input.Flags |= PointerFlags.AllowCopy;
             status = surface.Pointer(input, out result);
+            if (status == Status.Ok)
+            {
+                Action? request = null;
+                if (result.Effects.HasFlag(PointerEffects.Copy))
+                {
+                    status = surface.TakePointerCopy(out var text);
+                    if (status == Status.Ok) request = StagePointerCopy(text);
+                }
+                else if (result.Effects.HasFlag(PointerEffects.Paste)) request = StagePointerPaste(input);
+                // A failed take cannot replay the gesture. Still reconcile capture and state.
+                if (status != Status.Faulted) return new(result, target, pointerTransportGeneration, request);
+            }
         }
-        if (status == Status.Ok) return result;
         PointerFailed(status, result.Changed);
         return default;
+    }
+
+    // Drain before any state notification, timer teardown or capture release can re-enter.
+    private Action StagePointerCopy(string text)
+    {
+        var lifetime = new RequestLifetime(screenGeneration, clipboard.Version);
+        return () =>
+        {
+            lock (gate)
+                if (lifetime.Registration != clipboard.Version || lifetime.Generation != screenGeneration || !CanInteractWithScreen) return;
+            clipboard.Handler?.Invoke(requestSender, new(TerminalClipboardWriteOrigin.User, text));
+        };
+    }
+
+    private Action StagePointerPaste(PointerEvent input)
+    {
+        var shift = (input.Modifiers & (ushort)KeyModifiers.Shift) != 0;
+        var lifetime = new RequestLifetime(inputGeneration, paste.Version);
+        return () => RequestPaste(lifetime, shift, TerminalPasteTrigger.SecondaryClick);
     }
 
     private void PointerFailed(Status status, ChangedFlags changed)

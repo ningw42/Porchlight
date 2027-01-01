@@ -7,6 +7,7 @@ extern "C" {
 }
 #include <array>
 #include <span>
+#include <vector>
 
 namespace selection {
     bool current(GhosttyTerminal terminal, GhosttySelection& out);
@@ -115,11 +116,17 @@ class PointerInteraction {
     MouseMode mode;
     MouseChord chord;
     WheelCarry carry;
+    std::vector<uint8_t> pendingCopy;
+    bool localChord{}; // Local buttons still down after a one-shot action or left release.
+
+    void routeClipboard(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);
 
     void sampleMode(GhosttyTerminal terminal);
     MousePacket prepare(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result);
 
 public:
+    void discardCopy() { std::vector<uint8_t>().swap(pendingCopy); }
+    void takeCopy(uint8_t* buffer, size_t cap, size_t* length, uint32_t* disposition);
     static bool validEvent(const pt_pointer_event& event);
     void initialize();
     void observe(GhosttyTerminal terminal);

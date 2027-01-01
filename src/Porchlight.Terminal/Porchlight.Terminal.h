@@ -16,7 +16,7 @@ typedef struct pt_surface pt_surface;
 typedef struct pt_target pt_target;
 typedef int32_t pt_status;
 enum { PT_OK, PT_INVALID_ARG, PT_OUT_OF_MEMORY, PT_BUFFER_TOO_SMALL, PT_FAULTED, PT_INTERNAL,
-       PT_DEVICE_LOST, PT_RENDER_FAILED, PT_INVALID_STATE, PT_CANCELLED };
+       PT_DEVICE_LOST, PT_RENDER_FAILED, PT_INVALID_STATE, PT_CANCELLED, PT_REJECTED };
 enum { PT_CURSOR_BLOCK, PT_CURSOR_BAR, PT_CURSOR_UNDERLINE, PT_CURSOR_BLOCK_HOLLOW };
 
 // All-zero selects the built-in defaults. Buffers are borrowed for the call.
@@ -132,8 +132,15 @@ enum {
     PT_POINTER_EXIT = 5, PT_POINTER_AUTOSCROLL_TICK = 6, PT_POINTER_SYNC = 7, PT_POINTER_CANCEL = 8
 };
 enum { PT_BUTTON_LEFT = 1, PT_BUTTON_MIDDLE = 2, PT_BUTTON_RIGHT = 4, PT_BUTTON_X1 = 8, PT_BUTTON_X2 = 16 };
-enum { PT_POINTER_FLAG_CHECK_SCROLL_OFFSET = 1, PT_POINTER_FLAG_ALLOW_REPORT = 2, PT_POINTER_FLAG_HORIZONTAL = 4 };
-enum { PT_POINTER_HANDLED = 1, PT_POINTER_CAPTURE = 2, PT_POINTER_AUTOSCROLL = 4 };
+enum {
+    PT_POINTER_FLAG_CHECK_SCROLL_OFFSET = 1, PT_POINTER_FLAG_ALLOW_REPORT = 2, PT_POINTER_FLAG_HORIZONTAL = 4,
+    PT_POINTER_FLAG_ALLOW_COPY = 8, PT_POINTER_FLAG_ALLOW_PASTE = 16, PT_POINTER_FLAG_COPY_ON_SELECTION = 32
+    // 64 and 128 reserved for link capability and probe. Pass zero.
+};
+enum {
+    PT_POINTER_HANDLED = 1, PT_POINTER_CAPTURE = 2, PT_POINTER_AUTOSCROLL = 4,
+    PT_POINTER_COPY = 8, PT_POINTER_PASTE = 16 // 32 and 64 reserved for link hover and activation.
+};
 #define PT_WHEEL_PAGE UINT32_MAX
 #define PT_POINTER_PACKET_BYTES 256u
 #define PT_POINTER_MAX_COPIES 512u
@@ -149,6 +156,7 @@ typedef struct pt_pointer_event {
     uint16_t repeat_width_px, repeat_height_px; // BEGIN: full double-click rectangle.
     uint16_t mods;
     uint8_t flags, buttons; // BEGIN: one button. UPDATE: complete post-event mask. Otherwise zero.
+    uint64_t presented_revision; // Reserved for presented links; pass zero.
 } pt_pointer_event;
 
 typedef struct pt_pointer_result {
@@ -159,13 +167,23 @@ typedef struct pt_pointer_result {
     uint8_t bytes[PT_POINTER_PACKET_BYTES];
 } pt_pointer_result;
 
+// Forward the final button-up UPDATE even for a noncapturing local right press.
 // Atomic: no sizing pass or retry. Cancellation is silent; unexpected capture
 // loss does not guarantee a balancing release to the application.
 PT_API pt_status __cdecl pt_surface_pointer(pt_surface* surface, const pt_pointer_event* event, pt_pointer_result* out);
 
+// Drain COPY before the next gesture. A sizing probe leaves the snapshot intact.
+enum { PT_REQUEST_POINTER_COPY = 1 };
+enum { PT_REQUEST_ABSENT, PT_REQUEST_CLEAR, PT_REQUEST_TEXT };
+PT_API pt_status __cdecl pt_surface_take_request(pt_surface* surface, uint32_t kind,
+    uint8_t* out_buf, size_t cap, size_t* out_len, uint32_t* disposition);
+
 // Same exact byte count and sizing probe as read_row_utf8. No selection returns zero bytes.
 PT_API pt_status __cdecl pt_surface_read_selection_utf8(const pt_surface* surface,
     uint8_t* out_buf, size_t cap, size_t* out_len);
+// A short buffer or empty result never clears the selection. Retry samples it anew.
+PT_API pt_status __cdecl pt_surface_copy_selection(pt_surface* surface, uint8_t clear,
+    uint8_t* out_buf, size_t cap, size_t* out_len, pt_changed_flags* changed);
 PT_API pt_status __cdecl pt_surface_clear_selection(pt_surface* surface, pt_changed_flags* changed);
 
 typedef struct pt_focus_result {
@@ -249,7 +267,7 @@ PT_API pt_status __cdecl pt_surface_encode_key(const pt_surface* surface, const 
     uint8_t* out_buf, size_t cap, pt_key_result* out);
 
 PT_API pt_status __cdecl pt_surface_encode_paste(const pt_surface* surface, const uint8_t* utf8,
-    size_t len, uint8_t* out_buf, size_t cap, size_t* out_len);
+    size_t len, uint8_t confirmed, uint8_t* out_buf, size_t cap, size_t* out_len); // confirmed reserved; pass zero.
 
 #ifdef __cplusplus
 }

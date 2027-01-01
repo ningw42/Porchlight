@@ -7,7 +7,8 @@ namespace Porchlight.Terminal.WinUI;
 
 // Owned by one uninterrupted period of UI input. Character messages can be
 // interleaved across keys, or two can commit for one failed dead-key pair.
-internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboardLayout layout, long generation, Action<Action> post)
+internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboardLayout layout, long generation,
+    Action<Action> post, HashSet<int> claimedShortcuts)
 {
     private const VirtualKey ProcessKey = (VirtualKey)0xe5;
     private const VirtualKey Packet = (VirtualKey)0xe7;
@@ -21,7 +22,6 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         // Another down can arrive without its character before KeyUp. Only an
         // accepted press supplies the release identity and Windows character.
         internal KeyEvent? AcceptedPress;
-        internal bool ClaimedPaste;
     }
 
     private readonly Dictionary<int, Press> pressed = [];
@@ -66,7 +66,7 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             && probe.ShiftOnly.Text != probe.NoShift.Text ? shift : 0;
     }
 
-    internal bool KeyDown(KeyStroke stroke)
+    internal bool KeyDown(KeyStroke stroke, bool canType)
     {
         var probe = layout.Probe(stroke.Key, stroke.ScanCode, stroke.Extended);
         var key = probe.Resolve(stroke);
@@ -74,6 +74,8 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
         bool passThrough = key.Key is ProcessKey or Packet or VirtualKey.LeftWindows or VirtualKey.RightWindows
             || (mods & Super) != 0
             || (key.Key is VirtualKey.Space or VirtualKey.F4 && (mods & (Ctrl | Shift | Alt)) == Alt);
+        if (!key.WasDown) claimedShortcuts.Remove(key.Id);
+        else if (claimedShortcuts.Contains(key.Id)) return true;
         if (passThrough || !key.WasDown || !pressed.TryGetValue(key.Id, out var press))
         {
             altNumber = AltNumber.None;
@@ -86,7 +88,6 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             }
             press = pressed[key.Id] = new();
         }
-        if (press.ClaimedPaste) return true;
 
         var code = PhysicalKeys.Map(key);
         // The navigation VK is authoritative even when Shift reverses NumLock.
@@ -105,11 +106,20 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             pendingDeadKey = false;
             deadKeyTarget = null;
         }
-        if (!key.WasDown && key.Key == VirtualKey.V && (mods & (Ctrl | Alt)) == Ctrl
-            && owner.RequestPaste(generation, (mods & Shift) != 0))
+        if (!key.WasDown && key.Key is VirtualKey.C or VirtualKey.V && (mods & (Ctrl | Alt)) == Ctrl)
         {
-            press.ClaimedPaste = true;
-            return true;
+            // A synchronous host can pump another down before this one returns.
+            claimedShortcuts.Add(key.Id);
+            bool shift = (mods & Shift) != 0;
+            if (key.Key == VirtualKey.C ? owner.RequestCopy(generation, shift) : owner.RequestPaste(generation, shift))
+                return true;
+            claimedShortcuts.Remove(key.Id);
+        }
+
+        if (!canType)
+        {
+            pressed.Remove(key.Id);
+            return false;
         }
 
         var ev = new KeyEvent
@@ -151,7 +161,8 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             key = probe.Resolve(stroke);
         }
         ClearPendingText(key.Id);
-        if (!pressed.Remove(key.Id, out var press)) return false;
+        bool claimed = claimedShortcuts.Remove(key.Id);
+        if (!pressed.Remove(key.Id, out var press)) return claimed;
         if (key.ScanCode == AltScanCode && altNumber == AltNumber.Encoded)
         {
             // A scan-zero commit has no physical identity. Only deduplicate it
@@ -174,6 +185,7 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
     internal bool CharacterReceived(char character, byte scanCode, bool extended, ushort repeatCount)
     {
         int id = KeyStroke.ScanId(scanCode, extended);
+        if (scanCode != 0 && claimedShortcuts.Contains(id)) return true;
         Press? press = null;
         KeyEvent key = default;
         // Windows can attribute the final WM_CHAR to Alt itself, after its release.

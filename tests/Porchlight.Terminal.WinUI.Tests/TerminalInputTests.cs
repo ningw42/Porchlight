@@ -42,7 +42,7 @@ public partial class TerminalInputTests
     private readonly FakeKeyboardLayout layout = new();
     private SurfaceController Open(out Sink sink, TerminalInputMode mode = TerminalInputMode.Vt)
     {
-        var view = new SurfaceController(_ => { }, keyboardLayout: layout)
+        var view = new SurfaceController(_ => { }, keyboardLayout: layout, pointerPlatform: new FakePointerPlatform())
         {
             HasFocus = true, IsWindowActive = true
         };

@@ -20,8 +20,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
     {
         InitializeComponent();
         var queue = DispatcherQueue;
-        controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel, VerticalScrollBar));
-        controller.PasteRequested += (_, e) => PasteRequested?.Invoke(this, e);
+        controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel, VerticalScrollBar),
+            requestSender: this);
         controller.FrameCommitted += (_, _) => FrameCommitted?.Invoke(this, EventArgs.Empty);
         controller.StateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
         controller.Faulted += (_, _) => Faulted?.Invoke(this, EventArgs.Empty);
@@ -119,7 +119,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
         if (!point.Properties.IsPrimary) return;
         if (point.PointerDeviceType == PointerDeviceType.Touch)
         {
-            if (controller.CanHandlePointer) e.Handled = Focus(FocusState.Pointer);
+            if (controller.CanInteractWithScreen) e.Handled = Focus(FocusState.Pointer);
             return;
         }
         if (!IsMouseInput(point.PointerDeviceType)) return;
@@ -141,7 +141,9 @@ public sealed partial class TerminalView : UserControl, IDisposable
     {
         if (!IsMouseInput(e.Pointer.PointerDeviceType)) return;
         // WinUI reports secondary transitions in a chord as moves.
-        e.Handled = controller.PointerUpdated(Sample(e.GetCurrentPoint(Panel), e.KeyModifiers), isRelease);
+        var point = e.GetCurrentPoint(Panel);
+        e.Handled = controller.PointerUpdated(Sample(point, e.KeyModifiers),
+            isRelease || point.Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonReleased);
     }
 
     public TerminalState? PresentedState => controller.PresentedState;
@@ -192,7 +194,23 @@ public sealed partial class TerminalView : UserControl, IDisposable
     public T Connect<T>(TerminalStreamKind kind, Func<TerminalState, ITerminalViewBinding, T> open) where T : class, ITerminalByteSink
         => controller.Connect(kind, open);
 
-    public event EventHandler<TerminalPasteRequestedEventArgs>? PasteRequested;
+    public bool CopyOnSelection
+    {
+        get => controller.CopyOnSelection;
+        set => controller.CopyOnSelection = value;
+    }
+
+    public event EventHandler<TerminalClipboardWriteRequestedEventArgs>? ClipboardWriteRequested
+    {
+        add => controller.ClipboardWriteRequested += value;
+        remove => controller.ClipboardWriteRequested -= value;
+    }
+
+    public event EventHandler<TerminalPasteRequestedEventArgs>? PasteRequested
+    {
+        add => controller.PasteRequested += value;
+        remove => controller.PasteRequested -= value;
+    }
 
     /// <summary>Paste host-authorized text into a live, visible view, even from a toolbar.</summary>
     public bool TryPaste(string text) => controller.TryPaste(text);

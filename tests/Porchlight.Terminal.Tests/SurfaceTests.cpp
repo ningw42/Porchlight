@@ -17,7 +17,7 @@ static pt_frame draw(pt_target* target, pt_surface* s, uint32_t flags, uint32_t 
 
 static void lifecycle()
 {
-    assert(pt_abi_version() == 6);
+    assert(pt_abi_version() == 7);
     pt_surface* surface = nullptr;
     assert(pt_surface_create(nullptr, &surface) == PT_OK);
     pt_state state{};
@@ -136,7 +136,7 @@ static void orderedReplies()
     assert(pt_surface_encode_key(s, &key, nullptr, 0, &keyResult) == PT_FAULTED);
     assert(!keyResult.written && !keyResult.outcome && !keyResult._reserved);
     size_t len = 123;
-    assert(pt_surface_encode_paste(s, buf, 1, nullptr, 0, &len) == PT_FAULTED && !len);
+    assert(pt_surface_encode_paste(s, buf, 1, 0, nullptr, 0, &len) == PT_FAULTED && !len);
     pt_focus_result focus{1, {1, 2, 3}, 3};
     assert(pt_surface_set_focused(s, 1, 1, &focus) == PT_FAULTED && !focus.changed && !focus.report_len);
     pt_target* target;
@@ -719,6 +719,75 @@ static std::string selected(pt_surface* s)
     assert(pt_surface_read_selection_utf8(s, buf, text.size() - 1, &n) == PT_BUFFER_TOO_SMALL && n == text.size());
     assert(pt_surface_read_selection_utf8(s, buf, text.size(), &n) == PT_OK && n == text.size());
     return text;
+}
+
+static void copySelection()
+{
+    auto s = openSurface();
+    pt_changed_flags flags;
+    assert(pt_surface_resize(s, 6, 4, 10, 20, &flags) == PT_OK);
+    assert(write(s, "abcde界xy\r\n\x1b]8;;https://example.org\aLabel\x1b]8;;\a") == PT_OK);
+    selectCells(s, {0, 0}, {5, 2});
+    const std::string expected = "abcde界xy\nLabel";
+    size_t length;
+    uint8_t bytes[64];
+    auto copy = [&](bool clear, size_t cap) {
+        return pt_surface_copy_selection(s, clear, cap ? bytes : nullptr, cap, &length, &flags);
+    };
+    auto before = stateOf(s).revision;
+    assert(copy(true, 0) == PT_BUFFER_TOO_SMALL && length == expected.size() && !flags);
+    assert(copy(true, length - 1) == PT_BUFFER_TOO_SMALL && length == expected.size() && !flags);
+    assert(copy(false, length) == PT_OK && !flags && stateOf(s).revision == before);
+    assert(std::string_view(reinterpret_cast<char*>(bytes), length) == expected);
+    assert(copy(true, 0) == PT_BUFFER_TOO_SMALL && !flags);
+    selectCells(s, {0, 0}, {2, 1}, true); // A direct retry sees the new selection.
+    assert(copy(true, sizeof bytes) == PT_OK && !stateOf(s).has_selection);
+    assert(flags == (PT_CHANGED_SELECTION | PT_CHANGED_STATE | PT_CHANGED_FRAME));
+    assert(std::string_view(reinterpret_cast<char*>(bytes), length) == "abc\n界x");
+    selectCells(s, {0, 3}, {4, 3});
+    assert(copy(true, 0) == PT_OK && !length && !flags && stateOf(s).has_selection);
+    pt_surface_destroy(&s);
+}
+
+static void pointerClipboard()
+{
+    auto s = openSurface();
+    assert(write(s, "one two") == PT_OK);
+    selectCells(s, {0, 0}, {2, 0});
+    constexpr auto both = PT_POINTER_FLAG_ALLOW_COPY | PT_POINTER_FLAG_ALLOW_PASTE;
+    auto right = [&](uint8_t flags) {
+        auto result = pointer(s, {.action = PT_POINTER_BEGIN, .flags = flags, .buttons = PT_BUTTON_RIGHT});
+        assert(!result.byte_count && !result.copies);
+        return result;
+    };
+    assert(!right(PT_POINTER_FLAG_ALLOW_PASTE).effects && selected(s) == "one");
+    auto copied = right(both);
+    assert(copied.effects == (PT_POINTER_HANDLED | PT_POINTER_COPY) && (copied.changed & PT_CHANGED_SELECTION));
+    assert(!stateOf(s).has_selection);
+    size_t length;
+    uint32_t value;
+    uint8_t bytes[3];
+    auto take = [&](size_t cap) {
+        return pt_surface_take_request(s, PT_REQUEST_POINTER_COPY, cap ? bytes : nullptr, cap, &length, &value);
+    };
+    assert(take(0) == PT_BUFFER_TOO_SMALL && length == 3);
+    selectCells(s, {4, 0}, {6, 0});
+    assert(take(2) == PT_BUFFER_TOO_SMALL && length == 3 && selected(s) == "two");
+    assert(take(3) == PT_OK && value == PT_REQUEST_TEXT && length == 3 && !memcmp(bytes, "one", 3));
+    assert(take(0) == PT_OK && value == PT_REQUEST_ABSENT && !length);
+    assert(right(both | PT_POINTER_FLAG_COPY_ON_SELECTION).effects == (PT_POINTER_HANDLED | PT_POINTER_PASTE));
+    assert(!stateOf(s).has_selection);
+    selectCells(s, {1, 1}, {3, 1});
+    assert(!right(PT_POINTER_FLAG_ALLOW_COPY).effects && stateOf(s).has_selection);
+    assert(right(both).effects == (PT_POINTER_HANDLED | PT_POINTER_PASTE) && !stateOf(s).has_selection);
+    assert(take(0) == PT_OK && value == PT_REQUEST_ABSENT);
+    selectCells(s, {0, 0}, {2, 0});
+    assert(right(both).effects & PT_POINTER_COPY);
+    assert(take(0) == PT_BUFFER_TOO_SMALL);
+    pt_changed_flags changed;
+    assert(pt_surface_reset(s, &changed) == PT_OK);
+    assert(take(0) == PT_OK && value == PT_REQUEST_ABSENT && !length);
+    pt_surface_destroy(&s);
 }
 
 static void linearSelection()
@@ -1512,6 +1581,12 @@ static void wheelOwnership()
     assert(stateOf(s).scroll_offset == bottom);
 
     assert(write(s, "\x1b[?1002h\x1b[>1s") == PT_OK);
+    auto right = pointer(s, {.action = PT_POINTER_BEGIN, .mods = PT_SHIFT,
+        .flags = PT_POINTER_FLAG_ALLOW_REPORT | PT_POINTER_FLAG_ALLOW_PASTE, .buttons = PT_BUTTON_RIGHT});
+    packet(right, "", PT_POINTER_HANDLED | PT_POINTER_PASTE);
+    packet(turn(s, -120), ""); // Releasing Shift does not cede the chord.
+    mouse(s, PT_POINTER_UPDATE, 0, 1, 10);
+    packet(turn(s, -120), "\x1b[<65;1;1M");
     packet(mouse(s, PT_POINTER_BEGIN, PT_BUTTON_LEFT, 9, 50, PT_SHIFT), "", captured);
     constexpr auto scrolling = PT_POINTER_CAPTURE | PT_POINTER_AUTOSCROLL;
     auto drag = mouse(s, PT_POINTER_UPDATE, PT_BUTTON_LEFT, 1, -5);
@@ -1568,7 +1643,8 @@ static void pointerContracts()
     reject({.x_px = NAN, .action = PT_POINTER_BEGIN, .buttons = PT_BUTTON_LEFT});
     reject({.y_px = INFINITY, .action = PT_POINTER_UPDATE});
     reject({.action = PT_POINTER_UPDATE, .mods = 1024});
-    reject({.action = PT_POINTER_HOVER, .flags = 8});
+    reject({.action = PT_POINTER_HOVER, .flags = 64});
+    reject({.action = PT_POINTER_HOVER, .presented_revision = 1});
     reject({.action = PT_POINTER_UPDATE, .buttons = 32});
     reject({.action = PT_POINTER_BEGIN});
     reject({.action = PT_POINTER_BEGIN, .buttons = PT_BUTTON_LEFT | PT_BUTTON_RIGHT});
@@ -1599,6 +1675,12 @@ static void pointerContracts()
     size_t length = 1;
     assert(pt_surface_read_selection_utf8(s, nullptr, 1, &length) == PT_INVALID_ARG && !length);
     assert(pt_surface_read_selection_utf8(s, nullptr, 0, nullptr) == PT_INVALID_ARG);
+    uint32_t value = PT_REQUEST_TEXT;
+    assert(pt_surface_take_request(s, 0, nullptr, 0, &length, &value) == PT_INVALID_ARG && !length && !value);
+    assert(pt_surface_take_request(s, PT_REQUEST_POINTER_COPY, nullptr, 1, &length, &value) == PT_INVALID_ARG);
+    assert(pt_surface_copy_selection(s, 2, nullptr, 0, &length, &result.changed) == PT_INVALID_ARG);
+    assert(pt_surface_copy_selection(s, 1, nullptr, 0, &length, nullptr) == PT_INVALID_ARG);
+    assert(pt_surface_encode_paste(s, nullptr, 0, 1, nullptr, 0, &length) == PT_INVALID_ARG && !length);
     pt_changed_flags flags = 1;
     assert(pt_surface_scroll_by(nullptr, 1, &flags) == PT_INVALID_ARG && !flags);
     assert(pt_surface_scroll_by(s, 1, nullptr) == PT_INVALID_ARG);
@@ -1625,6 +1707,9 @@ static void interactionPhases()
         size_t length = 1;
         pt_changed_flags flags = 1;
         assert(pt_surface_read_selection_utf8(s, nullptr, 0, &length) == expected && !length);
+        assert(pt_surface_copy_selection(s, 1, nullptr, 0, &length, &flags) == expected && !length && !flags);
+        uint32_t value = PT_REQUEST_TEXT;
+        assert(pt_surface_take_request(s, PT_REQUEST_POINTER_COPY, nullptr, 0, &length, &value) == expected && !length && !value);
         assert(pt_surface_scroll_by(s, 1, &flags) == expected && !flags);
         flags = 1;
         assert(pt_surface_clear_selection(s, &flags) == expected && !flags);
@@ -1655,7 +1740,10 @@ static void interactionPhases()
     assert(pt_surface_scroll_by(s, INT64_MIN, &flags) == PT_OK && flags);
     pointer(s, {.action = PT_POINTER_BEGIN, .buttons = PT_BUTTON_LEFT});
     pointer(s, {.x_px = 4. * stateOf(s).cell_width_px - .1, .action = PT_POINTER_UPDATE, .buttons = PT_BUTTON_LEFT});
-    assert(selected(s) == "0001" && pt_surface_clear_selection(s, &flags) == PT_OK && flags);
+    uint8_t bytes[4];
+    size_t len;
+    assert(pt_surface_copy_selection(s, 1, bytes, sizeof bytes, &len, &flags) == PT_OK && (flags & PT_CHANGED_SELECTION));
+    assert(len == 4 && !memcmp(bytes, "0001", 4));
     pt_surface_destroy(&s);
 }
 
@@ -1759,7 +1847,7 @@ static void inactiveInput()
         assert(encode(s, key, 0).empty());
         size_t len = 123;
         const uint8_t text = 'x';
-        assert(pt_surface_encode_paste(s, &text, 1, nullptr, 0, &len) == PT_OK && !len);
+        assert(pt_surface_encode_paste(s, &text, 1, 0, nullptr, 0, &len) == PT_OK && !len);
         pt_focus_result focus;
         assert(pt_surface_set_focused(s, 1, 1, &focus) == PT_OK && !focus.report_len && (focus.changed & PT_CHANGED_CURSOR));
         assert(pt_surface_set_focused(s, 0, 1, &focus) == PT_OK && !focus.report_len && (focus.changed & PT_CHANGED_CURSOR));
@@ -2078,9 +2166,9 @@ static void paste()
         auto input = reinterpret_cast<const uint8_t*>("字");
         size_t len{};
         auto rev = stateOf(s).revision;
-        assert(pt_surface_encode_paste(s, input, 3, nullptr, 0, &len) == PT_BUFFER_TOO_SMALL && len == expected.size());
+        assert(pt_surface_encode_paste(s, input, 3, 0, nullptr, 0, &len) == PT_BUFFER_TOO_SMALL && len == expected.size());
         uint8_t bytes[32];
-        assert(pt_surface_encode_paste(s, input, 3, bytes, len, &len) == PT_OK);
+        assert(pt_surface_encode_paste(s, input, 3, 0, bytes, len, &len) == PT_OK);
         assert(std::string_view(reinterpret_cast<char*>(bytes), len) == expected && stateOf(s).revision == rev);
     };
     checkPaste("字");
@@ -2313,6 +2401,8 @@ int wmain()
     alternateWheel();
     x10WheelFiltering();
     wheelOwnership();
+    copySelection();
+    pointerClipboard();
     linearSelection();
     repeatClicks();
     rectangles();

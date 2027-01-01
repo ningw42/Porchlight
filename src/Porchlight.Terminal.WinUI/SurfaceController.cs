@@ -5,6 +5,7 @@ internal sealed partial class SurfaceController : IDisposable
     private enum Source { Unclaimed, Opening, OpeningDetached, Attached, Detached, OpenFailed }
 
     private readonly Action<Action> post;
+    private readonly object requestSender;
     private readonly SurfaceHandle surface;
     private readonly object gate = new();
     private readonly int uiThread = Environment.CurrentManagedThreadId;
@@ -28,9 +29,10 @@ internal sealed partial class SurfaceController : IDisposable
 
     internal SurfaceController(Action<Action> post, IPresentation? presentation = null,
         SurfaceHandle.MeasureViewport? measureViewport = null, SurfaceHandle.MeasureAppearance? measureAppearance = null,
-        IKeyboardLayout? keyboardLayout = null, IPointerPlatform? pointerPlatform = null)
+        IKeyboardLayout? keyboardLayout = null, IPointerPlatform? pointerPlatform = null, object? requestSender = null)
     {
         this.post = post;
+        this.requestSender = requestSender ?? this;
         this.keyboardLayout = keyboardLayout ?? new Win32KeyboardLayout();
         this.pointerPlatform = pointerPlatform ?? new WinUIPointerPlatform();
         this.presentation = presentation;
@@ -150,6 +152,7 @@ internal sealed partial class SurfaceController : IDisposable
             if (!WaitForStream()) return;
             // Reset can reopen an ended native stream, so it must not race detach.
             changed = surface.Reset();
+            screenGeneration++;
             InvalidateTransport();
             if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
         }
@@ -541,12 +544,13 @@ internal sealed partial class SurfaceController : IDisposable
             if (focus != Focus.None) focus = Focus.VisualOnly;
             pendingGain = default;
             pendingFocusLoss = null;
+            screenGeneration++;
             InvalidateTransport();
             Monitor.PulseAll(gate);
         }
         try
         {
-            ProcessPointer(new() { Action = NativeMethods.PointerAction.Cancel }, out _, out _);
+            ProcessPointer(new() { Action = NativeMethods.PointerAction.Cancel });
             var changed = surface.End(NativeMethods.EndReason.Cancel);
             if (Environment.CurrentManagedThreadId == uiThread) ReleasePointer();
             Changed(changed | ChangedFlags.Stream);

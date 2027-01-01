@@ -47,26 +47,64 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
     internal string ReadViewportRow(int row)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(row);
-        return ReadText((uint)row);
+        Check(ReadText((byte* buffer, nuint cap, out nuint length) =>
+        {
+            var status = ReadRow(this, (uint)row, buffer, cap, out length);
+            if (status == Status.InvalidArgument) throw new ArgumentOutOfRangeException(nameof(row));
+            return status;
+        }, out var text));
+        return text;
     }
 
-    internal string ReadSelectedText() => ReadText(null);
+    internal string ReadSelectedText()
+    {
+        Check(ReadText((byte* buffer, nuint cap, out nuint length) =>
+            ReadSelection(this, buffer, cap, out length), out var text));
+        return text;
+    }
 
-    private string ReadText(uint? row)
+    internal Status CopySelection(bool clear, out string text, out ChangedFlags changed)
+    {
+        ChangedFlags flags = 0;
+        var status = ReadText((byte* buffer, nuint cap, out nuint length) =>
+            NativeMethods.CopySelection(this, (byte)(clear ? 1 : 0), buffer, cap, out length, out flags), out text);
+        changed = flags;
+        return status;
+    }
+
+    internal Status TakePointerCopy(out string text) => ReadText((byte* buffer, nuint cap, out nuint length) =>
+    {
+        var status = TakeRequest(this, RequestKind.PointerCopy, buffer, cap, out length, out var disposition);
+        return status == Status.Ok && disposition != RequestDisposition.Text ? Status.Internal : status;
+    }, out text);
+
+    private delegate Status TextReader(byte* buffer, nuint capacity, out nuint length);
+
+    private static Status ReadText(TextReader read, out string text)
     {
         // A worker can change the row or selection between sizing and copying.
+        // Let the caller publish a native fault after leaving the controller gate.
+        text = "";
         byte[] bytes = [];
-        while (true)
+        try
         {
-            fixed (byte* buffer = bytes)
+            while (true)
             {
-                var status = row.HasValue
-                    ? ReadRow(this, row.Value, buffer, (nuint)bytes.Length, out var length)
-                    : ReadSelection(this, buffer, (nuint)bytes.Length, out length);
-                if (row.HasValue && status == Status.InvalidArgument) throw new ArgumentOutOfRangeException(nameof(row));
-                if (status == Status.Ok) return Encoding.UTF8.GetString(bytes, 0, checked((int)length));
-                bytes = AllocateOutput(status, length);
+                fixed (byte* buffer = bytes)
+                {
+                    var status = read(buffer, (nuint)bytes.Length, out var length);
+                    if (status != Status.BufferTooSmall)
+                    {
+                        if (status == Status.Ok) text = Encoding.UTF8.GetString(bytes, 0, checked((int)length));
+                        return status;
+                    }
+                    bytes = new byte[checked((int)length)];
+                }
             }
+        }
+        catch (Exception error) when (error is OverflowException or OutOfMemoryException)
+        {
+            return Status.OutOfMemory;
         }
     }
 
@@ -237,7 +275,7 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
                 var capacity = (nuint)bytes.Length;
                 KeyResult result = default;
                 var status = key == null
-                    ? NativeMethods.EncodePaste(this, text, length, buffer, capacity, out result.Written)
+                    ? NativeMethods.EncodePaste(this, text, length, 0, buffer, capacity, out result.Written)
                     : NativeMethods.EncodeKey(this, key, buffer, capacity, out result);
                 if (status == Status.Ok)
                 {

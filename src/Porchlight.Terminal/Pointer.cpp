@@ -29,10 +29,8 @@ pt_changed_flags selection::install(GhosttyTerminal terminal, const GhosttySelec
     return PT_CHANGED_SELECTION;
 }
 
-void selection::read(GhosttyTerminal terminal, uint8_t* buffer, size_t cap, size_t* length)
+static auto selectionFormatter(GhosttyTerminal terminal, const GhosttySelection& range)
 {
-    GhosttySelection range{};
-    if (!current(terminal, range)) return;
     GhosttyFormatter formatter{};
     check(ghostty_formatter_terminal_new(nullptr, &formatter, terminal));
     std::unique_ptr<GhosttyFormatterImpl, decltype(&ghostty_formatter_free)> owner(formatter, ghostty_formatter_free);
@@ -42,7 +40,15 @@ void selection::read(GhosttyTerminal terminal, uint8_t* buffer, size_t cap, size
     check(ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim));
     check(ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap));
     check(ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &range));
-    check(ghostty_formatter_format_buf(formatter, buffer, cap, length));
+    return owner;
+}
+
+void selection::read(GhosttyTerminal terminal, uint8_t* buffer, size_t cap, size_t* length)
+{
+    GhosttySelection range{};
+    if (!current(terminal, range)) return;
+    auto formatter = selectionFormatter(terminal, range);
+    check(ghostty_formatter_format_buf(formatter.get(), buffer, cap, length));
 }
 
 void SelectionGesture::initialize()
@@ -231,7 +237,10 @@ bool PointerGrid::targeted(const pt_pointer_event& event) const
 bool PointerInteraction::validEvent(const pt_pointer_event& e)
 {
     constexpr auto buttons = PT_BUTTON_LEFT | PT_BUTTON_MIDDLE | PT_BUTTON_RIGHT | PT_BUTTON_X1 | PT_BUTTON_X2;
-    constexpr auto flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET | PT_POINTER_FLAG_ALLOW_REPORT | PT_POINTER_FLAG_HORIZONTAL;
+    constexpr auto clipboardFlags = PT_POINTER_FLAG_ALLOW_COPY | PT_POINTER_FLAG_ALLOW_PASTE | PT_POINTER_FLAG_COPY_ON_SELECTION;
+    constexpr auto flags = PT_POINTER_FLAG_CHECK_SCROLL_OFFSET | PT_POINTER_FLAG_ALLOW_REPORT | PT_POINTER_FLAG_HORIZONTAL | clipboardFlags;
+    if (e.presented_revision || ((e.flags & clipboardFlags) && e.action != PT_POINTER_BEGIN && e.action != PT_POINTER_UPDATE))
+        return false;
     if (!std::isfinite(e.x_px) || !std::isfinite(e.y_px) || (e.buttons & ~buttons) || (e.flags & ~flags)) return false;
     if (e.mods & ~knownModifiers) return false;
     if (e.presented_scroll_offset && !(e.flags & PT_POINTER_FLAG_CHECK_SCROLL_OFFSET)) return false;
@@ -338,6 +347,7 @@ void PointerInteraction::cancelApplication()
 void PointerInteraction::cancel(GhosttyTerminal terminal)
 {
     local.reset(terminal);
+    localChord = false;
     cancelApplication();
     carry.resetLocal();
 }
@@ -361,7 +371,7 @@ void PointerInteraction::sampleMode(GhosttyTerminal terminal)
     if (mode != next) {
         cancelApplication();
         // Only an idle local wheel can change routes under a mode switch.
-        if (!local.active()) carry.resetLocal();
+        if (!local.active() && !localChord) carry.resetLocal();
         mode = next;
     }
 }
@@ -435,6 +445,47 @@ void MouseChord::update(MousePacket packet)
     else observed = current;
 }
 
+void PointerInteraction::takeCopy(uint8_t* buffer, size_t cap, size_t* length, uint32_t* disposition)
+{
+    if (pendingCopy.empty()) return;
+    *length = pendingCopy.size();
+    if (cap < *length) throw PT_BUFFER_TOO_SMALL;
+    memcpy(buffer, pendingCopy.data(), *length);
+    *disposition = PT_REQUEST_TEXT;
+    discardCopy();
+}
+
+void PointerInteraction::routeClipboard(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
+{
+    const bool right = event.action == PT_POINTER_BEGIN && event.buttons == PT_BUTTON_RIGHT;
+    const bool automatic = event.flags & PT_POINTER_FLAG_COPY_ON_SELECTION;
+    const bool canCopy = event.flags & PT_POINTER_FLAG_ALLOW_COPY;
+    const bool canPaste = right && (event.flags & PT_POINTER_FLAG_ALLOW_PASTE) && grid.state.phase == PT_PHASE_LIVE;
+    if (!right && (!automatic || !canCopy)) return;
+    if (!canCopy && !canPaste) return;
+
+    GhosttySelection range{};
+    if ((!right || !automatic) && selection::current(grid.terminal, range)) {
+        auto formatter = selectionFormatter(grid.terminal, range);
+        size_t length{};
+        auto status = ghostty_formatter_format_buf(formatter.get(), nullptr, 0, &length);
+        if (status != GHOSTTY_OUT_OF_SPACE) check(status);
+        if (length) {
+            if (!canCopy) return; // A missing writer must never turn copy into paste.
+            std::vector<uint8_t> text(length);
+            check(ghostty_formatter_format_buf(formatter.get(), text.data(), text.size(), &length));
+            if (right) result.changed = selection::install(grid.terminal, nullptr);
+            pendingCopy = std::move(text);
+            result.effects = PT_POINTER_HANDLED | PT_POINTER_COPY;
+            return;
+        }
+    }
+    if (canPaste) {
+        result.changed = selection::install(grid.terminal, nullptr);
+        result.effects = PT_POINTER_HANDLED | PT_POINTER_PASTE;
+    }
+}
+
 void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event& event, pt_pointer_result& result)
 {
     if (event.action == PT_POINTER_BEGIN || event.action == PT_POINTER_UPDATE || event.action == PT_POINTER_HOVER)
@@ -442,12 +493,15 @@ void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event&
     const bool app = grid.canReport(event) && mode.active() && !(event.mods & PT_SHIFT);
     switch (event.action) {
     case PT_POINTER_CANCEL:
+        discardCopy();
         cancel(grid.terminal);
         break;
     case PT_POINTER_EXIT:
+        localChord = false;
         if (!local.active() && !chord.observed) live.reset();
         break;
     case PT_POINTER_BEGIN:
+        localChord = false;
         if (chord.observed) return;
         if (!grid.targeted(event)) {
             if (local.active()) local.reset(grid.terminal);
@@ -460,13 +514,22 @@ void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event&
                 result.changed = selection::install(grid.terminal, nullptr);
             }
         } else if (event.buttons == PT_BUTTON_LEFT) local.handle(grid, event, result);
+        else if (event.buttons == PT_BUTTON_RIGHT && !local.active()) {
+            localChord = true;
+            routeClipboard(grid, event, result);
+        }
         break;
     case PT_POINTER_HOVER:
+        localChord = false;
         if (app && mode.hover && !local.active() && !chord.observed && grid.targeted(event)) {
             prepare(grid, event, result).append(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN);
         }
         break;
     case PT_POINTER_UPDATE:
+        if (localChord) {
+            localChord = event.buttons != 0;
+            break;
+        }
         if (chord.observed) {
             if (!grid.canReport(event)) cancelApplication();
             else chord.update(prepare(grid, event, result));
@@ -475,6 +538,10 @@ void PointerInteraction::handle(const PointerGrid& grid, const pt_pointer_event&
         [[fallthrough]];
     case PT_POINTER_AUTOSCROLL_TICK:
         local.handle(grid, event, result);
+        if (event.action == PT_POINTER_UPDATE && (result.effects & PT_POINTER_HANDLED) && !local.active()) {
+            localChord = event.buttons != 0;
+            routeClipboard(grid, event, result);
+        }
         break;
     }
 }
@@ -533,7 +600,7 @@ int64_t PointerInteraction::wheel(const PointerGrid& grid, const pt_pointer_even
         cancelApplication();
         return 0;
     }
-    const bool app = !local.active() && grid.canReport(event) && (chord.observed || !(event.mods & PT_SHIFT));
+    const bool app = !local.active() && !localChord && grid.canReport(event) && (chord.observed || !(event.mods & PT_SHIFT));
     if (app && mode.active()) {
         if (mode.x10Tracking()) {
             if (!zoom) {
