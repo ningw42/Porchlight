@@ -50,7 +50,7 @@ public partial class TerminalInputTests
         Assert.IsFalse(view.KeyDown(new(VirtualKey.V, 0x2f)));
         Assert.IsFalse(view.KeyDown(new(VirtualKey.Tab, 15)));
         Assert.IsFalse(view.CharacterReceived('z', 0));
-        Assert.IsFalse(view.TryPaste("disabled"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, view.TryPaste("disabled").Status);
         CollectionAssert.AreEqual(new[] { "hello" }, writes);
         if (sink is not null) Assert.IsEmpty(sink.Input);
     }
@@ -131,12 +131,12 @@ public partial class TerminalInputTests
             view.KeyUp(paste);
         }
         requests[0].Handled = true;
-        Assert.IsFalse(requests[0].TryPaste("late claim"));
-        Assert.IsFalse(requests[1].TryPaste(""));
-        Assert.IsFalse(requests[1].TryPaste("already consumed"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, requests[0].TryPaste("late claim").Status);
+        Assert.AreEqual(TerminalPasteStatus.Empty, requests[1].TryPaste("").Status);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, requests[1].TryPaste("already consumed").Status);
         view.PasteRequested -= Handle;
         view.PasteRequested += Handle;
-        Assert.IsFalse(requests[2].TryPaste("stale"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, requests[2].TryPaste("stale").Status);
         Assert.AreEqual((TerminalUserInputKind.Keyboard, "\x16"), sink.Input.Single());
     }
 
@@ -167,7 +167,7 @@ public partial class TerminalInputTests
         Assert.IsFalse(view.State.HasSelection);
         Assert.IsTrue(RightClick());
         Assert.IsFalse(requests.Single().IsShiftPressed);
-        Assert.IsFalse(requests[0].TryPaste(""));
+        Assert.AreEqual(TerminalPasteStatus.Empty, requests[0].TryPaste("").Status);
         Select(view, row: 1);
         view.PasteRequested -= Read;
         Assert.IsFalse(RightClick());
@@ -187,8 +187,8 @@ public partial class TerminalInputTests
         Assert.IsTrue(RightClick(KeyModifiers.Shift));
         Assert.HasCount(3, requests);
         Assert.IsTrue(requests[2].IsShiftPressed);
-        Assert.IsTrue(requests[2].TryPaste("pasted"));
-        Assert.IsFalse(requests[1].TryPaste("lost focus"));
+        Assert.AreEqual(TerminalPasteStatus.Sent, requests[2].TryPaste("pasted").Status);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, requests[1].TryPaste("lost focus").Status);
         Assert.AreEqual((TerminalUserInputKind.Paste, "pasted"), sink.Input.Single());
         CollectionAssert.AreEqual(new[] { "hello" }, writes);
     }
@@ -426,7 +426,7 @@ public partial class TerminalInputTests
             view.IsHidden = true;
             Assert.AreEqual((TerminalUserInputKind.Paste, "paste"), sink.Input.Single());
         };
-        Assert.IsTrue(ticket.TryPaste("paste"));
+        Assert.AreEqual(TerminalPasteStatus.Sent, ticket.TryPaste("paste").Status);
         Assert.IsTrue(revoked);
         Assert.HasCount(1, sink.Input);
     }

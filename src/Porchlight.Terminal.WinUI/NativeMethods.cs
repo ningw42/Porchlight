@@ -188,6 +188,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "pt_surface_get_state")]
     internal static partial Status GetState(SurfaceHandle surface, out Snapshot state);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_get_reset_epoch")]
+    internal static partial Status GetResetEpoch(SurfaceHandle surface, out ulong epoch);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_read_row_utf8")]
     internal static partial Status ReadRow(SurfaceHandle surface, uint row, byte* buffer, nuint cap, out nuint length);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

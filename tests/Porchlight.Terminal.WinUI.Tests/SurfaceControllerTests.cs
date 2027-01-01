@@ -379,7 +379,7 @@ public class SurfaceControllerTests
         Assert.IsGreaterThanOrEqualTo(2100UL, primary.State.Scrollbar.Maximum);
         Assert.IsTrue(primary.State.Scrollbar.IsPinnedToBottom);
         Assert.Contains(0xff0b1621u, primary.Pixels);
-        Assert.IsFalse(controller.TryPaste("disabled"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, controller.TryPaste("disabled").Status);
         display.Scroll(0);
         Dispatch();
         display.Tick();
@@ -583,7 +583,7 @@ public class SurfaceControllerTests
         {
             ReadFromWorker();
             args.Handled = true;
-            Assert.IsTrue(args.TryPaste("a"));
+            Assert.AreEqual(TerminalPasteStatus.Sent, args.TryPaste("a").Status);
         };
         var write = Task.Run(() => sink.Binding.Write("\x1b[6n"u8));
         try

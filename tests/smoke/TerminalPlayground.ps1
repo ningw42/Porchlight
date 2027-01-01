@@ -662,6 +662,13 @@ function Assert-KeyboardProbe {
     Write-Host 'ConPTY Win32 and Kitty press/repeat/release, hide/show and cover/uncover focus reports passed.'
 }
 
+function Invoke-UnsafePaste([string]$action) {
+    Invoke-Button 'UnsafePasteSample'
+    $null = Wait-For 'both paste decisions' { (Find-Control 'PasteAnyway') -and (Find-Control 'DismissPaste') }
+    Invoke-Button $action
+    $null = Wait-For 'paste notice to close' { !(Find-Control 'PasteAnyway') -and !(Find-Control 'DismissPaste') }
+}
+
 function Assert-LocalShell {
     $processes = Start-Probe
     # Let WinUI produce the character from WM_KEYDOWN (VK_K, scan 0x25). A direct
@@ -669,10 +676,14 @@ function Assert-LocalShell {
     Send-ProbeKey K 0x100 0x00250001
     Wait-Probe 'KEY k' 'Keyboard 1 · Paste 0 · Replies 14'
     Send-ProbeKey K 0x101 0xC0250001L # WM_KEYUP after the character reached ConPTY
+    Invoke-UnsafePaste 'DismissPaste'
+    Wait-Probe 'KEY k' 'Keyboard 1 · Paste 0 · Replies 14'
     Invoke-Button 'PasteSample'
     Wait-Probe 'PASTE plain' 'Keyboard 1 · Paste 10 · Replies 14'
     Invoke-Button 'PasteSample'
     Wait-Probe 'PASTE bracketed' 'Keyboard 1 · Paste 32 · Replies 14'
+    Invoke-UnsafePaste 'PasteAnyway'
+    Wait-Probe 'PASTE approved' 'Keyboard 1 · Paste 40 · Replies 14'
     $grid = (Find-Control 'GridSize').Current.Name
     $history = (Find-Control 'ScrollInfo').Current.Name
     $cursor = (Find-Control 'CursorPosition').Current.Name
@@ -689,7 +700,7 @@ function Assert-LocalShell {
     Send-ProbeKey r
     Wait-Probe "RESIZED $($larger.Replace(' × ', 'x'))"
     Send-ProbeKey b
-    Wait-Probe 'PASTE bracketed'
+    Wait-Probe 'PASTE approved'
     $null = Wait-For 'original primary, cursor and history' {
         (Find-Control 'ScreenModes').Current.Name -like 'Primary*' -and
             (Find-Control 'RowPreview').Current.Name -ceq 'PRIMARY sentinel' -and
@@ -697,7 +708,7 @@ function Assert-LocalShell {
     }
     # OpenConsole may resynchronize its cursor on resize. The encoded CPR length depends on the grid.
     $traffic = (Find-Control 'Traffic').Current.Name
-    if ($traffic -notmatch '^Keyboard 4 · Paste 32 · Replies (\d+)$' -or [int]$Matches[1] -lt 14) {
+    if ($traffic -notmatch '^Keyboard 4 · Paste 40 · Replies (\d+)$' -or [int]$Matches[1] -lt 14) {
         throw "Unexpected traffic after resize: $traffic"
     }
     Send-ProbeKey q
@@ -711,7 +722,7 @@ function Assert-LocalShell {
     Wait-Probe '0001 history'
     Invoke-Button 'ScrollBottom'
     Wait-Probe 'DONE'
-    Write-Host 'ConPTY typing, automatic reply, plain/bracketed paste, TUI resize, primary return and scrollable exit passed.'
+    Write-Host 'ConPTY typing, automatic reply, plain/bracketed paste, dismissal and approval, TUI resize, primary return and scrollable exit passed.'
 
     $processes = Start-Probe
     Send-ProbeKey i

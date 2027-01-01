@@ -1,6 +1,6 @@
 namespace Porchlight.Terminal.WinUI;
 
-internal readonly record struct RequestLifetime(long Generation, long Registration);
+internal readonly record struct PasteLifetime(long Generation, long Registration, ulong ResetEpoch);
 
 public enum TerminalPasteTrigger { Keyboard, SecondaryClick }
 
@@ -8,11 +8,11 @@ public enum TerminalPasteTrigger { Keyboard, SecondaryClick }
 public sealed class TerminalPasteRequestedEventArgs : EventArgs
 {
     private readonly WeakReference<SurfaceController> destination;
-    private readonly RequestLifetime lifetime;
+    private readonly PasteLifetime lifetime;
     private readonly int uiThread = Environment.CurrentManagedThreadId;
     private bool consumed;
 
-    internal TerminalPasteRequestedEventArgs(SurfaceController controller, RequestLifetime lifetime,
+    internal TerminalPasteRequestedEventArgs(SurfaceController controller, PasteLifetime lifetime,
         TerminalPasteTrigger trigger, bool shift)
     {
         destination = new(controller);
@@ -28,13 +28,13 @@ public sealed class TerminalPasteRequestedEventArgs : EventArgs
     internal void EndDispatch() => consumed |= !Handled;
 
     /// <summary>Commit once, only while the original input destination remains active.</summary>
-    public bool TryPaste(string text)
+    public TerminalPasteResult TryPaste(string text)
     {
         SurfaceController.RequireUIThread(uiThread);
         ArgumentNullException.ThrowIfNull(text);
-        if (consumed || !Handled) return false;
+        if (consumed || !Handled) return TerminalPasteResult.Ineligible;
         consumed = true;
-        return text.Length != 0 && destination.TryGetTarget(out var controller)
-            && controller.CommitPaste(text, lifetime);
+        return destination.TryGetTarget(out var controller)
+            ? controller.TryPaste(text, lifetime) : TerminalPasteResult.Ineligible;
     }
 }

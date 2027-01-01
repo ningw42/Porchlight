@@ -217,7 +217,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
     }
 
     /// <summary>Paste host-authorized text into a live, visible view, even from a toolbar.</summary>
-    public bool TryPaste(string text) => controller.TryPaste(text);
+    public TerminalPasteResult TryPaste(string text) => controller.TryPaste(text);
 
     public bool IsHidden
     {

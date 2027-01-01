@@ -4,25 +4,23 @@
 
     Title="Porchlight Terminal Playground">
     <Grid x:Name="Layout" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="16" RowSpacing="8"
-          ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto">
+          ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto">
         <Grid.Resources>
             <!-- Capture the actual disabled track and enabled thumb in either theme. -->
             <SolidColorBrush x:Key="ScrollBarBackgroundDisabled" Color="#23E568" />
             <SolidColorBrush x:Key="ScrollBarThumbBackground" Color="#ED32C7" />
             <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#ED32C7" />
         </Grid.Resources>
-        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
             <StackPanel Orientation="Horizontal" Spacing="6">
                 <Button AutomationProperties.AutomationId="StartShell" Content="Local shell" Click="StartShell" />
                 <Button AutomationProperties.AutomationId="StartProbe" Content="TUI probe" Click="StartProbe" />
                 <Button x:Name="CloseShell" AutomationProperties.AutomationId="CloseShell" Content="Close shell" Click="StartSpecimen" IsEnabled="False" />
                 <Button AutomationProperties.AutomationId="UnicodeSample" Content="Unicode" Click="StartUnicode" />
             </StackPanel>
-            <Button Grid.Column="1" x:Name="PasteSample" AutomationProperties.AutomationId="PasteSample"
-                    Content="Paste sample" Click="PasteFixedText" />
-            <Button Grid.Column="2" x:Name="ToggleHidden" AutomationProperties.AutomationId="ToggleHidden"
+            <Button Grid.Column="1" x:Name="ToggleHidden" AutomationProperties.AutomationId="ToggleHidden"
                     Content="Hide terminal" Click="ToggleVisibility" />
-            <Button Grid.Column="3" AutomationProperties.AutomationId="ResetSpecimen" Content="Reset and replay"
+            <Button Grid.Column="2" AutomationProperties.AutomationId="ResetSpecimen" Content="Reset and replay"
                     Style="{ThemeResource AccentButtonStyle}" Click="StartSpecimen" />
         </Grid>
         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
@@ -118,6 +116,17 @@
             </StackPanel>
             <NumberBox x:Name="FullScreenFontSize" Header="Font size (DIP)" Minimum="8" Maximum="40" SmallChange="0.5"
                        SpinButtonPlacementMode="Inline" Visibility="Collapsed" ValueChanged="ChangeFullScreenFontSize" />
+        </StackPanel>
+        <StackPanel Grid.Row="7" Orientation="Horizontal" Spacing="8">
+            <Button x:Name="PasteSample" AutomationProperties.AutomationId="PasteSample"
+                    Content="Paste sample" Click="PasteFixedText" />
+            <Button x:Name="UnsafePasteSample" AutomationProperties.AutomationId="UnsafePasteSample"
+                    Content="Unsafe sample" Click="PasteFixedText" />
+            <StackPanel x:Name="PasteWarning" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                <TextBlock Text="This paste could run commands." VerticalAlignment="Center" />
+                <Button AutomationProperties.AutomationId="PasteAnyway" Content="Paste anyway" Click="PasteAnyway" />
+                <Button AutomationProperties.AutomationId="DismissPaste" Content="Dismiss" Click="DismissPaste" />
+            </StackPanel>
         </StackPanel>
     </Grid>
 </Window>
