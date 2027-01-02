@@ -56,7 +56,7 @@ internal sealed class HeadlessPresentation : IPresentation
             owner.Forced = force;
             owner.OnPresent?.Invoke();
             if (owner.Failures.TryDequeue(out var status))
-                return new(status, FrameOutcome.Unchanged, surface.State, unchecked((int)0x80004005));
+                return new(status, FrameOutcome.Unchanged, surface.State, unchecked((int)0x80004005), default);
             owner.Last = target.Draw(surface, force, out var bind);
             Assert.AreEqual(0, bind);
             if (owner.Last.Outcome == FrameOutcome.Drawn)

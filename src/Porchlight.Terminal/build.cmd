@@ -30,8 +30,8 @@ set "libs=dwrite.lib d3d11.lib dxgi.lib d2d1.lib ole32.lib windowscodecs.lib"
 if "%~6"=="tests" (
   rc /nologo /I "%tests%\..\fixtures" /fo Fixtures.res "%tests%\Fixtures.rc" || exit /b 1
   cl %options% /I"%~dp0." "%tests%\SurfaceTests.cpp" "%tests%\RenderTests.cpp" Fixtures.res "%~4\Porchlight.Terminal.lib" ole32.lib /Fe:"%~4\SurfaceTests.exe" || exit /b 1
-  cl %options% /I"%~dp0." /DPT_BUILD "%tests%\GraphicsTests.cpp" Surface.obj Links.obj Pointer.obj Snapshot.obj Images.obj WicPng.obj Graphics.obj Text.obj Shaping.obj ColorGlyphs.obj TextCache.obj Target.obj Renderer.obj "%~5\lib\ghostty-vt.lib" %libs% /Fe:"%~4\GraphicsTests.exe"
+  cl %options% /I"%~dp0." /DPT_BUILD "%tests%\GraphicsTests.cpp" Surface.obj Preedit.obj Links.obj Pointer.obj Snapshot.obj Images.obj WicPng.obj Graphics.obj Text.obj Shaping.obj ColorGlyphs.obj TextCache.obj Target.obj Renderer.obj "%~5\lib\ghostty-vt.lib" %libs% /Fe:"%~4\GraphicsTests.exe"
 ) else (
-  cl %options% /LD /I"%~5\include" "%~dp0Surface.cpp" "%~dp0Links.cpp" "%~dp0Pointer.cpp" "%~dp0Snapshot.cpp" "%~dp0Images.cpp" "%~dp0WicPng.cpp" "%~dp0Graphics.cpp" "%~dp0Text.cpp" "%~dp0Shaping.cpp" "%~dp0ColorGlyphs.cpp" "%~dp0TextCache.cpp" "%~dp0Target.cpp" "%~dp0Renderer.cpp" "%~dp0Platform.cpp" "%~5\lib\ghostty-vt.lib" %libs% /link /IMPLIB:"%~4\Porchlight.Terminal.lib" /OUT:"%~4\Porchlight.Terminal.dll"
+  cl %options% /LD /I"%~5\include" "%~dp0Surface.cpp" "%~dp0Preedit.cpp" "%~dp0Links.cpp" "%~dp0Pointer.cpp" "%~dp0Snapshot.cpp" "%~dp0Images.cpp" "%~dp0WicPng.cpp" "%~dp0Graphics.cpp" "%~dp0Text.cpp" "%~dp0Shaping.cpp" "%~dp0ColorGlyphs.cpp" "%~dp0TextCache.cpp" "%~dp0Target.cpp" "%~dp0Renderer.cpp" "%~dp0Platform.cpp" "%~5\lib\ghostty-vt.lib" %libs% /link /IMPLIB:"%~4\Porchlight.Terminal.lib" /OUT:"%~4\Porchlight.Terminal.dll"
 )
 exit /b %errorlevel%

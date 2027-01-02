@@ -171,6 +171,7 @@ pt_status __cdecl pt_target_draw(pt_target* target, pt_surface* surface, uint32_
             }
             if (!(flags & PT_DRAW_INSPECT)) snapshot.submitted(surface);
             target->displayed = snapshot.stamp;
+            out->text = snapshot.text;
             out->outcome = PT_FRAME_DRAWN;
         } catch (...) {
             // Capture and clean can fail outside the GPU draw. Never expose stale pixels.

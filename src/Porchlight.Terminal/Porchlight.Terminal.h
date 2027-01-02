@@ -73,7 +73,7 @@ PT_API pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface**
 // Join all calls before destroy. Clears the owning pointer; NULL is harmless.
 PT_API void __cdecl pt_surface_destroy(pt_surface** surface);
 PT_API pt_status __cdecl pt_surface_get_state(const pt_surface* surface, pt_state* out);
-// Changes on a terminal full reset (RIS), not on layout or alternate-screen changes.
+// Changes on explicit reset and in-band RIS, not on layout or alternate-screen changes.
 PT_API pt_status __cdecl pt_surface_get_reset_epoch(const pt_surface* surface, uint64_t* out);
 
 typedef uint32_t pt_changed_flags;
@@ -82,7 +82,7 @@ enum {
     PT_CHANGED_SCROLLBAR = 8, PT_CHANGED_MODES = 16,
     PT_CHANGED_EVENTS = 32, PT_CHANGED_CLIPBOARD_WRITE = 64,
     PT_CHANGED_CELL_SIZE = 128, PT_CHANGED_STATE = 256, PT_CHANGED_STREAM = 512,
-    PT_CHANGED_SELECTION = 1024
+    PT_CHANGED_SELECTION = 1024, PT_CHANGED_INPUT_RESET = 2048
 };
 
 typedef struct pt_layout_result {
@@ -105,12 +105,27 @@ enum { PT_DRIVER_AUTO, PT_DRIVER_WARP };
 enum { PT_DRAW_FORCE = 1, PT_DRAW_INSPECT = 2 };
 enum { PT_FRAME_UNCHANGED, PT_FRAME_DRAWN, PT_FRAME_HELD, PT_FRAME_WAITING };
 
+enum {
+    PT_TEXT_HAS_POSITION = 1, PT_TEXT_CURSOR_VISIBLE = 2, PT_TEXT_GRAPHEME_CLUSTERING = 4,
+    PT_TEXT_PENDING_WRAP = 8, PT_TEXT_PREEDIT_ACTIVE = 16
+};
+
+// Valid only on DRAWN. Publish with the pixels, after a successful bind.
+typedef struct pt_text_basis {
+    uint64_t reset_epoch, revision, preedit_revision;
+    pt_viewport viewport;
+    uint32_t cell_width_px, cell_height_px, bar_width_px;
+    uint16_t cols, rows, column, row; // Viewport coordinates, independent of cursor visibility.
+    uint32_t flags;
+} pt_text_basis;
+
 typedef struct pt_frame {
     pt_state state;
     pt_viewport viewport;
     void* bind_swap_chain; // Borrowed IDXGISwapChain*, only on first successful composition submission.
     uint32_t outcome;
     int32_t graphics_hr;
+    pt_text_basis text;
 } pt_frame;
 
 PT_API pt_status __cdecl pt_target_create(uint32_t kind, uint32_t driver, pt_target** out);
@@ -202,6 +217,49 @@ typedef struct pt_focus_result {
 // An allowed live focus edge can carry a mode 1004 report, separate from replies.
 PT_API pt_status __cdecl pt_surface_set_focused(pt_surface* surface, uint8_t focused,
     uint8_t allow_report, pt_focus_result* out);
+
+enum {
+    PT_CLAUSE_INPUT, PT_CLAUSE_CONVERTED, PT_CLAUSE_TARGET_CONVERTED,
+    PT_CLAUSE_TARGET_UNCONVERTED, PT_CLAUSE_ERROR, PT_CLAUSE_FIXED
+};
+enum { PT_ACTIVE_END, PT_ACTIVE_START, PT_ACTIVE_NONE };
+
+// Half-open UTF-16 code unit ranges. Clauses are ordered, non-overlapping and nonempty.
+typedef struct pt_preedit_clause { uint32_t start, end, style; } pt_preedit_clause;
+typedef struct pt_preedit {
+    const uint16_t* text;
+    const pt_preedit_clause* clauses;
+    uint32_t length, clause_count, selection_start, selection_end;
+    uint8_t active_end, interim; // Interim requires PT_ACTIVE_NONE and a nonempty selection.
+} pt_preedit;
+
+typedef struct pt_composition_edit {
+    uint64_t reset_epoch;
+    const uint16_t* commit;
+    const pt_preedit* next; // NULL ends composition; zero length starts or keeps it active.
+    uint32_t commit_length;
+} pt_composition_edit;
+
+typedef struct pt_composition_result {
+    size_t written;
+    uint64_t preedit_revision; // On success, identifies the new document even if the text repeats.
+    pt_changed_flags changed;
+} pt_composition_result;
+
+// Focused LIVE input only. Atomic, including a committed prefix plus a replacement.
+// PT_BUFFER_TOO_SMALL returns the exact byte count without accepting either part.
+PT_API pt_status __cdecl pt_surface_apply_composition(pt_surface* surface, const pt_composition_edit* edit,
+    uint8_t* out_buf, size_t cap, pt_composition_result* out);
+
+typedef struct pt_text_extent {
+    int32_t left_px, top_px, right_px, bottom_px;
+    uint32_t clipped;
+} pt_text_extent;
+
+// Measure only a known snapshot against the presented frame. No live surface query.
+// Stale/unavailable: PT_INVALID_STATE. Known invisible: PT_OK with an empty clipped box.
+PT_API pt_status __cdecl pt_text_measure(const pt_text_basis* basis, uint64_t reset_epoch,
+    uint64_t preedit_revision, const pt_preedit* preedit, uint32_t start, uint32_t end, pt_text_extent* out);
 
 typedef struct pt_write_result {
     size_t reply_len, reply_remaining;

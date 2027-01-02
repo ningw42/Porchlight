@@ -1,5 +1,6 @@
 #include "Snapshot.h"
 #include "Pointer.h"
+#include "Preedit.h"
 #include "Images.h"
 extern "C" {
 #include <ghostty/vt/focus.h>
@@ -17,8 +18,6 @@ extern "C" {
 #include <vector>
 
 namespace {
-    constexpr uint32_t maxTargetDimension = 16384;
-
     struct Appearance {
         FontSpec font;
         GhosttyColorRgb palette[256];
@@ -205,12 +204,14 @@ struct TerminalReader {
 
 struct Checkpoint {
     CellGeometry geometry{};
+    pt_viewport viewport{};
     GhosttyColorRgb selectionColor{};
     HRESULT measurementFailure{};
     std::vector<std::string> rows;
     GhosttyRenderState render{};
     ImageFrame images;
     std::exception_ptr captureFailure;
+    bool clustering{};
 
     ~Checkpoint() { ghostty_render_state_free(render); }
 
@@ -229,6 +230,7 @@ struct Checkpoint {
         }
         try {
             check(ghostty_render_state_new(nullptr, &render));
+            clustering = reader.mode(GHOSTTY_MODE_GRAPHEME_CLUSTER);
             images = captureFrame(render, reader.terminal, geometry, memo);
         } catch (...) {
             // A failed inspection frame must not abort a valid decode.
@@ -309,7 +311,40 @@ struct pt_surface {
     bool endedBeforeCommit{};
     PointerInteraction pointer;
     bool mappingReset{};
-    uint64_t resetEpoch{};
+    uint64_t resetEpoch{}, preeditRevision{};
+    std::shared_ptr<const Preedit> preedit;
+
+    void retirePreedit() noexcept
+    {
+        preedit.reset();
+        preeditRevision = 0;
+    }
+
+    void resetInput() noexcept
+    {
+        retirePreedit();
+        ++resetEpoch;
+    }
+
+    void fault() noexcept
+    {
+        retirePreedit();
+        faulted = true;
+    }
+
+    auto beginKeyEncode(KeyProtocol protocol) const
+    {
+        // Refresh legacy options and enable only the winning protocol. ConPTY
+        // keeps 9001 set even when a program requests an enhanced VT protocol.
+        check(ghostty_key_encoder_set_from_terminal(encoder, terminal));
+        const bool mok2 = protocol == KeyProtocol::ModifyOtherKeys;
+        const bool win32 = protocol == KeyProtocol::Win32;
+        check(ghostty_key_encoder_set(encoder, GHOSTTY_KEY_ENCODER_OPT_MODIFY_OTHER_KEYS_STATE_2, &mok2));
+        check(ghostty_key_encoder_set(encoder, GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT, &win32));
+        GhosttyKeyEvent event{};
+        check(ghostty_key_event_new(nullptr, &event));
+        return std::unique_ptr<GhosttyKeyEventImpl, decltype(&ghostty_key_event_free)>(event, ghostty_key_event_free);
+    }
 
     bool allowOsc52{};
     bool needFreshEscape{true};
@@ -351,13 +386,13 @@ struct pt_surface {
         auto& s = *static_cast<pt_surface*>(data);
         if (!s.retainReplies || s.faulted || !len) return;
         if (len > 65536 - s.replies.size()) {
-            s.faulted = true;
+            s.fault();
             return;
         }
         try {
             s.replies.insert(s.replies.end(), bytes, bytes + len);
         } catch (...) {
-            s.faulted = true;
+            s.fault();
         }
     }
 
@@ -384,7 +419,7 @@ struct pt_surface {
         s.programWrite.discard();
         s.pointer.discardLink();
         s.mappingReset = true;
-        ++s.resetEpoch;
+        s.resetInput();
     }
 
     void installHostOptions(GhosttyTerminal dest, GhosttyFormatter& format)
@@ -423,7 +458,10 @@ struct pt_surface {
 
     void transition(uint32_t phase, pt_changed_flags* changed)
     {
-        if (phase != PT_PHASE_LIVE) revokeProgramWrites();
+        if (phase != PT_PHASE_LIVE) {
+            retirePreedit();
+            revokeProgramWrites();
+        }
         state.phase = phase;
         if (!eligible()) pointer.cancel(terminal);
         else if (phase == PT_PHASE_ENDED) pointer.cancelApplication();
@@ -559,7 +597,7 @@ struct pt_surface {
         pointer.observe(terminal);
     } catch (...) {
         // An observation failure must not allow replay of a consumed prefix.
-        faulted = true;
+        fault();
         revokeProgramWrites();
         throw PT_FAULTED;
     }
@@ -571,6 +609,7 @@ struct pt_surface {
         pointer.cancel(terminal);
         pointer.discardRequests();
         revokeProgramWrites();
+        retirePreedit();
         std::swap(terminal, snapshot.terminal);
         std::swap(formatter, snapshot.formatter);
         pixels = std::move(snapshot.pixels);
@@ -586,7 +625,7 @@ struct pt_surface {
         state.phase = PT_PHASE_LIVE;
         state.snapshot_bytes = snapshot.offset;
     } catch (...) {
-        faulted = true;
+        fault();
         throw PT_FAULTED;
     }
 
@@ -763,7 +802,7 @@ struct pt_surface {
         return changes(before);
     } catch (...) {
         // A failed snapshot must never make consumed VT look retryable.
-        faulted = true;
+        fault();
         revokeProgramWrites();
         throw PT_FAULTED;
     }
@@ -797,6 +836,7 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
                 source.get<uint16_t>(GHOSTTY_TERMINAL_DATA_ROWS), geometry);
         }
         captured->geometry = geometry;
+        captured->viewport = viewport;
         captured->selectionColor = appearance.selection;
         captured->measurementFailure = measurementFailure;
     }
@@ -815,7 +855,7 @@ void pt_surface::publishCheckpoint(DecodedSnapshot& snapshot)
     publish(next);
 }
 
-uint32_t __cdecl pt_abi_version() { return 7; }
+uint32_t __cdecl pt_abi_version() { return 8; }
 
 const char* __cdecl pt_result_string(pt_status status)
 {
@@ -948,7 +988,7 @@ pt_status __cdecl pt_surface_end(pt_surface* s, uint32_t reason, pt_changed_flag
         if (s->restore) {
             restore = std::move(s->restore);
             if (reason == PT_END_CANCEL) s->transition(PT_PHASE_CANCELLED, changed);
-            else s->faulted = true;
+            else s->fault();
             lock.unlock();
             restore->end(reason == PT_END_CANCEL ? SnapshotRestore::End::Cancel : SnapshotRestore::End::Eof);
             if (reason == PT_END_EOF) throw PT_FAULTED;
@@ -985,7 +1025,7 @@ pt_status __cdecl pt_surface_write(pt_surface* s, const uint8_t* data, size_t le
             if (s->state.phase == PT_PHASE_CANCELLED) throw PT_CANCELLED;
             if (result == SnapshotRestore::Result::Failed) {
                 s->restore.reset();
-                s->faulted = true;
+                s->fault();
                 throw PT_FAULTED;
             }
             if (result == SnapshotRestore::Result::Waiting) {
@@ -998,12 +1038,14 @@ pt_status __cdecl pt_surface_write(pt_surface* s, const uint8_t* data, size_t le
         } else if (!s->acceptsVt()) {
             throw PT_INVALID_STATE;
         }
+        const auto epoch = s->resetEpoch;
         if (!bytes.empty()) {
             s->retainReplies = out != nullptr;
             s->writeVt(bytes);
             s->retainReplies = false;
         }
         auto flags = s->refresh(before, restore != nullptr || s->mappingReset);
+        if (epoch != s->resetEpoch) flags |= PT_CHANGED_INPUT_RESET;
         flags |= std::exchange(s->programWrite.wakeup, 0u);
         if (s->faulted) throw PT_FAULTED;
         if (changed) *changed = flags;
@@ -1076,8 +1118,7 @@ pt_status __cdecl pt_surface_resize(pt_surface* s, uint32_t cols, uint32_t rows,
 pt_status __cdecl pt_surface_set_viewport(pt_surface* s, const pt_viewport* vp, pt_layout_result* out)
 {
     if (out) *out = {};
-    if (!s || !vp || !vp->width_px || vp->width_px > maxTargetDimension || !vp->height_px || vp->height_px > maxTargetDimension ||
-        !(vp->scale_x > 0 && vp->scale_x <= 16 && vp->scale_y > 0 && vp->scale_y <= 16)) return PT_INVALID_ARG;
+    if (!s || !vp || !validViewport(*vp)) return PT_INVALID_ARG;
     return boundary([&] {
         auto flags = s->layout(vp, nullptr);
         if (out) out->changed = flags;
@@ -1239,7 +1280,10 @@ pt_status __cdecl pt_surface_set_focused(pt_surface* s, uint8_t focused, uint8_t
         if (s->faulted) throw PT_FAULTED;
         if (s->focused == bool(focused)) return;
         s->focused = focused != 0;
-        if (!s->focused) s->revokeProgramWrites();
+        if (!s->focused) {
+            s->retirePreedit();
+            s->revokeProgramWrites();
+        }
         out->changed = s->advance() | PT_CHANGED_CURSOR;
         if (allow_report && s->state.phase == PT_PHASE_LIVE && s->reader().mode(GHOSTTY_MODE_FOCUS_EVENT)) {
             size_t len;
@@ -1266,7 +1310,8 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, Fra
     selectionColor = s->appearance.selection;
     if (inspect) {
         checkpoint = s->checkpoint;
-        // The detached colors and the measured font are one appearance.
+        // The detached colors, metrics and viewport describe the same checkpoint.
+        frame.viewport = checkpoint->viewport;
         geometry = checkpoint->geometry;
         selectionColor = checkpoint->selectionColor;
         pt_surface::describeGeometry(frame.state, geometry);
@@ -1291,15 +1336,32 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, Fra
     stamp = {s->lifetime.identity, s->state.revision};
     if (!(flags & PT_DRAW_FORCE) && stamp == displayed) return;
     focused = s->focused;
+    preedit = s->preedit;
+    text = {s->resetEpoch, stamp.revision, s->preeditRevision, frame.viewport,
+        geometry.width, geometry.height, uint32_t(geometry.barWidth), frame.state.cols, frame.state.rows};
+    if (preedit) text.flags |= PT_TEXT_PREEDIT_ACTIVE;
+    if (frame.state.cursor_pending_wrap) text.flags |= PT_TEXT_PENDING_WRAP;
+    if (checkpoint ? checkpoint->clustering : s->reader().mode(GHOSTTY_MODE_GRAPHEME_CLUSTER))
+        text.flags |= PT_TEXT_GRAPHEME_CLUSTERING;
     if (checkpoint) {
         if (checkpoint->captureFailure) std::rethrow_exception(checkpoint->captureFailure);
         render = checkpoint->render;
         images = checkpoint->images;
-        return;
+    } else {
+        if (!(flags & PT_DRAW_INSPECT)) s->pointer.captureLinks(s->terminal, frame.state, *this);
+        render = s->render;
+        images = captureFrame(render, s->terminal, geometry, lock, s->pixels);
     }
-    if (!(flags & PT_DRAW_INSPECT)) s->pointer.captureLinks(s->terminal, frame.state, *this);
-    render = s->render;
-    images = captureFrame(render, s->terminal, geometry, lock, s->pixels);
+    // The live terminal may have advanced since begin_update. Use only the frozen cursor.
+    GhosttyRenderStateCursor cursor{sizeof cursor};
+    check(ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor));
+    cursorStyle = cursor.visual_style;
+    if (cursor.visible) text.flags |= PT_TEXT_CURSOR_VISIBLE;
+    if (cursor.viewport_has_value) {
+        text.flags |= PT_TEXT_HAS_POSITION;
+        text.column = cursor.viewport_x;
+        text.row = cursor.viewport_y;
+    }
 }
 
 void RenderSnapshot::submitted(pt_surface* s)
@@ -1321,6 +1383,8 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
         s->pointer.discardRequests();
         s->revokeProgramWrites();
         ghostty_terminal_reset(s->terminal);
+        // The direct reset API does not invoke the in-band RIS callback.
+        s->resetInput();
         retired = std::move(s->pixels);
         images::configure(s->terminal);
         s->replies.clear();
@@ -1328,7 +1392,7 @@ pt_status __cdecl pt_surface_reset(pt_surface* s, pt_changed_flags* changed)
             s->state.phase = PT_PHASE_LIVE;
             s->endedBeforeCommit = false;
         }
-        *changed = s->refresh(before, true);
+        *changed = s->refresh(before, true) | PT_CHANGED_INPUT_RESET;
     });
 }
 
@@ -1398,9 +1462,8 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
             (protocol == KeyProtocol::Legacy || protocol == KeyProtocol::ModifyOtherKeys))
             mods &= ~(GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL_SIDE | GHOSTTY_MODS_ALT_SIDE);
 
-        GhosttyKeyEvent event{};
-        check(ghostty_key_event_new(nullptr, &event));
-        std::unique_ptr<GhosttyKeyEventImpl, decltype(&ghostty_key_event_free)> lifetime(event, ghostty_key_event_free);
+        auto lifetime = s->beginKeyEncode(protocol);
+        auto event = lifetime.get();
         check(ghostty_key_event_set_key(event, physical));
         check(ghostty_key_event_set_action(event, action));
         check(ghostty_key_event_set_mods(event, mods));
@@ -1411,12 +1474,6 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
         check(ghostty_key_event_set_win32(event, {key->virtual_key, key->scan_code, (key->flags & PT_KEY_FLAG_EXTENDED) != 0,
             hasChar, key->unicode_char}));
 
-        // Refresh legacy options, then enable only the winning protocol. ConPTY
-        // keeps 9001 set even when a program requests an enhanced VT protocol.
-        check(ghostty_key_encoder_set_from_terminal(s->encoder, s->terminal));
-        const bool mok2 = protocol == KeyProtocol::ModifyOtherKeys;
-        check(ghostty_key_encoder_set(s->encoder, GHOSTTY_KEY_ENCODER_OPT_MODIFY_OTHER_KEYS_STATE_2, &mok2));
-        check(ghostty_key_encoder_set(s->encoder, GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT, &win32));
         // Even a sizing probe needs the first byte to distinguish a literal
         // keypad period from an application keypad sequence or no output.
         uint8_t probe;
@@ -1432,6 +1489,43 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
             out->outcome = PT_KEY_OUTCOME_SCROLL_TO_BOTTOM;
         check(status);
         if (out->written > cap) throw PT_BUFFER_TOO_SMALL;
+    });
+}
+
+pt_status __cdecl pt_surface_apply_composition(pt_surface* s, const pt_composition_edit* edit,
+    uint8_t* out_buf, size_t cap, pt_composition_result* out)
+{
+    if (out) *out = {};
+    if (!s || !edit || !out || (!out_buf && cap) || (!edit->commit && edit->commit_length)) return PT_INVALID_ARG;
+    return boundary([&] {
+        std::lock_guard lock(s->mutex);
+        if (s->faulted) throw PT_FAULTED;
+        if (s->resetEpoch != edit->reset_epoch) throw PT_CANCELLED;
+        if (!s->acceptsInput() || !s->focused) throw PT_INVALID_STATE;
+        auto next = edit->next ? std::make_shared<const Preedit>(*edit->next) : nullptr;
+        size_t written{};
+        if (edit->commit_length) {
+            auto text = encodeCommitUtf8(edit->commit, edit->commit_length);
+            if (text.size() > cap) {
+                out->written = text.size();
+                throw PT_BUFFER_TOO_SMALL;
+            }
+            // Text only: no physical key, modifiers, composing flag or Win32 record.
+            auto event = s->beginKeyEncode(s->reader().keyProtocol(false));
+            check(ghostty_key_event_set_key(event.get(), GHOSTTY_KEY_UNIDENTIFIED));
+            check(ghostty_key_event_set_action(event.get(), GHOSTTY_KEY_ACTION_PRESS));
+            check(ghostty_key_event_set_utf8(event.get(), {reinterpret_cast<const uint8_t*>(text.data()), text.size()}));
+            check(ghostty_key_encoder_encode(s->encoder, event.get(), out_buf, cap, &written));
+        }
+        const bool entering = next && !next->scalars.empty() && (!s->preedit || s->preedit->scalars.empty());
+        if (written || entering) out->changed = s->scrollBy(INT64_MAX);
+        if (written || next || s->preedit) {
+            s->preedit = std::move(next);
+            if (!out->changed) out->changed = s->advance();
+            s->preeditRevision = s->state.revision;
+        }
+        out->written = written;
+        out->preedit_revision = s->preeditRevision;
     });
 }
 

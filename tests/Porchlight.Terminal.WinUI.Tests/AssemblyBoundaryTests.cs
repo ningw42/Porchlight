@@ -122,7 +122,7 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void StreamDrawAndInputOrdinalsMatchAbiV7()
+    public void StreamDrawAndInputOrdinalsMatchAbiV8()
     {
         Assert.AreEqual(0u, (uint)TerminalStreamKind.Empty);
         Assert.AreEqual(1u, (uint)TerminalStreamKind.VtRepaint);
@@ -138,6 +138,15 @@ public class AssemblyBoundaryTests
         Assert.AreEqual(3u, (uint)FrameOutcome.Waiting);
         Assert.AreEqual(512u, (uint)ChangedFlags.Stream);
         Assert.AreEqual(1024u, (uint)ChangedFlags.Selection);
+        Assert.AreEqual(2048u, (uint)ChangedFlags.InputReset);
+        TextFlags[] text = [TextFlags.HasPosition, TextFlags.CursorVisible, TextFlags.GraphemeClustering,
+            TextFlags.PendingWrap, TextFlags.PreeditActive];
+        CollectionAssert.AreEqual(new uint[] { 1, 2, 4, 8, 16 }, text.Select(x => (uint)x).ToArray());
+        ClauseStyle[] styles = [ClauseStyle.Input, ClauseStyle.Converted, ClauseStyle.TargetConverted,
+            ClauseStyle.TargetUnconverted, ClauseStyle.Error, ClauseStyle.Fixed];
+        CollectionAssert.AreEqual(new uint[] { 0, 1, 2, 3, 4, 5 }, styles.Select(x => (uint)x).ToArray());
+        CollectionAssert.AreEqual(new byte[] { 0, 1, 2 }, new byte[] {
+            (byte)ActiveEnd.End, (byte)ActiveEnd.Start, (byte)ActiveEnd.None });
         PointerAction[] actions = [PointerAction.Begin, PointerAction.Update, PointerAction.Hover,
             PointerAction.Wheel, PointerAction.Exit, PointerAction.AutoscrollTick, PointerAction.Sync, PointerAction.Cancel];
         CollectionAssert.AreEqual(new uint[] { 1, 2, 3, 4, 5, 6, 7, 8 }, actions.Select(x => (uint)x).ToArray());
@@ -172,9 +181,9 @@ public class AssemblyBoundaryTests
     }
 
     [TestMethod]
-    public void NativeLayoutsMatchAbiV7()
+    public void NativeLayoutsMatchAbiV8()
     {
-        Assert.AreEqual(7u, AbiVersion());
+        Assert.AreEqual(8u, AbiVersion());
         Assert.AreEqual(9, (int)Status.Cancelled);
         Assert.AreEqual(10, (int)Status.Rejected);
         static void Layout<T>(int size, params (string Field, int Offset)[] fields)
@@ -218,7 +227,57 @@ public class AssemblyBoundaryTests
         Assert.AreEqual(80u, BitConverter.ToUInt32(bytes[4..]));
         Assert.AreEqual(2f, BitConverter.ToSingle(bytes[8..]));
         Assert.AreEqual(1.5f, BitConverter.ToSingle(bytes[12..]));
-        Layout<Frame>(120, ("State", 0), ("Viewport", 88), ("BindSwapChain", 104), ("Outcome", 112), ("GraphicsHR", 116));
+        Layout<Frame>(184, ("State", 0), ("Viewport", 88), ("BindSwapChain", 104), ("Outcome", 112), ("GraphicsHR", 116), ("Text", 120));
+        Layout<TextBasis>(64, ("ResetEpoch", 0), ("Revision", 8), ("PreeditRevision", 16), ("Viewport", 24),
+            ("CellWidthPx", 40), ("CellHeightPx", 44), ("BarWidthPx", 48), ("Columns", 52), ("Rows", 54),
+            ("Column", 56), ("Row", 58), ("Flags", 60));
+        Layout<PreeditClause>(12, ("Start", 0), ("End", 4), ("Style", 8));
+        Layout<Preedit>(40, ("Text", 0), ("Clauses", 8), ("Length", 16), ("ClauseCount", 20), ("SelectionStart", 24),
+            ("SelectionEnd", 28), ("ActiveEnd", 32), ("Interim", 33));
+        Layout<CompositionEdit>(32, ("ResetEpoch", 0), ("Commit", 8), ("Next", 16), ("CommitLength", 24));
+        Layout<CompositionResult>(24, ("Written", 0), ("PreeditRevision", 8), ("Changed", 16));
+        Layout<TextExtent>(20, ("LeftPx", 0), ("TopPx", 4), ("RightPx", 8), ("BottomPx", 12), ("Clipped", 16));
+    }
+
+    [TestMethod]
+    public unsafe void CompositionRoundTripsThroughTheDeployedSurfaceAndWarpTarget()
+    {
+        using var surface = new SurfaceHandle(() => Assert.Fail("Stream faulted"), SetViewport, SetAppearance);
+        using var target = new TargetHandle(TargetKind.Offscreen, Driver.Warp);
+        surface.Begin(TerminalStreamKind.Empty);
+        Assert.AreEqual(Status.Ok, SetFocused(surface, 1, 0, out _));
+        var viewport = new Viewport(643, 325, 1.25f, 1.5f);
+        Assert.AreEqual(Status.Ok, SetViewport(surface, viewport, out _));
+        surface.Write("\x1b[?9001h\x1b[?2027h\x1b[?25l\x1b[2;3H"u8, [], out _);
+        var epoch = surface.ResetEpoch;
+        var before = surface.State;
+        fixed (char* prefix = "日", suffix = "😀")
+        {
+            PreeditClause clause = new() { End = 2, Style = ClauseStyle.TargetConverted };
+            Preedit preview = new() { Text = suffix, Length = 2, Clauses = &clause, ClauseCount = 1,
+                SelectionStart = 2, SelectionEnd = 2 };
+            CompositionEdit edit = new() { ResetEpoch = epoch, Commit = prefix, CommitLength = 1, Next = &preview };
+            Assert.AreEqual(Status.BufferTooSmall, ApplyComposition(surface, edit, null, 0, out var probe));
+            Assert.AreEqual((nuint)3, probe.Written);
+            Assert.AreEqual(before, surface.State);
+            byte* bytes = stackalloc byte[3];
+            Assert.AreEqual(Status.Ok, ApplyComposition(surface, edit, bytes, 3, out var result));
+            Assert.IsTrue(new ReadOnlySpan<byte>(bytes, (int)result.Written).SequenceEqual("日"u8));
+            Assert.IsTrue(result.Changed.HasFlag(ChangedFlags.Frame));
+            Assert.AreEqual(Status.Ok, Draw(target, surface, 0, out var frame));
+            Assert.AreEqual(FrameOutcome.Drawn, frame.Outcome);
+            var b = frame.Text;
+            Assert.AreEqual(viewport, b.Viewport);
+            Assert.AreEqual(TextFlags.HasPosition | TextFlags.GraphemeClustering | TextFlags.PreeditActive, b.Flags);
+            Assert.AreEqual(Status.Ok, MeasureText(b, epoch, result.PreeditRevision, &preview, 0, 2, out var box));
+            Assert.AreEqual(2 * (int)b.CellWidthPx, box.LeftPx);
+            Assert.AreEqual(4 * (int)b.CellWidthPx, box.RightPx);
+            Assert.AreEqual((int)b.CellHeightPx, box.TopPx);
+            Assert.AreEqual(0u, box.Clipped);
+            Assert.IsTrue(surface.Reset().HasFlag(ChangedFlags.InputReset));
+            Assert.AreEqual(Status.Cancelled, ApplyComposition(surface, edit, bytes, 3, out _));
+            Assert.AreEqual(Status.InvalidState, MeasureText(b, surface.ResetEpoch, result.PreeditRevision, &preview, 0, 0, out _));
+        }
     }
 
     [TestMethod]

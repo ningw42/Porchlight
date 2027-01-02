@@ -286,12 +286,44 @@ public class SurfaceControllerTests
         Assert.AreNotEqual(drawn, controller.State);
         Assert.AreEqual(drawn, commits.Single());
         Assert.AreEqual(drawn, controller.PresentedState);
+        Assert.AreEqual(drawn.Revision, controller.PresentedTextBasis?.Revision);
+        Assert.AreEqual((ushort)0, controller.PresentedTextBasis?.Column);
         display.AfterDraw = null;
         Dispatch();
         display.Tick();
         Assert.AreEqual(controller.State, commits[1]);
+        Assert.AreEqual((ushort)4, controller.PresentedTextBasis?.Column);
         controller.IsHidden = true;
         Assert.IsNull(controller.PresentedState);
+        Assert.IsNull(controller.PresentedTextBasis);
+    }
+
+    [TestMethod]
+    public void HeldResizeAndFailedBindingNeverPublishNewTextGeometry()
+    {
+        using var controller = new SurfaceController(ui.Enqueue, display);
+        using var stream = controller.OpenReadOnly(TerminalStreamKind.Empty);
+        var initial = new Viewport(400, 200, 1, 1);
+        controller.SetViewport(initial);
+        Dispatch();
+        display.Tick();
+        var drawn = controller.PresentedTextBasis;
+        Assert.AreEqual(initial, drawn?.Viewport);
+        stream.Write("\x1b[?2026h"u8);
+        var resized = new Viewport(401, 200, 1, 1);
+        controller.SetViewport(resized);
+        Dispatch();
+        Assert.IsNull(display.Pending);
+        Assert.AreEqual(drawn, controller.PresentedTextBasis);
+        stream.Write("\x1b[?2026l"u8);
+        Dispatch();
+        display.AfterDraw = () => display.Failures.Enqueue(NativeMethods.Status.DeviceLost);
+        display.Tick();
+        Assert.AreEqual(resized, display.Last.Text.Viewport);
+        Assert.IsNull(controller.PresentedTextBasis);
+        display.AfterDraw = null;
+        display.Tick();
+        Assert.AreEqual(resized, controller.PresentedTextBasis?.Viewport);
     }
 
     [TestMethod]

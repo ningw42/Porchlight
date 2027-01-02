@@ -30,11 +30,13 @@ namespace text {
         bool usedFallback;
     };
 
+    enum class CachePolicy { Shared, Bypass };
+
     class Row {
         struct Data;
         std::shared_ptr<const Data> data;
     public:
-        Row(const CellGeometry& geometry, std::span<const Cluster> clusters);
+        Row(const CellGeometry& geometry, std::span<const Cluster> clusters, CachePolicy cache = CachePolicy::Shared);
         std::span<const Run> runs() const noexcept;
         Columns owner(uint32_t column) const noexcept;
         void draw(RendererCore& core, uint32_t row, Columns source, Columns range, Ink ink) const;

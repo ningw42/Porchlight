@@ -111,7 +111,7 @@ namespace text {
             b.shaped = std::move(owner);
         }
 
-        Data(const CellGeometry& geometry, std::span<const Cluster> input) : g(geometry)
+        Data(const CellGeometry& geometry, std::span<const Cluster> input, CachePolicy cache) : g(geometry)
         {
             for (const auto& c : input) if (c.cells.count == 2) wide.push_back(c.cells);
             Shaper shaper(*g.fonts);
@@ -131,14 +131,14 @@ namespace text {
                         input[first].bold != c.bold || input[first].italic != c.italic || scalars > 16384 ||
                         presentationRequest(c.codepoints) != PresentationRequest::Default) break;
                 }
-                auto shaped = ShapeCache::get(g, input.subspan(first, i - first), mode, shaper);
+                auto shaped = ShapeCache::get(g, input.subspan(first, i - first), mode, shaper, cache);
                 for (auto j = first; j < i; ++j) fit(input[j].cells, j, {shaped, &(*shaped)[j - first]});
             }
         }
     };
 
-    Row::Row(const CellGeometry& geometry, std::span<const Cluster> clusters)
-        : data(std::make_shared<Data>(geometry, clusters)) {}
+    Row::Row(const CellGeometry& geometry, std::span<const Cluster> clusters, CachePolicy cache)
+        : data(std::make_shared<Data>(geometry, clusters, cache)) {}
 
     std::span<const Run> Row::runs() const noexcept { return data->runs; }
 

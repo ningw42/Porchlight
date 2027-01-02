@@ -621,6 +621,29 @@ static void textAdmission(TextCachePolicy policy, int scalars, bool cached)
     textBudget = defaultTextBudget;
 }
 
+static void privatePreeditShaping()
+{
+    auto [s, other, target, sibling] = ShapingPair{};
+    pt_focus_result focus{};
+    assert(pt_surface_set_focused(s, 1, 0, &focus) == PT_OK);
+    auto next = preview(L"😀");
+    pt_composition_edit edit{.next = &next};
+    pt_composition_result result{};
+    assert(pt_surface_apply_composition(s, &edit, nullptr, 0, &result) == PT_OK);
+    pt_frame frame{};
+    fallbackRequests = 0;
+    for (int i = 1; i <= 2; ++i) {
+        assert(pt_target_draw(target, s, PT_DRAW_FORCE, &frame) == PT_OK);
+        assert(fallbackRequests == i);
+    }
+    // The other surface must miss once, then hit for actual grid text.
+    assert(write(other, "😀") == PT_OK);
+    for (int i = 0; i < 2; ++i) {
+        assert(pt_target_draw(sibling, other, PT_DRAW_FORCE, &frame) == PT_OK);
+        assert(fallbackRequests == 3);
+    }
+}
+
 static void cachedAfterLoss()
 {
     auto [s, other, target, sibling] = ShapingPair{};
@@ -1494,6 +1517,7 @@ int main()
     textAdmission(defaultTextBudget, 64, true);
     textAdmission(defaultTextBudget, 65, false);
     textAdmission({1, SIZE_MAX}, 2, false);
+    privatePreeditShaping();
     cachedAfterLoss();
     joinedFallback();
     mixedScripts();

@@ -72,6 +72,18 @@ namespace {
             return frame;
         }
 
+        pt_frame show(const pt_preedit* next)
+        {
+            pt_composition_edit edit{.next = next};
+            assert(pt_surface_get_reset_epoch(s, &edit.reset_epoch) == PT_OK);
+            pt_composition_result result{};
+            assert(pt_surface_apply_composition(s, &edit, nullptr, 0, &result) == PT_OK);
+            assert(!result.written && (result.changed & PT_CHANGED_FRAME));
+            auto frame = draw();
+            assert(frame.text.preedit_revision == result.preedit_revision && frame.text.reset_epoch == edit.reset_epoch);
+            return frame;
+        }
+
         void clearAndCheckRestored(const Pixels& before)
         {
             pt_changed_flags flags;
@@ -1151,9 +1163,34 @@ namespace {
         static_assert(offsetof(pt_viewport, width_px) == 0 && offsetof(pt_viewport, height_px) == 4);
         static_assert(offsetof(pt_viewport, scale_x) == 8 && offsetof(pt_viewport, scale_y) == 12);
         static_assert(offsetof(pt_frame, state) == 0 && offsetof(pt_snapshot_info, total_len) == 0);
-        static_assert(sizeof(pt_frame) == 120 && alignof(pt_frame) == 8 && offsetof(pt_frame, viewport) == 88);
+        static_assert(sizeof(pt_frame) == 184 && alignof(pt_frame) == 8 && offsetof(pt_frame, viewport) == 88);
         static_assert(offsetof(pt_frame, bind_swap_chain) == 104 && offsetof(pt_frame, outcome) == 112);
-        static_assert(offsetof(pt_frame, graphics_hr) == 116);
+        static_assert(offsetof(pt_frame, graphics_hr) == 116 && offsetof(pt_frame, text) == 120);
+        static_assert(PT_CHANGED_INPUT_RESET == 2048 && PT_TEXT_HAS_POSITION == 1 && PT_TEXT_CURSOR_VISIBLE == 2);
+        static_assert(PT_TEXT_GRAPHEME_CLUSTERING == 4 && PT_TEXT_PENDING_WRAP == 8 && PT_TEXT_PREEDIT_ACTIVE == 16);
+        static_assert(PT_CLAUSE_INPUT == 0 && PT_CLAUSE_CONVERTED == 1 && PT_CLAUSE_TARGET_CONVERTED == 2);
+        static_assert(PT_CLAUSE_TARGET_UNCONVERTED == 3 && PT_CLAUSE_ERROR == 4 && PT_CLAUSE_FIXED == 5);
+        static_assert(PT_ACTIVE_END == 0 && PT_ACTIVE_START == 1 && PT_ACTIVE_NONE == 2);
+        static_assert(sizeof(pt_text_basis) == 64 && offsetof(pt_text_basis, reset_epoch) == 0);
+        static_assert(offsetof(pt_text_basis, revision) == 8 && offsetof(pt_text_basis, preedit_revision) == 16);
+        static_assert(offsetof(pt_text_basis, viewport) == 24 && offsetof(pt_text_basis, cell_width_px) == 40);
+        static_assert(offsetof(pt_text_basis, cell_height_px) == 44 && offsetof(pt_text_basis, bar_width_px) == 48);
+        static_assert(offsetof(pt_text_basis, cols) == 52 && offsetof(pt_text_basis, rows) == 54);
+        static_assert(offsetof(pt_text_basis, column) == 56 && offsetof(pt_text_basis, row) == 58 && offsetof(pt_text_basis, flags) == 60);
+        static_assert(sizeof(pt_preedit_clause) == 12 && offsetof(pt_preedit_clause, start) == 0);
+        static_assert(offsetof(pt_preedit_clause, end) == 4 && offsetof(pt_preedit_clause, style) == 8);
+        static_assert(sizeof(pt_preedit) == 40 && offsetof(pt_preedit, text) == 0 && offsetof(pt_preedit, clauses) == 8);
+        static_assert(offsetof(pt_preedit, length) == 16 && offsetof(pt_preedit, clause_count) == 20);
+        static_assert(offsetof(pt_preedit, selection_start) == 24 && offsetof(pt_preedit, selection_end) == 28);
+        static_assert(offsetof(pt_preedit, active_end) == 32 && offsetof(pt_preedit, interim) == 33);
+        static_assert(sizeof(pt_composition_edit) == 32 && offsetof(pt_composition_edit, reset_epoch) == 0);
+        static_assert(offsetof(pt_composition_edit, commit) == 8 && offsetof(pt_composition_edit, next) == 16);
+        static_assert(offsetof(pt_composition_edit, commit_length) == 24 && sizeof(pt_composition_result) == 24);
+        static_assert(offsetof(pt_composition_result, written) == 0 && offsetof(pt_composition_result, preedit_revision) == 8);
+        static_assert(offsetof(pt_composition_result, changed) == 16 && sizeof(pt_text_extent) == 20);
+        static_assert(offsetof(pt_text_extent, left_px) == 0 && offsetof(pt_text_extent, top_px) == 4);
+        static_assert(offsetof(pt_text_extent, right_px) == 8 && offsetof(pt_text_extent, bottom_px) == 12);
+        static_assert(offsetof(pt_text_extent, clipped) == 16);
         static_assert(sizeof(pt_snapshot_info) == 16 && alignof(pt_snapshot_info) == 8 && offsetof(pt_snapshot_info, ready_len) == 8);
         assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_AUTO, nullptr) == PT_INVALID_ARG);
         pt_target* t = reinterpret_cast<pt_target*>(1);
@@ -1178,6 +1215,305 @@ namespace {
         pt_target_destroy(&second.target);
         assert(!second.target);
         pt_target_destroy(nullptr);
+    }
+
+    pt_text_extent extent(const pt_frame& frame, const pt_preedit* next, uint32_t start, uint32_t end)
+    {
+        pt_text_extent box{};
+        auto& b = frame.text;
+        assert(pt_text_measure(&b, b.reset_epoch, b.preedit_revision, next, start, end, &box) == PT_OK);
+        return box;
+    }
+
+    void narrowInterim()
+    {
+        OffscreenFixture f;
+        f.focus();
+        pt_changed_flags changed{};
+        assert(pt_surface_resize(f.s, 1, 2, 0, 0, &changed) == PT_OK);
+        for (auto text : {L"界a", L"a界b", L"a界"}) {
+            auto next = preview(text);
+            next.selection_start = text[0] == L'界' ? 0 : 1;
+            next.active_end = PT_ACTIVE_NONE;
+            next.interim = 1;
+            auto frame = f.show(&next);
+            Pixels pixels(f.target, frame);
+            auto range = extent(frame, &next, next.selection_start, next.selection_end);
+            assert(range.clipped && !range.left_px && !range.top_px);
+            if (text[next.length - 1] == L'界') {
+                // No selected owner fits. Don't substitute the unselected prefix.
+                assert(!range.right_px && !range.bottom_px && pixels.solid(0, 0, dark));
+                assert(!extent(frame, &next, 0, 1).right_px);
+            } else {
+                assert(range.right_px == int(pixels.cw) && range.bottom_px == int(pixels.ch));
+                assert(pixels.at(0, 0) == defaultSelection);
+                assert(!extent(frame, &next, next.length - 1, next.length).clipped);
+            }
+        }
+    }
+
+    void clippedCheckpointCaret()
+    {
+        Snapshot snapshot("abc", {16, 4});
+        for (uint32_t visible : {0u, 1u}) {
+            OffscreenFixture f(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
+            auto state = stateOf(f.s);
+            auto left = 3 * state.cell_width_px;
+            pt_viewport vp{left + visible, 4 * state.cell_height_px, 1, 1};
+            assert(pt_surface_set_viewport(f.s, &vp, nullptr) == PT_OK);
+            assert(write(f.s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+            auto frame = f.draw(PT_FRAME_DRAWN, PT_DRAW_INSPECT);
+            assert(frame.text.cols == 16 && frame.text.column == 3 && frame.text.bar_width_px > visible);
+            auto bar = extent(frame, nullptr, 0, 0);
+            assert(bar.clipped && !bar.top_px);
+            if (!visible) assert(!bar.left_px && !bar.right_px && !bar.bottom_px);
+            else assert(bar.left_px == int(left) && bar.right_px == int(vp.width_px) && bar.bottom_px == int(state.cell_height_px));
+        }
+    }
+
+    void invalidTextScale()
+    {
+        OffscreenFixture f;
+        auto basis = f.draw().text;
+        pt_text_extent box{};
+        for (float scale : {0.f, -1.f, 17.f, NAN}) {
+            for (bool horizontal : {false, true}) {
+                auto invalid = basis;
+                (horizontal ? invalid.viewport.scale_x : invalid.viewport.scale_y) = scale;
+                assert(pt_text_measure(&invalid, 0, 0, nullptr, 0, 0, &box) == PT_INVALID_STATE);
+            }
+        }
+    }
+
+    void preeditHighlightContrast()
+    {
+        OffscreenFixture f;
+        f.focus();
+        auto next = preview(L"  ");
+        next.selection_start = 0;
+        next.selection_end = 1;
+        next.active_end = PT_ACTIVE_NONE;
+        next.interim = 1;
+        pt_preedit_clause clause{1, 2, PT_CLAUSE_TARGET_CONVERTED};
+        next.clauses = &clause;
+        next.clause_count = 1;
+        applyDefaultsWithSelection(f.s, {13, 13, 13});
+        Pixels fallback(f.target, f.show(&next));
+        assert(fallback.solid(0, 0, 0xffcccccc) && fallback.at(fallback.cw, 0) == 0xffcccccc);
+        applyDefaultsWithSelection(f.s, {0x12, 0x34, 0x56});
+        Pixels custom(f.target, f.draw());
+        assert(custom.solid(0, 0, rgb) && custom.at(custom.cw, 0) == rgb);
+    }
+
+    void preeditGeometry()
+    {
+        OffscreenFixture f;
+        f.focus();
+        // Neither ClearType on green ink nor the green bar can contribute red.
+        constexpr uint32_t black = 0xff000000, green = 0xff00ff00;
+        pt_appearance appearance{.custom_colors = 1, .foreground = {0, 255, 0}, .cursor = {0, 255, 0}};
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
+        pt_text_extent box{};
+        pt_text_basis missing{};
+        assert(pt_text_measure(&missing, 0, 0, nullptr, 0, 0, &box) == PT_INVALID_STATE);
+        auto idle = f.draw();
+        auto caret = extent(idle, nullptr, 0, 0);
+        assert(caret.left_px == 0 && caret.right_px > 0 && !caret.clipped);
+        auto empty = preview(L"");
+        auto active = f.show(&empty);
+        assert(active.text.flags & PT_TEXT_PREEDIT_ACTIVE);
+        assert(pt_text_measure(&active.text, 0, active.text.preedit_revision, nullptr, 0, 0, &box) == PT_INVALID_STATE);
+        assert(extent(active, &empty, 0, 0).right_px == caret.right_px);
+        // Use same-frame grid ink as an independent control, without underline pixels.
+        assert(write(f.s, "\x1b[?25l界e\u0301 e\x1b[2;16Hx") == PT_OK);
+        for (bool clustering : {false, true}) {
+            assert(write(f.s, clustering ? "\x1b[?2027h" : "\x1b[?2027l") == PT_OK);
+            auto next = preview(L"界e\u0301❤️👩‍💻😀");
+            pt_preedit_clause fixed{0, next.length, PT_CLAUSE_FIXED};
+            next.clauses = &fixed;
+            next.clause_count = 1;
+            auto frame = f.show(&next);
+            const auto& b = frame.text;
+            assert(b.column == 15 && b.row == 1 && (b.flags & PT_TEXT_PENDING_WRAP));
+            assert((b.flags & PT_TEXT_HAS_POSITION) && !(b.flags & PT_TEXT_CURSOR_VISIBLE));
+            assert(bool(b.flags & PT_TEXT_GRAPHEME_CLUSTERING) == clustering);
+            assert(b.viewport.width_px == frame.viewport.width_px && b.revision == frame.state.revision);
+            int w = int(b.cell_width_px), h = int(b.cell_height_px);
+            auto check = [&](uint32_t start, uint32_t end, int left, int right) {
+                auto r = extent(frame, &next, start, end);
+                assert(r.left_px == left * w && r.right_px == right * w && !r.clipped);
+                assert(r.top_px == h && r.bottom_px == 2 * h);
+            };
+            int first = clustering ? 7 : 6;
+            check(0, 1, first, first + 2);
+            check(2, 3, first + 2, first + 3); // Combining mark belongs to the same owner.
+            check(3, 5, first + 3, clustering ? 12 : 10);
+            check(5, 10, clustering ? 12 : 10, 14);
+            check(10, 12, 14, 16);
+            auto bar = extent(frame, &next, 12, 12);
+            assert(bar.right_px == 16 * w && bar.left_px == 16 * w - int(b.bar_width_px));
+            Pixels pixels(f.target, frame);
+            for (int y = h; y < 2 * h; ++y) assert(pixels.at(bar.left_px, y) == green);
+            assert(pixels.solid(first - 1, 1, black) && !pixels.solid(first, 1, black));
+            for (uint32_t i = 0; i < 3; ++i) assert(pixels.cell(first + i, 1) == pixels.cell(i, 0));
+            assert(pixels.cell(first + 2, 1) != pixels.cell(4, 0));
+            for (int x = first + 3; x < 16; ++x)
+                assert(std::ranges::any_of(pixels.cell(x, 1), [](auto pixel) { return (pixel & 0xff0000) != 0; }));
+            assert(pt_text_measure(&b, 0, b.preedit_revision, &next, 10, 11, &box) == PT_INVALID_ARG);
+            assert(pt_text_measure(&b, 0, b.preedit_revision - 1, &next, 0, 0, &box) == PT_INVALID_STATE);
+            assert(pt_text_measure(&b, 1, b.preedit_revision, &next, 0, 0, &box) == PT_INVALID_STATE);
+        }
+        auto next = preview(L"\u0301");
+        auto isolated = f.show(&next);
+        auto range = extent(isolated, &next, 0, 1);
+        assert(range.right_px - range.left_px == int(isolated.state.cell_width_px));
+        assert(write(f.s, "\r\n1\r\n2\r\n3\r\n4\r\n5") == PT_OK);
+        pt_changed_flags changed{};
+        assert(pt_surface_scroll_to(f.s, 0, &changed) == PT_OK);
+        auto history = f.show(&next);
+        assert(!(history.text.flags & PT_TEXT_HAS_POSITION));
+        auto invisible = extent(history, &next, 0, 1);
+        assert(invisible.clipped && !invisible.left_px && !invisible.right_px && !invisible.top_px && !invisible.bottom_px);
+    }
+
+    void preeditLayers()
+    {
+        OffscreenFixture f(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
+        Snapshot snapshot("scroll\r\na\r\nb\r\nc\r\nunderlay\r", {16, 4});
+        assert(write(f.s, snapshot.bytes) == PT_OK);
+        f.focus();
+        assert(write(f.s, "\x1b_Ga=T,f=24,i=1,s=1,v=1,c=8,r=1,C=1,z=2;/wAA\x1b\\") == PT_OK);
+        selectCells(f.s, {0, 3}, {4, 3});
+        auto before = f.draw();
+        Pixels original(f.target, before);
+        assert(original.solid(1, 3, red) && selectionText(f.s) == "under");
+        auto next = preview(L"      ");
+        pt_preedit_clause clauses[]{{0, 1, PT_CLAUSE_INPUT}, {1, 2, PT_CLAUSE_CONVERTED},
+            {2, 3, PT_CLAUSE_TARGET_CONVERTED}, {3, 4, PT_CLAUSE_TARGET_UNCONVERTED},
+            {4, 5, PT_CLAUSE_ERROR}, {5, 6, PT_CLAUSE_FIXED}};
+        next.clauses = clauses;
+        next.clause_count = 6;
+        auto frame = f.show(&next);
+        Pixels overlay(f.target, frame);
+        for (uint32_t x = 0; x < 6; ++x) {
+            assert(overlay.at(x * overlay.cw, 3 * overlay.ch) == (x == 2 || x == 3 ? defaultSelection : dark));
+            for (uint32_t j = 0; j < x; ++j) assert(overlay.cell(j, 3) != overlay.cell(x, 3));
+        }
+        assert(overlay.at(6 * overlay.cw, 3 * overlay.ch) == white && overlay.solid(7, 3, red));
+        next = preview(L"한 ");
+        next.interim = 1;
+        next.active_end = PT_ACTIVE_NONE;
+        next.selection_start = 0;
+        next.selection_end = 1;
+        auto interim = f.show(&next);
+        Pixels block(f.target, interim);
+        auto r = extent(interim, &next, 0, 1);
+        assert(r.left_px == 0 && r.right_px == 2 * int(block.cw));
+        for (auto x = r.left_px; x < r.right_px; ++x) assert(block.at(x, r.top_px) == defaultSelection);
+        assert(block.at(r.right_px, r.top_px) == dark); // No bar after the interim syllable.
+        assert(rowText(f.s, 3) == "underlay" && selectionText(f.s) == "under");
+        assert(interim.state.total_rows == before.state.total_rows && interim.state.snapshot_bytes == before.state.snapshot_bytes);
+        assert(Pixels(f.target, f.show(nullptr)).data == original.data);
+    }
+
+    void finalCommitRestoresImage()
+    {
+        OffscreenFixture f;
+        f.focus();
+        auto image = f.paint("\x1b[?25l\x1b_Ga=T,f=24,i=1,s=1,v=1,c=8,r=1,C=1,z=2;////\x1b\\");
+        assert(image.solid(1, 0, white));
+        auto next = preview(L"a");
+        auto frame = f.show(&next);
+        auto bar = extent(frame, &next, 1, 1);
+        Pixels pixels(f.target, frame);
+        for (int y = bar.top_px; y < bar.bottom_px; ++y)
+            assert(pixels.at(bar.left_px, y) != pixels.at(bar.right_px, y));
+        pt_composition_edit edit{0, units(L"あ"), nullptr, 1};
+        pt_composition_result result{};
+        uint8_t bytes[3];
+        assert(pt_surface_apply_composition(f.s, &edit, bytes, 3, &result) == PT_OK);
+        assert(result.written == 3 && std::string_view(reinterpret_cast<char*>(bytes), 3) == "あ");
+        auto committed = f.draw();
+        assert(!(committed.text.flags & PT_TEXT_PREEDIT_ACTIVE) && (result.changed & PT_CHANGED_FRAME));
+        assert(Pixels(f.target, committed).data == image.data);
+    }
+
+    void preeditClipping()
+    {
+        OffscreenFixture f;
+        f.focus();
+        pt_changed_flags changed{};
+        assert(pt_surface_resize(f.s, 5, 2, 0, 0, &changed) == PT_OK);
+        auto next = preview(L"界界界界");
+        auto frame = f.show(&next);
+        int w = int(frame.state.cell_width_px);
+        auto hidden = extent(frame, &next, 0, 2);
+        assert(hidden.clipped && !hidden.right_px && !hidden.bottom_px);
+        auto partial = extent(frame, &next, 1, 3);
+        assert(partial.clipped && !partial.left_px && partial.right_px == w * 2);
+        auto last = extent(frame, &next, 3, 4);
+        assert(!last.clipped && last.left_px == w * 2 && last.right_px == w * 4);
+        auto caret = extent(frame, &next, 4, 4);
+        assert(caret.left_px == 4 * w && Pixels(f.target, frame).at(caret.left_px, 0) == white);
+        next.selection_start = 0;
+        next.active_end = PT_ACTIVE_START;
+        auto first = f.show(&next);
+        assert(extent(first, &next, 0, 0).left_px == 0 && extent(first, &next, 3, 4).clipped);
+        next.selection_start = 1;
+        next.selection_end = 3;
+        next.interim = 1;
+        next.active_end = PT_ACTIVE_NONE;
+        auto middle = f.show(&next);
+        auto block = extent(middle, &next, 1, 3);
+        assert(!block.clipped && !block.left_px && block.right_px == 4 * w);
+        Pixels pixels(f.target, middle);
+        assert(pixels.solid(4, 0, dark) && pixels.at(0, 0) == defaultSelection);
+
+        // At one column no wide owner can be shown, only the active caret.
+        assert(pt_surface_resize(f.s, 1, 2, 0, 0, &changed) == PT_OK);
+        next = preview(L"界界");
+        auto narrow = f.show(&next);
+        assert(extent(narrow, &next, 0, 2).clipped);
+        assert(extent(narrow, &next, 0, 0).clipped && !extent(narrow, &next, 0, 0).right_px);
+        assert(extent(narrow, &next, 2, 2).right_px > 0);
+        assert(write(f.s, "\x1b[?2027l") == PT_OK);
+        next = preview(L"a界\u0301");
+        next.selection_start = next.selection_end = 2;
+        auto inside = f.show(&next);
+        auto active = extent(inside, &next, 2, 2);
+        assert(active.right_px > active.left_px && Pixels(f.target, inside).at(active.left_px, 0) == white);
+    }
+
+    void heldPreedit()
+    {
+        OffscreenFixture f;
+        f.focus();
+        auto next = preview(L"語");
+        auto frame = f.show(&next);
+        Pixels original(f.target, frame);
+        assert(write(f.s, "\x1b[?2026h\x1b[3;5H") == PT_OK);
+        pt_viewport vp{original.width + 1, original.height, 1, 1};
+        assert(pt_surface_set_viewport(f.s, &vp, nullptr) == PT_OK);
+        auto suffix = preview(L"字");
+        pt_composition_edit edit{0, units(L"日"), &suffix, 1};
+        pt_composition_result result{};
+        uint8_t bytes[3];
+        assert(pt_surface_apply_composition(f.s, &edit, bytes, 3, &result) == PT_OK);
+        assert(result.written == 3 && std::string_view(reinterpret_cast<char*>(bytes), 3) == "日");
+        assert(result.changed == PT_CHANGED_STATE);
+        pt_text_extent box{};
+        assert(pt_text_measure(&frame.text, 0, result.preedit_revision, &suffix, 0, 1, &box) == PT_INVALID_STATE);
+        assert(!f.draw(PT_FRAME_HELD, PT_DRAW_FORCE).text.revision);
+        assert(Pixels(f.target, frame).data == original.data);
+        edit = {};
+        assert(pt_surface_apply_composition(f.s, &edit, nullptr, 0, &result) == PT_OK && !result.written);
+        assert(result.changed == PT_CHANGED_STATE && !f.draw(PT_FRAME_HELD).text.revision);
+        assert(Pixels(f.target, frame).data == original.data);
+        assert(write(f.s, "\x1b[?2026l") == PT_OK);
+        auto released = f.draw();
+        assert(!(released.text.flags & PT_TEXT_PREEDIT_ACTIVE) && released.text.column == 4 && released.text.row == 2);
+        assert(released.text.viewport.width_px == vp.width_px && released.text.preedit_revision == result.preedit_revision);
+        assert(Pixels(f.target, released).solid(0, 0, dark));
     }
 
     void explicitGrid()
@@ -1223,6 +1559,15 @@ void renderTests()
     kittyGeometry();
     kittyCheckpoints();
     composition();
+    narrowInterim();
+    clippedCheckpointCaret();
+    invalidTextScale();
+    preeditHighlightContrast();
+    preeditGeometry();
+    preeditLayers();
+    preeditClipping();
+    finalCommitRestoresImage();
+    heldPreedit();
     explicitGrid();
     unicode(PT_DRIVER_WARP);
     unicode(PT_DRIVER_AUTO);

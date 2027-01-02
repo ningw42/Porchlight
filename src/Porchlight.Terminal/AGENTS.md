@@ -12,6 +12,11 @@
 - Change host defaults without replaying VT, resetting the parser or replacing program color and cursor overrides.
 - Size the grid and draw cells from the same geometry. During synchronized output, commit layout changes without revealing a partial frame.
 
+## IME composition
+
+- Keep pre-edit out of the grid, replies and shared shaping cache. Accept a committed prefix and replacement together; only the prefix becomes keyboard bytes.
+- Paint and measure the same single row of whole cell owners against the drawn viewport. A hidden cursor can still anchor pre-edit.
+
 ## Pointer routing
 
 - Shift starts local selection or scroll even after `CSI >1s`. Latch ownership through the chord; report live modifiers and drag with the most recently pressed reported button still held. Silent cancellation cannot guarantee a balancing release after capture loss.
@@ -42,6 +47,7 @@
 - Ghostty 1.1.0 can leave stale tracking and format bits. Probe effective modes independently of the live encoder so routing never disturbs motion deduplication.
 - ConPTY decodes input as UTF-8. Only legacy byte reports are limited to cells 1..95 on each axis, including fractional edges. Suppress unsafe positions and extended buttons; release at the last safe cell.
 - Resolve Kitty → modifyOtherKeys 2 → allowed Win32 → legacy VT under the surface lock. Strip layout-consumed AltGr only for legacy VT and modifyOtherKeys 2. Keep Windows layout APIs outside the DLL.
+- Advance the reset epoch and signal `PT_CHANGED_INPUT_RESET` on both explicit reset and RIS. Ghostty 1.1.0’s `ghostty_terminal_reset` does not invoke the RIS callback.
 - Commit cursor focus and encode any live DECSET 1004 report together. Enabling the mode is not a focus edge.
 - Track the original press cell separately: Ghostty 1.1.0 can retain a gesture after pruning the anchor, and an autoscroll tick can move history without producing a selection.
 - Scroll offsets and limits count physical rows. Remove Ghostty’s byte cap when limiting by rows; pruning evicts complete history pages.
@@ -57,7 +63,7 @@
 
 - Measure outside the surface lock and recheck the layout generation before committing. Report primary-family substitution only, not per-glyph fallback.
 - Paint selection from row ranges, not shaping runs. Use the leading column for both halves of a wide owner; preserve contextual forms, selected-ink contrast, intrinsic emoji colors and cursor priority.
-- Shape immutable rows before taking the GPU lock. Share bounded font metrics and shaping caches across surfaces and device generations. Exclude terminal cell colors and GPU resources; shaped glyphs may retain the font’s own palette colors.
+- Shape immutable rows before taking the GPU lock. Share bounded font metrics and shaping caches across surfaces and device generations. Exclude terminal cell colors and GPU resources; shaped glyphs may retain the font’s own palette colors. Use `CachePolicy::Bypass` for pre-edit because cache keys retain text.
 - DirectWrite supplies cell metrics. Direct2D paints in physical pixels on a shared D3D11 device, into either an offscreen texture or a DXGI composition swap chain.
 - Automatic and strict WARP renderers are separate. Each target owns its buffers and stays on one device generation. Device loss invalidates the whole generation; other draw failures discard only that target’s buffers.
 - Lock target → render state → surface state. Release surface state between Ghostty’s begin-update and end-update so VT ingestion can continue. Take the GPU lock last.

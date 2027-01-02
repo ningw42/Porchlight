@@ -12,7 +12,7 @@ internal readonly record struct Viewport(uint WidthPx, uint HeightPx, float Scal
 internal enum ChangedFlags : uint
 {
     Frame = 1, Cursor = 2, GridSize = 4, Scrollbar = 8, Modes = 16,
-    Events = 32, ClipboardWrite = 64, CellSize = 128, State = 256, Stream = 512, Selection = 1024
+    Events = 32, ClipboardWrite = 64, CellSize = 128, State = 256, Stream = 512, Selection = 1024, InputReset = 2048
 }
 
 internal static unsafe partial class NativeMethods
@@ -126,6 +126,66 @@ internal static unsafe partial class NativeMethods
         public nuint TotalLength, ReadyLength;
     }
 
+    [Flags]
+    internal enum TextFlags : uint
+    {
+        HasPosition = 1, CursorVisible = 2, GraphemeClustering = 4, PendingWrap = 8, PreeditActive = 16
+    }
+
+    internal enum ClauseStyle : uint { Input, Converted, TargetConverted, TargetUnconverted, Error, Fixed }
+    internal enum ActiveEnd : byte { End, Start, None }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PreeditClause
+    {
+        public uint Start, End;
+        public ClauseStyle Style;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Preedit
+    {
+        public char* Text;
+        public PreeditClause* Clauses;
+        public uint Length, ClauseCount, SelectionStart, SelectionEnd;
+        public ActiveEnd ActiveEnd;
+        public byte Interim;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct CompositionEdit
+    {
+        public ulong ResetEpoch;
+        public char* Commit;
+        public Preedit* Next;
+        public uint CommitLength;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct CompositionResult
+    {
+        public nuint Written;
+        public ulong PreeditRevision;
+        public ChangedFlags Changed;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct TextBasis
+    {
+        public ulong ResetEpoch, Revision, PreeditRevision;
+        public Viewport Viewport;
+        public uint CellWidthPx, CellHeightPx, BarWidthPx;
+        public ushort Columns, Rows, Column, Row;
+        public TextFlags Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct TextExtent
+    {
+        public int LeftPx, TopPx, RightPx, BottomPx;
+        public uint Clipped;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct Frame
     {
@@ -134,11 +194,12 @@ internal static unsafe partial class NativeMethods
         public nint BindSwapChain;
         public FrameOutcome Outcome;
         public int GraphicsHR;
+        public TextBasis Text;
     }
 
     static NativeMethods()
     {
-        if (AbiVersion() != 7)
+        if (AbiVersion() != 8)
             throw new BadImageFormatException("Incompatible Porchlight.Terminal ABI.");
     }
 
@@ -238,6 +299,14 @@ internal static unsafe partial class NativeMethods
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_encode_key")]
     internal static partial Status EncodeKey(SurfaceHandle surface, KeyEvent* key, byte* buffer, nuint cap, out KeyResult result);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_surface_apply_composition")]
+    internal static partial Status ApplyComposition(SurfaceHandle surface, in CompositionEdit edit,
+        byte* buffer, nuint cap, out CompositionResult result);
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [LibraryImport(Library, EntryPoint = "pt_text_measure")]
+    internal static partial Status MeasureText(in TextBasis basis, ulong resetEpoch, ulong preeditRevision,
+        Preedit* preedit, uint start, uint end, out TextExtent extent);
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [LibraryImport(Library, EntryPoint = "pt_surface_encode_paste")]
     internal static partial Status EncodePaste(SurfaceHandle surface, byte* text, nuint len, byte confirmed, byte* buffer, nuint cap, out nuint length);

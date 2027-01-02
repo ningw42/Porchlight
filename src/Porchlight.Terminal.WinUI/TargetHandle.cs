@@ -17,7 +17,7 @@ internal sealed class TargetHandle : SafeHandleZeroOrMinusOneIsInvalid
     {
         var status = NativeMethods.Draw(this, surface, force ? DrawForce : 0, out var frame);
         bindSwapChain = frame.BindSwapChain;
-        return new(status, frame.Outcome, frame.State.Columns == 0 ? default : frame.State.ToState(), frame.GraphicsHR);
+        return new(status, frame.Outcome, frame.State.Columns == 0 ? default : frame.State.ToState(), frame.GraphicsHR, frame.Text);
     }
 
     protected override bool ReleaseHandle()

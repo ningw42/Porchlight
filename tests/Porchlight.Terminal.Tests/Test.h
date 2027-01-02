@@ -65,6 +65,17 @@ inline pt_surface* openSurface(const pt_config* config = nullptr, uint32_t sourc
     return surface;
 }
 
+inline const uint16_t* units(std::wstring_view text)
+{
+    return reinterpret_cast<const uint16_t*>(text.data());
+}
+
+inline pt_preedit preview(std::wstring_view text)
+{
+    auto length = uint32_t(text.size());
+    return {units(text), nullptr, length, 0, length, length};
+}
+
 inline pt_state stateOf(pt_surface* s)
 {
     pt_state state{};
