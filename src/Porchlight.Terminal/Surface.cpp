@@ -18,8 +18,6 @@ extern "C" {
 #include <vector>
 
 namespace {
-    constexpr uint32_t maxTargetDimension = 16384;
-
     struct Appearance {
         FontSpec font;
         GhosttyColorRgb palette[256];
@@ -334,7 +332,7 @@ struct pt_surface {
         faulted = true;
     }
 
-    auto keyEvent(KeyProtocol protocol) const
+    auto beginKeyEncode(KeyProtocol protocol) const
     {
         // Refresh legacy options and enable only the winning protocol. ConPTY
         // keeps 9001 set even when a program requests an enhanced VT protocol.
@@ -1120,8 +1118,7 @@ pt_status __cdecl pt_surface_resize(pt_surface* s, uint32_t cols, uint32_t rows,
 pt_status __cdecl pt_surface_set_viewport(pt_surface* s, const pt_viewport* vp, pt_layout_result* out)
 {
     if (out) *out = {};
-    if (!s || !vp || !vp->width_px || vp->width_px > maxTargetDimension || !vp->height_px || vp->height_px > maxTargetDimension ||
-        !(vp->scale_x > 0 && vp->scale_x <= 16 && vp->scale_y > 0 && vp->scale_y <= 16)) return PT_INVALID_ARG;
+    if (!s || !vp || !validViewport(*vp)) return PT_INVALID_ARG;
     return boundary([&] {
         auto flags = s->layout(vp, nullptr);
         if (out) out->changed = flags;
@@ -1356,7 +1353,9 @@ RenderSnapshot::RenderSnapshot(pt_surface* s, uint32_t kind, uint32_t flags, Fra
         images = captureFrame(render, s->terminal, geometry, lock, s->pixels);
     }
     // The live terminal may have advanced since begin_update. Use only the frozen cursor.
+    GhosttyRenderStateCursor cursor{sizeof cursor};
     check(ghostty_render_state_get(render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor));
+    cursorStyle = cursor.visual_style;
     if (cursor.visible) text.flags |= PT_TEXT_CURSOR_VISIBLE;
     if (cursor.viewport_has_value) {
         text.flags |= PT_TEXT_HAS_POSITION;
@@ -1463,7 +1462,7 @@ pt_status __cdecl pt_surface_encode_key(const pt_surface* s, const pt_key_event*
             (protocol == KeyProtocol::Legacy || protocol == KeyProtocol::ModifyOtherKeys))
             mods &= ~(GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL_SIDE | GHOSTTY_MODS_ALT_SIDE);
 
-        auto lifetime = s->keyEvent(protocol);
+        auto lifetime = s->beginKeyEncode(protocol);
         auto event = lifetime.get();
         check(ghostty_key_event_set_key(event, physical));
         check(ghostty_key_event_set_action(event, action));
@@ -1512,7 +1511,7 @@ pt_status __cdecl pt_surface_apply_composition(pt_surface* s, const pt_compositi
                 throw PT_BUFFER_TOO_SMALL;
             }
             // Text only: no physical key, modifiers, composing flag or Win32 record.
-            auto event = s->keyEvent(s->reader().keyProtocol(false));
+            auto event = s->beginKeyEncode(s->reader().keyProtocol(false));
             check(ghostty_key_event_set_key(event.get(), GHOSTTY_KEY_UNIDENTIFIED));
             check(ghostty_key_event_set_action(event.get(), GHOSTTY_KEY_ACTION_PRESS));
             check(ghostty_key_event_set_utf8(event.get(), {reinterpret_cast<const uint8_t*>(text.data()), text.size()}));

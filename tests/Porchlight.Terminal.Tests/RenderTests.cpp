@@ -1225,10 +1225,94 @@ namespace {
         return box;
     }
 
+    void narrowInterim()
+    {
+        OffscreenFixture f;
+        f.focus();
+        pt_changed_flags changed{};
+        assert(pt_surface_resize(f.s, 1, 2, 0, 0, &changed) == PT_OK);
+        for (auto text : {L"界a", L"a界b", L"a界"}) {
+            auto next = preview(text);
+            next.selection_start = text[0] == L'界' ? 0 : 1;
+            next.active_end = PT_ACTIVE_NONE;
+            next.interim = 1;
+            auto frame = f.show(&next);
+            Pixels pixels(f.target, frame);
+            auto range = extent(frame, &next, next.selection_start, next.selection_end);
+            assert(range.clipped && !range.left_px && !range.top_px);
+            if (text[next.length - 1] == L'界') {
+                // No selected owner fits. Don't substitute the unselected prefix.
+                assert(!range.right_px && !range.bottom_px && pixels.solid(0, 0, dark));
+                assert(!extent(frame, &next, 0, 1).right_px);
+            } else {
+                assert(range.right_px == int(pixels.cw) && range.bottom_px == int(pixels.ch));
+                assert(pixels.at(0, 0) == defaultSelection);
+                assert(!extent(frame, &next, next.length - 1, next.length).clipped);
+            }
+        }
+    }
+
+    void clippedCheckpointCaret()
+    {
+        Snapshot snapshot("abc", {16, 4});
+        for (uint32_t visible : {0u, 1u}) {
+            OffscreenFixture f(PT_CURSOR_BLOCK, PT_DRIVER_WARP, PT_SOURCE_SNAPSHOT);
+            auto state = stateOf(f.s);
+            auto left = 3 * state.cell_width_px;
+            pt_viewport vp{left + visible, 4 * state.cell_height_px, 1, 1};
+            assert(pt_surface_set_viewport(f.s, &vp, nullptr) == PT_OK);
+            assert(write(f.s, snapshot.bytes.substr(0, snapshot.ready)) == PT_OK);
+            auto frame = f.draw(PT_FRAME_DRAWN, PT_DRAW_INSPECT);
+            assert(frame.text.cols == 16 && frame.text.column == 3 && frame.text.bar_width_px > visible);
+            auto bar = extent(frame, nullptr, 0, 0);
+            assert(bar.clipped && !bar.top_px);
+            if (!visible) assert(!bar.left_px && !bar.right_px && !bar.bottom_px);
+            else assert(bar.left_px == int(left) && bar.right_px == int(vp.width_px) && bar.bottom_px == int(state.cell_height_px));
+        }
+    }
+
+    void invalidTextScale()
+    {
+        OffscreenFixture f;
+        auto basis = f.draw().text;
+        pt_text_extent box{};
+        for (float scale : {0.f, -1.f, 17.f, NAN}) {
+            for (bool horizontal : {false, true}) {
+                auto invalid = basis;
+                (horizontal ? invalid.viewport.scale_x : invalid.viewport.scale_y) = scale;
+                assert(pt_text_measure(&invalid, 0, 0, nullptr, 0, 0, &box) == PT_INVALID_STATE);
+            }
+        }
+    }
+
+    void preeditHighlightContrast()
+    {
+        OffscreenFixture f;
+        f.focus();
+        auto next = preview(L"  ");
+        next.selection_start = 0;
+        next.selection_end = 1;
+        next.active_end = PT_ACTIVE_NONE;
+        next.interim = 1;
+        pt_preedit_clause clause{1, 2, PT_CLAUSE_TARGET_CONVERTED};
+        next.clauses = &clause;
+        next.clause_count = 1;
+        applyDefaultsWithSelection(f.s, {13, 13, 13});
+        Pixels fallback(f.target, f.show(&next));
+        assert(fallback.solid(0, 0, 0xffcccccc) && fallback.at(fallback.cw, 0) == 0xffcccccc);
+        applyDefaultsWithSelection(f.s, {0x12, 0x34, 0x56});
+        Pixels custom(f.target, f.draw());
+        assert(custom.solid(0, 0, rgb) && custom.at(custom.cw, 0) == rgb);
+    }
+
     void preeditGeometry()
     {
         OffscreenFixture f;
         f.focus();
+        // Neither ClearType on green ink nor the green bar can contribute red.
+        constexpr uint32_t black = 0xff000000, green = 0xff00ff00;
+        pt_appearance appearance{.custom_colors = 1, .foreground = {0, 255, 0}, .cursor = {0, 255, 0}};
+        assert(pt_surface_set_appearance(f.s, &appearance, nullptr) == PT_OK);
         pt_text_extent box{};
         pt_text_basis missing{};
         assert(pt_text_measure(&missing, 0, 0, nullptr, 0, 0, &box) == PT_INVALID_STATE);
@@ -1269,11 +1353,12 @@ namespace {
             auto bar = extent(frame, &next, 12, 12);
             assert(bar.right_px == 16 * w && bar.left_px == 16 * w - int(b.bar_width_px));
             Pixels pixels(f.target, frame);
-            for (int y = h; y < 2 * h; ++y) assert(pixels.at(bar.left_px, y) == white);
-            assert(pixels.solid(first - 1, 1, dark) && !pixels.solid(first, 1, dark));
+            for (int y = h; y < 2 * h; ++y) assert(pixels.at(bar.left_px, y) == green);
+            assert(pixels.solid(first - 1, 1, black) && !pixels.solid(first, 1, black));
             for (uint32_t i = 0; i < 3; ++i) assert(pixels.cell(first + i, 1) == pixels.cell(i, 0));
             assert(pixels.cell(first + 2, 1) != pixels.cell(4, 0));
-            for (int x = first + 3; x < 16; ++x) assert(std::ranges::any_of(pixels.cell(x, 1), chromatic));
+            for (int x = first + 3; x < 16; ++x)
+                assert(std::ranges::any_of(pixels.cell(x, 1), [](auto pixel) { return (pixel & 0xff0000) != 0; }));
             assert(pt_text_measure(&b, 0, b.preedit_revision, &next, 10, 11, &box) == PT_INVALID_ARG);
             assert(pt_text_measure(&b, 0, b.preedit_revision - 1, &next, 0, 0, &box) == PT_INVALID_STATE);
             assert(pt_text_measure(&b, 1, b.preedit_revision, &next, 0, 0, &box) == PT_INVALID_STATE);
@@ -1474,6 +1559,10 @@ void renderTests()
     kittyGeometry();
     kittyCheckpoints();
     composition();
+    narrowInterim();
+    clippedCheckpointCaret();
+    invalidTextScale();
+    preeditHighlightContrast();
     preeditGeometry();
     preeditLayers();
     preeditClipping();

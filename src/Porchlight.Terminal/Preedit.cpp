@@ -3,16 +3,19 @@
 #include <algorithm>
 
 namespace {
-    void validateText(const uint16_t* text, uint32_t length)
+    void validateText(const uint16_t* text, uint32_t length, std::vector<uint32_t>* scalars = nullptr)
     {
         if ((!text && length) || length > INT_MAX) throw PT_INVALID_ARG;
+        if (scalars) scalars->reserve(length);
         for (uint32_t i = 0; i < length; ++i) {
-            auto c = text[i];
+            uint32_t c = text[i];
             if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || IS_LOW_SURROGATE(c)) throw PT_INVALID_ARG;
             if (IS_HIGH_SURROGATE(c)) {
                 ++i;
                 if (i == length || !IS_LOW_SURROGATE(text[i])) throw PT_INVALID_ARG;
+                c = 0x10000 + ((c - 0xd800) << 10) + (text[i] - 0xdc00);
             }
+            if (scalars) scalars->push_back(c);
         }
     }
 
@@ -38,7 +41,7 @@ std::string encodeCommitUtf8(const uint16_t* text, uint32_t length)
 Preedit::Preedit(const pt_preedit& input) : selectionStart(input.selection_start), selectionEnd(input.selection_end),
     caret(input.active_end == PT_ACTIVE_START ? selectionStart : selectionEnd), interim(input.interim != 0)
 {
-    validateText(input.text, input.length);
+    validateText(input.text, input.length, &scalars);
     validateRange(input, selectionStart, selectionEnd);
     if (input.active_end > PT_ACTIVE_NONE || input.interim > 1 ||
         (interim && (input.active_end != PT_ACTIVE_NONE || selectionStart == selectionEnd)) ||
@@ -49,12 +52,6 @@ Preedit::Preedit(const pt_preedit& input) : selectionStart(input.selection_start
         if (clause.start == clause.end || clause.style > PT_CLAUSE_FIXED ||
             (i && clause.start < clauses.back().end)) throw PT_INVALID_ARG;
         clauses.push_back(clause);
-    }
-    scalars.reserve(input.length);
-    for (uint32_t i = 0; i < input.length; ++i) {
-        uint32_t c = input.text[i];
-        if (IS_HIGH_SURROGATE(c)) c = 0x10000 + ((c - 0xd800) << 10) + (input.text[++i] - 0xdc00);
-        scalars.push_back(c);
     }
 }
 
@@ -89,10 +86,13 @@ PreeditLayout::PreeditLayout(const pt_text_basis& b, const Preedit& input) : bas
     } else {
         // Place the active owner (or the whole interim block when possible),
         // then fill to the left and right without cutting a wide cell.
-        auto focus = input.interim ? input.selectionStart : input.caret;
-        auto first = std::ranges::find_if(owners, [=](auto& owner) { return owner.end > focus; });
-        if (first != owners.end() && first->start < focus && first->cells.count > b.cols) {
-            // The caret is inside an owner that cannot fit even by itself.
+        auto first = std::ranges::find_if(owners, [&](const Owner& owner) {
+            if (!input.interim) return owner.end > input.caret;
+            return owner.end > input.selectionStart && owner.start < input.selectionEnd && owner.cells.count <= b.cols;
+        });
+        if ((input.interim && first == owners.end()) ||
+            (first != owners.end() && first->start < input.caret && first->cells.count > b.cols)) {
+            // No selected owner fits, or the caret is inside an unfittable owner.
             owners.clear();
             return;
         }
@@ -122,7 +122,7 @@ pt_text_extent PreeditLayout::measure(uint32_t start, uint32_t end) const
     const auto& b = basis;
     constexpr pt_text_extent invisible{.clipped = 1};
     if (!(b.flags & PT_TEXT_HAS_POSITION)) return invisible;
-    auto width = std::min(b.viewport.width_px, b.cols * b.cell_width_px);
+    auto gridWidth = b.cols * b.cell_width_px;
     auto top = b.row * b.cell_height_px;
     auto bottom = std::min(b.viewport.height_px, top + b.cell_height_px);
     if (top >= bottom) return invisible;
@@ -138,8 +138,9 @@ pt_text_extent PreeditLayout::measure(uint32_t start, uint32_t end) const
             auto next = std::ranges::find_if(owners, [=](auto& owner) { return owner.start >= start; });
             col = next == owners.end() ? owners.back().cells.first + owners.back().cells.count : next->cells.first;
         }
-        auto bar = std::clamp(b.bar_width_px, 1u, width);
-        left = std::min(col * b.cell_width_px, width - bar);
+        // Clamp to the encoded grid first. A narrower viewport clips the bar, never moves it.
+        auto bar = std::clamp(b.bar_width_px, 1u, gridWidth);
+        left = std::min(col * b.cell_width_px, gridWidth - bar);
         right = left + bar;
     } else {
         auto first = std::ranges::find_if(owners, [=](auto& owner) { return owner.end > start; });
@@ -148,10 +149,11 @@ pt_text_extent PreeditLayout::measure(uint32_t start, uint32_t end) const
         while (last + 1 != owners.end() && (last + 1)->start < end) ++last;
         left = first->cells.first * b.cell_width_px;
         right = (last->cells.first + last->cells.count) * b.cell_width_px;
-        clipped |= first->start > start || last->end < end || right > width;
-        if (left >= width) return invisible;
-        right = std::min(right, width);
+        clipped |= first->start > start || last->end < end;
     }
+    if (left >= b.viewport.width_px) return invisible;
+    clipped |= right > b.viewport.width_px;
+    right = std::min(right, b.viewport.width_px);
     return {int32_t(left), int32_t(top), int32_t(right), int32_t(bottom), clipped};
 }
 
@@ -162,7 +164,7 @@ pt_status __cdecl pt_text_measure(const pt_text_basis* b, uint64_t reset_epoch, 
     if (!b || !out) return PT_INVALID_ARG;
     if (!b->revision || b->reset_epoch != reset_epoch || b->preedit_revision != preedit_revision ||
         bool(b->flags & PT_TEXT_PREEDIT_ACTIVE) != bool(preedit) || !b->cols || !b->rows ||
-        !b->viewport.width_px || !b->viewport.height_px || !b->cell_width_px || !b->cell_height_px ||
+        !validViewport(b->viewport) || !b->cell_width_px || !b->cell_height_px ||
         b->cell_width_px > uint32_t(INT_MAX) / b->cols || b->cell_height_px > uint32_t(INT_MAX) / b->rows ||
         ((b->flags & PT_TEXT_HAS_POSITION) && b->row >= b->rows)) return PT_INVALID_STATE;
     return boundary([&] {

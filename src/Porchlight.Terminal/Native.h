@@ -12,6 +12,14 @@ struct Preedit;
 inline constexpr uint16_t knownModifiers = PT_SHIFT | PT_CTRL | PT_ALT | PT_SUPER | PT_CAPS_LOCK | PT_NUM_LOCK |
     PT_RIGHT_SHIFT | PT_RIGHT_CTRL | PT_RIGHT_ALT | PT_RIGHT_SUPER;
 
+inline constexpr uint32_t maxTargetDimension = 16384;
+
+inline bool validViewport(const pt_viewport& vp)
+{
+    return vp.width_px && vp.width_px <= maxTargetDimension && vp.height_px && vp.height_px <= maxTargetDimension &&
+        vp.scale_x > 0 && vp.scale_x <= 16 && vp.scale_y > 0 && vp.scale_y <= 16;
+}
+
 struct FrameStamp {
     uint64_t surfaceId{}, revision{};
     bool operator==(const FrameStamp&) const = default;
@@ -24,7 +32,7 @@ struct RenderSnapshot {
     ImageFrame images;
     FrameStamp stamp;
     pt_text_basis text{};
-    GhosttyRenderStateCursor cursor{sizeof cursor};
+    GhosttyCursorStyle cursorStyle{};
     std::shared_ptr<const Preedit> preedit;
     LinkTable links;
     LinkRange underline;

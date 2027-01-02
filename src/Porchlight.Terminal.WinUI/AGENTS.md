@@ -43,6 +43,6 @@
 
 ## WinUI composition
 
-- Reserve the scrollbar column before measurement. Open a lease only for an eligible frame. Update the bar and PresentedState from the successful draw, never a later emulator query.
+- Reserve the scrollbar column before measurement. Open a lease only for an eligible frame. Publish the scrollbar, `PresentedState` and `PresentedTextBasis` together from the drawn frame only after binding succeeds, never from a later emulator query.
 - Alternate two targets within each visible lease. Presenting to an already bound chain can reach the compositor before the XAML thumb. Bind the newly drawn chain in the same pass as the scrollbar update; the target owns the borrowed pointer.
 - Cancel the pending tick and detach the panel before releasing either target. Retry device loss once on a fresh lease, not a new stream.
