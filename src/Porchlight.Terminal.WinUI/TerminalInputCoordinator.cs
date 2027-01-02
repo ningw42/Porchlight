@@ -18,6 +18,7 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
 
     private sealed class Press
     {
+        internal bool CompositionOwned;
         internal KeyEvent? Deferred;
         // Another down can arrive without its character before KeyUp. Only an
         // accepted press supplies the release identity and Windows character.
@@ -50,7 +51,7 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             && probe.ShiftOnly.Text != probe.NoShift.Text ? shift : 0;
     }
 
-    internal bool KeyDown(KeyStroke stroke, bool canType)
+    internal bool KeyDown(KeyStroke stroke, bool canType, SurfaceController.ShortcutState shortcuts)
     {
         var probe = layout.Probe(stroke.Key, stroke.ScanCode, stroke.Extended);
         var key = probe.Resolve(stroke);
@@ -67,7 +68,14 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             releasedAlt = null;
             ClearPendingText(key.Id);
             pressed.Remove(key.Id);
-            if (passThrough) return false;
+            if (passThrough)
+            {
+                // Leave VK_PROCESSKEY to Windows, but remember its physical
+                // owner: a repeat can have the ordinary VK after conversion.
+                if (key.Key == ProcessKey && key.ScanCode != 0 && owner.HasCompositionClient)
+                    pressed[key.Id] = new() { CompositionOwned = true };
+                return false;
+            }
         }
 
         var code = PhysicalKeys.Map(key);
@@ -92,13 +100,23 @@ internal sealed class TerminalInputCoordinator(SurfaceController owner, IKeyboar
             // A synchronous host can pump another down before this one returns.
             claimedShortcuts.Add(key.Id);
             bool shift = (mods & Shift) != 0;
-            if (key.Key == VirtualKey.C ? owner.RequestCopy(generation, shift) : owner.RequestPaste(generation, shift))
+            if (key.Key == VirtualKey.C ? owner.RequestCopy(generation, shift, shortcuts.CopyVersion)
+                : owner.RequestPaste(generation, shift, shortcuts))
                 return true;
             claimedShortcuts.Remove(key.Id);
         }
 
         if (!canType) return false;
         press ??= pressed[key.Id] = new();
+
+        if (owner.IsComposing || press.CompositionOwned)
+        {
+            // Claim the physical sequence, not the resulting text. A release
+            // already owed for an earlier accepted press still uses that press.
+            press.CompositionOwned = true;
+            press.Deferred = null;
+            return true;
+        }
 
         var ev = new KeyEvent
         {

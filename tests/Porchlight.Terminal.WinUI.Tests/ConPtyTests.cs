@@ -84,6 +84,48 @@ public class ConPtyTests
     }
 
     [TestMethod]
+    public async Task CompositionProbeReceivesOnlyCommitsAndPassedKeysInDispatchOrder()
+    {
+        var ime = new ScriptedCompositionPlatform();
+        using var view = new SurfaceController(_ => { }, keyboardLayout: new FakeKeyboardLayout(), compositionPlatform: ime)
+            { HasFocus = true, IsWindowActive = true };
+        await using var session = view.Connect(TerminalStreamKind.Empty, (state, binding) =>
+            new LocalShellSession(state.GridSize, binding, ShellCommand.CompositionProbe, TerminalInputMode.Win32WhenRequested));
+        WaitForRow(view, session, "IME READY");
+        Assert.IsTrue(view.State.InputModes.HasFlag(TerminalInputModes.Win32Input));
+        var context = ime.Current;
+        context.Start();
+        context.Edit("にほん", (0, 3));
+        context.CompleteAsync();
+        KeyStroke enter = new(Windows.System.VirtualKey.Enter, 0x1c);
+        view.KeyDown(enter);
+        context.End();
+        context.Edit("日本");
+        view.KeyUp(enter);
+        context.CompleteAsync(); // the async grant after the successful flush
+        context.Start();
+        context.Edit("한ㄱ", (1, 2));
+        context.CompleteAsync();
+        context.End();
+        context.Edit(""); // cancel only the unsettled suffix
+        KeyStroke right = new(Windows.System.VirtualKey.Right, 0x4d, true);
+        view.KeyDown(right);
+        view.KeyUp(right);
+        context.Edit("字");
+        context.Result = new(0, -1);
+        view.KeyDown(right);
+        context.CompleteAsync();
+        view.CharacterReceived('字', 0);
+        Assert.AreEqual(TerminalPasteStatus.Sent, view.TryPaste("!").Status);
+        Assert.AreEqual(new LocalShellExit(LocalShellExitKind.Exited, 0), await session.Completion.WaitAsync(Limit));
+        Assert.AreEqual("IME DONE", view.ReadViewportRow(0));
+        // ConPTY translates the three physical records into two VT arrows.
+        int physical = "\x1b[39;77;0;1;256;1_".Length;
+        Assert.AreEqual(15L + 3 * physical, session.Telemetry.KeyboardBytes);
+        Assert.AreEqual(1L, session.Telemetry.PasteBytes);
+    }
+
+    [TestMethod]
     public async Task MouseReportsReachRawVtWithoutCorruptingTheLegacyBoundary()
     {
         using var view = MouseView();

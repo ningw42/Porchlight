@@ -2737,6 +2737,8 @@ static void compositionLifetime()
     for (int i = 0; i < 12000; ++i) flood += "\x1b[6n";
     pt_write_result replies{};
     assert(write(s, flood, &replies) == PT_FAULTED);
+    uint64_t faultEpoch{};
+    assert(pt_surface_get_reset_epoch(s, &faultEpoch) == PT_FAULTED && faultEpoch == edit.reset_epoch);
     assert(pt_surface_apply_composition(s, &edit, nullptr, 0, &result) == PT_FAULTED);
     pt_target_destroy(&target);
     pt_surface_destroy(&s);

@@ -10,6 +10,18 @@ internal sealed partial class SurfaceController
     private readonly HashSet<int> claimedShortcuts = [];
     private TerminalInputCoordinator? input;
     private long inputGeneration;
+    private ulong inputEpoch;
+
+    // RIS can complete under the native lock before the writer has returned
+    // to managed code. A late notification must not retire newer presses.
+    private void ObserveInputReset()
+    {
+        if (disposed || faulted) return;
+        var epoch = surface.ResetEpoch;
+        if (inputEpoch == epoch) return;
+        inputEpoch = epoch;
+        InvalidateScreen();
+    }
 
     internal static void RequireUIThread(int uiThread)
     {
@@ -31,6 +43,7 @@ internal sealed partial class SurfaceController
     {
         internal EventHandler<T>? Handler { get; private set; }
         internal long Version { get; private set; }
+        internal long? RegisteredVersion => Handler is null ? null : Version;
 
         internal void Add(EventHandler<T>? handler)
         {
@@ -38,6 +51,7 @@ internal sealed partial class SurfaceController
             if (Handler is not null || !handler.HasSingleTarget)
                 throw new InvalidOperationException("A terminal request must have a single handler.");
             Handler = handler;
+            Version++;
         }
 
         internal bool Remove(EventHandler<T>? handler)
@@ -107,8 +121,12 @@ internal sealed partial class SurfaceController
             disposition == NativeMethods.RequestDisposition.Clear ? null : text));
     }
 
-    internal bool RequestCopy(long generation, bool shift)
+    internal readonly record struct ShortcutState(long? CopyVersion, long? PasteVersion, bool PasteBlocked);
+
+    internal bool RequestCopy(long generation, bool shift, long? registration)
     {
+        if (registration is null) return false;
+        if (registration != clipboard.Version) return State.HasSelection;
         if (clipboard.Handler is not { } handler) return false;
         string text;
         ChangedFlags changed;
@@ -125,7 +143,12 @@ internal sealed partial class SurfaceController
             Changed(changed);
             return status != NativeMethods.Status.Ok;
         }
-        try { handler(requestSender, new(TerminalClipboardWriteOrigin.User, text)); }
+        try
+        {
+            InterruptComposition();
+            if (registration == clipboard.Version && generation == inputGeneration)
+                handler(requestSender, new(TerminalClipboardWriteOrigin.User, text));
+        }
         finally { Changed(changed); }
         return true;
     }
@@ -134,12 +157,26 @@ internal sealed partial class SurfaceController
     {
         // A worker can reset or retire the stream. Drop the entire generation
         // without touching the UI-owned coordinator or waiting for a UI tick.
+        ResetCompositionSnapshot();
         inputGeneration++;
         input = null;
     }
 
-    internal bool RequestPaste(long generation, bool shift)
-        => RequestPaste(generation, shift, TerminalPasteTrigger.Keyboard);
+    internal bool RequestPaste(long generation, bool shift, ShortcutState shortcuts)
+    {
+        if (shortcuts.PasteVersion is null) return false;
+        if (shortcuts.PasteVersion != paste.Version) return true;
+        if (paste.Handler is null) return false;
+        if (shortcuts.PasteBlocked)
+        {
+            InterruptComposition();
+            return true;
+        }
+        var original = composition;
+        if (!RequestPaste(generation, shift, TerminalPasteTrigger.Keyboard)) return false;
+        if (original == composition) InterruptComposition();
+        return true;
+    }
 
     private bool RequestPaste(long generation, bool shift, TerminalPasteTrigger trigger, PasteLifetime? staged = null)
     {
@@ -178,49 +215,51 @@ internal sealed partial class SurfaceController
         lock (gate) return pendingPaste?.Decision == decision && CanConfirm(pendingPaste);
     }
 
-    internal TerminalPasteResult ConfirmPaste(TerminalPasteConfirmation decision) => SendPaste(decision: decision);
+    internal TerminalPasteResult ConfirmPaste(TerminalPasteConfirmation decision)
+    {
+        try { return SendPaste(decision: decision); }
+        finally { DismissPaste(decision); } // A throwing flush also consumes consent.
+    }
 
     internal void DismissPaste(TerminalPasteConfirmation decision)
     {
         lock (gate) if (pendingPaste?.Decision == decision) pendingPaste = null;
     }
 
+    private bool PasteEligible(PasteLifetime? request, TerminalPasteConfirmation? decision)
+    {
+        if (decision is not null) return pendingPaste?.Decision == decision && CanConfirm(pendingPaste);
+        return CanSend(request?.Generation) && (request is not { } ticket ||
+            (ticket.Registration == paste.Version && ticket.ResetEpoch == surface.ResetEpoch));
+    }
+
     private TerminalPasteResult SendPaste(string? initialText = null, PasteLifetime? request = null,
         TerminalPasteConfirmation? decision = null)
     {
+        ulong epoch;
+        lock (gate)
+        {
+            if (!PasteEligible(request, decision)) return TerminalPasteResult.Ineligible;
+            epoch = surface.ResetEpoch;
+        }
+        if (!FlushComposition(interrupt: initialText != "")) return TerminalPasteResult.Ineligible;
         ITerminalByteSink target;
         byte[] encoded;
         ChangedFlags changed = 0;
         bool ready = false;
         lock (gate)
         {
-            byte[] text;
-            ulong epoch;
-            if (decision is not null)
-            {
-                if (pendingPaste?.Decision != decision) return TerminalPasteResult.Ineligible;
-                var rejected = pendingPaste;
-                pendingPaste = null;
-                if (!CanConfirm(rejected)) return TerminalPasteResult.Ineligible;
-                text = rejected.Text;
-                epoch = rejected.ResetEpoch;
-            }
-            else
-            {
-                if (!CanSend(request?.Generation)) return TerminalPasteResult.Ineligible;
-                epoch = surface.ResetEpoch;
-                if (request is { } ticket && (ticket.Registration != paste.Version || ticket.ResetEpoch != epoch))
-                    return TerminalPasteResult.Ineligible;
-                if (string.IsNullOrEmpty(initialText)) return TerminalPasteResult.Empty;
-                text = Encoding.UTF8.GetBytes(initialText);
-            }
+            if (!PasteEligible(request, decision) || surface.ResetEpoch != epoch)
+                return TerminalPasteResult.Ineligible;
+            if (initialText == "") return TerminalPasteResult.Empty;
+            var text = decision is null ? Encoding.UTF8.GetBytes(initialText!) : pendingPaste!.Text;
+            pendingPaste = null;
             target = sink!;
             var status = surface.EncodePaste(text, confirmed: decision is not null, out encoded);
             if (status != NativeMethods.Status.Faulted)
             {
                 // A worker can deliver RIS even between the encoder's sizing and final calls.
                 if (epoch != surface.ResetEpoch) return TerminalPasteResult.Ineligible;
-                pendingPaste = null;
                 if (status == NativeMethods.Status.Rejected)
                 {
                     pendingPaste = new(new(this), text, request?.Registration, epoch);
@@ -239,31 +278,47 @@ internal sealed partial class SurfaceController
         return TerminalPasteResult.Sent;
     }
 
-    private TerminalInputCoordinator? Keyboard(out bool canType)
+    private TerminalInputCoordinator? Keyboard(out bool canType, out bool pasteBlocked)
     {
         RequireUIThread(uiThread);
         long generation;
+        pasteBlocked = false;
         lock (gate)
         {
+            ObserveInputReset();
             canType = CanType;
+            if (!CanDispatchKeyboard) return null;
             if (!canType) return EffectiveFocus && (clipboard.Handler is not null || claimedShortcuts.Count > 0)
                 ? CurrentKeyboard() : null;
-            if (focus == Focus.Reported) return CurrentKeyboard();
+            if (focus == Focus.Reported && compositionPlatform is null) return CurrentKeyboard();
             generation = inputGeneration;
         }
         // FINISH can beat the UI dispatch. Publish layout and focus first,
         // but never carry this keystroke across a reentrant loss and regain.
-        ReconcileViewState();
-        lock (gate) return CanSend(generation) ? CurrentKeyboard() : null;
+        if (focus != Focus.Reported) ReconcileViewState();
+        pasteBlocked = !FlushComposition();
+        lock (gate)
+        {
+            ObserveInputReset();
+            return CanSend(generation) ? CurrentKeyboard() : null;
+        }
     }
 
     private TerminalInputCoordinator CurrentKeyboard() => input ??= new(this, keyboardLayout, inputGeneration, post, claimedShortcuts);
 
-    internal bool KeyDown(KeyStroke key) => Keyboard(out var canType)?.KeyDown(key, canType) ?? false;
-    internal bool KeyUp(KeyStroke key) => Keyboard(out _)?.KeyUp(key) ?? false;
+    internal bool KeyDown(KeyStroke key)
+    {
+        // A prefix delivery can replace even a handler with the same delegate.
+        var copyVersion = clipboard.RegisteredVersion;
+        var pasteVersion = paste.RegisteredVersion;
+        var keyboard = Keyboard(out var canType, out var pasteBlocked);
+        return keyboard?.KeyDown(key, canType, new(copyVersion, pasteVersion, pasteBlocked)) ?? false;
+    }
+
+    internal bool KeyUp(KeyStroke key) => Keyboard(out _, out _)?.KeyUp(key) ?? false;
     internal bool CharacterReceived(char character, byte scanCode, bool extended = false, ushort repeatCount = 1)
     {
-        var keyboard = Keyboard(out var canType);
+        var keyboard = Keyboard(out var canType, out _);
         return keyboard is not null && (canType || scanCode != 0)
             && keyboard.CharacterReceived(character, scanCode, extended, repeatCount);
     }
@@ -276,12 +331,13 @@ internal sealed partial class SurfaceController
         ChangedFlags changed = 0;
         lock (gate)
         {
+            ObserveInputReset();
             if (!CanSend(generation)) return default;
             target = sink!;
             try
             {
                 encoded = surface.EncodeKey(key, text, inputMode == TerminalInputMode.Win32WhenRequested, out outcome);
-                if (encoded.Length == 0) return (false, outcome);
+                if (encoded.Length == 0 || inputEpoch != surface.ResetEpoch) return (false, outcome);
                 if (outcome.HasFlag(KeyOutcome.ScrollToBottom))
                     changed = surface.ScrollTo(ulong.MaxValue);
             }

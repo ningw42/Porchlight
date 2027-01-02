@@ -108,6 +108,7 @@ internal sealed partial class SurfaceController
         if (!begin.Effects.HasFlag(PointerEffects.Capture))
         {
             using var copy = GuardPointerCopy(begin.Effects);
+            InterruptComposition();
             SetLinkCursor(false);
             Changed(begin.Changed);
             request?.Invoke();
@@ -124,6 +125,7 @@ internal sealed partial class SurfaceController
         bool adopted = false;
         try
         {
+            InterruptComposition();
             SetLinkCursor(false);
             Changed(begin.Changed);
             if (!OwnsPress() || !CanInteractWithScreen) return false;

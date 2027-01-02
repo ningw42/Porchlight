@@ -44,12 +44,17 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         }
     }
 
-    internal ulong ResetEpoch
+    internal ulong ResetEpoch => InputStamp.Epoch;
+
+    // The epoch remains readable for lifetime comparisons after a fault.
+    // Delivery must also inspect the fault bit before invoking a sink.
+    internal (ulong Epoch, bool Faulted) InputStamp
     {
         get
         {
-            Check(GetResetEpoch(this, out var epoch));
-            return epoch;
+            var status = GetResetEpoch(this, out var epoch);
+            if (status != Status.Faulted) Check(status);
+            return (epoch, status == Status.Faulted);
         }
     }
 
@@ -209,6 +214,39 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         for (int i = 0; i < burst.Length; i += packet.Length)
             packet.CopyTo(burst.AsSpan(i));
         target.SendUserInput(burst, TerminalUserInputKind.Pointer);
+    }
+
+    internal Status ApplyComposition(ulong epoch, NormalizedEdit edit, out byte[] bytes, out CompositionResult result)
+    {
+        var next = edit.Next;
+        fixed (char* commit = edit.Committed, text = next?.Text)
+        fixed (PreeditClause* clauses = next?.Clauses)
+        {
+            Preedit preview = next is null ? default : next.ToNative(text, clauses);
+            CompositionEdit input = new()
+            {
+                ResetEpoch = epoch, Commit = commit, CommitLength = (uint)(edit.Committed?.Length ?? 0),
+                Next = next is null ? null : &preview
+            };
+            bytes = [];
+            var status = NativeMethods.ApplyComposition(this, input, null, 0, out result);
+            if (status != Status.BufferTooSmall) return status;
+            bytes = new byte[checked((int)result.Written)];
+            fixed (byte* buffer = bytes)
+                return NativeMethods.ApplyComposition(this, input, buffer, (nuint)bytes.Length, out result);
+        }
+    }
+
+    internal static TextExtent? MeasureComposition(in TextBasis basis, ulong epoch, ulong revision,
+        PreeditSnapshot? next, int start, int end)
+    {
+        fixed (char* text = next?.Text)
+        fixed (PreeditClause* clauses = next?.Clauses)
+        {
+            Preedit preview = next is null ? default : next.ToNative(text, clauses);
+            return MeasureText(basis, epoch, revision, next is null ? null : &preview,
+                (uint)start, (uint)end, out var extent) == Status.Ok ? extent : null;
+        }
     }
 
     internal ChangedFlags ClearSelection()

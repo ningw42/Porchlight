@@ -72,6 +72,7 @@ internal sealed partial class SurfaceController
         // Revoke capture before detaching the panel can reenter the controller.
         if (CanReceiveInput) CancelScreenInteraction();
         previous?.Dispose();
+        if (previous is not null) NotifyCompositionLayout();
     }
 
     private void RequestFrame()
@@ -104,6 +105,7 @@ internal sealed partial class SurfaceController
                 recovering = false;
                 presented = result;
                 RefreshLink();
+                if (epoch == presentationEpoch) NotifyCompositionLayout();
                 if (epoch == presentationEpoch) FrameCommitted?.Invoke(this, EventArgs.Empty);
             }
         });
