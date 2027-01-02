@@ -14,7 +14,7 @@ internal sealed record TransitoryDocument(string Text, (int Start, int End)[] Ra
 
 internal sealed record PreeditSnapshot(string Text, CompositionSelection Selection, PreeditClause[] Clauses)
 {
-    internal unsafe Preedit Pin(char* text, PreeditClause* clauses) => new()
+    internal unsafe Preedit ToNative(char* text, PreeditClause* clauses) => new()
     {
         Text = text, Length = (uint)Text.Length, Clauses = clauses, ClauseCount = (uint)Clauses.Length,
         SelectionStart = (uint)Selection.Start, SelectionEnd = (uint)Selection.End,

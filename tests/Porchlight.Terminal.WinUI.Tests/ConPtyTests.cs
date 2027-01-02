@@ -86,9 +86,8 @@ public class ConPtyTests
     [TestMethod]
     public async Task CompositionProbeReceivesOnlyCommitsAndPassedKeysInDispatchOrder()
     {
-        var ui = new System.Collections.Concurrent.ConcurrentQueue<Action>();
         var ime = new ScriptedCompositionPlatform();
-        using var view = new SurfaceController(ui.Enqueue, keyboardLayout: new FakeKeyboardLayout(), compositionPlatform: ime)
+        using var view = new SurfaceController(_ => { }, keyboardLayout: new FakeKeyboardLayout(), compositionPlatform: ime)
             { HasFocus = true, IsWindowActive = true };
         await using var session = view.Connect(TerminalStreamKind.Empty, (state, binding) =>
             new LocalShellSession(state.GridSize, binding, ShellCommand.CompositionProbe, TerminalInputMode.Win32WhenRequested));

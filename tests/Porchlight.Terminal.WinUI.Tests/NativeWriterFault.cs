@@ -13,6 +13,15 @@ internal sealed class NativeWriterFault
         return NativeMethods.SetViewport(handle, in viewport, out result);
     }
 
+    // Stop at the native/managed handoff, before the binding observes InputReset.
+    internal void SplitReset()
+    {
+        Assert.IsNotNull(surface);
+        surface.Write("\x1b"u8, [], out _);
+        surface.Write("c"u8, [], out var changed);
+        Assert.IsTrue(changed.HasFlag(ChangedFlags.InputReset));
+    }
+
     // Overflow the native reply queue without publishing the managed writer fault.
     internal unsafe void OverflowReplies()
     {

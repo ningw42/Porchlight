@@ -6,7 +6,8 @@ namespace Porchlight.Terminal.WinUI.Tests;
 internal sealed class ScriptedCompositionPlatform : ICompositionPlatform
 {
     internal Context Current { get; private set; } = null!;
-    internal bool InSession { get; private set; }
+    private int sessionDepth;
+    internal bool InSession => sessionDepth != 0;
 
     internal bool Unavailable { get; set; }
     internal int Activations { get; private set; }
@@ -60,24 +61,25 @@ internal sealed class ScriptedCompositionPlatform : ICompositionPlatform
 
         private void Write()
         {
-            platform.InSession = true;
+            platform.sessionDepth++;
             try
             {
-                client.UpdateInSession(() => document, Delete);
+                client.UpdateInSession(() => document, DeletePrefix, () => Delete(Text.Length));
                 // OnEndEdit can arrive after the owner write, still in a write session.
                 Scheduled |= client.EndEdit(inWriteSession: true);
             }
-            finally { platform.InSession = false; }
+            finally { platform.sessionDepth--; }
         }
 
         internal Action? Deleting { get; set; }
-        private int Delete(int? count)
+        private int DeletePrefix(int count) => Delete(DeleteResult ?? count);
+
+        private int Delete(int actual)
         {
             Deleting?.Invoke();
             Deletes++;
             // Owner writes can also generate composition and edit notifications.
             Start();
-            int actual = count.HasValue ? DeleteResult ?? count.Value : Text.Length;
             Edit(Text[Math.Max(actual, 0)..]);
             End();
             return actual;

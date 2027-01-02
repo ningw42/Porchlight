@@ -43,6 +43,7 @@ internal sealed partial class SurfaceController
     {
         internal EventHandler<T>? Handler { get; private set; }
         internal long Version { get; private set; }
+        internal long? RegisteredVersion => Handler is null ? null : Version;
 
         internal void Add(EventHandler<T>? handler)
         {
@@ -120,11 +121,12 @@ internal sealed partial class SurfaceController
             disposition == NativeMethods.RequestDisposition.Clear ? null : text));
     }
 
-    internal readonly record struct ShortcutState(long CopyVersion, long PasteVersion, bool PasteBlocked);
+    internal readonly record struct ShortcutState(long? CopyVersion, long? PasteVersion, bool PasteBlocked);
 
-    internal bool RequestCopy(long generation, bool shift, long registration)
+    internal bool RequestCopy(long generation, bool shift, long? registration)
     {
-        if (registration != clipboard.Version) return true;
+        if (registration is null) return false;
+        if (registration != clipboard.Version) return State.HasSelection;
         if (clipboard.Handler is not { } handler) return false;
         string text;
         ChangedFlags changed;
@@ -155,17 +157,17 @@ internal sealed partial class SurfaceController
     {
         // A worker can reset or retire the stream. Drop the entire generation
         // without touching the UI-owned coordinator or waiting for a UI tick.
-        preedit = null;
-        preeditRevision = 0;
+        ResetCompositionSnapshot();
         inputGeneration++;
         input = null;
     }
 
     internal bool RequestPaste(long generation, bool shift, ShortcutState shortcuts)
     {
+        if (shortcuts.PasteVersion is null) return false;
         if (shortcuts.PasteVersion != paste.Version) return true;
         if (paste.Handler is null) return false;
-        if (shortcuts.PasteBlocked || composition is { Pending: true })
+        if (shortcuts.PasteBlocked)
         {
             InterruptComposition();
             return true;
@@ -240,19 +242,14 @@ internal sealed partial class SurfaceController
             if (!PasteEligible(request, decision)) return TerminalPasteResult.Ineligible;
             epoch = surface.ResetEpoch;
         }
-        var flush = FlushComposition();
-        if (flush == Flush.Composing && composition is { Pending: false })
-        {
-            if (decision is not null || initialText?.Length > 0) InterruptComposition();
-            if (composition is not { Pending: true } && (initialText == "" || !IsComposing)) flush = Flush.Idle;
-        }
+        if (!FlushComposition(interrupt: initialText != "")) return TerminalPasteResult.Ineligible;
         ITerminalByteSink target;
         byte[] encoded;
         ChangedFlags changed = 0;
         bool ready = false;
         lock (gate)
         {
-            if (flush != Flush.Idle || !PasteEligible(request, decision) || surface.ResetEpoch != epoch)
+            if (!PasteEligible(request, decision) || surface.ResetEpoch != epoch)
                 return TerminalPasteResult.Ineligible;
             if (initialText == "") return TerminalPasteResult.Empty;
             var text = decision is null ? Encoding.UTF8.GetBytes(initialText!) : pendingPaste!.Text;
@@ -281,16 +278,16 @@ internal sealed partial class SurfaceController
         return TerminalPasteResult.Sent;
     }
 
-    private TerminalInputCoordinator? Keyboard(out bool canType, out Flush flush)
+    private TerminalInputCoordinator? Keyboard(out bool canType, out bool pasteBlocked)
     {
         RequireUIThread(uiThread);
         long generation;
-        flush = Flush.Idle;
+        pasteBlocked = false;
         lock (gate)
         {
             ObserveInputReset();
             canType = CanType;
-            if (inCompositionSession || (draining && pendingDeliveries.Count != 0 && !IsComposing)) return null;
+            if (!CanDispatchKeyboard) return null;
             if (!canType) return EffectiveFocus && (clipboard.Handler is not null || claimedShortcuts.Count > 0)
                 ? CurrentKeyboard() : null;
             if (focus == Focus.Reported && compositionPlatform is null) return CurrentKeyboard();
@@ -299,7 +296,7 @@ internal sealed partial class SurfaceController
         // FINISH can beat the UI dispatch. Publish layout and focus first,
         // but never carry this keystroke across a reentrant loss and regain.
         if (focus != Focus.Reported) ReconcileViewState();
-        flush = FlushComposition();
+        pasteBlocked = !FlushComposition();
         lock (gate)
         {
             ObserveInputReset();
@@ -312,11 +309,10 @@ internal sealed partial class SurfaceController
     internal bool KeyDown(KeyStroke key)
     {
         // A prefix delivery can replace even a handler with the same delegate.
-        var copyVersion = clipboard.Version;
-        var pasteVersion = paste.Version;
-        var keyboard = Keyboard(out var canType, out var flush);
-        return keyboard?.KeyDown(key, canType, new(copyVersion, pasteVersion,
-            flush is Flush.Refused or Flush.Unresolved)) ?? false;
+        var copyVersion = clipboard.RegisteredVersion;
+        var pasteVersion = paste.RegisteredVersion;
+        var keyboard = Keyboard(out var canType, out var pasteBlocked);
+        return keyboard?.KeyDown(key, canType, new(copyVersion, pasteVersion, pasteBlocked)) ?? false;
     }
 
     internal bool KeyUp(KeyStroke key) => Keyboard(out _, out _)?.KeyUp(key) ?? false;

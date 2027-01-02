@@ -74,6 +74,7 @@ PT_API pt_status __cdecl pt_surface_create(const pt_config* config, pt_surface**
 PT_API void __cdecl pt_surface_destroy(pt_surface** surface);
 PT_API pt_status __cdecl pt_surface_get_state(const pt_surface* surface, pt_state* out);
 // Changes on explicit reset and in-band RIS, not on layout or alternate-screen changes.
+// PT_FAULTED also returns the epoch so input can check both under one surface lock.
 PT_API pt_status __cdecl pt_surface_get_reset_epoch(const pt_surface* surface, uint64_t* out);
 
 typedef uint32_t pt_changed_flags;

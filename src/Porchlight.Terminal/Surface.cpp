@@ -941,6 +941,7 @@ pt_status __cdecl pt_surface_get_reset_epoch(const pt_surface* s, uint64_t* out)
     return boundary([&] {
         std::lock_guard lock(s->mutex);
         *out = s->resetEpoch;
+        if (s->faulted) throw PT_FAULTED;
     });
 }
 
