@@ -155,14 +155,21 @@ public partial class TerminalInputTests
     {
         using var view = OpenTsfSpecimen(ImeSpecimen.Repeated("中文"), out var sink);
         var writer = new TextService();
-        var composition = writer.StartComposition("中文");
+        // The stale suffix must not be able to stand in for the next expected insert.
+        var composition = writer.StartComposition("中字");
         DispatchTsf();
         writer.CommitPrefix(composition, 1);
         DispatchTsf();
         Assert.AreEqual("A · 3/12 bytes · sends 1", sink.ImeStatus);
+        Assert.IsTrue(view.IsComposing);
         if (splitRis) sink.SplitRisAsync().GetAwaiter().GetResult();
         else sink.Binding.Reset();
+        Assert.IsFalse(view.HasCompositionClient);
+        // The old document is still accessible until the UI processes the reset.
+        writer.Write((_, cookie) => composition.EndComposition(cookie));
+        Assert.AreEqual("A · 3/12 bytes · sends 1", sink.ImeStatus);
         DispatchTsf();
+        Assert.IsTrue(view.HasCompositionClient);
         Assert.IsFalse(view.IsComposing);
         Assert.AreEqual("A · 3/12 bytes · sends 1", sink.ImeStatus);
         new TextService().Insert("文");
@@ -326,6 +333,14 @@ public partial class TerminalInputTests
 
     private const int NoLayout = unchecked((int)0x80040206); // TS_E_NOLAYOUT
 
+    private void AssertGreenCaret(Rectangle bar, int stride)
+    {
+        Assert.IsTrue(bar.Width > 0 && bar.Height > 0);
+        for (int y = bar.Top; y < bar.Bottom; y++)
+            for (int x = bar.Left; x < bar.Right; x++)
+                Assert.AreEqual(0xff00ff00u, display.Pixels[y * stride + x]);
+    }
+
     [STATestMethod]
     public void TsfRightEdgeRangeMatchesThePaintedOverlayAndCancellationRestoresTheRow()
     {
@@ -356,10 +371,8 @@ public partial class TerminalInputTests
         Assert.AreEqual(right, bounds.Right);
         Assert.AreEqual(4 * (int)view.State.CellSize.WidthPx, bounds.Width);
         var bar = writer.Extent(2, 2).Bounds;
-        Assert.IsTrue(bounds.Contains(bar) && bar.Width > 0 && bar.Right == right);
-        for (int y = bar.Top; y < bar.Bottom; y++)
-            for (int x = bar.Left; x < bar.Right; x++)
-                Assert.AreEqual(0xff00ff00u, display.Pixels[y * stride + x]);
+        Assert.IsTrue(bounds.Contains(bar) && bar.Right == right);
+        AssertGreenCaret(bar, stride);
         // The solid underlay makes the entire shifted rectangle observable.
         for (int i = 0; i < before.Length; i++)
             if ((before[i] != display.Pixels[i]) != bounds.Contains(i % stride, i / stride))
@@ -378,15 +391,22 @@ public partial class TerminalInputTests
     {
         var initial = Size with { WidthPx = (uint)from };
         var resized = initial with { WidthPx = (uint)to };
+        Sink StartRightEdge(SurfaceController target)
+        {
+            target.SetViewport(initial);
+            Assert.IsTrue(target.TrySetAppearance(new() { Background = new(0, 0, 0), Cursor = new(0, 255, 0) }));
+            var source = target.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+            source.Binding.Write(ImeSpecimen.RightEdge);
+            Pump();
+            display.Tick();
+            return source;
+        }
+
         uint[] control;
         TerminalState state;
         using (var baseline = new SurfaceController(ui.Enqueue, display) { HasFocus = true, IsWindowActive = true })
         {
-            baseline.SetViewport(initial);
-            var source = baseline.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
-            source.Binding.Write(ImeSpecimen.RightEdge);
-            Pump();
-            display.Tick();
+            StartRightEdge(baseline);
             baseline.SetViewport(resized);
             Pump();
             display.Tick();
@@ -398,11 +418,7 @@ public partial class TerminalInputTests
         var panel = initial;
         using var view = TsfView(placement: () => new(panel, 1,
             new(0, 0, (int)panel.WidthPx, (int)panel.HeightPx), r => r));
-        view.SetViewport(panel);
-        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
-        sink.Binding.Write(ImeSpecimen.RightEdge);
-        Pump();
-        display.Tick();
+        var sink = StartRightEdge(view);
         var writer = new TextService();
         const int cells = 6;
         var composition = writer.StartComposition(new string('a', cells));
@@ -421,11 +437,19 @@ public partial class TerminalInputTests
         // Away from the margin the collapsed end caret follows the text box.
         var caret = writer.Extent(cells, cells).Bounds;
         Assert.AreEqual(box.Right, caret.Left);
+        AssertGreenCaret(caret, to);
         var overlay = Rectangle.Union(box, caret);
-        Assert.IsFalse(control.AsSpan().SequenceEqual(display.Pixels));
+        // Only glyph ink adds red above the underline, not a black fill or a green cursor.
+        var inkArea = Rectangle.Inflate(box, 0, -height / 4);
+        bool hasInk = false;
         for (int i = 0; i < control.Length; i++)
-            if (control[i] != display.Pixels[i] && !overlay.Contains(i % to, i / to))
-                Assert.Fail($"Pixel {i} changed outside the measured text and caret");
+        {
+            if (control[i] == display.Pixels[i]) continue;
+            int x = i % to, y = i / to;
+            if (!overlay.Contains(x, y)) Assert.Fail($"Pixel {i} changed outside the measured text and caret");
+            if (inkArea.Contains(x, y) && (display.Pixels[i] & 0xff0000) != 0) hasInk = true;
+        }
+        Assert.IsTrue(hasInk, "No glyph ink inside the measured text range");
         writer.Cancel(composition);
         DispatchTsf();
         display.Tick();
