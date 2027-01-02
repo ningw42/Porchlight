@@ -14,6 +14,14 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
         .. "Plain text: example.org"u8];
 
     private bool osc52;
+    private ImeSpecimen? ime;
+    internal string? ImeStatus => ime?.Status;
+
+    internal void StartIme(ImeSpecimen sample)
+    {
+        ime = sample;
+        Binding.Write(sample.Prompt);
+    }
 
     internal void StartOsc52()
     {
@@ -40,6 +48,7 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
     public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Replies.Append(Encoding.ASCII.GetString(bytes));
     public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
     {
+        ime?.Receive(bytes, kind);
         switch (kind)
         {
             case TerminalUserInputKind.Keyboard:

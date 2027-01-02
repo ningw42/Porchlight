@@ -1,0 +1,5 @@
+PeekMessage
+DispatchMessage
+ITfClientId
+GUID_PROP_ATTRIBUTE
+GUID_PROP_LANGID

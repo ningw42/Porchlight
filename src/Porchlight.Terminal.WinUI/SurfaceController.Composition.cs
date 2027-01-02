@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using static Porchlight.Terminal.WinUI.NativeMethods;
 
 namespace Porchlight.Terminal.WinUI;
@@ -66,6 +65,15 @@ internal sealed partial class SurfaceController
             return true;
         }
 
+        internal void Unavailable()
+        {
+            if (!IsCurrent) return;
+            owner.unavailableGeneration = generation;
+            owner.RevokeComposition(this);
+            System.Diagnostics.Trace.TraceWarning("IME composition unavailable: context retired");
+            ScheduleDrain();
+        }
+
         internal bool Interrupted => interrupt;
 
         internal void Interrupt()
@@ -76,7 +84,7 @@ internal sealed partial class SurfaceController
             else owner.RevokeComposition(this);
         }
 
-        internal TextExtent? Measure(int start, int end) => owner.MeasureComposition(this, start, end);
+        internal TextExtent? Measure(int start, int end, Viewport? panel = null) => owner.MeasureComposition(this, start, end, panel);
         internal void ScheduleDrain() => owner.PostCompositionDrain();
     }
 
@@ -109,11 +117,12 @@ internal sealed partial class SurfaceController
             bool failed = edit?.Committed is { } prefix && deletePrefix(prefix.Length) != prefix.Length;
             if (failed || client.Interrupted) RevokeComposition(client);
         }
-        catch (COMException)
+        catch (Exception error)
         {
-            // An unreadable or partially erased context is not reusable.
-            // The adapter still posts the drain for any accepted prefix.
+            // Never reuse a possibly half-erased document, even if the error
+            // isn't an interop failure. The adapter still posts the drain.
             RevokeComposition(client);
+            if (!ICompositionPlatform.InteropFailure(error)) throw;
         }
         finally { editSessionDepth--; }
     }
@@ -128,6 +137,19 @@ internal sealed partial class SurfaceController
         if (!OwnsComposition(client)) return;
         composition = null;
         if (preedit is not null && !compositionFault) Stage(client.Epoch, default);
+    }
+
+    // A pointer press can publish focus for its click-through report before
+    // the input child is settled. Retry on GotFocus, never on each keystroke.
+    internal void ConfirmKeyboardFocus()
+    {
+        RequireUIThread(uiThread);
+        if (!HasFocus) HasFocus = true;
+        else if (unavailableGeneration is not null)
+        {
+            unavailableGeneration = null;
+            ReconcileComposition();
+        }
     }
 
     private void ReconcileComposition()
@@ -147,7 +169,11 @@ internal sealed partial class SurfaceController
         ICompositionLease? activated;
         int? failure = null;
         try { activated = compositionPlatform.Activate(client); }
-        catch (COMException error) { activated = null; failure = error.HResult; }
+        catch (Exception error) when (ICompositionPlatform.InteropFailure(error))
+        {
+            activated = null;
+            failure = error.HResult;
+        }
         // Activation may pump focus loss and install a different context.
         if (!client.IsCurrent) activated?.Dispose();
         else if (activated is not null) compositionLease = activated;
@@ -175,17 +201,17 @@ internal sealed partial class SurfaceController
 
     // Null means layout is pending. A known offscreen range instead has
     // a successful, clipped empty extent from the native layout.
-    private TextExtent? MeasureComposition(CompositionClient client, int start, int end)
+    private TextExtent? MeasureComposition(CompositionClient client, int start, int end, Viewport? panel)
     {
         lock (gate)
         {
             if (client.Pending || InCompositionSession || !OwnsComposition(client) || PresentedTextBasis is not { } basis ||
-                basis.Viewport != viewport) return null;
+                basis.Viewport != viewport || (panel is not null && panel != viewport)) return null;
             return SurfaceHandle.MeasureComposition(basis, client.Epoch, preeditRevision, preedit, start, end);
         }
     }
 
-    private void NotifyCompositionLayout()
+    internal void NotifyCompositionLayout()
     {
         if (!InCompositionSession && HasCompositionClient) compositionLease?.NotifyLayoutChanged();
     }
@@ -214,7 +240,7 @@ internal sealed partial class SurfaceController
     // keyboard events still route normally but cannot authorize a paste.
     private bool CanDispatchKeyboard => !InCompositionSession;
 
-    private bool FlushComposition(bool interrupt = false)
+    private bool FlushComposition(string site, bool interrupt = false)
     {
         if (compositionPlatform is null) return true;
         if (draining || InCompositionSession) return false;
@@ -225,13 +251,14 @@ internal sealed partial class SurfaceController
         {
             var result = lease.RequestSynchronousEdit();
             DrainComposition();
-            if (!client.IsCurrent) return false;
+            string status = $"site={site}, active=false, pending=true, {result}";
             if (!result.Granted)
             {
-                System.Diagnostics.Trace.TraceWarning(
-                    $"IME synchronous edit refused: request={result.RequestHResult:X8}, session={result.SessionHResult?.ToString("X8") ?? "unavailable"}");
+                System.Diagnostics.Trace.TraceWarning($"IME synchronous edit refused: {status}");
                 return false;
             }
+            System.Diagnostics.Trace.TraceInformation($"IME synchronous edit granted: {status}");
+            if (!client.IsCurrent) return false;
         }
         if (client.Pending) return false;
         if (!interrupt || !IsComposing) return true;
@@ -279,5 +306,7 @@ internal sealed partial class SurfaceController
         }
         if (record.Bytes.Length == 0) Changed(record.Changed);
         else Submit(record.Target, record.Bytes, TerminalUserInputKind.Keyboard, record.Changed);
+        // An empty document can resolve a pending query without drawing a frame.
+        if (record.Changed == 0) NotifyCompositionLayout();
     }
 }

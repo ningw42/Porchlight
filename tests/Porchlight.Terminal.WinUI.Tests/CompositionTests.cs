@@ -27,10 +27,13 @@ public partial class TerminalInputTests
         while (ui.TryDequeue(out var action)) action();
     }
 
-    public enum DeletionFailure { Throws, Failed, Short }
+    public enum DeletionFailure { Throws, InvalidArgument, AccessDenied, NotImplemented, Failed, Short }
 
     [TestMethod]
     [DataRow(DeletionFailure.Throws)]
+    [DataRow(DeletionFailure.InvalidArgument)]
+    [DataRow(DeletionFailure.AccessDenied)]
+    [DataRow(DeletionFailure.NotImplemented)]
     [DataRow(DeletionFailure.Failed)]
     [DataRow(DeletionFailure.Short)]
     public void CompositionDeletionFailureRevokesBeforeReturningButDeliversOnce(DeletionFailure failure)
@@ -40,6 +43,9 @@ public partial class TerminalInputTests
         old.Start();
         old.Edit("日本ご", (2, 3));
         if (failure == DeletionFailure.Throws) old.Deleting = () => throw new System.Runtime.InteropServices.COMException();
+        else if (failure == DeletionFailure.InvalidArgument) old.Deleting = () => throw new ArgumentException();
+        else if (failure == DeletionFailure.AccessDenied) old.Deleting = () => throw new UnauthorizedAccessException();
+        else if (failure == DeletionFailure.NotImplemented) old.Deleting = () => throw new NotImplementedException();
         else old.DeleteResult = failure == DeletionFailure.Short ? 1 : 0;
         old.CompleteAsync();
         old.Deleting = null;
@@ -352,6 +358,29 @@ public partial class TerminalInputTests
         view.HasFocus = false;
         view.HasFocus = true;
         Assert.IsTrue(ime.Current.IsCurrent);
+    }
+
+    [TestMethod]
+    public void CompositionMissingServiceDoesNotBlockTyping()
+    {
+        ime.Activating = () => throw new FileNotFoundException();
+        using var view = Compose(out var sink);
+        Assert.IsFalse(view.HasCompositionClient);
+        Assert.IsTrue(view.KeyDown(new(VirtualKey.Enter, 0x1c)));
+        Assert.AreEqual("\r", sink.Bytes);
+    }
+
+    [TestMethod]
+    public void CompositionRetriesAnUnsettledPointerBindingWhenGotFocusArrives()
+    {
+        ime.Unavailable = true;
+        using var view = Compose(out _);
+        Assert.IsFalse(view.HasCompositionClient);
+        ime.Unavailable = false;
+        view.ConfirmKeyboardFocus();
+        Assert.IsTrue(view.HasCompositionClient);
+        view.ConfirmKeyboardFocus();
+        Assert.AreEqual(2, ime.Activations);
     }
 
     [TestMethod]

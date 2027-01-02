@@ -242,7 +242,8 @@ internal sealed partial class SurfaceController
             if (!PasteEligible(request, decision)) return TerminalPasteResult.Ineligible;
             epoch = surface.ResetEpoch;
         }
-        if (!FlushComposition(interrupt: initialText != "")) return TerminalPasteResult.Ineligible;
+        if (!FlushComposition(decision is null ? nameof(TryPaste) : nameof(ConfirmPaste), interrupt: initialText != ""))
+            return TerminalPasteResult.Ineligible;
         ITerminalByteSink target;
         byte[] encoded;
         ChangedFlags changed = 0;
@@ -278,7 +279,7 @@ internal sealed partial class SurfaceController
         return TerminalPasteResult.Sent;
     }
 
-    private TerminalInputCoordinator? Keyboard(out bool canType, out bool pasteBlocked)
+    private TerminalInputCoordinator? Keyboard(string site, out bool canType, out bool pasteBlocked)
     {
         RequireUIThread(uiThread);
         long generation;
@@ -296,7 +297,7 @@ internal sealed partial class SurfaceController
         // FINISH can beat the UI dispatch. Publish layout and focus first,
         // but never carry this keystroke across a reentrant loss and regain.
         if (focus != Focus.Reported) ReconcileViewState();
-        pasteBlocked = !FlushComposition();
+        pasteBlocked = !FlushComposition(site);
         lock (gate)
         {
             ObserveInputReset();
@@ -311,14 +312,14 @@ internal sealed partial class SurfaceController
         // A prefix delivery can replace even a handler with the same delegate.
         var copyVersion = clipboard.RegisteredVersion;
         var pasteVersion = paste.RegisteredVersion;
-        var keyboard = Keyboard(out var canType, out var pasteBlocked);
+        var keyboard = Keyboard(nameof(KeyDown), out var canType, out var pasteBlocked);
         return keyboard?.KeyDown(key, canType, new(copyVersion, pasteVersion, pasteBlocked)) ?? false;
     }
 
-    internal bool KeyUp(KeyStroke key) => Keyboard(out _, out _)?.KeyUp(key) ?? false;
+    internal bool KeyUp(KeyStroke key) => Keyboard(nameof(KeyUp), out _, out _)?.KeyUp(key) ?? false;
     internal bool CharacterReceived(char character, byte scanCode, bool extended = false, ushort repeatCount = 1)
     {
-        var keyboard = Keyboard(out var canType, out _);
+        var keyboard = Keyboard(nameof(CharacterReceived), out var canType, out _);
         return keyboard is not null && (canType || scanCode != 0)
             && keyboard.CharacterReceived(character, scanCode, extended, repeatCount);
     }

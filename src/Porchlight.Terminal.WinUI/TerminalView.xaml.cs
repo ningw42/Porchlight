@@ -23,7 +23,8 @@ public sealed partial class TerminalView : UserControl, IDisposable
         InitializeComponent();
         var queue = DispatcherQueue;
         controller = new(action => queue.TryEnqueue(() => action()), new PanelPresentation(Panel, VerticalScrollBar),
-            pointerPlatform: new WinUIPointerPlatform(DrawingArea), requestSender: this);
+            pointerPlatform: new WinUIPointerPlatform(DrawingArea), requestSender: this,
+            compositionPlatform: new WinUITsfPlatform(BindTextServices));
         modifiersChanged = (_, _) => controller.PointerModifiersChanged();
         controller.FrameCommitted += (_, _) => FrameCommitted?.Invoke(this, EventArgs.Empty);
         controller.StateChanged += (_, _) => StateChanged?.Invoke(this, EventArgs.Empty);
@@ -88,14 +89,12 @@ public sealed partial class TerminalView : UserControl, IDisposable
             controller.IsWindowActive = false;
             controller.HasFocus = false;
         };
-        GotFocus += (_, _) => PublishFocusGain();
+        GotFocus += (_, _) =>
+        {
+            ObserveActivation();
+            controller.ConfirmKeyboardFocus();
+        };
         LostFocus += (_, _) => controller.HasFocus = false;
-    }
-
-    private void PublishFocusGain()
-    {
-        ObserveActivation();
-        controller.HasFocus = true;
     }
 
     private static bool IsMouseInput(PointerDeviceType type)
@@ -139,7 +138,11 @@ public sealed partial class TerminalView : UserControl, IDisposable
         {
             focused = Focus(FocusState.Pointer);
             // GotFocus may be queued. Publish the gain before the click-through report.
-            if (focused && !disposed && FocusState != FocusState.Unfocused) PublishFocusGain();
+            if (focused && !disposed && FocusState != FocusState.Unfocused)
+            {
+                ObserveActivation();
+                controller.HasFocus = true;
+            }
         }
         bool handled = controller.PointerPressed(sample, FocusForPress, () => DrawingArea.CapturePointer(pointer)
             ? controller.CaptureLease(sample.Id, () => DrawingArea.ReleasePointerCapture(pointer)) : null);
@@ -267,13 +270,18 @@ public sealed partial class TerminalView : UserControl, IDisposable
     private void SampleViewport()
     {
         if (disposed || awaitingLayout) return;
+        controller.SetViewport(PanelViewport());
+    }
+
+    private Viewport? PanelViewport()
+    {
         float x = Panel.CompositionScaleX, y = Panel.CompositionScaleY;
         double width = Math.Round(Panel.ActualWidth * x, MidpointRounding.AwayFromZero);
         double height = Math.Round(Panel.ActualHeight * y, MidpointRounding.AwayFromZero);
-        controller.SetViewport(Panel.IsLoaded && Visibility == Visibility.Visible && !IsHidden
+        return Panel.IsLoaded && Visibility == Visibility.Visible && !IsHidden
             && x is > 0 and <= 16 && y is > 0 and <= 16
             && width is > 0 and <= 16384 && height is > 0 and <= 16384
-            ? new((uint)width, (uint)height, x, y) : null);
+            ? new((uint)width, (uint)height, x, y) : null;
     }
 
     public bool IsInputEnabled
@@ -296,6 +304,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
             activationRoot = root;
             if (root is not null) root.Changed += RootChanged;
             ObserveModifiers(root?.Content);
+            ObserveTextPlacement(root);
         }
         if (root is not null && activation is null)
         {
@@ -307,7 +316,12 @@ public sealed partial class TerminalView : UserControl, IDisposable
         controller.IsWindowActive = root?.IsHostVisible == true && activation?.State == InputActivationState.Activated;
     }
 
-    private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => ObserveActivation();
+    private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        ObserveActivation();
+        if (sender == activationRoot) controller.NotifyCompositionLayout();
+    }
+
     private void ActivationChanged(InputActivationListener sender, InputActivationListenerActivationChangedEventArgs args)
         => ObserveActivation();
 
@@ -324,6 +338,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
     private void DetachActivation()
     {
         ObserveModifiers(null);
+        ObserveTextPlacement(null);
         if (activationRoot is not null) activationRoot.Changed -= RootChanged;
         if (activation is not null) activation.InputActivationChanged -= ActivationChanged;
         activation = null;
