@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using static Porchlight.Terminal.WinUI.NativeMethods;
 
 namespace Porchlight.Terminal.WinUI;
@@ -118,12 +117,12 @@ internal sealed partial class SurfaceController
             bool failed = edit?.Committed is { } prefix && deletePrefix(prefix.Length) != prefix.Length;
             if (failed || client.Interrupted) RevokeComposition(client);
         }
-        catch (Exception error) when (error is COMException or ArgumentException or InvalidCastException or InvalidOperationException)
+        catch (Exception error)
         {
-            // The CLR translates some HRESULTs (e.g. E_INVALIDARG) to managed
-            // exceptions. An unreadable or partially erased context is not reusable.
-            // The adapter still posts the drain for any accepted prefix.
+            // Never reuse a possibly half-erased document, even if the error
+            // isn't an interop failure. The adapter still posts the drain.
             RevokeComposition(client);
+            if (!ICompositionPlatform.InteropFailure(error)) throw;
         }
         finally { editSessionDepth--; }
     }
@@ -170,7 +169,11 @@ internal sealed partial class SurfaceController
         ICompositionLease? activated;
         int? failure = null;
         try { activated = compositionPlatform.Activate(client); }
-        catch (COMException error) { activated = null; failure = error.HResult; }
+        catch (Exception error) when (ICompositionPlatform.InteropFailure(error))
+        {
+            activated = null;
+            failure = error.HResult;
+        }
         // Activation may pump focus loss and install a different context.
         if (!client.IsCurrent) activated?.Dispose();
         else if (activated is not null) compositionLease = activated;
@@ -248,8 +251,7 @@ internal sealed partial class SurfaceController
         {
             var result = lease.RequestSynchronousEdit();
             DrainComposition();
-            string status = $"site={site}, active=false, pending=true, request={result.RequestHResult:X8}, " +
-                $"session={result.SessionHResult?.ToString("X8") ?? "unavailable"}";
+            string status = $"site={site}, active=false, pending=true, {result}";
             if (!result.Granted)
             {
                 System.Diagnostics.Trace.TraceWarning($"IME synchronous edit refused: {status}");

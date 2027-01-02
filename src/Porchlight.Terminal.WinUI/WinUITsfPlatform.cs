@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.TextServices;
@@ -17,10 +16,6 @@ internal sealed class WinUITsfPlatform(Func<TsfWindow?> bind) : ICompositionPlat
     internal static ITfThreadMgrEx ThreadManager() => Create<ITfThreadMgrEx>(PInvoke.CLSID_TF_ThreadMgr);
     internal static T Create<T>(Guid clsid) => (T)Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true)!)!;
 
-    // COM can project a failed HRESULT as a more specific CLR exception.
-    internal static bool InteropFailure(Exception error) =>
-        error is COMException or InvalidCastException or ArgumentException or InvalidOperationException;
-
     public ICompositionLease? Activate(CompositionClient client)
     {
         TsfDocument? lease = null;
@@ -30,7 +25,7 @@ internal sealed class WinUITsfPlatform(Func<TsfWindow?> bind) : ICompositionPlat
             lease = new(client, window);
             if (lease.Open(ThreadManager())) return lease;
         }
-        catch (Exception error) when (InteropFailure(error))
+        catch (Exception error) when (ICompositionPlatform.InteropFailure(error))
         {
             Trace.TraceWarning($"IME activation failed: status={error.HResult:X8}");
         }
@@ -43,8 +38,6 @@ internal sealed class WinUITsfPlatform(Func<TsfWindow?> bind) : ICompositionPlat
         }
         return null;
     }
-
-    public void Dispose() { }
 }
 
 // One COM identity per document. No callback looks up the current lease on the view.
@@ -67,7 +60,7 @@ internal sealed unsafe class TsfDocument(CompositionClient client, TsfWindow win
         {
             if (window.HasFocus()) return client.IsCurrent;
         }
-        catch (Exception error) when (WinUITsfPlatform.InteropFailure(error))
+        catch (Exception error) when (ICompositionPlatform.InteropFailure(error))
         {
             Trace.TraceWarning($"IME focus check failed: status={error.HResult:X8}");
         }
@@ -100,22 +93,22 @@ internal sealed unsafe class TsfDocument(CompositionClient client, TsfWindow win
         disposed = true;
         if (context is { } retired)
         {
-            if (pushed) Cleanup(() => ((ITfContextOwnerCompositionServices)retired).TerminateComposition(null!));
-            if (editCookie is uint edit) Cleanup(() => ((ITfSource)retired).UnadviseSink(edit));
-            if (ownerCookie is uint owner) Cleanup(() => ((ITfSource)retired).UnadviseSink(owner));
-            if (pushed) Cleanup(() => document!.Pop(PInvoke.TF_POPF_ALL));
+            if (pushed) TryCall(() => ((ITfContextOwnerCompositionServices)retired).TerminateComposition(null!));
+            if (editCookie is uint edit) TryCall(() => ((ITfSource)retired).UnadviseSink(edit));
+            if (ownerCookie is uint owner) TryCall(() => ((ITfSource)retired).UnadviseSink(owner));
+            if (pushed) TryCall(() => document!.Pop(PInvoke.TF_POPF_ALL));
         }
         // Break the CreateContext callback cycle, even if TSF retained a sink.
         context = null;
         document = null;
-        if (manager is not null) Cleanup(manager.Deactivate);
+        if (manager is not null) TryCall(manager.Deactivate);
         manager = null;
     }
 
-    private static void Cleanup(Action action)
+    private static void TryCall(Action action)
     {
         try { action(); }
-        catch (Exception error) when (WinUITsfPlatform.InteropFailure(error))
+        catch (Exception error) when (ICompositionPlatform.InteropFailure(error))
         {
             Trace.TraceWarning($"IME notification or cleanup failed: status={error.HResult:X8}");
         }
@@ -143,13 +136,28 @@ internal sealed unsafe class TsfDocument(CompositionClient client, TsfWindow win
         try
         {
             sender.InWriteSession(id, out var writing);
-            if (client.EndEdit(writing)) QueueUpdate();
+            if (!writing && !client.Pending && ChangesDocument(record) && client.EndEdit()) QueueUpdate();
         }
-        catch (Exception error) when (WinUITsfPlatform.InteropFailure(error))
+        catch (Exception error) when (ICompositionPlatform.InteropFailure(error))
         {
             Trace.TraceWarning($"IME edit notification failed: status={error.HResult:X8}");
             client.Unavailable();
         }
+    }
+
+    // Only invalidate offsets for the selection, text and properties read by
+    // TsfEdit. An unrelated property update must not invalidate a held frame.
+    private static bool ChangesDocument(ITfEditRecord record)
+    {
+        record.GetSelectionStatus(out var changed);
+        if (changed) return true;
+        Guid composing = PInvoke.GUID_PROP_COMPOSING, attribute = PInvoke.GUID_PROP_ATTRIBUTE;
+        Guid** properties = stackalloc Guid*[2] { &composing, &attribute };
+        record.GetTextAndPropertyUpdates(GET_TEXT_AND_PROPERTY_UPDATES_FLAGS.TF_GTP_INCL_TEXT,
+            properties, 2, out var updates);
+        if (updates is null) return false;
+        updates.Next(1, new ITfRange[1], out uint fetched);
+        return fetched != 0;
     }
 
     private void QueueUpdate()
@@ -160,7 +168,7 @@ internal sealed unsafe class TsfDocument(CompositionClient client, TsfWindow win
         if (!result.Granted)
         {
             queued = false;
-            Trace.TraceWarning($"IME async edit failed: request={result.RequestHResult:X8}, session={result.SessionHResult?.ToString("X8") ?? "unavailable"}");
+            Trace.TraceWarning($"IME async edit failed: {result}");
             client.Unavailable();
         }
     }
@@ -205,7 +213,7 @@ internal sealed unsafe class TsfDocument(CompositionClient client, TsfWindow win
 
     public void NotifyLayoutChanged()
     {
-        if (!disposed && client.IsCurrent && context is ITfContextOwnerServices services) Cleanup(services.OnLayoutChange);
+        if (!disposed && client.IsCurrent && context is ITfContextOwnerServices services) TryCall(services.OnLayoutChange);
     }
 
     public HRESULT GetStatus(TS_STATUS* status)

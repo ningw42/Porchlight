@@ -33,6 +33,18 @@ public partial class TerminalInputTests
             end.SetText(cookie, 0, text, text.Length);
         });
 
+        internal ITfComposition StartComposition(string text)
+        {
+            ITfComposition composition = null!;
+            Write((context, cookie) =>
+            {
+                context.GetStart(cookie, out var range);
+                range.SetText(cookie, 0, text, text.Length);
+                ((ITfContextComposition)context).StartComposition(cookie, range, this, out composition);
+            });
+            return composition;
+        }
+
         internal void Write(Action<ITfContext, uint> edit) => Request(TF_ES_READWRITE, edit);
 
         private void Request(TF_CONTEXT_EDIT_CONTEXT_FLAGS access, Action<ITfContext, uint> edit)
@@ -99,13 +111,7 @@ public partial class TerminalInputTests
     {
         using var view = OpenTsf(out var sink);
         var writer = new TextService();
-        ITfComposition composition = null!;
-        writer.Write((context, cookie) =>
-        {
-            context.GetStart(cookie, out var range);
-            range.SetText(cookie, 0, "日本", 2);
-            ((ITfContextComposition)context).StartComposition(cookie, range, writer, out composition);
-        });
+        var composition = writer.StartComposition("日本");
         DispatchTsf();
         Assert.IsTrue(view.IsComposing);
         Assert.IsEmpty(sink.Input);
@@ -147,13 +153,7 @@ public partial class TerminalInputTests
         bool focused = true;
         using var view = OpenTsf(out var sink, () => focused);
         var writer = new TextService();
-        ITfComposition composition = null!;
-        writer.Write((context, cookie) =>
-        {
-            context.GetStart(cookie, out var range);
-            range.SetText(cookie, 0, "日", 1);
-            ((ITfContextComposition)context).StartComposition(cookie, range, writer, out composition);
-        });
+        var composition = writer.StartComposition("日");
         DispatchTsf();
         Assert.IsTrue(view.IsComposing);
         focused = false;
@@ -255,6 +255,64 @@ public partial class TerminalInputTests
     }
 
     [STATestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TsfUnrelatedWritesLeaveThePresentedInterimRangeAvailable(bool changeLanguage)
+    {
+        using var view = TsfView(placement: () => new(Size, 1, new(0, 0, 320, 200), r => r));
+        view.SetViewport(Size);
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        Pump();
+        var writer = new TextService();
+        writer.Write((context, cookie) =>
+        {
+            context.GetStart(cookie, out var range);
+            range.SetText(cookie, 0, "한", 1);
+            context.SetSelection(cookie, 1, [new() { range = range,
+                style = new() { ase = TfActiveSelEnd.TF_AE_NONE, fInterimChar = true } }]);
+        });
+        DispatchTsf();
+        display.Tick();
+        var before = writer.Extent(0, 1);
+        sink.Binding.Write("\x1b[?2026h"u8);
+        writer.Write((context, cookie) =>
+        {
+            if (!changeLanguage) return;
+            ((ITfContextOwnerServices)context).CreateRange(0, 1, out var range);
+            context.GetProperty(TestNative.GUID_PROP_LANGID, out var language);
+            language.SetValue(cookie, range, 0x0412);
+        });
+        Assert.AreEqual(before, writer.Extent(0, 1));
+        DispatchTsf();
+        Assert.AreEqual(before, writer.Extent(0, 1));
+        Assert.IsEmpty(sink.Input);
+    }
+
+    private const int NoLayout = unchecked((int)0x80040206); // TS_E_NOLAYOUT
+
+    [STATestMethod]
+    public void TsfScaleOnlyChangeRequiresMatchingPresentationWithoutAnyDipResize()
+    {
+        var panel = Size;
+        using var view = TsfView(placement: () => new(panel, panel.ScaleX,
+            new(0, 0, (int)panel.WidthPx, (int)panel.HeightPx), r => new(r.X + 8, r.Y + 12, r.Width, r.Height)));
+        view.SetViewport(panel);
+        view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        Pump();
+        display.Tick();
+        var writer = new TextService();
+        Assert.AreEqual(new Point(8, 12), writer.Extent().Bounds.Location);
+        panel = new(640, 400, 2, 2);
+        view.NotifyCompositionLayout();
+        Assert.AreEqual(NoLayout, Assert.ThrowsExactly<COMException>(() => writer.Extent()).HResult);
+        view.SetViewport(panel);
+        Pump();
+        Assert.AreEqual(NoLayout, Assert.ThrowsExactly<COMException>(() => writer.Extent()).HResult);
+        display.Tick();
+        Assert.AreEqual(new Point(16, 24), writer.Extent().Bounds.Location);
+    }
+
+    [STATestMethod]
     public void TsfCaretTracksSignedMovesButRequiresThePresentedViewportAndObservedDocument()
     {
         var viewport = new Viewport(320, 200, 2, 2);
@@ -265,7 +323,6 @@ public partial class TerminalInputTests
         var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
         Pump();
         var writer = new TextService();
-        const int NoLayout = unchecked((int)0x80040206); // TS_E_NOLAYOUT
         void Pending() => Assert.AreEqual(NoLayout,
             Assert.ThrowsExactly<COMException>(() => writer.Extent()).HResult);
         Pending();
@@ -282,13 +339,7 @@ public partial class TerminalInputTests
         client = Rectangle.Empty;
         Assert.AreEqual((Rectangle.Empty, true), writer.Extent());
         client = new(-500, -100, 600, 500);
-        ITfComposition composition = null!;
-        writer.Write((context, cookie) =>
-        {
-            context.GetStart(cookie, out var range);
-            range.SetText(cookie, 0, "日本", 2);
-            ((ITfContextComposition)context).StartComposition(cookie, range, writer, out composition);
-        });
+        var composition = writer.StartComposition("日本");
         Pending();
         DispatchTsf();
         Pending();
@@ -331,16 +382,14 @@ public partial class TerminalInputTests
     [TestMethod]
     public void ImeReceiverDistinguishesAnEarlyArrowFromLostOrDuplicateInput()
     {
-        using var view = new SurfaceController(ui.Enqueue);
-        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Vt));
-        sink.StartIme(ImeSpecimen.Korean());
-        sink.SendUserInput("하"u8, TerminalUserInputKind.Keyboard);
-        sink.SendUserInput("\x1b[C"u8, TerminalUserInputKind.Keyboard);
-        Assert.AreEqual("B · 6/9 bytes · sends 2 · early arrow", sink.ImeStatus);
-        sink.SendUserInput("난"u8, TerminalUserInputKind.Keyboard);
-        Assert.AreEqual("B · 9/9 bytes · sends 3 · early arrow", sink.ImeStatus);
-        sink.SendUserInput("\x1b[C"u8, TerminalUserInputKind.Keyboard);
-        Assert.AreEqual("B · mismatch · sends 4", sink.ImeStatus);
+        var sink = ImeSpecimen.Korean();
+        sink.Receive("하"u8, TerminalUserInputKind.Keyboard);
+        sink.Receive("\x1b[C"u8, TerminalUserInputKind.Keyboard);
+        Assert.AreEqual("B · 6/9 bytes · sends 2 · early arrow", sink.Status);
+        sink.Receive("난"u8, TerminalUserInputKind.Keyboard);
+        Assert.AreEqual("B · 9/9 bytes · sends 3 · early arrow", sink.Status);
+        sink.Receive("\x1b[C"u8, TerminalUserInputKind.Keyboard);
+        Assert.AreEqual("B · mismatch · sends 4", sink.Status);
     }
 
     [STATestMethod]

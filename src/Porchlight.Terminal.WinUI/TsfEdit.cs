@@ -100,7 +100,7 @@ internal sealed class TsfEdit(ITfContext context, uint cookie)
                 _ => ClauseStyle.Input
             };
         }
-        catch (Exception error) when (WinUITsfPlatform.InteropFailure(error))
+        catch (Exception error) when (ICompositionPlatform.InteropFailure(error))
         {
             // An unknown optional display attribute must not discard the text.
             return ClauseStyle.Input;
@@ -116,6 +116,6 @@ internal sealed class TsfEdit(ITfContext context, uint cookie)
 
     internal void Erase()
     {
-        if (Length is > 0 and var count) DeletePrefix(count);
+        if (Length is > 0 and var count) Range(count).SetText(cookie, 0, "", 0);
     }
 }

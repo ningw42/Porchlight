@@ -338,6 +338,7 @@ public sealed partial class MainWindow : Window
         view.IsHidden = false;
         CopyStatus.Text = "";
         ToggleHidden.Content = "Hide terminal";
+        ToggleCover.Content = view.IsInputEnabled ? "Cover" : "Uncover";
         Host.Children.Add(view);
         Refresh();
     }

@@ -19,7 +19,6 @@ internal sealed class ScriptedCompositionPlatform : ICompositionPlatform
         Activating?.Invoke();
         return Unavailable ? null : context;
     }
-    public void Dispose() { }
 
     internal sealed class Context(ScriptedCompositionPlatform platform, CompositionClient client) : ICompositionLease
     {

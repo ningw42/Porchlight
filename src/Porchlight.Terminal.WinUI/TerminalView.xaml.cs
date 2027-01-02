@@ -316,7 +316,12 @@ public sealed partial class TerminalView : UserControl, IDisposable
         controller.IsWindowActive = root?.IsHostVisible == true && activation?.State == InputActivationState.Activated;
     }
 
-    private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => ObserveActivation();
+    private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        ObserveActivation();
+        if (sender == activationRoot) controller.NotifyCompositionLayout();
+    }
+
     private void ActivationChanged(InputActivationListener sender, InputActivationListenerActivationChangedEventArgs args)
         => ObserveActivation();
 

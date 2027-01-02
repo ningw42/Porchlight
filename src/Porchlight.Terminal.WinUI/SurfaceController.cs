@@ -602,7 +602,6 @@ internal sealed partial class SurfaceController : IDisposable
         finally
         {
             Detach();
-            compositionPlatform?.Dispose();
             if (presentation is not null) presentation.ScrollRequested -= OnScrollRequested;
             ReleasePresentation();
             surface.Dispose();

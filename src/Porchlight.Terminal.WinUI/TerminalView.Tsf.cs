@@ -12,7 +12,9 @@ namespace Porchlight.Terminal.WinUI;
 public sealed partial class TerminalView
 {
     private AppWindow? textWindow;
-    private (Size Root, double Scale, Rect Panel)? arranged;
+    // LayoutUpdated reports DIP arrangement, not rasterization. RootChanged
+    // can change the scale without another layout pass at the same DIP size.
+    private (Size Root, Rect Panel)? arranged;
 
     private TsfWindow? BindTextServices()
     {
@@ -43,8 +45,8 @@ public sealed partial class TerminalView
         return new(viewport, scale, new(origin.X, origin.Y, client.Width, client.Height), transform.TransformBounds);
     }
 
-    private (Size, double, Rect) Placement(XamlRoot root, GeneralTransform transform) => (root.Size,
-        root.RasterizationScale, transform.TransformBounds(new(0, 0, Panel.ActualWidth, Panel.ActualHeight)));
+    private (Size, Rect) Placement(XamlRoot root, GeneralTransform transform) =>
+        (root.Size, transform.TransformBounds(new(0, 0, Panel.ActualWidth, Panel.ActualHeight)));
 
     private void ObserveTextPlacement(XamlRoot? root)
     {
