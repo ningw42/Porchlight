@@ -13,7 +13,9 @@ internal sealed partial class SurfaceController
     private int presentationEpoch;
 
     internal event EventHandler? FrameCommitted;
-    internal TerminalState? PresentedState { get; private set; }
+    private PresentationResult? presented;
+    internal TerminalState? PresentedState => presented?.State;
+    internal TextBasis? PresentedTextBasis => presented?.Text;
 
     private bool Eligible => !disposed && !faulted && !IsHidden && viewport is not null && !priming
         && State is { IsMeasured: true, Phase: TerminalPhase.Live or TerminalPhase.Ended, RenderHold: false } state
@@ -64,7 +66,7 @@ internal sealed partial class SurfaceController
         CancelFrame();
         var previous = lease;
         lease = null;
-        PresentedState = null;
+        presented = null;
         if (previous is not null) ProcessPointer(new() { Action = PointerAction.DiscardFrame });
         // Losing the target can invalidate an otherwise interactive view.
         // Revoke capture before detaching the panel can reenter the controller.
@@ -100,7 +102,7 @@ internal sealed partial class SurfaceController
             else if (result.Outcome == FrameOutcome.Drawn)
             {
                 recovering = false;
-                PresentedState = result.State;
+                presented = result;
                 RefreshLink();
                 if (epoch == presentationEpoch) FrameCommitted?.Invoke(this, EventArgs.Empty);
             }

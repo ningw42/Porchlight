@@ -22,8 +22,15 @@ namespace text {
     }
 
     ShapeCache::Result ShapeCache::get(const CellGeometry& g, std::span<const Cluster> segment,
-        PresentationRequest mode, Shaper& shaper)
+        PresentationRequest mode, Shaper& shaper, CachePolicy policy)
     {
+        auto shape = [&](const SegmentText& input) {
+            auto result = std::make_shared<std::vector<Shaped>>(shaper.shape(segment, input, mode));
+            for (auto& owner : *result) owner.prepare(g.fonts->factory.Get());
+            return result;
+        };
+        if (policy == CachePolicy::Bypass) return shape(SegmentText(segment));
+
         Key key{g.fonts->identity, g.width, g.height,
             segment.front().bold, segment.front().italic, mode, SegmentText(segment)};
         auto cache = g.fonts->cache.lock();
@@ -46,8 +53,7 @@ namespace text {
             if (auto hit = cache->find(key)) return hit;
         }
 
-        auto result = std::make_shared<std::vector<Shaped>>(shaper.shape(segment, key.input, mode));
-        for (auto& owner : *result) owner.prepare(g.fonts->factory.Get());
+        auto result = shape(key.input);
         return admit ? cache->publish(std::move(key), result) : result;
     }
 

@@ -7,6 +7,7 @@
 #include <mutex>
 
 struct Checkpoint;
+struct Preedit;
 
 inline constexpr uint16_t knownModifiers = PT_SHIFT | PT_CTRL | PT_ALT | PT_SUPER | PT_CAPS_LOCK | PT_NUM_LOCK |
     PT_RIGHT_SHIFT | PT_RIGHT_CTRL | PT_RIGHT_ALT | PT_RIGHT_SUPER;
@@ -22,6 +23,9 @@ struct RenderSnapshot {
     std::shared_ptr<const Checkpoint> checkpoint;
     ImageFrame images;
     FrameStamp stamp;
+    pt_text_basis text{};
+    GhosttyRenderStateCursor cursor{sizeof cursor};
+    std::shared_ptr<const Preedit> preedit;
     LinkTable links;
     LinkRange underline;
     void submitted(pt_surface* surface);

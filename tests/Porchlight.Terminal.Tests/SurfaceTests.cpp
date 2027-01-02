@@ -17,7 +17,7 @@ static pt_frame draw(pt_target* target, pt_surface* s, uint32_t flags, uint32_t 
 
 static void lifecycle()
 {
-    assert(pt_abi_version() == 7);
+    assert(pt_abi_version() == 8);
     pt_surface* surface = nullptr;
     assert(pt_surface_create(nullptr, &surface) == PT_OK);
     pt_state state{};
@@ -433,7 +433,10 @@ static void snapshotHandoff()
     // metrics in the same inspected frame. FINISH adopts the whole update.
     pt_appearance updated{.font_size_dip = 24, .custom_colors = 1, .background = {17, 34, 51}};
     assert(pt_surface_set_appearance(s, &updated, nullptr) == PT_OK);
+    pt_viewport resized{600, 320, 1.5f, 1.5f};
+    assert(pt_surface_set_viewport(s, &resized, nullptr) == PT_OK);
     auto inspected = draw(target, s, PT_DRAW_FORCE | PT_DRAW_INSPECT, PT_FRAME_DRAWN);
+    assert(inspected.text.viewport.scale_x == frame.viewport.scale_x && inspected.text.viewport.width_px == frame.viewport.width_px);
     assert(inspected.state.cell_height_px == ready.cell_height_px && readPixels(target, inspected).back() == 0xff0c0c0c);
     uint8_t reply[32];
     assert(write(s, snapshot.bytes.substr(snapshot.ready) + "\x8c!\x1b[6n", &result, reply, sizeof reply, &flags) == PT_OK);
@@ -2564,6 +2567,181 @@ static void focusReporting()
     pt_surface_destroy(&s);
 }
 
+static void compositionCommits()
+{
+    auto s = openSurface();
+    pt_focus_result focus{};
+    assert(pt_surface_set_focused(s, 1, 0, &focus) == PT_OK);
+    auto commit = [&](std::wstring_view text, std::string_view expected) {
+        pt_composition_edit edit{0, units(text), nullptr, uint32_t(text.size())};
+        pt_composition_result result{};
+        auto before = stateOf(s);
+        assert(pt_surface_apply_composition(s, &edit, nullptr, 0, &result) == PT_BUFFER_TOO_SMALL);
+        assert(result.written == expected.size() && !result.changed && stateOf(s).revision == before.revision);
+        uint8_t bytes[64];
+        assert(pt_surface_apply_composition(s, &edit, bytes, expected.size(), &result) == PT_OK);
+        assert(std::string_view(reinterpret_cast<char*>(bytes), result.written) == expected);
+        pt_write_result replies{};
+        assert(pt_surface_drain_replies(s, nullptr, 0, &replies) == PT_OK && !replies.reply_remaining);
+        assert(rowText(s, 0).empty());
+    };
+    auto exercise = [&] {
+        commit(L"a", "a");
+        commit(L" ", " ");
+        commit(L"日本한😀", "日本한😀");
+        commit(L"日本한😀", "日本한😀");
+    };
+    assert(write(s, "\x1b[?2004h") == PT_OK);
+    exercise();
+    assert(write(s, "\x1b[>4;2m") == PT_OK && (stateOf(s).input_modes & PT_MODIFY_OTHER_KEYS_2));
+    exercise();
+    assert(write(s, "\x1b[>4;0m\x1b[?9001h") == PT_OK && (stateOf(s).input_modes & PT_WIN32_INPUT));
+    exercise();
+    for (uint32_t flags = 1; flags <= 31; ++flags) {
+        assert(write(s, "\x1b[=" + std::to_string(flags) + "u") == PT_OK && stateOf(s).kitty_keyboard_flags == flags);
+        exercise();
+    }
+    pt_surface_destroy(&s);
+}
+
+static void compositionEdits()
+{
+    pt_config config{8, 2};
+    auto s = openSurface(&config);
+    assert(write(s, "1\r\n2\r\n3\r\n4") == PT_OK);
+    pt_changed_flags changed{};
+    auto scroll = [&] {
+        assert(pt_surface_scroll_to(s, 0, &changed) == PT_OK && !stateOf(s).viewport_active);
+    };
+    scroll();
+    auto next = preview(L"");
+    pt_composition_edit edit{.next = &next};
+    pt_composition_result result{};
+    uint8_t bytes[8]{};
+    auto apply = [&](pt_status expected = PT_OK, size_t cap = 8) {
+        auto before = stateOf(s);
+        assert(pt_surface_apply_composition(s, &edit, bytes, cap, &result) == expected);
+        if (expected != PT_OK) {
+            auto after = stateOf(s);
+            assert(before.revision == after.revision && before.scroll_offset == after.scroll_offset && !result.changed);
+            if (expected != PT_BUFFER_TOO_SMALL) assert(!result.written);
+        }
+    };
+    apply(PT_INVALID_STATE);
+    pt_focus_result focus{};
+    assert(pt_surface_set_focused(s, 1, 0, &focus) == PT_OK);
+    apply();
+    assert(!result.written && (result.changed & PT_CHANGED_FRAME) && !stateOf(s).viewport_active);
+    auto empty = result.preedit_revision;
+    next = preview(L"한");
+    apply();
+    assert(result.preedit_revision != empty && !result.written && (result.changed & PT_CHANGED_SCROLLBAR));
+    assert(stateOf(s).viewport_active);
+    scroll();
+    next = preview(L"한ㄱ");
+    apply();
+    assert(!result.written && (result.changed & PT_CHANGED_FRAME) && !stateOf(s).viewport_active);
+    edit.commit = units(L"한");
+    edit.commit_length = 1;
+    next = preview(L"ㄱ");
+    apply(PT_BUFFER_TOO_SMALL, 2);
+    assert(result.written == 3 && !bytes[0]);
+    constexpr uint16_t invalid[]{0, 9, 13, 27, 31, 127, 128, 155, 159, 0xd800, 0xdc00};
+    for (auto bad : invalid) {
+        next = preview(L"ㄱ");
+        edit.commit = &bad;
+        apply(PT_INVALID_ARG);
+        edit.commit = units(L"한");
+        next.text = &bad;
+        apply(PT_INVALID_ARG);
+    }
+    next = preview(L"😀");
+    next.selection_start = 1;
+    apply(PT_INVALID_ARG);
+    next.selection_start = 0;
+    next.selection_end = 3;
+    apply(PT_INVALID_ARG);
+    next.selection_end = 2;
+    next.interim = 1;
+    apply(PT_INVALID_ARG);
+    next.interim = 0;
+    next.clause_count = 1;
+    apply(PT_INVALID_ARG);
+    for (pt_preedit_clause bad : {pt_preedit_clause{0, 1}, {1, 2}, {0, 3}, {2, 0}, {0, 2, 6}}) {
+        next.clauses = &bad;
+        apply(PT_INVALID_ARG);
+    }
+    assert(!bytes[0] && !stateOf(s).viewport_active);
+    next = preview(L"ㄱ");
+    apply();
+    assert(result.written == 3 && std::string_view(reinterpret_cast<char*>(bytes), 3) == "한");
+    assert((result.changed & PT_CHANGED_FRAME) && stateOf(s).viewport_active);
+    scroll();
+    edit = {};
+    apply();
+    assert(!result.written && (result.changed & PT_CHANGED_FRAME) && !stateOf(s).viewport_active);
+    apply();
+    assert(!result.written && !result.changed);
+    pt_surface_destroy(&s);
+}
+
+static void compositionLifetime()
+{
+    auto s = openSurface();
+    pt_target* target{};
+    assert(pt_target_create(PT_TARGET_OFFSCREEN, PT_DRIVER_WARP, &target) == PT_OK);
+    pt_focus_result focus{};
+    auto next = preview(L"語");
+    pt_composition_edit edit{.next = &next};
+    pt_composition_result result{};
+    pt_changed_flags flags{};
+    auto start = [&] {
+        assert(pt_surface_set_focused(s, 1, 0, &focus) == PT_OK);
+        assert(pt_surface_apply_composition(s, &edit, nullptr, 0, &result) == PT_OK);
+        auto frame = draw(target, s, 0, PT_FRAME_DRAWN);
+        assert(frame.text.revision == frame.state.revision && (frame.text.flags & PT_TEXT_PREEDIT_ACTIVE));
+        assert(frame.text.preedit_revision == result.preedit_revision && frame.text.reset_epoch == edit.reset_epoch);
+    };
+    auto retired = [&](pt_status expected) {
+        auto frame = draw(target, s, 0, PT_FRAME_DRAWN);
+        assert(!(frame.text.flags & PT_TEXT_PREEDIT_ACTIVE));
+        assert(pt_surface_apply_composition(s, &edit, nullptr, 0, &result) == expected);
+        assert(!result.changed && !result.written && stateOf(s).revision == frame.state.revision);
+    };
+    start();
+    assert(pt_surface_set_focused(s, 0, 0, &focus) == PT_OK && (focus.changed & PT_CHANGED_FRAME));
+    retired(PT_INVALID_STATE);
+    start();
+    for (bool inBand : {false, true}) {
+        if (inBand) {
+            std::thread worker([&] {
+                assert(write(s, "\x1b", nullptr, nullptr, 0, &flags) == PT_OK && !(flags & PT_CHANGED_INPUT_RESET));
+                assert(write(s, "c", nullptr, nullptr, 0, &flags) == PT_OK);
+            });
+            worker.join();
+        } else assert(pt_surface_reset(s, &flags) == PT_OK);
+        assert((flags & PT_CHANGED_INPUT_RESET) && (flags & PT_CHANGED_FRAME));
+        retired(PT_CANCELLED);
+        auto previous = edit.reset_epoch;
+        assert(pt_surface_get_reset_epoch(s, &edit.reset_epoch) == PT_OK && edit.reset_epoch == previous + 1);
+        start();
+    }
+    for (auto reason : {PT_END_EOF, PT_END_CANCEL}) {
+        assert(pt_surface_end(s, reason, &flags) == PT_OK && (flags & PT_CHANGED_FRAME));
+        retired(PT_INVALID_STATE);
+        assert(pt_surface_reset(s, &flags) == PT_OK);
+        assert(pt_surface_get_reset_epoch(s, &edit.reset_epoch) == PT_OK);
+        start();
+    }
+    std::string flood;
+    for (int i = 0; i < 12000; ++i) flood += "\x1b[6n";
+    pt_write_result replies{};
+    assert(write(s, flood, &replies) == PT_FAULTED);
+    assert(pt_surface_apply_composition(s, &edit, nullptr, 0, &result) == PT_FAULTED);
+    pt_target_destroy(&target);
+    pt_surface_destroy(&s);
+}
+
 static void layout()
 {
     auto s = openSurface();
@@ -2608,6 +2786,9 @@ int wmain()
     layout();
     sizeReports();
     focusReporting();
+    compositionCommits();
+    compositionEdits();
+    compositionLifetime();
     reflow();
     enableScrollbackDuringReflow();
     renderTests();

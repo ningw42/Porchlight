@@ -39,6 +39,7 @@ namespace text {
         Result publish(Key key, Result result);
         static size_t charge(const Key& key, const std::vector<Shaped>& shaped);
     public:
-        static Result get(const CellGeometry& geometry, std::span<const Cluster> segment, PresentationRequest mode, Shaper& shaper);
+        static Result get(const CellGeometry& geometry, std::span<const Cluster> segment,
+            PresentationRequest mode, Shaper& shaper, CachePolicy policy);
     };
 }

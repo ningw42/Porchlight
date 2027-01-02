@@ -29,4 +29,4 @@ internal interface IPresentationLease : IDisposable
     PresentationResult Present(SurfaceHandle surface, bool force);
 }
 
-internal readonly record struct PresentationResult(Status Status, FrameOutcome Outcome, TerminalState State, int HResult);
+internal readonly record struct PresentationResult(Status Status, FrameOutcome Outcome, TerminalState State, int HResult, TextBasis Text);

@@ -1,4 +1,5 @@
 #include "Target.h"
+#include "Preedit.h"
 #include "Fonts.h"
 #include "Text.h"
 #include <ghostty/vt/color.h>
@@ -7,6 +8,7 @@
 #include <ghostty/vt/sgr.h>
 #include <algorithm>
 #include <memory_resource>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -133,6 +135,30 @@ namespace {
         PaintSpans spans;
     };
 
+    Line preeditLine(const RenderSnapshot& snapshot, const PreeditLayout& layout, const GhosttyRenderStateColors& colors)
+    {
+        std::vector<text::Cluster> clusters;
+        PaintSpans paint{};
+        for (const auto& owner : layout.owners) {
+            clusters.push_back({owner.cells, owner.scalars});
+            const bool target = owner.style == PT_CLAUSE_TARGET_CONVERTED || owner.style == PT_CLAUSE_TARGET_UNCONVERTED;
+            auto bg = colors.background;
+            if (owner.interim || target) {
+                bg = snapshot.selectionColor;
+                if (bg == colors.background) bg = contrastingInk(colors.foreground, bg);
+            }
+            auto fg = contrastingInk(colors.foreground, bg);
+            for (uint32_t i = 0; i < owner.cells.count; ++i) paint.background(owner.cells.first + i, bg);
+            GhosttyStyle style{};
+            constexpr int underlines[]{GHOSTTY_SGR_UNDERLINE_DOTTED, GHOSTTY_SGR_UNDERLINE_SINGLE,
+                GHOSTTY_SGR_UNDERLINE_DOUBLE, GHOSTTY_SGR_UNDERLINE_DASHED, GHOSTTY_SGR_UNDERLINE_CURLY,
+                GHOSTTY_SGR_UNDERLINE_NONE};
+            if (!owner.interim) style.flags = GhosttyStyleFlags(underlines[owner.style] << GHOSTTY_STYLE_UNDERLINE_SHIFT);
+            paint.foreground(owner.cells, style, fg, bg, colors);
+        }
+        return {text::Row(snapshot.geometry, clusters, text::CachePolicy::Bypass), std::move(paint)};
+    }
+
     struct Reader {
         GhosttyRenderStateColors colors{sizeof colors};
         GhosttyRenderStateRowIterator rows{};
@@ -235,6 +261,9 @@ namespace {
 
 struct PreparedText::Data {
     std::vector<Line> lines;
+    std::optional<Line> preedit;
+    pt_text_extent caret{};
+    bool trailingCaret{};
     D2D1_COLOR_F background, cursorInk, contrast;
     uint32_t cursorRow{}, cursorStyle{};
     Columns covered;
@@ -256,9 +285,28 @@ PreparedText prepareText(const RenderSnapshot& snapshot)
         check(ghostty_render_state_row_get(reader.rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &reader.cells));
         data->lines.push_back(reader.line(snapshot, uint32_t(data->lines.size()) * columns));
     }
-    GhosttyRenderStateCursor cursor{sizeof cursor};
-    check(ghostty_render_state_get(snapshot.render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor));
-    if (cursor.visible && cursor.viewport_has_value) {
+    const auto& cursor = snapshot.cursor;
+    if (snapshot.preedit && !snapshot.preedit->scalars.empty() && cursor.viewport_has_value) {
+        PreeditLayout layout(snapshot.text, *snapshot.preedit);
+        data->cursorRow = cursor.viewport_y;
+        data->preedit = preeditLine(snapshot, layout, colors);
+        if (!snapshot.preedit->interim) {
+            auto caret = snapshot.preedit->caret;
+            data->caret = layout.measure(caret, caret);
+            auto rgb = colors.cursor_has_value ? colors.cursor : colors.foreground;
+            auto bg = colors.background;
+            data->trailingCaret = uint32_t(data->caret.right_px) < snapshot.gridWidth;
+            for (const auto& span : data->preedit->spans.backgrounds) {
+                const auto box = snapshot.geometry.bounds(cursor.viewport_y, span.cells);
+                if (box.left <= uint32_t(data->caret.left_px) && uint32_t(data->caret.left_px) < box.right) {
+                    bg = span.rgb;
+                    data->trailingCaret = false;
+                    break;
+                }
+            }
+            data->cursorInk = color(contrastingInk(rgb, bg));
+        }
+    } else if (cursor.visible && cursor.viewport_has_value) {
         data->cursorRow = cursor.viewport_y;
         const auto& line = data->lines.at(data->cursorRow);
         data->covered = line.row.owner(cursor.viewport_x);
@@ -332,8 +380,21 @@ namespace {
             }
         }
 
-        void drawCursor()
+        void drawInputOverlay()
         {
+            if (frame.preedit) {
+                for (auto bg : frame.preedit->spans.backgrounds)
+                    fill(rect(g.bounds(frame.cursorRow, bg.cells)), color(bg.rgb));
+                drawLine(*frame.preedit, frame.cursorRow);
+                const auto& c = frame.caret;
+                // A trailing bar may sit over arbitrary image or cell colors. Give
+                // it a contrasting edge without covering the whole adjacent cell.
+                if (frame.trailingCaret)
+                    fill({float(c.right_px), float(c.top_px), float(c.right_px + 1), float(c.bottom_px)}, frame.background);
+                if (c.right_px > c.left_px)
+                    fill({float(c.left_px), float(c.top_px), float(c.right_px), float(c.bottom_px)}, frame.cursorInk);
+                return;
+            }
             if (!frame.covered.count) return;
             auto r = rect(g.bounds(frame.cursorRow, frame.covered));
             auto style = frame.cursorStyle;
@@ -356,13 +417,15 @@ namespace {
             }
         }
 
+        void drawLine(const Line& line, uint32_t y)
+        {
+            for (const auto& paint : line.spans.foregrounds) paint.draw(core, line.row, y, line.spans.selectionColor);
+            for (const auto& d : line.spans.decorations) decorate(rect(g.bounds(y, d.cells)), d);
+        }
+
         void text()
         {
-            for (uint32_t y = 0; y < frame.lines.size(); ++y) {
-                const auto& line = frame.lines[y];
-                for (const auto& paint : line.spans.foregrounds) paint.draw(core, line.row, y, line.spans.selectionColor);
-                for (const auto& d : line.spans.decorations) decorate(rect(g.bounds(y, d.cells)), d);
-            }
+            for (uint32_t y = 0; y < frame.lines.size(); ++y) drawLine(frame.lines[y], y);
         }
 
         void backgrounds()
@@ -428,7 +491,7 @@ void RendererCore::paint(ID2D1Bitmap1* bitmap, const RenderSnapshot& snapshot, c
         drawImages(ImageLayer::BelowText);
         painter.text();
         drawImages(ImageLayer::AboveText);
-        painter.drawCursor();
+        painter.drawInputOverlay();
     } catch (...) {
         // EndDraw can report device loss even if CPU-side painting failed first.
         auto hr = finish();
