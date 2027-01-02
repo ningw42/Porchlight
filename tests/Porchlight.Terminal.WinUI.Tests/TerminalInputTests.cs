@@ -995,21 +995,7 @@ public partial class TerminalInputTests
         Assert.IsNotNull(decision);
         view.KeyDown(new(VirtualKey.A, 0x1e));
         view.CharacterReceived('\ud83d', 0);
-        switch (interruption)
-        {
-            case Interruption.Focus: view.HasFocus = false; view.HasFocus = true; break;
-            case Interruption.Window: view.IsWindowActive = false; view.IsWindowActive = true; break;
-            case Interruption.Hide: view.IsHidden = true; view.IsHidden = false; break;
-            case Interruption.Cover: view.IsInputEnabled = false; view.IsInputEnabled = true; break;
-            case Interruption.Reset: Task.Run(sink.Binding.Reset).GetAwaiter().GetResult(); break;
-            case Interruption.End: sink.Binding.Complete(); break;
-            case Interruption.Detach: sink.Binding.Dispose(); break;
-            case Interruption.Fault:
-                var flood = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
-                Assert.ThrowsExactly<InvalidOperationException>(() => sink.Binding.Write(flood));
-                break;
-            case Interruption.Dispose: view.Dispose(); break;
-        }
+        Interrupt(view, sink, interruption);
         Assert.AreEqual(TerminalPasteStatus.Ineligible, ticket.TryPaste("stale").Status);
         view.CharacterReceived('\ude00', 0);
         view.CharacterReceived('a', 0x1e);
@@ -1027,7 +1013,27 @@ public partial class TerminalInputTests
         }
     }
 
-    public enum Interruption { Focus, Window, Hide, Cover, Reset, End, Detach, Fault, Dispose }
+    private static void Interrupt(SurfaceController view, Sink sink, Interruption reason)
+    {
+        switch (reason)
+        {
+            case Interruption.Focus: view.HasFocus = false; view.HasFocus = true; break;
+            case Interruption.Window: view.IsWindowActive = false; view.IsWindowActive = true; break;
+            case Interruption.Hide: view.IsHidden = true; view.IsHidden = false; break;
+            case Interruption.Cover: view.IsInputEnabled = false; view.IsInputEnabled = true; break;
+            case Interruption.Unload: view.SetViewport(null); view.SetViewport(Size); break;
+            case Interruption.Reset: Task.Run(sink.Binding.Reset).GetAwaiter().GetResult(); break;
+            case Interruption.End: sink.Binding.Complete(); break;
+            case Interruption.Detach: sink.Binding.Dispose(); break;
+            case Interruption.Fault:
+                var flood = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("\x1b[6n", 12000)));
+                Assert.ThrowsExactly<InvalidOperationException>(() => sink.Binding.Write(flood));
+                break;
+            case Interruption.Dispose: view.Dispose(); break;
+        }
+    }
+
+    public enum Interruption { Focus, Window, Hide, Cover, Unload, Reset, End, Detach, Fault, Dispose }
 
     private TerminalPasteRequestedEventArgs Request(SurfaceController view)
     {
@@ -1288,7 +1294,12 @@ public partial class TerminalInputTests
         public string Bytes => string.Concat(Input.Select(x => x.Bytes));
         public string Replies = "";
         public void OnFocusChanged(bool focused, ReadOnlySpan<byte> report) => Assert.IsTrue(report.IsEmpty);
-        public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind) => Input.Add((kind, Encoding.UTF8.GetString(bytes)));
+        internal Action? OnInput { get; set; }
+        public void SendUserInput(ReadOnlySpan<byte> bytes, TerminalUserInputKind kind)
+        {
+            Input.Add((kind, Encoding.UTF8.GetString(bytes)));
+            OnInput?.Invoke();
+        }
         public void SendProtocolReply(ReadOnlySpan<byte> bytes) => Replies += Encoding.UTF8.GetString(bytes);
     }
 }

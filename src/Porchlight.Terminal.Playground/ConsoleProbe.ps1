@@ -1,5 +1,5 @@
 # Inbox Windows PowerShell. Read console records or raw VT, not cooked lines or PSReadLine.
-param([switch]$Keyboard, [switch]$Mouse, [switch]$Win32Mouse, [switch]$InteractiveMouse)
+param([switch]$Composition, [switch]$Keyboard, [switch]$Mouse, [switch]$Win32Mouse, [switch]$InteractiveMouse)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -57,7 +57,7 @@ $vtOutput = 1 -bor 2 -bor 4 # processed output, wrap at EOL, virtual terminal pr
 if (![ProbeConsole]::SetConsoleMode($inputHandle, $inputMode) -or
     ![ProbeConsole]::SetConsoleMode([ProbeConsole]::GetStdHandle(-11), $vtOutput)) { throw 'Raw VT console required.' }
 $esc = [char]27
-if (($Mouse -or $InteractiveMouse) -and (![ProbeConsole]::SetConsoleCP(65001) -or [ProbeConsole]::GetConsoleCP() -ne 65001)) {
+if (($Composition -or $Mouse -or $InteractiveMouse) -and (![ProbeConsole]::SetConsoleCP(65001) -or [ProbeConsole]::GetConsoleCP() -ne 65001)) {
     throw 'UTF-8 console input required.'
 }
 $stdin = [Console]::OpenStandardInput()
@@ -68,6 +68,16 @@ function ExpectBytes([byte[]]$expected) {
     }
 }
 function Expect([string]$sequence) { ExpectBytes ([Text.Encoding]::ASCII.GetBytes($sequence)) }
+if ($Composition) {
+    Status 'IME READY'
+    # UTF-8 U+65E5 U+672C, U+D55C, successful then refused dispatch,
+    # U+5B57 twice (independent insert), and a paste sentinel. No echo.
+    ExpectBytes (0xE6,0x97,0xA5, 0xE6,0x9C,0xAC, 0xED,0x95,0x9C)
+    Expect "$esc[C$esc[C"
+    ExpectBytes (0xE5,0xAD,0x97, 0xE5,0xAD,0x97, 33)
+    Status 'IME DONE'
+    exit 0
+}
 if ($Win32Mouse) {
     [Console]::Write("$esc[?1000;1006h")
     Status 'WIN32 MOUSE READY'

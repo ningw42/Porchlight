@@ -11,6 +11,12 @@
 - Probe full layout text without mutating Windows dead-key state. Derive AltGr and consumed modifiers from raw probes; leave protocol decisions to the native surface, not mode snapshots.
 - Keep workers independent of XAML and UI progress. Host callbacks, presentation and teardown must run outside the stream lock so protocol replies can finish.
 
+## IME composition
+
+- Retire only the finalized UTF-16 prefix after native acceptance. Its delivery survives focus loss, but belongs only to the original live sink and reset epoch. Revoke the client before terminating the suffix.
+- Drain accepted changes outside edit sessions and locks. A refused synchronous edit may reorder a passed key, never a paste. Keep pre-edit text and keystrokes out of diagnostics.
+- Measure only the matching presented viewport and document revision. Pending layout differs from a known clipped or invisible range.
+
 ## Pointer lifetime
 
 - Scroll and select on visible, uncovered read-only and committed ended screens regardless of keyboard focus. Cancel capture and timers on hide, cover, unload, reset, fault or disposal without clearing a valid selection.

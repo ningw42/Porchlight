@@ -29,13 +29,15 @@ internal sealed partial class SurfaceController : IDisposable
 
     internal SurfaceController(Action<Action> post, IPresentation? presentation = null,
         SurfaceHandle.MeasureViewport? measureViewport = null, SurfaceHandle.MeasureAppearance? measureAppearance = null,
-        IKeyboardLayout? keyboardLayout = null, IPointerPlatform? pointerPlatform = null, object? requestSender = null)
+        IKeyboardLayout? keyboardLayout = null, IPointerPlatform? pointerPlatform = null, object? requestSender = null,
+        ICompositionPlatform? compositionPlatform = null)
     {
         this.post = post;
         this.requestSender = requestSender ?? this;
         this.keyboardLayout = keyboardLayout ?? new Win32KeyboardLayout();
         this.pointerPlatform = pointerPlatform ?? new WinUIPointerPlatform();
         this.presentation = presentation;
+        this.compositionPlatform = compositionPlatform;
         surface = new SurfaceHandle(Fault, measureViewport ?? NativeMethods.SetViewport,
             measureAppearance ?? NativeMethods.SetAppearance);
         if (presentation is not null) presentation.ScrollRequested += OnScrollRequested;
@@ -153,7 +155,7 @@ internal sealed partial class SurfaceController : IDisposable
             if (!WaitForStream()) return;
             // Reset can reopen an ended native stream, so it must not race detach.
             changed = surface.Reset();
-            InvalidateScreen();
+            ObserveInputReset();
             if (priming && surface.State.Phase == TerminalPhase.Live) priming = false;
         }
         // Native reset already cancelled the gesture. Workers leave UI teardown
@@ -199,6 +201,7 @@ internal sealed partial class SurfaceController : IDisposable
                         break;
                     default:
                         result = surface.Write(bytes, replies, out changed);
+                        if ((changed & ChangedFlags.InputReset) != 0) lock (gate) ObserveInputReset();
                         break;
                 }
             }
@@ -309,6 +312,7 @@ internal sealed partial class SurfaceController : IDisposable
             return false;
         }
         Appearance = appearance;
+        NotifyCompositionLayout();
         Changed(result.Changed);
         ReconcileViewState();
         return true;
@@ -337,6 +341,7 @@ internal sealed partial class SurfaceController : IDisposable
         this.viewport = measurementFailure.HasValue ? null : viewport;
         ReconcileViewState();
         UpdatePresentation(layoutChanged: true);
+        NotifyCompositionLayout();
         if (!disposed && measurementFailure is int hr)
         {
             PresentationFailed?.Invoke(this, new(false, hr));
@@ -445,9 +450,10 @@ internal sealed partial class SurfaceController : IDisposable
                     notify = NextViewNotification(out var flags);
                     changed |= flags;
                 }
-                if (notify is null) return;
+                if (notify is null) break;
                 notify();
             }
+            ReconcileComposition();
         }
         finally { Changed(changed); }
     }
@@ -545,7 +551,7 @@ internal sealed partial class SurfaceController : IDisposable
             flags = pending;
             pending = 0;
         }
-        if ((flags & (ChangedFlags.GridSize | ChangedFlags.CellSize | ChangedFlags.Stream)) != 0) ReconcileViewState();
+        if ((flags & (ChangedFlags.GridSize | ChangedFlags.CellSize | ChangedFlags.Stream | ChangedFlags.InputReset)) != 0) ReconcileViewState();
         else if ((flags & (ChangedFlags.State | ChangedFlags.Scrollbar)) != 0) SyncPointer();
         if (disposed) return;
         if ((flags & ChangedFlags.Frame) != 0) UpdatePresentation();
@@ -596,6 +602,7 @@ internal sealed partial class SurfaceController : IDisposable
         finally
         {
             Detach();
+            compositionPlatform?.Dispose();
             if (presentation is not null) presentation.ScrollRequested -= OnScrollRequested;
             ReleasePresentation();
             surface.Dispose();

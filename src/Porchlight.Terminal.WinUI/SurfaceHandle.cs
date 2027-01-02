@@ -211,6 +211,27 @@ internal sealed unsafe class SurfaceHandle : SafeHandleZeroOrMinusOneIsInvalid
         target.SendUserInput(burst, TerminalUserInputKind.Pointer);
     }
 
+    internal Status ApplyComposition(ulong epoch, NormalizedEdit edit, out byte[] bytes, out CompositionResult result)
+    {
+        var next = edit.Next;
+        fixed (char* commit = edit.Committed, text = next?.Text)
+        fixed (PreeditClause* clauses = next?.Clauses)
+        {
+            Preedit preview = next is null ? default : next.Pin(text, clauses);
+            CompositionEdit input = new()
+            {
+                ResetEpoch = epoch, Commit = commit, CommitLength = (uint)(edit.Committed?.Length ?? 0),
+                Next = next is null ? null : &preview
+            };
+            bytes = [];
+            var status = NativeMethods.ApplyComposition(this, input, null, 0, out result);
+            if (status != Status.BufferTooSmall) return status;
+            bytes = new byte[checked((int)result.Written)];
+            fixed (byte* buffer = bytes)
+                return NativeMethods.ApplyComposition(this, input, buffer, (nuint)bytes.Length, out result);
+        }
+    }
+
     internal ChangedFlags ClearSelection()
     {
         Check(NativeMethods.ClearSelection(this, out var changed));
