@@ -23,6 +23,12 @@ internal sealed class Specimen(ITerminalViewBinding binding, TerminalInputMode i
         Binding.Write(sample.Prompt);
     }
 
+    internal Task SplitRisAsync() => Task.Run(() =>
+    {
+        Binding.Write("\x1b"u8);
+        Binding.Write("c"u8);
+    });
+
     internal void StartOsc52()
     {
         osc52 = true;

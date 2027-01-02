@@ -45,6 +45,19 @@ public partial class TerminalInputTests
             return composition;
         }
 
+        internal void CommitPrefix(ITfComposition composition, int length) => Write((context, cookie) =>
+        {
+            ((ITfContextOwnerServices)context).CreateRange(length, length, out var next);
+            composition.ShiftStart(cookie, next);
+        });
+
+        internal void Cancel(ITfComposition composition) => Write((_, cookie) =>
+        {
+            composition.GetRange(out var range);
+            range.SetText(cookie, 0, "", 0);
+            composition.EndComposition(cookie);
+        });
+
         internal void Write(Action<ITfContext, uint> edit) => Request(TF_ES_READWRITE, edit);
 
         private void Request(TF_CONTEXT_EDIT_CONTEXT_FLAGS access, Action<ITfContext, uint> edit)
@@ -97,6 +110,16 @@ public partial class TerminalInputTests
         return view;
     }
 
+    private SurfaceController OpenTsfSpecimen(ImeSpecimen sample, out Specimen sink)
+    {
+        var view = TsfView();
+        sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Vt));
+        sink.StartIme(sample);
+        Pump();
+        Assert.IsTrue(view.HasCompositionClient);
+        return view;
+    }
+
     private void DispatchTsf()
     {
         // Only this test's isolated STA. Let the real TF_ES_ASYNC request run
@@ -115,23 +138,36 @@ public partial class TerminalInputTests
         DispatchTsf();
         Assert.IsTrue(view.IsComposing);
         Assert.IsEmpty(sink.Input);
-        writer.Write((context, cookie) =>
-        {
-            ((ITfContextOwnerServices)context).CreateRange(1, 1, out var next);
-            composition.ShiftStart(cookie, next);
-        });
+        writer.CommitPrefix(composition, 1);
         DispatchTsf();
         Assert.AreEqual("日", sink.Bytes);
         Assert.IsTrue(view.IsComposing);
-        writer.Write((context, cookie) =>
-        {
-            composition.GetRange(out var range);
-            range.SetText(cookie, 0, "", 0);
-            composition.EndComposition(cookie);
-        });
+        writer.Cancel(composition);
         DispatchTsf();
         Assert.IsFalse(view.IsComposing);
         Assert.AreEqual("日", sink.Bytes);
+    }
+
+    [STATestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TsfResetKeepsTheDeliveredPrefixButNotTheSuffixOnImmediateRetype(bool splitRis)
+    {
+        using var view = OpenTsfSpecimen(ImeSpecimen.Repeated("中文"), out var sink);
+        var writer = new TextService();
+        var composition = writer.StartComposition("中文");
+        DispatchTsf();
+        writer.CommitPrefix(composition, 1);
+        DispatchTsf();
+        Assert.AreEqual("A · 3/12 bytes · sends 1", sink.ImeStatus);
+        if (splitRis) sink.SplitRisAsync().GetAwaiter().GetResult();
+        else sink.Binding.Reset();
+        DispatchTsf();
+        Assert.IsFalse(view.IsComposing);
+        Assert.AreEqual("A · 3/12 bytes · sends 1", sink.ImeStatus);
+        new TextService().Insert("文");
+        DispatchTsf();
+        Assert.AreEqual("A · 6/12 bytes · sends 2", sink.ImeStatus);
     }
 
     [STATestMethod]
@@ -291,6 +327,113 @@ public partial class TerminalInputTests
     private const int NoLayout = unchecked((int)0x80040206); // TS_E_NOLAYOUT
 
     [STATestMethod]
+    public void TsfRightEdgeRangeMatchesThePaintedOverlayAndCancellationRestoresTheRow()
+    {
+        int stride = (int)Size.WidthPx;
+        using var view = TsfView(placement: () => new(Size, 1, new(0, 0, stride, (int)Size.HeightPx), r => r));
+        view.SetViewport(Size);
+        Assert.IsTrue(view.TrySetAppearance(new() { Cursor = new(0, 255, 0) }));
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        sink.Binding.Write("\x1b[?25l"u8);
+        sink.Binding.Write(ImeSpecimen.RightEdge);
+        Pump();
+        display.Tick();
+        Assert.IsFalse(view.State.Cursor.IsVisible);
+        Assert.IsTrue(view.State.Scrollbar.Maximum > 0);
+        var before = display.Pixels;
+        var writer = new TextService();
+        var composition = writer.StartComposition("中文");
+        writer.Write((context, cookie) =>
+        {
+            context.GetEnd(cookie, out var end);
+            context.SetSelection(cookie, 1, [new() { range = end, style = new() { ase = TfActiveSelEnd.TF_AE_END } }]);
+        });
+        DispatchTsf();
+        display.Tick();
+        var (bounds, clipped) = writer.Extent(0, 2);
+        Assert.IsFalse(clipped);
+        int right = view.State.GridSize.Columns * (int)view.State.CellSize.WidthPx;
+        Assert.AreEqual(right, bounds.Right);
+        Assert.AreEqual(4 * (int)view.State.CellSize.WidthPx, bounds.Width);
+        var bar = writer.Extent(2, 2).Bounds;
+        Assert.IsTrue(bounds.Contains(bar) && bar.Width > 0 && bar.Right == right);
+        for (int y = bar.Top; y < bar.Bottom; y++)
+            for (int x = bar.Left; x < bar.Right; x++)
+                Assert.AreEqual(0xff00ff00u, display.Pixels[y * stride + x]);
+        // The solid underlay makes the entire shifted rectangle observable.
+        for (int i = 0; i < before.Length; i++)
+            if ((before[i] != display.Pixels[i]) != bounds.Contains(i % stride, i / stride))
+                Assert.Fail($"Unexpected overlay coverage at pixel {i}");
+        writer.Cancel(composition);
+        DispatchTsf();
+        display.Tick();
+        CollectionAssert.AreEqual(before, display.Pixels);
+        Assert.IsEmpty(sink.Input);
+    }
+
+    [STATestMethod]
+    [DataRow(320, 640)]
+    [DataRow(640, 320)]
+    public void TsfRightEdgeCancellationMatchesTheSameResizeWithoutComposition(int from, int to)
+    {
+        var initial = Size with { WidthPx = (uint)from };
+        var resized = initial with { WidthPx = (uint)to };
+        uint[] control;
+        TerminalState state;
+        using (var baseline = new SurfaceController(ui.Enqueue, display) { HasFocus = true, IsWindowActive = true })
+        {
+            baseline.SetViewport(initial);
+            var source = baseline.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+            source.Binding.Write(ImeSpecimen.RightEdge);
+            Pump();
+            display.Tick();
+            baseline.SetViewport(resized);
+            Pump();
+            display.Tick();
+            // Ordinary VT cells reflow. A freshly drawn full-width band is not the control.
+            state = display.Last.State;
+            control = display.Pixels;
+        }
+
+        var panel = initial;
+        using var view = TsfView(placement: () => new(panel, 1,
+            new(0, 0, (int)panel.WidthPx, (int)panel.HeightPx), r => r));
+        view.SetViewport(panel);
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        sink.Binding.Write(ImeSpecimen.RightEdge);
+        Pump();
+        display.Tick();
+        var writer = new TextService();
+        const int cells = 6;
+        var composition = writer.StartComposition(new string('a', cells));
+        DispatchTsf();
+        display.Tick();
+        panel = resized;
+        view.SetViewport(panel);
+        Pump();
+        display.Tick();
+        Assert.AreEqual(state.Cursor, display.Last.State.Cursor);
+        var (box, clipped) = writer.Extent(0, cells);
+        Assert.IsFalse(clipped);
+        int column = Math.Min(state.Cursor.Column, state.GridSize.Columns - cells);
+        int width = (int)state.CellSize.WidthPx, height = (int)state.CellSize.HeightPx;
+        Assert.AreEqual(new Rectangle(column * width, state.Cursor.Row * height, cells * width, height), box);
+        // Away from the margin the collapsed end caret follows the text box.
+        var caret = writer.Extent(cells, cells).Bounds;
+        Assert.AreEqual(box.Right, caret.Left);
+        var overlay = Rectangle.Union(box, caret);
+        Assert.IsFalse(control.AsSpan().SequenceEqual(display.Pixels));
+        for (int i = 0; i < control.Length; i++)
+            if (control[i] != display.Pixels[i] && !overlay.Contains(i % to, i / to))
+                Assert.Fail($"Pixel {i} changed outside the measured text and caret");
+        writer.Cancel(composition);
+        DispatchTsf();
+        display.Tick();
+        CollectionAssert.AreEqual(control, display.Pixels);
+        Assert.IsEmpty(sink.Input);
+    }
+
+    [STATestMethod]
     public void TsfScaleOnlyChangeRequiresMatchingPresentationWithoutAnyDipResize()
     {
         var panel = Size;
@@ -362,10 +505,7 @@ public partial class TerminalInputTests
     [STATestMethod]
     public void TsfSpecimenChecksOrderedReceiptsWithoutEchoingUnexpectedInput()
     {
-        using var view = TsfView();
-        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Vt));
-        sink.StartIme(ImeSpecimen.Korean());
-        Pump();
+        using var view = OpenTsfSpecimen(ImeSpecimen.Korean(), out var sink);
         var writer = new TextService();
         writer.Insert("하");
         DispatchTsf();
@@ -377,6 +517,24 @@ public partial class TerminalInputTests
         writer.Insert("unexpected");
         DispatchTsf();
         Assert.AreEqual("B · mismatch · sends 4", sink.ImeStatus);
+    }
+
+    [STATestMethod]
+    [DataRow("中文", 6, 3)]
+    [DataRow("😀", 4, 2)]
+    [DataRow("é", 2, 2)]
+    [DataRow("@", 1, 2)]
+    public void TsfSpecimenCountsAnIndependentIdenticalScanZeroInsert(string text, int utf8Bytes, int expectedSends)
+    {
+        using var view = OpenTsfSpecimen(ImeSpecimen.Repeated(text), out var sink);
+        new TextService().Insert(text);
+        DispatchTsf();
+        Assert.AreEqual($"A · {utf8Bytes}/{2 * utf8Bytes} bytes · sends 1", sink.ImeStatus);
+        foreach (char unit in text) view.CharacterReceived(unit, 0);
+        DispatchTsf();
+        Assert.AreEqual($"A · {2 * utf8Bytes}/{2 * utf8Bytes} bytes · sends {expectedSends}", sink.ImeStatus);
+        view.CharacterReceived('!', 0);
+        Assert.AreEqual($"A · mismatch · sends {expectedSends + 1}", sink.ImeStatus);
     }
 
     [TestMethod]
