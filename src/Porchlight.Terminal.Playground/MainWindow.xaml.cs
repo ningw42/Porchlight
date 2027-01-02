@@ -34,6 +34,9 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ImeSampleText.ItemsSource = ImeSpecimen.Samples;
+        ImeSampleText.SelectedIndex = 0;
+        ImeSampleText.SelectionChanged += (_, _) => SelectSource(Sample.Ime);
         clipboard = new(() => CurrentDestination, () => Osc52Enabled,
             WriteClipboard, Clipboard.Clear, status => CopyStatus.Text = status);
         paste = new(() => CurrentDestination, OpenClipboardText,
@@ -202,7 +205,8 @@ public sealed partial class MainWindow : Window
         KittyActions.Visibility = kitty ? Visibility.Visible : Visibility.Collapsed;
         MouseActions.Visibility = sample == Sample.Mouse ? Visibility.Visible : Visibility.Collapsed;
         ImeSibling.Text = "";
-        ImeActions.Visibility = ime ? Visibility.Visible : Visibility.Collapsed;
+        ImeActions.Visibility = ImeTools.Visibility = ime ? Visibility.Visible : Visibility.Collapsed;
+        MouseTools.Visibility = ime ? Visibility.Collapsed : Visibility.Visible;
         SnapshotActions.Visibility = kitty || ime || keyProbe || sample == Sample.Mouse ? Visibility.Collapsed : Visibility.Visible;
         view = new TerminalView();
         CopyStatus.Text = "";
@@ -251,7 +255,7 @@ public sealed partial class MainWindow : Window
         }
         else if (kitty || ime)
         {
-            specimen = ime ? OpenIme(view, ImeSpecimen.Japanese()) : OpenKitty(view, KittySpecimen.Red);
+            specimen = ime ? OpenIme(view, ImeSpecimen.Repeated((string)ImeSampleText.SelectedItem)) : OpenKitty(view, KittySpecimen.Red);
             var second = new TerminalView { IsHidden = true };
             Observe(second);
             otherView = (second, ime ? OpenIme(second, ImeSpecimen.Korean()) : OpenKitty(second, KittySpecimen.Redraw), false);
@@ -311,10 +315,29 @@ public sealed partial class MainWindow : Window
         return source;
     }
 
+    private void ToggleImeCursor(object sender, RoutedEventArgs args)
+    {
+        if (currentSample == Sample.Ime && LiveSpecimen)
+            SpecimenStream.Write(view.State.Cursor.IsVisible ? "\x1b[?25l"u8 : "\x1b[?25h"u8);
+    }
+
+    private void ResetIme(object sender, RoutedEventArgs args)
+    {
+        if (currentSample == Sample.Ime && LiveSpecimen) SpecimenStream.Reset();
+    }
+
+    private async void SplitRis(object sender, RoutedEventArgs args)
+    {
+        if (currentSample != Sample.Ime || !LiveSpecimen) return;
+        ImeTools.IsHitTestVisible = false;
+        try { await specimen!.SplitRisAsync(); }
+        finally { ImeTools.IsHitTestVisible = true; }
+    }
+
     private void RightEdge(object sender, RoutedEventArgs args)
     {
         if (currentSample != Sample.Ime || !LiveSpecimen) return;
-        SpecimenStream.Write("\x1b[3;9999H"u8);
+        SpecimenStream.Write(ImeSpecimen.RightEdge);
         view.Focus(FocusState.Programmatic);
     }
 
@@ -638,7 +661,8 @@ public sealed partial class MainWindow : Window
         bool liveSpecimen = !faulted && specimen is not null && state.Phase == TerminalPhase.Live;
         MouseHover.IsEnabled = liveSpecimen && state.ActiveScreen == TerminalActiveScreen.Primary;
         Alternate.IsEnabled = Release.IsEnabled = liveSpecimen && currentSample != Sample.Mouse;
-        Release.Content = state.RenderHold ? "Release sync" : "Hold sync";
+        Release.Content = ImeSync.Content = state.RenderHold ? "Release sync" : "Hold sync";
+        ImeCursor.Content = state.Cursor.IsVisible ? "Hide cursor" : "Show cursor";
         ExitAlt.IsEnabled = Release.IsEnabled && !state.RenderHold && state.ActiveScreen == TerminalActiveScreen.Alternate;
     }
 }

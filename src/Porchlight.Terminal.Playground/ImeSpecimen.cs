@@ -1,3 +1,4 @@
+using System.Text;
 using Porchlight.Terminal.WinUI;
 
 namespace Porchlight.Terminal.Playground;
@@ -6,8 +7,16 @@ namespace Porchlight.Terminal.Playground;
 // never a copy of the user's input (including on unexpected deliveries).
 internal sealed class ImeSpecimen(string label, byte[] prompt, byte[] expectedText, bool expectArrow = false)
 {
-    internal static ImeSpecimen Japanese() => new("A", "A: 日本 twice\r\n"u8.ToArray(), "日本日本"u8.ToArray());
+    internal static readonly string[] Samples = ["日本", "中文", "😀", "é", "@"];
+
+    internal static ImeSpecimen Repeated(string sample) => new("A",
+        Encoding.UTF8.GetBytes($"A: {sample} twice\r\n"), Encoding.UTF8.GetBytes(sample + sample));
     internal static ImeSpecimen Korean() => new("B", "B: 하난 + Right\r\n"u8.ToArray(), "하난"u8.ToArray(), expectArrow: true);
+    // Scroll the anchor out of view with the wheel, or check restoration
+    // against a solid blue row after shifting the preview left.
+    internal static readonly byte[] RightEdge = Encoding.UTF8.GetBytes(
+        string.Concat(Enumerable.Repeat("IME history\r\n", 120)) + "\x1b[2J\x1b[3;9999H\x1b[44m\x1b[2K\x1b[0m");
+
     private static ReadOnlySpan<byte> Arrow => "\x1b[C"u8;
 
     private int matched, sends;

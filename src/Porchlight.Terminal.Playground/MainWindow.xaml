@@ -59,6 +59,7 @@
                 <Button AutomationProperties.AutomationId="KittySwitch" Content="Switch view" Click="SwitchView" />
             </StackPanel>
             <StackPanel x:Name="ImeActions" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                <ComboBox x:Name="ImeSampleText" AutomationProperties.Name="A sample" Width="85" />
                 <Button Content="Switch view" Click="SwitchView" />
                 <Button Content="Right edge" Click="RightEdge" />
                 <Button Content="IME probe" Click="StartImeProbe" />
@@ -120,9 +121,17 @@
             <TextBlock x:Name="PanelFit" AutomationProperties.AutomationId="PanelFit" VerticalAlignment="Center" />
             <StackPanel x:Name="InputTools" Orientation="Horizontal" Spacing="8">
                 <Button AutomationProperties.AutomationId="ImeSample" Content="IME" Click="StartIme" />
-                <Button AutomationProperties.AutomationId="MouseSample" Content="Mouse" Click="StartMouse" />
-                <Button AutomationProperties.AutomationId="StartMouseProbe" Content="Mouse probe" Click="StartMouseProbe" />
-                <TextBlock x:Name="CtrlWheelBubbles" AutomationProperties.AutomationId="CtrlWheelBubbles" VerticalAlignment="Center" />
+                <StackPanel x:Name="MouseTools" Orientation="Horizontal" Spacing="8">
+                    <Button AutomationProperties.AutomationId="MouseSample" Content="Mouse" Click="StartMouse" />
+                    <Button AutomationProperties.AutomationId="StartMouseProbe" Content="Mouse probe" Click="StartMouseProbe" />
+                    <TextBlock x:Name="CtrlWheelBubbles" AutomationProperties.AutomationId="CtrlWheelBubbles" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel x:Name="ImeTools" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                    <Button x:Name="ImeCursor" AllowFocusOnInteraction="False" Click="ToggleImeCursor" />
+                    <Button x:Name="ImeSync" AllowFocusOnInteraction="False" Click="ToggleSync" />
+                    <Button AllowFocusOnInteraction="False" Content="Reset" Click="ResetIme" />
+                    <Button AllowFocusOnInteraction="False" Content="Split RIS" Click="SplitRis" />
+                </StackPanel>
             </StackPanel>
             <NumberBox x:Name="FullScreenFontSize" Header="Font size (DIP)" Minimum="8" Maximum="40" SmallChange="0.5"
                        SpinButtonPlacementMode="Inline" Visibility="Collapsed" ValueChanged="ChangeFullScreenFontSize" />
