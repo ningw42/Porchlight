@@ -27,10 +27,11 @@ public partial class TerminalInputTests
         while (ui.TryDequeue(out var action)) action();
     }
 
-    public enum DeletionFailure { Throws, Failed, Short }
+    public enum DeletionFailure { Throws, InvalidArgument, Failed, Short }
 
     [TestMethod]
     [DataRow(DeletionFailure.Throws)]
+    [DataRow(DeletionFailure.InvalidArgument)]
     [DataRow(DeletionFailure.Failed)]
     [DataRow(DeletionFailure.Short)]
     public void CompositionDeletionFailureRevokesBeforeReturningButDeliversOnce(DeletionFailure failure)
@@ -40,6 +41,7 @@ public partial class TerminalInputTests
         old.Start();
         old.Edit("日本ご", (2, 3));
         if (failure == DeletionFailure.Throws) old.Deleting = () => throw new System.Runtime.InteropServices.COMException();
+        else if (failure == DeletionFailure.InvalidArgument) old.Deleting = () => throw new ArgumentException();
         else old.DeleteResult = failure == DeletionFailure.Short ? 1 : 0;
         old.CompleteAsync();
         old.Deleting = null;
@@ -352,6 +354,19 @@ public partial class TerminalInputTests
         view.HasFocus = false;
         view.HasFocus = true;
         Assert.IsTrue(ime.Current.IsCurrent);
+    }
+
+    [TestMethod]
+    public void CompositionRetriesAnUnsettledPointerBindingWhenGotFocusArrives()
+    {
+        ime.Unavailable = true;
+        using var view = Compose(out _);
+        Assert.IsFalse(view.HasCompositionClient);
+        ime.Unavailable = false;
+        view.ConfirmKeyboardFocus();
+        Assert.IsTrue(view.HasCompositionClient);
+        view.ConfirmKeyboardFocus();
+        Assert.AreEqual(2, ime.Activations);
     }
 
     [TestMethod]

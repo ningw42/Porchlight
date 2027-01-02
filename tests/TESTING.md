@@ -43,6 +43,20 @@ For mouse reporting, native tests cover effective tracking and format changes, c
 
 The managed suite also exercises blocked writes, reply overflow, resize races, drain-gated close and startup faults with a scripted console. The packaged ConPTY runs the bundled Windows PowerShell probe, including a descendant with a separate console to check Job Object cleanup. Before and after a resize from 100% to 150% scale, the child checks the shell identity, cell and grid dimensions, text area pixels and Kitty acknowledgements. The test checks the resulting offscreen pixels, not just the replies.
 
+### IME checks
+
+The `Tsf` tests use an isolated STA, the Windows transitory text store and a second TSF client, not desktop input. Run with `--filter FullyQualifiedName~TerminalInputTests.Tsf --logger "console;verbosity=detailed"` to see the two edit statuses. Compare normal dispatch after the writer returns (commit, arrow) with **forced** dispatch inside read-only `OnEndEdit` (arrow, async commit; paste and confirmation ineligible). Neither measures how often WinUI dispatch is refused.
+
+**Attended only**, on a prepared desktop with explicit permission. Use fixed specimens only. Do not log text, keys or clipboard contents, retain screenshots, or change Windows preferences. In the [Playground](../build-and-run.md#terminal-playground):
+
+1. Choose **IME** and focus A. Cancel a preview with Escape, then try Backspace to empty. Expect zero sends. Convert `にほん` to `日本` twice, once by IME-consumed Enter and once by candidate click. Expect 6/12 then 12/12 bytes in two sends; an extra CR or any other unexpected bytes latch a mismatch. Choose **IME** again for fresh counters.
+2. In A, commit just `日` and cancel the unfinished suffix. Expect 3/12 in one send. Type the fixed specimen in **Sibling**, then **Switch view**. B must start at zero and A must still show one send on return. Repeat interruptions with **Cover**, **Hide terminal**, and deactivation. A switch unloads the old view.
+3. In B, use Korean `gksks` → `하난` followed by a passed Right. Expect 9/9 including one arrow. Compare receiver order with the debugger's structural IME flush trace (site, active/pending and both HRESULTs when requested). An **early arrow** is acceptable only with a matching refusal and all 9 bytes. A mismatch, duplicate or missing input is never excused by refusal.
+4. Choose **Right edge** before composition. Compare the shifted preview, caret and candidate UI, then move without resizing, maximize, restore and cross display scales. Check that cancellation restores the grid.
+5. For child receipts choose **IME probe**. At `IME READY` send `日本`, `한`, Right twice, `字` twice and `!`, with no extra Enter. Expect `IME DONE` and exit 0. This uses the same fixed ConPTY byte script as the headless probe, not a forced refusal in the app.
+
+Record commit, native architecture, OS/SDK, IMEs, display setup, redacted outcomes and pending cases. These steps are not the full [M5.6 qualification gate](https://github.com/ningw42/Porchlight/issues/339).
+
 ### Playground desktop regression
 
 **Explicit desktop-input opt-in required.** This automated suite activates its own window and posts keyboard messages. It does not inject pointer input, access the clipboard, open links, change Windows settings or save screenshots. On an unlocked Windows 11 desktop (24H2 or later, with hardware D3D11), [build the Playground and set `$exe`](../build-and-run.md#terminal-playground), then run `.\tests\smoke\TerminalPlayground.ps1 -Exe $exe -Verbose`. Leave the Playground in the foreground, Caps Lock off and the keyboard and pointer idle. The script uses UI Automation and in-memory `PrintWindow` samples to check physical panel bounds excluding the reserved column, live glyph and palette changes, reflow, a scrollbar page gesture, hidden replies and replay.

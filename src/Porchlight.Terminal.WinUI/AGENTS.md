@@ -39,6 +39,7 @@
 
 - Correlate characters by physical key on the UI thread. Preserve release eligibility across deferred repeats; drop the whole generation on interruption, including worker reset or retirement.
 - Bind activation to the loaded view’s XAML root and input island, not the host window. A missing listener or invisible host counts as inactive.
+- Bind TSF to the focused WinUI child: the owning HWND can accept focus yet bypass composition. Use the owner for the screen origin and observe window moves separately from panel layout. See [IME checks](../../tests/TESTING.md#ime-checks) for dispatch and placement qualification.
 
 ## Pointer coordination
 

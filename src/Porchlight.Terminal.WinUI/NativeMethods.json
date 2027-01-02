@@ -1,0 +1,5 @@
+{
+  "comInterop": {
+    "preserveSigMethods": ["ITfContext.RequestEditSession", "ITfContextOwner"]
+  }
+}

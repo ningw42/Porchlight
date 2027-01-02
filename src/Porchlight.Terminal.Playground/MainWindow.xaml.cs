@@ -17,7 +17,7 @@ public sealed partial class MainWindow : Window
     private readonly PlaygroundPaste paste;
     private readonly PlaygroundHyperlinks links;
     private Specimen? specimen;
-    private (TerminalView View, Specimen Source, bool Faulted)? otherKitty;
+    private (TerminalView View, Specimen Source, bool Faulted)? otherView;
     private LocalShellSession? shell;
     private readonly DispatcherTimer diagnostics = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private bool switching, closing, faulted;
@@ -60,7 +60,7 @@ public sealed partial class MainWindow : Window
             closing = true;
             diagnostics.Stop();
             view.Dispose();
-            otherKitty?.View.Dispose();
+            otherView?.View.Dispose();
         };
         Mount();
         Feed();
@@ -89,7 +89,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private enum Sample { Repaint, Appearance, Unicode, Osc52, Links, Selection, Mouse, Snapshot, Cold, Kitty, Shell, Probe, KeyboardProbe, MouseProbe }
+    private enum Sample { Repaint, Appearance, Unicode, Osc52, Links, Selection, Mouse, Snapshot, Cold, Kitty, Ime, Shell, Probe, KeyboardProbe, MouseProbe, ImeProbe }
 
     private async void SelectSource(Sample sample)
     {
@@ -121,6 +121,8 @@ public sealed partial class MainWindow : Window
     private void StartUnicode(object sender, RoutedEventArgs args) => SelectSource(Sample.Unicode);
     private void StartOsc52(object sender, RoutedEventArgs args) => SelectSource(Sample.Osc52);
     private void StartLinks(object sender, RoutedEventArgs args) => SelectSource(Sample.Links);
+    private void StartIme(object sender, RoutedEventArgs args) => SelectSource(Sample.Ime);
+    private void StartImeProbe(object sender, RoutedEventArgs args) => SelectSource(Sample.ImeProbe);
     private void StartKitty(object sender, RoutedEventArgs args) => SelectSource(Sample.Kitty);
     private void StartSelection(object sender, RoutedEventArgs args) => SelectSource(Sample.Selection);
 
@@ -137,8 +139,8 @@ public sealed partial class MainWindow : Window
         terminal.Faulted += (_, _) =>
         {
             if (terminal == view) MarkFaulted();
-            else if (otherKitty is { } other && terminal == other.View)
-                otherKitty = (terminal, other.Source, true);
+            else if (otherView is { } other && terminal == other.View)
+                otherView = (terminal, other.Source, true);
         };
         terminal.StateChanged += (_, _) => { if (terminal == view) Refresh(); };
         terminal.FrameCommitted += (_, _) => { if (terminal == view) Refresh(frameCommitted: true); };
@@ -164,8 +166,8 @@ public sealed partial class MainWindow : Window
     private void Mount(Sample sample = Sample.Repaint)
     {
         view?.Dispose();
-        otherKitty?.View.Dispose();
-        otherKitty = null;
+        otherView?.View.Dispose();
+        otherView = null;
         Host.Children.Clear();
         chunks.Clear();
         specimen = null;
@@ -179,6 +181,7 @@ public sealed partial class MainWindow : Window
         {
             Sample.Shell => (ShellCommand.Interactive, TerminalInputMode.Win32WhenRequested),
             Sample.Probe => (ShellCommand.Probe, TerminalInputMode.Vt),
+            Sample.ImeProbe => (ShellCommand.CompositionProbe, TerminalInputMode.Win32WhenRequested),
             Sample.KeyboardProbe => (ShellCommand.KeyboardProbe, TerminalInputMode.Win32WhenRequested),
             Sample.MouseProbe => (ShellCommand.InteractiveMouseProbe, TerminalInputMode.Vt),
             _ => null
@@ -188,7 +191,8 @@ public sealed partial class MainWindow : Window
         InspectSelectionButton.IsEnabled = ClearSelectionButton.IsEnabled = false;
         FullScreenButton.Visibility = sample == Sample.Selection ? Visibility.Visible : Visibility.Collapsed;
         FullScreenButton.IsEnabled = false;
-        ToggleCover.Visibility = keyProbe ? Visibility.Visible : Visibility.Collapsed;
+        bool ime = sample == Sample.Ime;
+        ToggleCover.Visibility = keyProbe || ime ? Visibility.Visible : Visibility.Collapsed;
         ToggleCover.Content = "Cover";
         CloseShell.IsEnabled = local;
         ToggleHidden.IsEnabled = !local; // Do not collapse the panel during the initial measurement.
@@ -197,7 +201,9 @@ public sealed partial class MainWindow : Window
         bool kitty = sample == Sample.Kitty;
         KittyActions.Visibility = kitty ? Visibility.Visible : Visibility.Collapsed;
         MouseActions.Visibility = sample == Sample.Mouse ? Visibility.Visible : Visibility.Collapsed;
-        SnapshotActions.Visibility = kitty || keyProbe || sample == Sample.Mouse ? Visibility.Collapsed : Visibility.Visible;
+        ImeSibling.Text = "";
+        ImeActions.Visibility = ime ? Visibility.Visible : Visibility.Collapsed;
+        SnapshotActions.Visibility = kitty || ime || keyProbe || sample == Sample.Mouse ? Visibility.Collapsed : Visibility.Visible;
         view = new TerminalView();
         CopyStatus.Text = "";
         if (transport is { } console)
@@ -243,13 +249,12 @@ public sealed partial class MainWindow : Window
             // A focused view paints the solid block instead of the inactive outline.
             view.Loaded += (sender, _) => ((TerminalView)sender).Focus(FocusState.Programmatic);
         }
-        else if (kitty)
+        else if (kitty || ime)
         {
-            specimen = OpenKitty(view, KittySpecimen.Red);
-            // Ask a fresh surface to place the same ID before it has received any PNG.
+            specimen = ime ? OpenIme(view, ImeSpecimen.Japanese()) : OpenKitty(view, KittySpecimen.Red);
             var second = new TerminalView { IsHidden = true };
             Observe(second);
-            otherKitty = (second, OpenKitty(second, KittySpecimen.Redraw), false);
+            otherView = (second, ime ? OpenIme(second, ImeSpecimen.Korean()) : OpenKitty(second, KittySpecimen.Redraw), false);
         }
         else if (sample != Sample.Repaint)
         {
@@ -298,9 +303,24 @@ public sealed partial class MainWindow : Window
     private void EnableApplicationScroll(object sender, RoutedEventArgs args) => WriteMouse(MouseSpecimen.ApplicationScroll);
     private void DisableAlternateScroll(object sender, RoutedEventArgs args) => WriteMouse(MouseSpecimen.ScrollOff);
 
+    private Specimen OpenIme(TerminalView terminal, ImeSpecimen sample)
+    {
+        var source = terminal.Connect(TerminalStreamKind.Empty, (_, binding) => new Specimen(binding, TerminalInputMode.Vt));
+        source.TrafficChanged += () => { if (terminal == view) RefreshTraffic(); };
+        source.StartIme(sample);
+        return source;
+    }
+
+    private void RightEdge(object sender, RoutedEventArgs args)
+    {
+        if (currentSample != Sample.Ime || !LiveSpecimen) return;
+        SpecimenStream.Write("\x1b[3;9999H"u8);
+        view.Focus(FocusState.Programmatic);
+    }
+
     private void WriteKitty(ReadOnlySpan<byte> command)
     {
-        if (otherKitty is not null && LiveSpecimen) SpecimenStream.Write(command);
+        if (currentSample == Sample.Kitty && LiveSpecimen) SpecimenStream.Write(command);
     }
 
     private void ClearKitty(object sender, RoutedEventArgs args) => WriteKitty(KittySpecimen.Clear);
@@ -308,12 +328,12 @@ public sealed partial class MainWindow : Window
     private void BlueKitty(object sender, RoutedEventArgs args) => WriteKitty(KittySpecimen.Blue);
     private void DeleteKitty(object sender, RoutedEventArgs args) => WriteKitty(KittySpecimen.Delete);
 
-    private void SwitchKitty(object sender, RoutedEventArgs args)
+    private void SwitchView(object sender, RoutedEventArgs args)
     {
-        if (otherKitty is not { } next) return;
+        if (otherView is not { } next) return;
         view.IsHidden = true;
         Host.Children.Clear();
-        otherKitty = (view, specimen!, faulted);
+        otherView = (view, specimen!, faulted);
         (view, specimen, faulted) = next;
         view.IsHidden = false;
         CopyStatus.Text = "";
@@ -342,7 +362,7 @@ public sealed partial class MainWindow : Window
     private void ChangeCopyOnSelection(object sender, RoutedEventArgs args)
     {
         view.CopyOnSelection = CopyOnSelection.IsChecked == true;
-        if (otherKitty is { } other) other.View.CopyOnSelection = view.CopyOnSelection;
+        if (otherView is { } other) other.View.CopyOnSelection = view.CopyOnSelection;
     }
 
     private bool Osc52Enabled => AllowOsc52.IsChecked == true;
@@ -397,7 +417,8 @@ public sealed partial class MainWindow : Window
         else
         {
             ProtocolReplies.Text = specimen?.Replies.ToString().Replace("\u001b", "ESC") ?? "";
-            if (currentSample == Sample.Mouse) Progress.Text = $"Last pointer: {specimen?.LastPointerReport}";
+            if (currentSample == Sample.Ime) Progress.Text = specimen?.ImeStatus ?? "";
+            else if (currentSample == Sample.Mouse) Progress.Text = $"Last pointer: {specimen?.LastPointerReport}";
             else if (restoration is { } snapshot)
                 Progress.Text = $"{snapshot.SnapshotBytes} snapshot bytes · {snapshot.RestoredPrimaryRows} restored rows";
         }
@@ -532,7 +553,7 @@ public sealed partial class MainWindow : Window
         Grid.SetRow(SelectionTools, full ? 3 : 6);
         SelectionTools.Orientation = full ? Orientation.Vertical : Orientation.Horizontal;
         SelectionTools.Width = full ? 180 : double.NaN; // Changing status text must not resize the grid during a drag.
-        SelectionSample.Visibility = MouseTools.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+        SelectionSample.Visibility = InputTools.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
         FullScreenButton.Content = full ? "Windowed" : "Full screen";
         FullScreenFontSize.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
         if (full) FullScreenFontSize.Value = view.Appearance.Font.SizeDip;

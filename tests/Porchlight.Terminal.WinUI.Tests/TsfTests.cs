@@ -1,0 +1,360 @@
+using System.Drawing;
+using System.Runtime.InteropServices;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Porchlight.Terminal.Playground;
+using Windows.System;
+using Windows.Win32;
+using Windows.Win32.UI.TextServices;
+using Windows.Win32.UI.WindowsAndMessaging;
+using static Windows.Win32.UI.TextServices.TF_CONTEXT_EDIT_CONTEXT_FLAGS;
+
+namespace Porchlight.Terminal.WinUI.Tests;
+
+public partial class TerminalInputTests
+{
+    // A separate TSF client edits the focused document, just like a text service.
+    private sealed class TextService : ITfEditSession, ITfCompositionSink, ITfTextEditSink
+    {
+        private readonly uint id;
+        private readonly ITfContext context;
+        private Action<ITfContext, uint> write = null!;
+
+        internal TextService()
+        {
+            var manager = WinUITsfPlatform.ThreadManager();
+            ((ITfClientId)manager).GetClientId(Guid.NewGuid(), out id);
+            manager.GetFocus(out var document);
+            document.GetTop(out context);
+        }
+
+        internal void Insert(string text) => Write((context, cookie) =>
+        {
+            context.GetEnd(cookie, out var end);
+            end.SetText(cookie, 0, text, text.Length);
+        });
+
+        internal void Write(Action<ITfContext, uint> edit) => Request(TF_ES_READWRITE, edit);
+
+        private void Request(TF_CONTEXT_EDIT_CONTEXT_FLAGS access, Action<ITfContext, uint> edit)
+        {
+            write = edit;
+            context.RequestEditSession(id, this, TF_ES_SYNC | access, out var session).ThrowOnFailure();
+            session.ThrowOnFailure();
+        }
+
+        internal (Rectangle Bounds, bool Clipped) Extent(int start = 0, int end = 0)
+        {
+            (Rectangle, bool) result = default;
+            Request(TF_ES_READ, (target, cookie) =>
+            {
+                ((ITfContextOwnerServices)target).CreateRange(start, end, out var range);
+                target.GetActiveView(out var view);
+                view.GetTextExt(cookie, range, out var rect, out var clipped);
+                result = (rect, clipped);
+            });
+            return result;
+        }
+
+        private Action? notification;
+
+        internal void DuringEndEdit(Action action, Action edit)
+        {
+            var source = (ITfSource)context;
+            source.AdviseSink(typeof(ITfTextEditSink).GUID, this, out var cookie);
+            notification = action;
+            try { edit(); }
+            finally { source.UnadviseSink(cookie); }
+        }
+
+        public void OnEndEdit(ITfContext target, uint cookie, ITfEditRecord record) => notification!();
+        public void DoEditSession(uint cookie) => write(context, cookie);
+        public void OnCompositionTerminated(uint cookie, ITfComposition composition) { }
+    }
+
+    private SurfaceController TsfView(Func<bool>? focused = null, Func<TsfLayout?>? placement = null) =>
+        new(ui.Enqueue, placement is null ? null : display, keyboardLayout: layout,
+            compositionPlatform: new WinUITsfPlatform(() => new(0, focused ?? (() => true), placement ?? (() => null))))
+            { HasFocus = true, IsWindowActive = true };
+
+    private SurfaceController OpenTsf(out Sink sink, Func<bool>? focused = null)
+    {
+        var view = TsfView(focused);
+        sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        Pump();
+        Assert.IsTrue(view.HasCompositionClient);
+        return view;
+    }
+
+    private void DispatchTsf()
+    {
+        // Only this test's isolated STA. Let the real TF_ES_ASYNC request run
+        // and unwind before draining the controller's dispatcher.
+        while (TestNative.PeekMessage(out var message, default, 0, 0, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE))
+            TestNative.DispatchMessage(message);
+        Pump();
+    }
+
+    [STATestMethod]
+    public void TsfPartialCommitRetiresOnlyTheFinalizedRangeAndCancelsTheSuffix()
+    {
+        using var view = OpenTsf(out var sink);
+        var writer = new TextService();
+        ITfComposition composition = null!;
+        writer.Write((context, cookie) =>
+        {
+            context.GetStart(cookie, out var range);
+            range.SetText(cookie, 0, "日本", 2);
+            ((ITfContextComposition)context).StartComposition(cookie, range, writer, out composition);
+        });
+        DispatchTsf();
+        Assert.IsTrue(view.IsComposing);
+        Assert.IsEmpty(sink.Input);
+        writer.Write((context, cookie) =>
+        {
+            ((ITfContextOwnerServices)context).CreateRange(1, 1, out var next);
+            composition.ShiftStart(cookie, next);
+        });
+        DispatchTsf();
+        Assert.AreEqual("日", sink.Bytes);
+        Assert.IsTrue(view.IsComposing);
+        writer.Write((context, cookie) =>
+        {
+            composition.GetRange(out var range);
+            range.SetText(cookie, 0, "", 0);
+            composition.EndComposition(cookie);
+        });
+        DispatchTsf();
+        Assert.IsFalse(view.IsComposing);
+        Assert.AreEqual("日", sink.Bytes);
+    }
+
+    [STATestMethod]
+    public void TsfRetiringTheOldViewDoesNotClearTheNewViewsDocumentFocus()
+    {
+        using var first = OpenTsf(out var original);
+        new TextService().Insert("日");
+        using var second = OpenTsf(out var replacement);
+        first.HasFocus = false;
+        new TextService().Insert("本");
+        DispatchTsf();
+        Assert.IsEmpty(original.Input);
+        Assert.AreEqual("本", replacement.Bytes);
+    }
+
+    [STATestMethod]
+    public void TsfLostBindingAtCompositionEndCannotSwallowSubsequentTyping()
+    {
+        bool focused = true;
+        using var view = OpenTsf(out var sink, () => focused);
+        var writer = new TextService();
+        ITfComposition composition = null!;
+        writer.Write((context, cookie) =>
+        {
+            context.GetStart(cookie, out var range);
+            range.SetText(cookie, 0, "日", 1);
+            ((ITfContextComposition)context).StartComposition(cookie, range, writer, out composition);
+        });
+        DispatchTsf();
+        Assert.IsTrue(view.IsComposing);
+        focused = false;
+        writer.Write((_, cookie) => composition.EndComposition(cookie));
+        focused = true;
+        DispatchTsf();
+        view.KeyDown(new(VirtualKey.Right, 0x4d, true));
+        Assert.AreEqual("\x1b[C", sink.Bytes);
+        Assert.IsFalse(view.IsComposing);
+    }
+
+    [STATestMethod]
+    public void TsfQueuedEditCannotFollowAChangedInputWindowBeforeXamlFocusLoss()
+    {
+        bool focused = true;
+        using var view = OpenTsf(out var sink, () => focused);
+        new TextService().Insert("日");
+        focused = false;
+        DispatchTsf();
+        Assert.IsEmpty(sink.Input);
+        Assert.IsFalse(view.HasCompositionClient);
+        view.HasFocus = false;
+        focused = true;
+        view.HasFocus = true;
+        new TextService().Insert("本");
+        DispatchTsf();
+        Assert.AreEqual("本", sink.Bytes);
+    }
+
+    [STATestMethod]
+    public void TsfForcedReadOnlyRefusalPassesTheKeyOnceButRejectsPasteUntilAsyncCompletion()
+    {
+        using var view = OpenTsf(out var sink);
+        var writer = new TextService();
+        var approval = view.TryPaste("unsafe\n").Confirmation!;
+        writer.Insert("日");
+        // Deliberately dispatch from an external read-only notification. This
+        // is NOT evidence about the refusal rate during real WinUI dispatch.
+        TerminalPasteStatus? paste = null, confirm = null;
+        System.Diagnostics.Trace.TraceInformation("IME test only: forcing dispatch inside read-only OnEndEdit");
+        writer.DuringEndEdit(() =>
+        {
+            view.KeyDown(new(VirtualKey.Right, 0x4d, true));
+            paste = view.TryPaste("paste").Status;
+            confirm = approval.TryConfirm().Status;
+        }, () => writer.Insert("本"));
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, paste);
+        Assert.AreEqual(TerminalPasteStatus.Ineligible, confirm);
+        Assert.AreEqual("\x1b[C", sink.Bytes);
+        DispatchTsf();
+        Assert.AreEqual("\x1b[C日本", sink.Bytes);
+        Assert.AreEqual(2, sink.Input.Count);
+    }
+
+    [STATestMethod]
+    [DataRow(0)]
+    [DataRow(int.MaxValue)]
+    public void TsfUnknownDisplayAttributeDoesNotDropTheCommitOrRetireTheDocument(int atom)
+    {
+        using var view = OpenTsf(out var sink);
+        var writer = new TextService();
+        writer.Write((context, cookie) =>
+        {
+            context.GetStart(cookie, out var range);
+            range.SetText(cookie, 0, "日", 1);
+            context.GetProperty(TestNative.GUID_PROP_ATTRIBUTE, out var property);
+            property.SetValue(cookie, range, atom);
+        });
+        DispatchTsf();
+        writer.Insert("本");
+        DispatchTsf();
+        Assert.AreEqual("日本", sink.Bytes);
+    }
+
+    [STATestMethod]
+    public void TsfInterimSelectionKeepsTheLastSyllableLocalUntilFinalized()
+    {
+        using var view = OpenTsf(out var sink);
+        var writer = new TextService();
+        writer.Write((context, cookie) =>
+        {
+            context.GetStart(cookie, out var range);
+            range.SetText(cookie, 0, "한ㄱ", 2);
+            ((ITfContextOwnerServices)context).CreateRange(1, 2, out var interim);
+            context.SetSelection(cookie, 1, [new() { range = interim,
+                style = new() { ase = TfActiveSelEnd.TF_AE_NONE, fInterimChar = true } }]);
+        });
+        DispatchTsf();
+        Assert.AreEqual("한", sink.Bytes);
+        Assert.IsTrue(view.IsComposing);
+        writer.Write((context, cookie) =>
+        {
+            context.GetEnd(cookie, out var end);
+            context.SetSelection(cookie, 1, [new() { range = end, style = new() { ase = TfActiveSelEnd.TF_AE_END } }]);
+        });
+        DispatchTsf();
+        Assert.AreEqual("한ㄱ", sink.Bytes);
+        Assert.IsFalse(view.IsComposing);
+    }
+
+    [STATestMethod]
+    public void TsfCaretTracksSignedMovesButRequiresThePresentedViewportAndObservedDocument()
+    {
+        var viewport = new Viewport(320, 200, 2, 2);
+        var client = new Rectangle(-500, -100, 600, 500);
+        using var view = TsfView(placement: () => new(viewport, 1.5, client,
+            r => new(r.X + 10, r.Y + 20, r.Width, r.Height)));
+        view.SetViewport(viewport);
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Sink(b));
+        Pump();
+        var writer = new TextService();
+        const int NoLayout = unchecked((int)0x80040206); // TS_E_NOLAYOUT
+        void Pending() => Assert.AreEqual(NoLayout,
+            Assert.ThrowsExactly<COMException>(() => writer.Extent()).HResult);
+        Pending();
+        display.Tick();
+        var (bounds, clipped) = writer.Extent();
+        Assert.IsFalse(clipped);
+        Assert.AreEqual(new Point(-485, -70), bounds.Location);
+        Assert.AreEqual((int)Math.Round(view.State.CellSize.HeightPx * 0.75), bounds.Height);
+        client.Offset(20, -30);
+        Assert.AreEqual(new Point(-465, -100), writer.Extent().Bounds.Location);
+        viewport = viewport with { WidthPx = 321 };
+        Pending();
+        viewport = viewport with { WidthPx = 320 };
+        client = Rectangle.Empty;
+        Assert.AreEqual((Rectangle.Empty, true), writer.Extent());
+        client = new(-500, -100, 600, 500);
+        ITfComposition composition = null!;
+        writer.Write((context, cookie) =>
+        {
+            context.GetStart(cookie, out var range);
+            range.SetText(cookie, 0, "日本", 2);
+            ((ITfContextComposition)context).StartComposition(cookie, range, writer, out composition);
+        });
+        Pending();
+        DispatchTsf();
+        Pending();
+        display.Tick();
+        var rangeBounds = writer.Extent(0, 1).Bounds;
+        Assert.AreEqual(bounds.Location, rangeBounds.Location);
+        // Round the transformed edge, not the width in isolation.
+        Assert.AreEqual(view.State.CellSize.WidthPx * 1.5, rangeBounds.Width, 0.5);
+        sink.Binding.Write("\x1b[?2026h"u8);
+        writer.Write((_, cookie) => composition.EndComposition(cookie));
+        DispatchTsf();
+        Assert.AreEqual("日本", sink.Bytes);
+        Pending(); // The frame still shows the old suffix.
+        sink.Binding.Write("\x1b[?2026l"u8);
+        Pump();
+        display.Tick();
+        Assert.AreEqual(bounds, writer.Extent().Bounds);
+    }
+
+    [STATestMethod]
+    public void TsfSpecimenChecksOrderedReceiptsWithoutEchoingUnexpectedInput()
+    {
+        using var view = TsfView();
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Vt));
+        sink.StartIme(ImeSpecimen.Korean());
+        Pump();
+        var writer = new TextService();
+        writer.Insert("하");
+        DispatchTsf();
+        Assert.AreEqual("B · 3/9 bytes · sends 1", sink.ImeStatus);
+        writer.Insert("난");
+        view.KeyDown(new(VirtualKey.Right, 0x4d, true));
+        DispatchTsf();
+        Assert.AreEqual("B · 9/9 bytes · sends 3", sink.ImeStatus);
+        writer.Insert("unexpected");
+        DispatchTsf();
+        Assert.AreEqual("B · mismatch · sends 4", sink.ImeStatus);
+    }
+
+    [TestMethod]
+    public void ImeReceiverDistinguishesAnEarlyArrowFromLostOrDuplicateInput()
+    {
+        using var view = new SurfaceController(ui.Enqueue);
+        var sink = view.Connect(TerminalStreamKind.Empty, (_, b) => new Specimen(b, TerminalInputMode.Vt));
+        sink.StartIme(ImeSpecimen.Korean());
+        sink.SendUserInput("하"u8, TerminalUserInputKind.Keyboard);
+        sink.SendUserInput("\x1b[C"u8, TerminalUserInputKind.Keyboard);
+        Assert.AreEqual("B · 6/9 bytes · sends 2 · early arrow", sink.ImeStatus);
+        sink.SendUserInput("난"u8, TerminalUserInputKind.Keyboard);
+        Assert.AreEqual("B · 9/9 bytes · sends 3 · early arrow", sink.ImeStatus);
+        sink.SendUserInput("\x1b[C"u8, TerminalUserInputKind.Keyboard);
+        Assert.AreEqual("B · mismatch · sends 4", sink.ImeStatus);
+    }
+
+    [STATestMethod]
+    public void TsfDirectInsertFlushesBeforeAPassedArrowAndRetiresThePrefix()
+    {
+        using var view = OpenTsf(out var sink);
+        var writer = new TextService();
+        writer.Insert("日本");
+        Assert.IsEmpty(sink.Input);
+        view.KeyDown(new(VirtualKey.Right, 0x4d, true));
+        Assert.AreEqual("日本\x1b[C", sink.Bytes);
+        writer.Insert("日本");
+        view.KeyDown(new(VirtualKey.Left, 0x4b, true));
+        Pump();
+        Assert.AreEqual("日本\x1b[C日本\x1b[D", sink.Bytes);
+    }
+}

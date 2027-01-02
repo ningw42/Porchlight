@@ -56,7 +56,13 @@
                 <Button AutomationProperties.AutomationId="KittyRedraw" Content="Redraw ID" Click="RedrawKitty" />
                 <Button AutomationProperties.AutomationId="KittyBlue" Content="Blue PNG" Click="BlueKitty" />
                 <Button AutomationProperties.AutomationId="KittyDelete" Content="Delete" Click="DeleteKitty" />
-                <Button AutomationProperties.AutomationId="KittySwitch" Content="Switch view" Click="SwitchKitty" />
+                <Button AutomationProperties.AutomationId="KittySwitch" Content="Switch view" Click="SwitchView" />
+            </StackPanel>
+            <StackPanel x:Name="ImeActions" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                <Button Content="Switch view" Click="SwitchView" />
+                <Button Content="Right edge" Click="RightEdge" />
+                <Button Content="IME probe" Click="StartImeProbe" />
+                <TextBox x:Name="ImeSibling" PlaceholderText="Sibling" Width="100" AutomationProperties.Name="IME sibling" />
             </StackPanel>
             <Button x:Name="ToggleCover" AutomationProperties.AutomationId="ToggleCover" Content="Cover" Click="ToggleCoverage" Visibility="Collapsed" />
             <TextBlock x:Name="Phase" AutomationProperties.AutomationId="Phase" VerticalAlignment="Center" />
@@ -112,7 +118,8 @@
             <Button x:Name="FullScreenButton" AutomationProperties.AutomationId="SelectionFullScreen" Content="Full screen"
                     Click="ToggleFullScreen" Visibility="Collapsed" />
             <TextBlock x:Name="PanelFit" AutomationProperties.AutomationId="PanelFit" VerticalAlignment="Center" />
-            <StackPanel x:Name="MouseTools" Orientation="Horizontal" Spacing="8">
+            <StackPanel x:Name="InputTools" Orientation="Horizontal" Spacing="8">
+                <Button AutomationProperties.AutomationId="ImeSample" Content="IME" Click="StartIme" />
                 <Button AutomationProperties.AutomationId="MouseSample" Content="Mouse" Click="StartMouse" />
                 <Button AutomationProperties.AutomationId="StartMouseProbe" Content="Mouse probe" Click="StartMouseProbe" />
                 <TextBlock x:Name="CtrlWheelBubbles" AutomationProperties.AutomationId="CtrlWheelBubbles" VerticalAlignment="Center" />
